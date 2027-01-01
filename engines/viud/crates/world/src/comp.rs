@@ -735,6 +735,7 @@ impl CompState {
         });
         self.panels.revoke_corner_focus(id);
         self.panels.forget_focus_endpoint(id);
+        self.panels.keyboard_openings.remove(&id);
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
@@ -1451,10 +1452,11 @@ mod panel_return_tests {
                 .unwrap();
             assert!(comp.set_mapped(id, true));
             comp.panels.keyboard_returns.insert(id, (generation, None));
-            comp.panels.released_returns.insert(id);
+            comp.panels.defer_release(id);
             comp.apply(end);
             assert!(comp.panels.keyboard_returns.is_empty());
             assert!(comp.panels.released_returns.is_empty());
+            assert!(comp.panels.keyboard_openings.is_empty());
             comp.apply(SurfaceEvent::RoleTaken {
                 handle: handle.clone(),
                 role: SurfaceRole::Layer,
@@ -1462,7 +1464,7 @@ mod panel_return_tests {
             });
             let next = comp.registry.id_for_handle(&handle).unwrap();
             assert!(comp.set_mapped(next, true));
-            assert!(!comp.panels.released_returns.contains(&next));
+            assert!(!comp.panels.released_returns.contains_key(&next));
         }
     }
 

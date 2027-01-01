@@ -378,6 +378,10 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
             && let Some(record) = lp.inner.comp.registry.get(to)
         {
             let generation = record.generation();
+            lp.inner
+                .comp
+                .panels
+                .note_click_focus(to, lp.state.keyboard_focus_serial);
             remember_click(
                 &mut lp.inner.comp.panels.keyboard_returns,
                 to,
@@ -651,8 +655,15 @@ fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
         .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
     if live && surface.is_alive() {
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        // A held menu can outlive the opening that it displaced. Once that
+        // opening closes the menu must leave its fallback in charge.
+        for popup in lp.inner.comp.panels.popup_restores.values_mut() {
+            if popup.prior == Some(id.0) {
+                popup.prior = None;
+            }
+        }
         if keyboard_guarded(lp) {
-            lp.inner.comp.panels.released_returns.insert(id);
+            lp.inner.comp.panels.defer_release(id);
         } else {
             release_keyboard(lp, id);
         }
@@ -864,6 +875,7 @@ fn all_keyboards_guarded(lp: &Loop) -> bool {
 fn keyboard_guarded(lp: &Loop) -> bool {
     use smithay::wayland::input_method::InputMethodSeat as _;
     all_keyboards_guarded(lp)
+        || lp.inner.comp.region.suspended()
         || lp
             .state
             .seat
@@ -887,18 +899,20 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
     let panel_focused = current.is_some_and(|id| held.contains(&id));
     // Surface teardown prunes its own returns. Reconciliation can also retire
     // a holder while the layer is still alive (for example on output removal).
-    panels.released_returns.retain(|id| {
-        if held.contains(id) {
-            // A grab can still return to a panel. Once it ends on a window
-            // or nowhere, a duplicate release must not wait for a new click.
-            guarded || panel_focused || panels.keyboard_returns.contains_key(id)
-        } else {
-            panels.keyboard_returns.remove(id);
-            false
+    panels.released_returns.retain(|id, opening| {
+        if panels.keyboard_openings.get(id) != Some(opening) {
+            return false;
         }
+        if held.contains(id) && (guarded || panel_focused) {
+            return true;
+        }
+        panels.keyboard_returns.remove(id);
+        panels.protected_returns.remove(id);
+        panels.sibling_grants.remove(id);
+        false
     });
     if !guarded && panel_focused {
-        for id in std::mem::take(&mut panels.released_returns) {
+        for id in std::mem::take(&mut panels.released_returns).into_keys() {
             release_keyboard(lp, id);
         }
     }
@@ -941,31 +955,33 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
         if let Some((_, prior)) = panels.keyboard_returns.remove(&id) {
             handoff_return(&mut panels.keyboard_returns, id, prior, current, generation);
         }
-    } else if panels.keyboard_returns.contains_key(&id) {
-        // An ungrabbed popup can briefly own focus and return it to this layer.
-        // If a sibling already restored the window, deferring this release
-        // would spend the next click on the bar.
-        panels.released_returns.insert(id);
+    } else {
+        panels.keyboard_returns.remove(&id);
+        panels.protected_returns.remove(&id);
     }
 }
 
 #[test]
-fn a_menu_taking_focus_after_the_bar_returns_it_displaces_the_window() {
-    let (mut lp, _event_loop) = panel_test_loop();
-    let (bar, window, menu) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
-    let panels = &mut lp.inner.comp.panels;
-    panels.keyboard_returns.insert(bar, (1, Some(window)));
-    let (_, prior) = panels.keyboard_returns.remove(&bar).unwrap();
-    panels
-        .popup_restores
-        .insert(menu.0, PopupRestore::default());
-    note_popup_focus(&mut lp, Some(menu.0), prior.map(|id| id.0));
-    release_keyboard_return(&mut lp.inner.comp.panels, bar, Some((menu, 1)));
-    note_popup_focus(&mut lp, None, Some(menu.0));
-    let panels = &lp.inner.comp.panels;
-    assert!(panels.released_returns.is_empty());
-    assert_eq!(panels.popup_restores[&menu.0].prior, Some(window.0));
-    assert_eq!(panels.popup_restores[&menu.0].fallback, Some(None));
+fn a_guard_ending_away_from_panels_retires_the_released_opening() {
+    let (bar, panel, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    for current in [Some(window), None] {
+        let (mut lp, _event_loop) = panel_test_loop();
+        let panels = &mut lp.inner.comp.panels;
+        panels.holders.insert(
+            ("one".into(), "left".into()),
+            Holders::new("launcher".into(), Some(panel)),
+        );
+        panels.keyboard_returns.insert(panel, (1, Some(window)));
+        panels.sibling_grants.insert(panel, bar);
+        panels.protected_returns.insert(panel);
+        panels.defer_release(panel);
+        drain_released_returns(&mut lp, current);
+        let panels = &lp.inner.comp.panels;
+        assert!(panels.released_returns.is_empty());
+        assert!(panels.keyboard_returns.is_empty());
+        assert!(panels.protected_returns.is_empty());
+        assert!(panels.sibling_grants.is_empty());
+    }
 }
 
 #[test]
@@ -997,54 +1013,32 @@ fn a_second_output_inherits_the_window_before_the_first_panel_releases() {
     release_keyboard_return(panels, first, Some((second, next)));
     assert_eq!(panels.keyboard_returns[&second], (next, window));
     assert!(panels.released_returns.is_empty());
+    panels.defer_release(first);
+    drain_released_returns(&mut lp, window);
+    let panels = &lp.inner.comp.panels;
+    assert_eq!(panels.keyboard_returns[&second], (next, window));
+    assert!(panels.released_returns.is_empty());
 }
 
 #[test]
-fn closing_the_displaced_window_during_a_popup_keeps_the_panels_release() {
-    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
-
-    let (mut lp, _event_loop) = panel_test_loop();
-    let comp = &mut lp.inner.comp;
-    let handle = SurfaceHandle::X11(1);
-    let (window, _) = comp
-        .registry
-        .take_role(handle.clone(), SurfaceRole::Toplevel, None)
-        .unwrap();
-    let (panel, popup) = (SurfaceId(10), SurfaceId(11));
-    comp.panels
-        .keyboard_returns
-        .insert(panel, (1, Some(window)));
-    comp.panels.note_departure(Some(panel.0), true);
-    comp.apply(SurfaceEvent::Destroyed(handle));
-    release_keyboard_return(&mut comp.panels, panel, Some((popup, 1)));
-    assert!(comp.panels.released_returns.contains(&panel));
-    assert!(comp.registry.get(window).is_none());
-    restore_target(&mut lp, Some(window));
-    let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
-    assert!(keyboard.current_focus().is_none());
-}
-
-#[test]
-fn release_without_a_panel_successor_waits_for_panel_focus() {
+fn release_just_after_a_guard_only_hands_off_to_a_panel() {
     let (panel, other, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
     let mut panels = Panels::default();
+    for current in [None, Some((other, 2))] {
+        panels.keyboard_returns.insert(panel, (1, Some(window)));
+        release_keyboard_return(&mut panels, panel, current);
+        assert!(panels.keyboard_returns.is_empty());
+        assert!(panels.released_returns.is_empty());
+    }
+
     panels.keyboard_returns.insert(panel, (1, Some(window)));
-
-    release_keyboard_return(&mut panels, panel, None);
-    assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
-    assert!(panels.released_returns.contains(&panel));
-
-    release_keyboard_return(&mut panels, panel, Some((other, 2)));
-    assert_eq!(panels.keyboard_returns[&panel], (1, Some(window)));
-    assert!(panels.released_returns.contains(&panel));
-
     panels.holders.insert(
         ("headless-0".into(), "top".into()),
         policy::panel::PanelHolders::new("other".into(), Some(other)),
     );
     release_keyboard_return(&mut panels, panel, Some((other, 2)));
     assert!(!panels.keyboard_returns.contains_key(&panel));
-    assert!(!panels.released_returns.contains(&panel));
+    assert!(panels.released_returns.is_empty());
     assert_eq!(panels.keyboard_returns[&other], (2, Some(window)));
 }
 
@@ -1803,8 +1797,8 @@ fn destroyed_panel_leaves_no_deferred_release_to_drain() {
         .unwrap();
     let panels = &mut lp.inner.comp.panels;
     panels.keyboard_returns.insert(id, (generation, None));
-    release_keyboard_return(panels, id, None);
-    assert!(panels.released_returns.contains(&id));
+    panels.defer_release(id);
+    assert!(panels.released_returns.contains_key(&id));
 
     lp.state.push_surface_event(SurfaceEvent::Destroyed(handle));
     prepare_focus_arbitration(&mut lp);

@@ -502,16 +502,24 @@ fn release_behind_menu(locked: bool) {
     }
     f.bottom.roundtrip();
     assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
+    let enters = f.bottom.state.keyboard_enters;
     menu_role.destroy();
     menu.destroy();
     f.bottom.roundtrip();
-    f.prior.roundtrip();
-    assert_ne!(f.bottom.state.keyboard_focus.as_ref(), Some(&left));
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    f.bottom.roundtrip();
     f.prior.roundtrip();
-    assert_eq!(f.prior.state.keyboard_focus.as_ref(), Some(&f.prior.surface));
-    assert!(f.prior.state.key_codes.contains(&30));
+    assert_eq!(f.bottom.state.keyboard_enters, enters);
+    assert!(!f.bottom.state.key_codes.contains(&30));
+    hover_panel(&f.bus, true);
+    f.press();
+    f.acquire(&reporter, 0);
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    f.bottom.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&left));
+    assert!(f.bottom.state.key_codes.contains(&30));
 }
 
 #[test]
@@ -533,7 +541,10 @@ fn a_grabbed_popup_returns_past_a_closed_window_to_the_remaining_window() {
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"Escape"}));
     f.bottom.roundtrip();
-    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&f.bottom.surface));
+    assert_eq!(
+        f.bottom.state.keyboard_focus.as_ref(),
+        Some(&f.bottom.surface)
+    );
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"a"}));
     f.bottom.roundtrip();

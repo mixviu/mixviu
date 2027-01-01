@@ -1280,24 +1280,29 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
     on_loop(&mut d, |lp| {
         let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
         assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
-        lp.state
-            .focus_keyboard(&keyboard, Some(window.clone()), SERIAL_COUNTER.next_serial());
+        lp.state.focus_keyboard(
+            &keyboard,
+            Some(window.clone()),
+            SERIAL_COUNTER.next_serial(),
+        );
         assert_eq!(keyboard.current_focus(), Some(window));
         request(lp, "comp.panel.focus", json!({"acquire":false}));
         assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
-        assert!(lp.inner.comp.panels.released_returns.contains(&id));
+        assert!(lp.inner.comp.panels.released_returns.contains_key(&id));
     });
     method.grabs.pop().unwrap().release();
     method.settle(&mut d.h);
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());
+        assert!(!lp.inner.comp.panels.released_returns.contains_key(&id));
+        assert!(!lp.inner.comp.panels.keyboard_returns.contains_key(&id));
     });
     d.h.focus_and_press(&surface, BTN_LEFT);
     d.h.release(&surface, BTN_LEFT);
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());
         let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
-        assert_eq!(lp.inner.comp.id_for_surface(&focus.unwrap()), Some(id));
+        assert_eq!(focus.and_then(|s| lp.inner.comp.id_for_surface(&s)), Some(id));
     });
     d.h.key(EV_A + 8, true, false);
     d.h.key(EV_A + 8, false, false);

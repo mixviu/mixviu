@@ -68,8 +68,9 @@ pub struct Panels {
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.
     pub protected_returns: BTreeSet<SurfaceId>,
-    /// Authenticated releases awaiting an unguarded return to panel focus.
-    pub released_returns: BTreeSet<SurfaceId>,
+    /// One mapped layer can open repeatedly without changing role generation.
+    pub keyboard_openings: BTreeMap<SurfaceId, u64>,
+    pub released_returns: BTreeMap<SurfaceId, u64>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
     /// An opened layer and the layer that supplied its press.
@@ -319,6 +320,7 @@ pub fn note_corner_delivery(comp: &mut super::CompState, surface: &WlSurface, se
 
 /// A fresh grant supersedes an older deferred release, never a later release.
 pub fn consume_grant(comp: &mut super::CompState, id: SurfaceId) {
+    comp.panels.begin_opening(id);
     comp.panels.released_returns.remove(&id);
     consume_input(comp, id);
 }
@@ -327,18 +329,34 @@ pub fn consume_grant(comp: &mut super::CompState, id: SurfaceId) {
 fn grant_supersedes_only_an_earlier_release() {
     let mut comp = super::CompState::default();
     let (a, b) = (SurfaceId(1), SurfaceId(2));
-    comp.panels.released_returns.extend([a, b]);
+    comp.panels.defer_release(a);
+    comp.panels.defer_release(b);
     consume_grant(&mut comp, a);
     assert!(
-        !comp.panels.released_returns.contains(&a),
+        !comp.panels.released_returns.contains_key(&a),
         "grant retained older release"
     );
-    assert!(comp.panels.released_returns.contains(&b));
-    comp.panels.released_returns.insert(a);
+    assert!(comp.panels.released_returns.contains_key(&b));
+    comp.panels.defer_release(a);
     assert!(
-        comp.panels.released_returns.contains(&a),
+        comp.panels.released_returns.contains_key(&a),
         "grant cancelled later release"
     );
+}
+
+#[test]
+fn only_the_press_that_takes_focus_starts_a_new_opening() {
+    let mut panels = Panels::default();
+    let id = SurfaceId(1);
+    let press = Serial::from(10);
+    let mut input = InputAuthority::new(1, press);
+    input.press = Some(press);
+    panels.defer_release(id);
+    panels.input_authority.insert(id, input);
+    panels.note_click_focus(id, Some(Serial::from(9)));
+    assert_eq!(panels.keyboard_openings[&id], panels.released_returns[&id]);
+    panels.note_click_focus(id, Some(press));
+    assert_ne!(panels.keyboard_openings[&id], panels.released_returns[&id]);
 }
 
 pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
@@ -620,6 +638,28 @@ fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
 }
 
 impl Panels {
+    fn begin_opening(&mut self, id: SurfaceId) {
+        let opening = self.keyboard_openings.entry(id).or_default();
+        *opening = opening.wrapping_add(1);
+    }
+
+    /// A click can end a grab and acquire OnDemand focus in the same pass.
+    /// A guard restoring focus without a press continues the old opening.
+    pub fn note_click_focus(&mut self, id: SurfaceId, focus: Option<Serial>) {
+        if focus.is_some() && self.input_authority.get(&id).and_then(|a| a.press) == focus {
+            self.begin_opening(id);
+            if self.released_returns.contains_key(&id) {
+                self.keyboard_returns.remove(&id);
+                self.sibling_grants.remove(&id);
+            }
+        }
+    }
+
+    pub fn defer_release(&mut self, id: SurfaceId) {
+        let opening = *self.keyboard_openings.entry(id).or_default();
+        self.released_returns.insert(id, opening);
+    }
+
     pub fn corner_is_current(
         &self,
         click: &CornerFocusClick,
