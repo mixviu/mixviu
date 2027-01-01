@@ -74,14 +74,24 @@ type MeasurementNodes = (
     std::sync::Arc<PreparedLists>,
 );
 
+/// A part of a row, grid or column that clips its content at its own edges.
+#[derive(Clone, Copy)]
+struct Cell {
+    ui: egui::Id,
+    clip: egui::Rect,
+    /// The clip around this cell and the cells it is in: the window's, a scroll
+    /// area's or a pane's.
+    outer: egui::Rect,
+}
+
 pub struct SceneView {
     motion: toolkit::scene_motion::SceneMotion,
     numbers: crate::numbers::Numbers,
     backdrops: crate::backdrop::Backdrops,
     scene_images: crate::image_view::Images,
     motion_parent: Option<String>,
-    /// The clip around the layout cell of the node that comes next.
-    cell_outer: Option<egui::Rect>,
+    /// The layout cell being drawn.
+    cell: Option<Cell>,
     painted: PaintedGalleys,
     frame_palette: u64,
     collect_widget_rects: bool,
@@ -210,7 +220,7 @@ impl SceneView {
             backdrops: crate::backdrop::Backdrops::default(),
             scene_images: crate::image_view::Images::scene(),
             motion_parent: None,
-            cell_outer: None,
+            cell: None,
             painted: PaintedGalleys::default(),
             frame_palette: 0,
             frame: None,
@@ -985,15 +995,50 @@ impl SceneView {
         self.widgets.image_states()
     }
 
-    /// A node in a cell that clips at its own edges. `outer` is the clip around
-    /// the cell: a scaled entrance may paint that far.
+    /// How far a scaled entrance in `ui` may paint: past the edges of the layout
+    /// cells it is in, but not past a scroll area or a pane.
+    fn paint_limit(&self, ui: &egui::Ui) -> egui::Rect {
+        let clip = ui.clip_rect();
+        match self.cell {
+            // A scroll area that fills its cell has the same clip as the cell.
+            Some(cell)
+                if cell.clip == clip
+                    && !ui
+                        .stack()
+                        .iter()
+                        .take_while(|part| part.unique_id != cell.ui)
+                        .any(|part| part.kind() == Some(egui::UiKind::ScrollArea)) =>
+            {
+                cell.outer
+            }
+            _ => clip,
+        }
+    }
+
+    /// Draw in `ui`, a layout cell of `parent` that clips at its own edges.
+    fn in_cell(
+        &mut self,
+        parent: &egui::Ui,
+        ui: &mut egui::Ui,
+        draw: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let cell = Cell {
+            ui: ui.unique_id(),
+            clip: ui.clip_rect(),
+            outer: self.paint_limit(parent),
+        };
+        let around = self.cell.replace(cell);
+        draw(self, ui);
+        self.cell = around;
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "scene node renderers share one traversal signature"
     )]
     fn cell_node(
         &mut self,
-        outer: egui::Rect,
+        parent: &egui::Ui,
         cell: &mut egui::Ui,
         id: &str,
         nodes: &BTreeMap<String, Node>,
@@ -1001,8 +1046,9 @@ impl SceneView {
         depth: usize,
         events: &mut Vec<Event>,
     ) {
-        self.cell_outer = Some(outer);
-        self.node(cell, id, nodes, route, depth, events);
+        self.in_cell(parent, cell, |view, cell| {
+            view.node(cell, id, nodes, route, depth, events);
+        });
     }
 
     fn node(
@@ -1014,7 +1060,6 @@ impl SceneView {
         depth: usize,
         events: &mut Vec<Event>,
     ) {
-        let outer = self.cell_outer.take().unwrap_or(ui.clip_rect());
         let Some(node) = nodes.get(id) else {
             return;
         };
@@ -1124,7 +1169,7 @@ impl SceneView {
                 layer.unwrap_or(ui.layer_id()),
                 paint_start,
                 painted_rect,
-                outer,
+                self.paint_limit(ui),
                 spec,
             );
         }
@@ -1230,7 +1275,9 @@ impl SceneView {
                 egui::pos2(x, ui.clip_rect().top()),
                 egui::pos2(x + width, ui.clip_rect().bottom()),
             )));
-            self.node_surface(&mut cell, id, nodes, route, depth, events);
+            self.in_cell(ui, &mut cell, |view, cell| {
+                view.node_surface(cell, id, nodes, route, depth, events);
+            });
             let height = cell.min_rect().height();
             ui.allocate_rect(
                 egui::Rect::from_min_size(rect.min, egui::vec2(width, height)),
@@ -1505,7 +1552,7 @@ impl SceneView {
                                 cell.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(rect.left(),ui.clip_rect().top()),egui::pos2(rect.right(),ui.clip_rect().bottom()))));
                                 let stretch=equal && num(&nodes[*child],"height").is_none();
                                 if stretch {self.natural_heights.remove(*child);self.stretch_heights.insert((*child).into(),HeightAssignment::Stretch(bounded_layout(cross,1e6)));}
-                                self.cell_node(ui.clip_rect(),&mut cell,child,nodes,route,depth+1,events);
+                                self.cell_node(ui,&mut cell,child,nodes,route,depth+1,events);
                                 if equal {
                                     if stretch {self.stretch_heights.remove(*child);}
                                     let natural=bounded_layout(if stretch{self.natural_heights.get(*child).copied().unwrap_or(cell.min_rect().height())}else{cell.min_rect().height()},1e6);
@@ -1848,7 +1895,7 @@ impl SceneView {
                                                 cell_ui.set_min_width(width);
                                                 cell_ui.set_max_width(width);
                                                 cell_ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(rect.min,egui::pos2(rect.right(),ui.clip_rect().bottom()))));
-                                                self.cell_node(ui.clip_rect(),&mut cell_ui,child,nodes,route,depth+1,events);
+                                                self.cell_node(ui,&mut cell_ui,child,nodes,route,depth+1,events);
                                                 cell_ui.min_rect().height()
                                             };
                                             if (height-actual).abs() > 0.01 {
@@ -1876,7 +1923,7 @@ impl SceneView {
                                                 let child=active[i];let size=sizes[i];let top=y+match cross_align(node,"center"){"center"=>(cross-size.y).max(0.)/2.,"end"=>(cross-size.y).max(0.),_=>0.};
                                                 let rect=egui::Rect::from_min_size(egui::pos2(x,top),egui::vec2(size.x,finite_available_height(ui).max(size.y)));
                                                 let mut cell=ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));cell.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(rect.left(),ui.clip_rect().top()),egui::pos2(rect.right(),ui.clip_rect().bottom()))));
-                                                self.cell_node(ui.clip_rect(),&mut cell,child,nodes,route,depth+1,events);let actual=cell.min_rect().size();
+                                                self.cell_node(ui,&mut cell,child,nodes,route,depth+1,events);let actual=cell.min_rect().size();
                                                 ui.ctx().data_mut(|d|{d.insert_temp(ui.scope_id().with((&key,"wrap-size",child)),actual);});
                                                 if (actual.y-size.y).abs()>0.01{ui.ctx().request_discard("wrapped compound height");}
                                                 actual_height=actual_height.max(actual.y);x+=size.x+gap.x;
@@ -1916,7 +1963,7 @@ impl SceneView {
                                             let measure=egui::Rect::from_min_size(rect.min,egui::vec2(size.x,finite_available_height(ui).max(size.y)));
                                             let mut cell=ui.new_child(egui::UiBuilder::new().max_rect(measure).layout(egui::Layout::top_down(egui::Align::Min)));
                                             cell.set_clip_rect(ui.clip_rect().intersect(measure));
-                                            self.cell_node(ui.clip_rect(),&mut cell,child,nodes,route,depth+1,events);
+                                            self.cell_node(ui,&mut cell,child,nodes,route,depth+1,events);
                                             let actual=cell.min_rect().size();
 
                                             if (actual.y-size.y).abs()>0.01 {ui.ctx().data_mut(|d|d.insert_temp(ui.scope_id().with((&key,"between-size",child)),actual));ui.ctx().request_discard("scene layout measurement");}
@@ -1992,7 +2039,7 @@ impl SceneView {
                                             cell.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(x,ui.clip_rect().top()),egui::pos2(x+width,ui.clip_rect().bottom()))));
                                             let stretch=(equal || cross_align(node,text(node,"align"))=="stretch") && num(&nodes[*child],"height").is_none();
                                             if stretch {if equal{self.natural_heights.remove(*child);}self.stretch_heights.insert((*child).into(),HeightAssignment::Stretch(if equal{bounded_layout(cross,1e6)}else{cross}));}
-                                            if nodes[*child].family=="spacer"{cell.allocate_space(egui::vec2(*width,0.));self.geometry.insert((*child).into(),egui::Rect::from_min_size(rect.min,egui::vec2(*width,0.)));}else{self.cell_node(ui.clip_rect(),&mut cell,child,nodes,route,depth+1,events);}
+                                            if nodes[*child].family=="spacer"{cell.allocate_space(egui::vec2(*width,0.));self.geometry.insert((*child).into(),egui::Rect::from_min_size(rect.min,egui::vec2(*width,0.)));}else{self.cell_node(ui,&mut cell,child,nodes,route,depth+1,events);}
                                             if stretch {self.stretch_heights.remove(*child);}
                                             let actual=cell.min_rect().height();
                                             let natural=if equal{bounded_layout(if stretch{self.natural_heights.get(*child).copied().unwrap_or(actual)}else{actual},1e6)}else if stretch{self.natural_heights.get(*child).copied().unwrap_or(actual)}else{actual};
@@ -2005,7 +2052,7 @@ impl SceneView {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
                                         let bases:Vec<f32>=active.iter().map(|c|text_baseline(ui,&nodes[*c],&mut self.numbers)).collect();
                                         let baseline=bases.iter().copied().fold(0.0_f32,f32::max);let origin=ui.available_rect_before_wrap().min;let mut x=origin.x;let mut height=0.0_f32;
-                                        for (child,base) in active.iter().zip(bases) {let width=intrinsic_text_width(ui,&nodes[*child],nodes,&self.tree.model,&mut self.numbers,false,0);let offset=baseline-base;let pos=egui::pos2(x,origin.y+offset);let mut cell=ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos,egui::vec2(width,finite_available_height(ui)))).layout(egui::Layout::top_down(egui::Align::Min)));self.cell_node(ui.clip_rect(),&mut cell,child,nodes,route,depth+1,events);height=height.max(offset+cell.min_rect().height());x+=width+ui.spacing().item_spacing.x;}
+                                        for (child,base) in active.iter().zip(bases) {let width=intrinsic_text_width(ui,&nodes[*child],nodes,&self.tree.model,&mut self.numbers,false,0);let offset=baseline-base;let pos=egui::pos2(x,origin.y+offset);let mut cell=ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos,egui::vec2(width,finite_available_height(ui)))).layout(egui::Layout::top_down(egui::Align::Min)));self.cell_node(ui,&mut cell,child,nodes,route,depth+1,events);height=height.max(offset+cell.min_rect().height());x+=width+ui.spacing().item_spacing.x;}
                                         ui.allocate_space(egui::vec2((x-origin.x-ui.spacing().item_spacing.x).max(0.),height));
                                     } else if text(node,"align")=="end" {
                                         ui.with_layout(egui::Layout::right_to_left(match cross_align(node,"center"){"start"=>egui::Align::Min,"end"=>egui::Align::Max,_=>egui::Align::Center}),|ui|for child in children(node).collect::<Vec<_>>().into_iter().rev(){self.node(ui,child,nodes,route,depth+1,events);});
@@ -2382,15 +2429,7 @@ impl SceneView {
                     egui::pos2(clip.right(), rect.bottom()),
                 )));
             }
-            self.cell_node(
-                ui.clip_rect(),
-                &mut cell,
-                id,
-                nodes,
-                route,
-                depth + 1,
-                events,
-            );
+            self.cell_node(ui, &mut cell, id, nodes, route, depth + 1, events);
             if assignment.is_some() {
                 restore_height(&mut self.stretch_heights, id, old);
             }
@@ -2446,6 +2485,7 @@ impl SceneView {
                 background,
             );
         }
+        let around = self.cell;
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(id), |ui| {
             if nodes.get(id).is_none_or(|node| {
                 node.ports.get("clip") != Some(&Value::Bool(false))
@@ -2453,9 +2493,11 @@ impl SceneView {
                         .is_some_and(|width| ui.ctx().content_rect().width() < width)
             }) {
                 ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                self.cell = None;
             }
             self.node(ui, id, nodes, route, depth + 1, events);
         });
+        self.cell = around;
     }
 
     fn layout_change(&self, node: &Node, id: &str, value: Value, events: &mut Vec<Event>) {
