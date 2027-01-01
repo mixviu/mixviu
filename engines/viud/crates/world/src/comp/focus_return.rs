@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Return the Human keyboard without raising a window or recording input.
 
+use std::collections::BTreeSet;
+
 use dispatcher::wire::trait_::{surface_event::SurfaceHandle, wire_trait::WireTrait};
 use smithay::desktop::{PopupKeyboardGrab, Window};
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
@@ -25,8 +27,8 @@ pub(super) struct Return {
 #[derive(Debug, Default)]
 struct Loss {
     parent: Option<(SurfaceId, u64)>,
-    // Retain the outgoing role generation through a delayed latch release.
-    released_latch: Option<u64>,
+    // More than one latch can come and go during the same popup grab.
+    released_latches: BTreeSet<u64>,
 }
 
 fn parent_of(comp: &CompState, id: SurfaceId) -> Option<(SurfaceId, u64)> {
@@ -109,15 +111,11 @@ pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
     let Some((id, root)) = root_of(comp, surface) else {
         return false;
     };
-    let released = comp
-        .focus_return
-        .pending
-        .as_ref()
-        .and_then(|loss| loss.released_latch);
+    let pending = comp.focus_return.pending.as_ref();
     shown(comp, id)
         || comp.registry.get(id).is_some_and(|r| {
             r.role() == SurfaceRole::Layer
-                && released != Some(r.generation())
+                && pending.is_none_or(|loss| !loss.released_latches.contains(&r.generation()))
                 && r.mapped()
                 && !super::panels::concealed(&root)
                 && with_states(&root, |states| {
@@ -244,7 +242,7 @@ pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
             .and_then(|(id, _)| parent_of(comp, id));
         comp.focus_return.pending = Some(Loss {
             parent,
-            released_latch: None,
+            released_latches: BTreeSet::new(),
         });
     }
     if guarded(lp) {
@@ -254,7 +252,7 @@ pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
             && let Some(layer) = comp.registry.get(id)
             && let Some(loss) = &mut comp.focus_return.pending
         {
-            loss.released_latch = Some(layer.generation());
+            loss.released_latches.insert(layer.generation());
         }
         return;
     }
