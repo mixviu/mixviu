@@ -422,6 +422,19 @@ fn every_unclosed_loop_names_itself_and_its_opening_line() {
     );
 }
 
+/// `on` at the head of a `-c` source ran as a program, and so did each line
+/// of its body.
+#[test]
+fn a_handler_may_open_a_command_line_source() {
+    for source in [
+        "on timer.tick\nprint(\"fired\")\nexit()\nend\n$t = timer_once(0.01, \"go\")",
+        "on timer.tick; print(\"fired\"); exit(); end; $t = timer_once(0.01, \"go\")",
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, "fired\n"), "{source}: {err}");
+    }
+}
+
 #[test]
 fn an_assignment_followed_by_for_needs_a_separator() {
     let (code, out, err) = run(&["-c", "$x = [1,2] for $i in $x print($i) end"]);

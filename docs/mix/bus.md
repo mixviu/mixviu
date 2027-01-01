@@ -624,7 +624,8 @@ when a matching Bus message arrives. The handler body uses newline- or
 `;`-separated statements closed by `end` — **no `do` keyword**. The
 `<command>` matches the *inner command* of the inbound message (the command the
 publisher sent), **not** the topic/target name — check the publisher to know
-what to match. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
+what to match. At the interactive prompt `on` is refused: the prompt never waits
+for messages. Use a file, `mix -c` or `mix --serve`. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
 metadata: a serve citizen surfaces it as the command's `description` in its
 `HELP` reply. The optional `kind` (mix ≥ 0.119.0) declares whether the handler
 changes nothing (`"query"`) or something (`"intent"`): a serve citizen marks

@@ -51,7 +51,7 @@ pub enum InputKind {
 pub const MIX_KEYWORDS: &[&str] = &[
     "if", "for", "while", "loop", "function", "fn", "return", "select", "print", "eprint", "die",
     "try", "parse", "export", "alias", "break", "continue", "send", "address", "emit", "source",
-    "sh", "label", "provide",
+    "sh", "label", "provide", "on",
 ];
 
 /// Shell builtins handled by the REPL.
@@ -1268,6 +1268,9 @@ mod prop_tests {
             ("while false", "print(1)\nend"),
             ("while false; print(1)", "end"),
             ("loop", "break\nend"),
+            ("on demo.ping", "print(1)\nend"),
+            ("on demo.ping async", "print(1)\nend"),
+            ("on @.ping\nprint(1)", "end"),
             ("try", "print(1)\ncatch $e\nend"),
             ("try\nprint(1)", "finally\nprint(2)\nend"),
             ("try\nprint(1)\ncatch $e", "end"),
@@ -1294,6 +1297,7 @@ mod prop_tests {
             "for $i in [5,6]; do",
             "for $i = 1",
             "while true; do",
+            "on",
             "try\nprint(1)\nend",
         ] {
             assert!(
