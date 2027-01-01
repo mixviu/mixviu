@@ -19,21 +19,24 @@ $j=state({help:ok(["HELP","example.set"]),describe:ok($good)},2);check(finds($j,
 $j=state({help:ok($good),describe:ok($good)},0);check(finds($j,"Declares no commands"),"commands that noded never heard of")
 $j=state({help:ok($good),describe:ok($good),actions:no(true,"timeout")},2);check(finds($j,"example.actions"),"lists actions and doesn't answer")
 $j=state({help:merge(ok($good),{summary:nil}),describe:ok($good)},2);check(finds($j,"can't be read"),"HELP is no list")
+$j=state({help:no(false,"mesh links do not serve commands; address the remote node instead"),describe:no(false)});check($j.state=="connection","a mesh link is no faulty program")
+$g=$h.grouped([{key:"service:a:x",who:"x",what:"Same",state:"incomplete"},{key:"node:b",who:"node b",what:"Same",state:"incomplete"},{key:"service:a:y",who:"y",what:"Same",state:"incomplete"}])
+check(len($g)==2 and $g[0].who=="2 programs" and $g[0].what=="Same: x, y" and $g[1].who=="node b","one fault in many places is one line")
 check(state({error:"refused"}).state=="unchecked","a check that never ran is no fault")
 check($h.actions_command("example",$good)==nil,"actions are asked only where HELP lists them")
 check($h.actions_command("example",[{name:"example.actions",read_only:false}])==nil,"and only if they say they read")
 -- Traffic: one slow reply, one failure, one refusal, one unknown name.
 $t0=$mesh.ts_ms("2026-10-26T00:00:00.000Z")
 fn message($ms,$from,$to,$type,$extra={}) return merge({kind:"message",ts_utc:$mesh.iso_ms($t0+$ms),from:$from,to:$to,message_type:$type,outcome:"delivered",size:100,correlation_id:"7"},$extra) end
-$rows=[message(0,"svc-1","webd","request"),message(0,"svc-2","webd","request"),message(250,"webd","svc-1","response",{rc:0}),message(900,"webd","svc-2","response",{rc:10}),message(61000,"svc-1","webd","request",{outcome:"rejected",correlation_id:"8"}),message(62000,"svc-1","webd","request",{reason:"no-manifest",command:"unknown",correlation_id:"9"})]
+$rows=[message(0,"svc-1","webd","request"),message(0,"svc-2","webd","request"),message(250,"webd","svc-1","response",{rc:0}),message(900,"webd","svc-2","response",{rc:10}),message(61000,"svc-1","webd","request",{outcome:"rejected",correlation_id:"8"}),message(62000,"svc-1","webd","request",{reason:"no-manifest",command:"unknown",correlation_id:"9"}),message(62010,"webd","svc-1","response",{reason:"no-manifest",command:"unknown",correlation_id:"9",rc:0})]
 $t=$history.tally($history.empty_totals($t0),$rows,nil);$ids={"svc-1":"ced","svc-2":"workshop"}
-check($t.messages==6 and $t.failed==1 and $t.rejected==1,"totals")
+check($t.messages==7 and $t.failed==1 and $t.rejected==1,"totals")
 $p=$history.programs($t,$ids,"alpha","workshop");$w=$p.webd
-check($w.received==4 and $w.sent==2 and $w.rejected==1 and $w.undeclared==1,"both directions")
-check($w.replies==1 and $w.failed==0,"what it answers Workshop's own checks is not held against it")
-check($w.slowest_ms==900 and $w.reply_ms==575,"replies are timed per caller, though both used one number")
-check($p.ced.peers.webd.sent==3 and $p.ced.peers.webd.received==1,"who talks to whom")
-$per=$history.minutes($t,3);check(len($per)==3 and $per[2].messages==2 and $per[2].failed==1 and $per[1].messages==4 and $per[0].messages==0,"minutes, oldest first")
+check($p.ced.undeclared==0 and $w.received==4 and $w.sent==3 and $w.rejected==1 and $w.undeclared==1,"both directions")
+check($w.replies==2 and $w.failed==0,"what it answers Workshop's own checks is not held against it")
+check($w.slowest_ms==900 and $w.reply_ms==387,"replies are timed per caller, though both used one number")
+check($p.ced.peers.webd.sent==3 and $p.ced.peers.webd.received==2,"who talks to whom")
+$per=$history.minutes($t,3);check(len($per)==3 and $per[2].messages==3 and $per[2].failed==1 and $per[1].messages==4 and $per[0].messages==0,"minutes, oldest first")
 $busy=$history.empty_totals($t0);for $i=0 to 6 $busy=$history.tally($busy,map(range(1,1000),fn($n)=message($i*10+$n,"svc-1","webd","request",{correlation_id:to_string($i).."-"..to_string($n)})),nil) end
 check(len($busy.asked)<=3000,"requests without a reply don't pile up")
 -- The page: a check asks each program once, answers once, and then is quiet.

@@ -33,13 +33,14 @@ end
 fn project_health($s,$shown)
   $programs=if $shown then $flow.programs($s) else [] end;$nodes=if $shown then $flow.nodes($s) else [] end
   $t=if $shown then $s.mesh_history.totals else nil end;$h=$s.health;$busy=$flow.running($s)
-  $problems=$flow.problems($programs,$nodes)
+  $problems=$health.grouped($flow.problems($programs,$nodes))
   $when=if $h.wanted then "Waiting for the list of programs…" elif len($h.waiting)>0 then "Checking, "..to_string(len($h.waiting)).." to go…" elif $h.checked_ms==nil then "Not checked yet" else "Checked at "..date_format(floor($h.checked_ms/1000),"%H:%M:%S") end
   $counts=concat([{text:$health.plural(len($programs),"program","programs").." here:"}],said($programs,"answers","answer fully"),said($programs,"incomplete","incomplete"),said($programs,"refused","refuse"),said($programs,"silent","silent"),said($programs,"connection","connection only"),said($programs,"unchecked","not checked"))
   $mesh_counts=concat([{text:$health.plural(len($nodes),"node","nodes")..":"}],said($nodes,"answers","answer"),said($nodes,"refused","refuse to list programs"),said($nodes,"silent","not reached"))
   $wrong=[];$n=0
   for $p in take($problems,60)
-    push($wrong,cells($p.key.."#"..to_string($n),[$p.who,$p.what],if $p.state=="silent" or $p.state=="refused" then "danger" else nil end));$n=$n+1
+    $line=cells($p.key.."#"..to_string($n),[$p.who,$p.what],if $p.state=="silent" or $p.state=="refused" then "danger" else nil end)
+    $line.tooltips=[nil,$p.what];push($wrong,$line);$n=$n+1
   end
   $all=[]
   for $p in $programs
