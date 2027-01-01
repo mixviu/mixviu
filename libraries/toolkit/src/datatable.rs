@@ -136,8 +136,8 @@ pub enum RowForm<'a> {
     Action { id: &'a str, label: &'a str },
 }
 
-mod viewport;
 mod two_line;
+mod viewport;
 pub use two_line::TwoLine;
 use viewport::Viewport;
 
@@ -747,8 +747,12 @@ impl<'a> DataTable<'a> {
             Sense::click()
         };
         // The column set is part of the id: hiding one starts its widths over.
-        let shape: Vec<&str> = columns.iter().map(|c| c.id).collect();
-        let salt = ("toolkit.datatable.columns", self.id, shape, stacked.is_some());
+        let shape: Vec<&str> = if stacked.is_some() {
+            Vec::new()
+        } else {
+            columns.iter().map(|c| c.id).collect()
+        };
+        let salt = ("toolkit.datatable.columns", self.id, shape);
         // Whether somebody holds a column's edge, by the ID egui gives it:
         // the builder salts with the `IdSalt` it makes of `salt`.
         let edges = ui
@@ -760,8 +764,13 @@ impl<'a> DataTable<'a> {
                 .read_response(edges.with(i))
                 .is_some_and(|r| r.is_pointer_button_down_on() || r.drag_stopped())
         });
-        let fitted = column_widths(columns, self.state, available, 2.0 * half_gap);
-        let place = stacked.is_none() && !ui.is_sizing_pass()
+        let fitted = if stacked.is_some() {
+            Vec::new()
+        } else {
+            column_widths(columns, self.state, available, 2.0 * half_gap)
+        };
+        let place = stacked.is_none()
+            && !ui.is_sizing_pass()
             && !dragged
             && ui.data_mut(|d| {
                 let key = focus_id(self.id).with("fitted-columns");
@@ -779,7 +788,11 @@ impl<'a> DataTable<'a> {
             .min_scrolled_height(body)
             .max_scroll_height(body);
         if stacked.is_some() {
-            builder = builder.column(egui_extras::Column::exact(available).clip(true).resizable(false));
+            builder = builder.column(
+                egui_extras::Column::exact(available)
+                    .clip(true)
+                    .resizable(false),
+            );
         } else {
             for (column, width) in columns.iter().zip(fitted) {
                 builder = builder.column(fitted_column(column.width, width, !place));
@@ -794,55 +807,59 @@ impl<'a> DataTable<'a> {
         let mut widths = Vec::new();
         let focus = focus_id(self.id);
         let output = builder
-            .header(if stacked.is_some() { 0.0 } else { height }, |mut header| {
-                if stacked.is_some() {
-                    return;
-                }
-                for (n, column) in columns.iter().enumerate() {
-                    let sorted = self
-                        .state
-                        .sort
-                        .as_ref()
-                        .filter(|s| s.column == column.id)
-                        .map(|s| s.order);
-                    let label = self
-                        .column_label
-                        .map_or_else(|| self.label(column.label), |label| label(column.id));
-                    let mut whole = Rect::NOTHING;
-                    let (_, response) = header.col(|ui| {
-                        whole = ui.max_rect();
-                        ui.allocate_space(whole.size());
-                    });
-                    response
-                        .widget_info(|| WidgetInfo::labeled(Role::Button, column.sortable, &label));
-                    header_node(&response, whole, sorted);
-                    let mut header_response = response.clone();
-                    header_response.rect = whole;
-                    let mut surface = whole;
-                    if n > 0 {
-                        surface.min.x -= half_gap;
+            .header(
+                if stacked.is_some() { 0.0 } else { height },
+                |mut header| {
+                    if stacked.is_some() {
+                        return;
                     }
-                    if n < last {
-                        surface.max.x += half_gap;
+                    for (n, column) in columns.iter().enumerate() {
+                        let sorted = self
+                            .state
+                            .sort
+                            .as_ref()
+                            .filter(|s| s.column == column.id)
+                            .map(|s| s.order);
+                        let label = self
+                            .column_label
+                            .map_or_else(|| self.label(column.label), |label| label(column.id));
+                        let mut whole = Rect::NOTHING;
+                        let (_, response) = header.col(|ui| {
+                            whole = ui.max_rect();
+                            ui.allocate_space(whole.size());
+                        });
+                        response.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, column.sortable, &label)
+                        });
+                        header_node(&response, whole, sorted);
+                        let mut header_response = response.clone();
+                        header_response.rect = whole;
+                        let mut surface = whole;
+                        if n > 0 {
+                            surface.min.x -= half_gap;
+                        }
+                        if n < last {
+                            surface.max.x += half_gap;
+                        }
+                        collection::header_with_surface(
+                            &header_ui,
+                            &header_response,
+                            &label,
+                            column.align == Align::End,
+                            sorted.map(|order| order == Order::Descending),
+                            metrics,
+                            surface,
+                        );
+                        if column.sortable && response.clicked() {
+                            events.extend(self.state.header_clicked(
+                                self.columns,
+                                column.id,
+                                self.allow_unsorted,
+                            ));
+                        }
                     }
-                    collection::header_with_surface(
-                        &header_ui,
-                        &header_response,
-                        &label,
-                        column.align == Align::End,
-                        sorted.map(|order| order == Order::Descending),
-                        metrics,
-                        surface,
-                    );
-                    if column.sortable && response.clicked() {
-                        events.extend(self.state.header_clicked(
-                            self.columns,
-                            column.id,
-                            self.allow_unsorted,
-                        ));
-                    }
-                }
-            })
+                },
+            )
             .body(|table| {
                 widths = table.widths().to_vec();
                 let empty_tail = self.empty_tail.filter(|_| !rows.is_empty());
@@ -880,7 +897,6 @@ impl<'a> DataTable<'a> {
                     }
                     let selected = self.state.is_selected(key);
                     row.set_selected(selected);
-                    let style = rows.style(index);
                     let mut texts = Vec::new();
                     let mut whole = Rect::NOTHING;
                     let mut clip = Rect::NOTHING;
@@ -895,23 +911,26 @@ impl<'a> DataTable<'a> {
                             response.with_tooltip(texts.join("\n"));
                         }
                     } else {
-                    for column in columns {
-                        let cell = rows.cell(index, column.id);
-                        let mut elided = false;
-                        let (_, response) = row.col(|ui| {
-                            whole = whole.union(ui.max_rect());
-                            clip = clip.union(ui.clip_rect());
-                            if !rows.custom(ui, index, column.id) {
-                                elided = paint_cell(ui, &cell, column, style, selected, metrics, None);
+                        let style = rows.style(index);
+                        for column in columns {
+                            let cell = rows.cell(index, column.id);
+                            let mut elided = false;
+                            let (_, response) = row.col(|ui| {
+                                whole = whole.union(ui.max_rect());
+                                clip = clip.union(ui.clip_rect());
+                                if !rows.custom(ui, index, column.id) {
+                                    elided = paint_cell(
+                                        ui, &cell, column, style, selected, metrics, None,
+                                    );
+                                }
+                            });
+                            if elided {
+                                response.with_tooltip(cell.text.clone());
                             }
-                        });
-                        if elided {
-                            response.with_tooltip(cell.text.clone());
+                            if !cell.text.is_empty() {
+                                texts.push(cell.text);
+                            }
                         }
-                        if !cell.text.is_empty() {
-                            texts.push(cell.text);
-                        }
-                    }
                     }
                     let response = row.response();
                     let label = texts.join(", ");
@@ -945,7 +964,10 @@ impl<'a> DataTable<'a> {
                                     state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
                                     if let Some(anchor) = &state.anchor {
                                         header_ui.ctx().data_mut(|data| {
-                                            data.insert_temp(viewport_id.with("range"), anchor.clone())
+                                            data.insert_temp(
+                                                viewport_id.with("range"),
+                                                anchor.clone(),
+                                            )
                                         });
                                     }
                                 }
@@ -1275,10 +1297,12 @@ fn inline_move(
     // Page by distance between row tops, counting space taken by skipped
     // dividers and controls. A small viewport must still advance one item.
     let step = match (press, state.focus) {
-        (TableKey::PageDown, Some(i)) => indices[i + 1..]
-            .partition_point(|&row| tops[row] <= tops[indices[i]] + body),
-        (TableKey::PageUp, Some(i)) => i - indices[..i]
-            .partition_point(|&row| tops[row] < tops[indices[i]] - body),
+        (TableKey::PageDown, Some(i)) => {
+            indices[i + 1..].partition_point(|&row| tops[row] <= tops[indices[i]] + body)
+        }
+        (TableKey::PageUp, Some(i)) => {
+            i - indices[..i].partition_point(|&row| tops[row] < tops[indices[i]] - body)
+        }
         _ => 1,
     };
     state

@@ -19,7 +19,9 @@ impl TwoLine {
     pub(super) fn active(self, ui: &Ui, columns: &[Column]) -> bool {
         Self::narrow(ui)
             && columns.len() == 3
-            && columns.iter().all(|c| [self.left, self.right, self.below].contains(&c.id))
+            && columns
+                .iter()
+                .all(|c| [self.left, self.right, self.below].contains(&c.id))
     }
 
     pub(super) fn paint(
@@ -56,9 +58,14 @@ impl TwoLine {
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
                 child.set_clip_rect(rect.intersect(ui.clip_rect()));
                 if !rows.custom(&mut child, index, id) {
-                    let align = if id == self.right { Align::End } else { Align::Start };
+                    let align = if id == self.right {
+                        Align::End
+                    } else {
+                        Align::Start
+                    };
                     let column = Column::new(id, id).align(align);
-                    elided |= paint_cell(&mut child, &cell, &column, style, selected, metrics, galley);
+                    elided |=
+                        paint_cell(&mut child, &cell, &column, style, selected, metrics, galley);
                 }
             } else {
                 elided = true;

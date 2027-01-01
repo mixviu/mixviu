@@ -33,10 +33,13 @@ impl Viewport {
         // On reflow keep the same fraction of the first row above the
         // viewport. An absolute offset can skip it when the row shrinks.
         if self.keys == keys && !keys.is_empty() {
-            let first = self.tops.partition_point(|top| *top <= self.offset)
-                .saturating_sub(1).min(keys.len() - 1);
-            let fraction = (self.offset - self.tops[first])
-                / (self.tops[first + 1] - self.tops[first]);
+            let first = self
+                .tops
+                .partition_point(|top| *top <= self.offset)
+                .saturating_sub(1)
+                .min(keys.len() - 1);
+            let fraction =
+                (self.offset - self.tops[first]) / (self.tops[first + 1] - self.tops[first]);
             return Some(tops[first] + fraction * (tops[first + 1] - tops[first]));
         }
         if self.offset == 0.0 && anchor.is_none() {
@@ -118,7 +121,10 @@ mod tests {
             end_sent: false,
         };
         let tops = [0., 30., 60., 90., 120.];
-        assert_eq!(view.restore("inbox", None, Some("c"), &view.keys, &tops), Some(52.5));
+        assert_eq!(
+            view.restore("inbox", None, Some("c"), &view.keys, &tops),
+            Some(52.5)
+        );
     }
 
     #[test]

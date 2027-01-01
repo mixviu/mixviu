@@ -1619,7 +1619,10 @@ fn two_line(properties: &Value, columns: &[Value]) -> Option<toolkit::datatable:
         return None;
     }
     let key = |id: &Value| {
-        columns.iter().position(|c| c["id"] == *id).map(|i| COLUMN_KEYS[i])
+        columns
+            .iter()
+            .position(|c| c["id"] == *id)
+            .map(|i| COLUMN_KEYS[i])
     };
     Some(toolkit::datatable::TwoLine {
         left: key(left)?,
@@ -2767,19 +2770,21 @@ pub(crate) fn gold_rows(
             let saved = (flexible || has_samples)
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
-            let measured =
-                if !stacked && saved.is_none() && (has_samples || fraction && column["align"] == "right") {
-                    gold_sample_width(
-                        ui,
-                        &widget.id,
-                        column,
-                        table_rows(value),
-                        index,
-                        state.density,
-                    )
-                } else {
-                    0.0
-                };
+            let measured = if !stacked
+                && saved.is_none()
+                && (has_samples || fraction && column["align"] == "right")
+            {
+                gold_sample_width(
+                    ui,
+                    &widget.id,
+                    column,
+                    table_rows(value),
+                    index,
+                    state.density,
+                )
+            } else {
+                0.0
+            };
             let sampled = (has_samples && saved.is_none()).then_some(measured);
             let minimum = saved.map_or(minimum, |width| minimum.min(width));
             let header = if !stacked && (flexible || sampled.is_some()) && saved.is_none() {

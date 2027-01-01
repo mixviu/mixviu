@@ -21,7 +21,7 @@ fn messages() -> (Widget, Value) {
     for row in &mut rows {
         if row["cells"].is_array() {
             row["depth"] = json!(0);
-            for field in ["branch","expanded","selected","focused"] {
+            for field in ["branch", "expanded", "selected", "focused"] {
                 row[field] = json!(false);
             }
         }
@@ -55,16 +55,23 @@ fn switch_keeps_dates_whole_and_lays_out_only_visible_rows() {
             let stacked = width <= 420. || (scale == 1.5 && width == 560.);
             for pass in 0..2 {
                 SAMPLE_LAYOUTS.set(0);
-                let mut out = ctx.run_ui(egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 360.))),
-                    ..Default::default()
-                }, |ui| {
-                    draw_gold(ui, &widget, &value, &mut Vec::new());
-                });
-                let texts: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) => Some((t, shape.clip_rect)),
-                    _ => None,
-                }).collect();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 360.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        draw_gold(ui, &widget, &value, &mut Vec::new());
+                    },
+                );
+                let texts: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) => Some((t, shape.clip_rect)),
+                        _ => None,
+                    })
+                    .collect();
                 let find = |s: &str| texts.iter().copied().find(|(t, _)| t.galley.text() == s);
                 let (date, clip) = find(DATE).unwrap();
                 let (name, _) = find(NAME).unwrap();
@@ -72,11 +79,17 @@ fn switch_keeps_dates_whole_and_lays_out_only_visible_rows() {
                 assert_eq!(find("Subject").is_none(), stacked, "{width} {scale}");
                 assert_eq!(subject.pos.y > name.pos.y + 5., stacked);
                 assert!(find("Now").is_some() && find("See you there").is_some());
-                assert!(!date.galley.elided && clip.expand(1.).contains_rect(date.visual_bounding_rect()));
+                assert!(
+                    !date.galley.elided
+                        && clip.expand(1.).contains_rect(date.visual_bounding_rect())
+                );
                 if width == 300. {
                     assert!(name.galley.elided && subject.galley.elided);
                 }
-                let count = texts.iter().filter(|(t,_)| t.galley.text().starts_with("Notes from session")).count();
+                let count = texts
+                    .iter()
+                    .filter(|(t, _)| t.galley.text().starts_with("Notes from session"))
+                    .count();
                 assert!((1..=12).contains(&count), "{count} extra rows painted");
                 if stacked || pass == 1 {
                     assert_eq!(SAMPLE_LAYOUTS.get(), 0);
@@ -84,6 +97,42 @@ fn switch_keeps_dates_whole_and_lays_out_only_visible_rows() {
                 out.textures_delta.clear();
             }
         }
+    }
+}
+
+#[test]
+fn reflow_and_new_mail_keep_the_first_visible_message() {
+    let (widget, mut value) = messages();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &theme(1.));
+    value["start_key"] = json!("500");
+    for width in [800., 300., 300., 560.] {
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 360.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_gold(ui, &widget, &value, &mut Vec::new());
+                },
+            );
+            let first = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().starts_with("Notes from session")
+                        && shape.clip_rect.contains(t.visual_bounding_rect().center()) =>
+                {
+                    Some(t.galley.text())
+                }
+                _ => None,
+            });
+            assert_eq!(first, Some("Notes from session 500"), "{width}");
+            out.textures_delta.clear();
+        }
+        value["start_key"] = Value::Null;
+        let rows = value["rows"].as_array_mut().unwrap();
+        let last = rows.pop().unwrap();
+        rows.insert(2, last);
     }
 }
 
@@ -96,15 +145,22 @@ fn two_line_pictures() {
         for width in [300, 420, 560, 800] {
             let (widget, value) = messages();
             let size = vec2(width as f32, 360.);
-            let mut harness = egui_kittest::Harness::builder().with_size(size).wgpu().build_ui(move |ui| {
-                let rect = Rect::from_min_size(egui::Pos2::ZERO, size);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                child.set_clip_rect(rect);
-                draw_gold(&mut child, &widget, &value, &mut Vec::new());
-            });
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(size)
+                .wgpu()
+                .build_ui(move |ui| {
+                    let rect = Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    child.set_clip_rect(rect);
+                    draw_gold(&mut child, &widget, &value, &mut Vec::new());
+                });
             toolkit::install(&harness.ctx, &theme(scale));
             harness.run();
-            harness.render().unwrap().save(path.join(format!("list-{width}-{scale}.png"))).unwrap();
+            harness
+                .render()
+                .unwrap()
+                .save(path.join(format!("list-{width}-{scale}.png")))
+                .unwrap();
         }
     }
 }
