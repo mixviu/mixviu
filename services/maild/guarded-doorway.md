@@ -13,8 +13,8 @@ Deleting and recreating an account also clears its guards: it is a new account.
   A list contains anchored, ASCII case-insensitive globs: `*` matches any
   sequence and `?` one byte. An empty list permits none.
 - `allowed_recipients: "contacts"` permits the account's own mailbox, its
-  enabled aliases and every EMAIL address on a card in any of its own
-  address books. Mailbox comparison folds ASCII case and uses the domain's
+  enabled aliases that lead to no other mailbox, and every EMAIL address on a
+  card in any of its own address books. Mailbox comparison folds ASCII case and uses the domain's
   IDNA A-label. Names and group membership alone grant no permission.
   A person adds missing addresses in Contacts. Anyone with the account
   password can also change its contacts. This setting protects accounts
