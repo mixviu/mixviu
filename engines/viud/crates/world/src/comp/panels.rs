@@ -70,6 +70,7 @@ pub struct Panels {
     pub protected_returns: BTreeSet<SurfaceId>,
     /// One mapped layer can open repeatedly without changing role generation.
     pub keyboard_openings: BTreeMap<SurfaceId, u64>,
+    /// Opening number at the time the release was accepted.
     pub released_returns: BTreeMap<SurfaceId, u64>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
@@ -250,9 +251,20 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
     note_panel_input(comp, surface, serial, false);
 }
 
-/// Confirm an ungrabbed button/key press or touch down delivered to a layer.
+/// Keys can authorise a sibling grant, but never reopen a released layer.
+pub fn note_key_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    note_panel_input(comp, surface, serial, true);
+}
+
+/// Confirm an ungrabbed button press or touch down delivered to a layer.
 pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_panel_input(comp, surface, serial, true);
+    if !comp.panels.released_returns.is_empty()
+        && let Some(id) = comp.id_for_surface(surface)
+        && comp.panels.input_authority.get(&id).and_then(|a| a.press) == Some(serial)
+    {
+        comp.panels.note_click(id, comp.focused() == Some(id));
+    }
 }
 
 fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial, press: bool) {
@@ -345,18 +357,13 @@ fn grant_supersedes_only_an_earlier_release() {
 }
 
 #[test]
-fn only_the_press_that_takes_focus_starts_a_new_opening() {
+fn another_button_before_drain_cannot_end_the_same_opening_twice() {
     let mut panels = Panels::default();
     let id = SurfaceId(1);
-    let press = Serial::from(10);
-    let mut input = InputAuthority::new(1, press);
-    input.press = Some(press);
     panels.defer_release(id);
-    panels.input_authority.insert(id, input);
-    panels.note_click_focus(id, Some(Serial::from(9)));
-    assert_eq!(panels.keyboard_openings[&id], panels.released_returns[&id]);
-    panels.note_click_focus(id, Some(press));
-    assert_ne!(panels.keyboard_openings[&id], panels.released_returns[&id]);
+    panels.note_click(id, false);
+    panels.note_click(id, true);
+    assert_eq!(panels.keyboard_openings[&id], panels.released_returns[&id] + 1);
 }
 
 pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
@@ -643,16 +650,20 @@ impl Panels {
         *opening = opening.wrapping_add(1);
     }
 
-    /// A click can end a grab and acquire OnDemand focus in the same pass.
-    /// A guard restoring focus without a press continues the old opening.
-    pub fn note_click_focus(&mut self, id: SurfaceId, focus: Option<Serial>) {
-        if focus.is_some() && self.input_authority.get(&id).and_then(|a| a.press) == focus {
+    fn note_click(&mut self, id: SurfaceId, focused: bool) {
+        if let Some(opening) = self.released_returns.get(&id)
+            && self.keyboard_openings.get(&id) == Some(opening)
+        {
             self.begin_opening(id);
-            if self.released_returns.contains_key(&id) {
+            if !focused {
                 self.keyboard_returns.remove(&id);
-                self.sibling_grants.remove(&id);
             }
+            self.sibling_grants.remove(&id);
         }
+        // Let drain hand off the sibling's window without spending this press.
+        self.sibling_grants.retain(|opened, source| {
+            *source != id || !self.released_returns.contains_key(opened)
+        });
     }
 
     pub fn defer_release(&mut self, id: SurfaceId) {

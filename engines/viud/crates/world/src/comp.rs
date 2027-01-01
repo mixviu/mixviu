@@ -755,6 +755,12 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        // Teardown can erase the focused menu before a leave is queued.
+        if self.focused == Some(id)
+            && let Some(menu) = self.panels.popup_restores.get_mut(&id.0)
+        {
+            menu.fallback = Some(None);
+        }
         self.end_panel_authority(id);
         placement_menu::dismiss_target(self, id);
         self.expected_workspaces.remove(&id);

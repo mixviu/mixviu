@@ -378,10 +378,6 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
             && let Some(record) = lp.inner.comp.registry.get(to)
         {
             let generation = record.generation();
-            lp.inner
-                .comp
-                .panels
-                .note_click_focus(to, lp.state.keyboard_focus_serial);
             remember_click(
                 &mut lp.inner.comp.panels.keyboard_returns,
                 to,
@@ -667,6 +663,14 @@ fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
         } else {
             release_keyboard(lp, id);
         }
+        // A menu's hold can arrive after the focus change and this release.
+        let panels = &mut lp.inner.comp.panels;
+        if let Some((Some(to), from)) = &mut panels.last_focus_change
+            && *from == Some(id.0)
+            && panels.sibling_grants.get(&id) != Some(&SurfaceId(*to))
+        {
+            *from = None;
+        }
     }
 }
 
@@ -901,6 +905,7 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
     // a holder while the layer is still alive (for example on output removal).
     panels.released_returns.retain(|id, opening| {
         if panels.keyboard_openings.get(id) != Some(opening) {
+            panels.protected_returns.remove(id);
             return false;
         }
         if held.contains(id) && (guarded || panel_focused) {
@@ -945,6 +950,7 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
 }
 
 fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(SurfaceId, u64)>) {
+    panels.protected_returns.remove(&id);
     if let Some((current, generation)) = current
         && panels
             .holders
@@ -957,7 +963,6 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
         }
     } else {
         panels.keyboard_returns.remove(&id);
-        panels.protected_returns.remove(&id);
     }
 }
 
@@ -973,7 +978,9 @@ fn an_old_release_cannot_protect_a_new_opening() {
     panels.defer_release(panel);
     panels.protected_returns.insert(panel);
     panels.keyboard_openings.insert(panel, 1);
-    panels.keyboard_returns.insert(panel, (1, Some(SurfaceId(2))));
+    panels
+        .keyboard_returns
+        .insert(panel, (1, Some(SurfaceId(2))));
     drain_released_returns(&mut lp, Some(panel));
     let panels = &lp.inner.comp.panels;
     assert!(panels.released_returns.is_empty());
@@ -1164,17 +1171,7 @@ fn keyboard_prior(lp: &Loop, prior: Option<SurfaceId>) -> Option<SurfaceId> {
 }
 
 fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
-    use smithay::wayland::input_method::InputMethodSeat as _;
-    if world::comp::session_lock::active(lp)
-        || world::comp::latch::active(lp)
-        || lp
-            .state
-            .seat
-            .seat
-            .get_keyboard()
-            .is_none_or(|keyboard| keyboard.is_grabbed())
-        || lp.state.seat.seat.input_method().keyboard_grabbed()
-    {
+    if keyboard_guarded(lp) {
         return;
     }
     let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id) else {
@@ -1594,9 +1591,7 @@ fn service_popup_restores(lp: &mut Loop) {
         .collect();
     for (popup, restore) in closed {
         lp.inner.comp.panels.popup_restores.remove(&popup);
-        let (Some(prior), Some(fallback), None) =
-            (restore.prior, restore.fallback, restore.departed_to)
-        else {
+        let (Some(fallback), None) = (restore.fallback, restore.departed_to) else {
             continue;
         };
         let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
@@ -1606,16 +1601,16 @@ fn service_popup_restores(lp: &mut Loop) {
             .current_focus()
             .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
             .map(|id| id.0);
-        if current != fallback || current == Some(prior) {
+        if current != fallback || keyboard_guarded(lp) {
             continue;
         }
-        let mapped = lp
-            .inner
-            .comp
-            .registry
-            .get(SurfaceId(prior))
-            .is_some_and(|record| record.mapped());
-        let Some(surface) = surface_of(lp, SurfaceId(prior)).filter(|_| mapped) else {
+        let prior = restore.prior.map(SurfaceId).filter(|id| {
+            lp.inner.comp.registry.get(*id).is_some_and(|r| r.mapped())
+        });
+        let Some(surface) = prior.and_then(|id| surface_of(lp, id)) else {
+            if current.is_none() {
+                restore_target(lp, None);
+            }
             continue;
         };
         lp.state.focus_keyboard(
