@@ -90,6 +90,7 @@ end
 fn stop_terminal($row, $verified_publication)
   if $verified_publication then return "done" end
   if $row.intent != nil then return $row.state end
+  if contains(["cancelling", "pausing"], $row.state) then return advance($row, "drained", {}) end
   return "queued"
 end
 
@@ -99,6 +100,8 @@ fn move_can_delete($facts)
     and not $facts.cancelled and $facts.history_ok)
 end
 
+-- §12.8 orders simultaneous signals. A stop still honours controls already
+-- recorded on the row when the worker drains (stop_terminal).
 fn interrupt_priority($facts)
   for $decision in ["finished_cancel_or_refusal", "request_sent", "stop", "cancel", "trust_changed", "pause", "question"]
     if $facts[$decision] then return $decision end

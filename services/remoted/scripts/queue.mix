@@ -142,6 +142,14 @@ fn result($row)
   return {item_id: $row.item_id, state: $row.state, attempt: $row.attempt, partial: $row.partial != nil}
 end
 
+fn release($state, $row)
+  $session = $state.queue_connections[$row.item_id]
+  if $session != nil then remote_drop_session($session.id) end
+  remote_queue_release($row.item_id)
+  $state.queue_connections = delete($state.queue_connections, $row.item_id)
+  return $state
+end
+
 fn forget_question($state, $row)
   $op = $state.ops[$row.op_id]
   if $op != nil and $op.challenge_id != nil then $state = $s.drop_question($state, $op.challenge_id) end
@@ -233,10 +241,7 @@ fn control($state, $action, $p)
         remote_queue_cancel($job.worker)
       elif $child_row.state == "waiting" then
         $state = forget_question($state, $child_row)
-        $session = $state.queue_connections[$child_row.item_id]
-        if $session != nil then remote_drop_session($session.id) end
-        remote_queue_release($child_row.item_id)
-        $state.queue_connections = delete($state.queue_connections, $child_row.item_id)
+        $state = release($state, $child_row)
         $transfer = $state.ops[$child_row.op_id]
         if $transfer != nil then $state = $s.finish($state, $transfer, nil, "CANCELLED") end
       end
@@ -250,10 +255,7 @@ fn control($state, $action, $p)
   else
     if contains(["paused", "cancelled"], $next) then
       $state = forget_question($state, $row)
-      $session = $state.queue_connections[$row.item_id]
-      if $session != nil then remote_drop_session($session.id) end
-      remote_queue_release($row.item_id)
-      $state.queue_connections = delete($state.queue_connections, $row.item_id)
+      $state = release($state, $row)
       $transfer = $state.ops[$row.op_id]
       if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
         if $next == "paused" then
@@ -304,10 +306,7 @@ fn pin_changed($state, $site)
       $store.save($state.db, $saved, {state: "paused", error_code: "TRUST_CHANGED", agreed: nil}, [])
       if $status == "waiting" then
         $state = forget_question($state, $row)
-        $session = $state.queue_connections[$row.item_id]
-        if $session != nil then remote_drop_session($session.id) end
-        remote_queue_release($row.item_id)
-        $state.queue_connections = delete($state.queue_connections, $row.item_id)
+        $state = release($state, $row)
         $transfer = $state.ops[$row.op_id]
         if $transfer != nil then $state = $s.finish($state, $transfer, nil, "TRUST_CHANGED") end
       end
@@ -343,6 +342,7 @@ fn overwrite_answer($state, $p, $connection)
     $transfer.state = "running"
     $state = $s.phase($state, $transfer, "started")
   else
+    $state = release($state, $row)
     $state = $s.finish($state, $transfer, nil, "OVERWRITE_REFUSED")
   end
   $state = $s.phase($state, $op, "accepted", false, $logged)

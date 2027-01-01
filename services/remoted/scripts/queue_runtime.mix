@@ -25,17 +25,9 @@ fn submit($state, $row, $stage, $request)
   catch $message, $error
     $saved = $store.get($state.db, $row.item_id)
     if $row.intent != nil then return settle_later($state, $saved, "WORKER_DIED") end
-    if $state.queue_work[$row.item_id] != nil then return finish_work(release($state, $row), $row, "WORKER_DIED") end
+    if $state.queue_work[$row.item_id] != nil then return finish_work($q.release($state, $row), $row, "WORKER_DIED") end
     return failed($state, $saved, "WORKER_DIED")
   end
-end
-
-fn release($state, $row)
-  $session = $state.queue_connections[$row.item_id]
-  if $session != nil then remote_drop_session($session.id) end
-  remote_queue_release($row.item_id)
-  $state.queue_connections = delete($state.queue_connections, $row.item_id)
-  return $state
 end
 
 fn connect($state, $row, $stage)
@@ -103,7 +95,7 @@ fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_tim
     $patch.state = $policy.stop_terminal($row, false)
     if $row.intent == nil then $patch.error_code = nil end
   elif $row.state == "cancelling" then
-    $patch = $q.cancel_intent($row, merge($patch, {state: "cancelled"}))
+    $patch.state = "cancelled"
   elif $row.state == "pausing" then
     $patch = merge($patch, {state: "paused", error_code: nil})
   elif $code == "TRUST_CHANGED" then
@@ -125,9 +117,10 @@ fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_tim
       $patch.due = time() + [1, 2, 4][2 - $patch.budget] + (floor(monotonic() * 1000) % 100) / 1000
     end
   end
+  if $patch.state == "cancelled" then $patch = $q.cancel_intent($row, $patch) end
   if $patch.state == "failed" then $patch.agreed = nil end
   $row = $store.save($state.db, $saved, $patch, []).row
-  $state = release($state, $row)
+  $state = $q.release($state, $row)
   return terminal_op($state, $row, if $row.state == "cancelled" then "CANCELLED" else $code end)
 end
 
@@ -265,10 +258,10 @@ fn folder_created($state, $saved)
   $row = $saved.row
   if $row.parent_id == nil then
     $store.save($state.db, $saved, {folder: "children"}, [])
-    return release($state, $row)
+    return $q.release($state, $row)
   end
   $row = $store.save($state.db, $saved, {state: "done", error_code: nil}, []).row
-  return terminal_op(release($state, $row), $row, nil)
+  return terminal_op($q.release($state, $row), $row, nil)
 end
 
 fn names($state, $row, $stage)
@@ -330,7 +323,7 @@ fn review($state, $saved, $temp, $target)
   $detail = {temporary: review_entry($row.partial.path, $temp), final: review_entry($row.destination.path, $target)}
   $row = $store.save($state.db, $saved, {state: "needs_review", settled: true,
     error_code: "PUBLICATION_UNCERTAIN", review: $detail}, []).row
-  $state = terminal_op(release($state, $row), $row, "PUBLICATION_UNCERTAIN")
+  $state = terminal_op($q.release($state, $row), $row, "PUBLICATION_UNCERTAIN")
   return finish_work($state, $row, "PUBLICATION_UNCERTAIN")
 end
 
@@ -338,7 +331,7 @@ fn publish_failure($state, $saved, $code, $temp = {}, $target = {})
   if $saved.row.intent.replacement_deleted then return review($state, $saved, $temp, $target) end
   $row = $store.save($state.db, $saved, {state: "failed", intent: nil, agreed: nil,
     error_code: $code, partial: if $temp.present == false then nil else $saved.row.partial end}, []).row
-  $state = terminal_op(release($state, $row), $row, $code)
+  $state = terminal_op($q.release($state, $row), $row, $code)
   return finish_work($state, $row, $code)
 end
 
@@ -348,7 +341,7 @@ fn settle_later($state, $saved, $code)
     $row = $store.save($state.db, $saved, {error_code: $code, settled: true}, []).row
     $state.queue_deferred[$row.item_id] = $row.site_id
   end
-  $state = release($state, $row)
+  $state = $q.release($state, $row)
   return finish_work($state, $row, $code)
 end
 
@@ -360,7 +353,7 @@ end
 fn recheck_publication($state, $saved)
   $row = $saved.row
   if not $row.settled then $row = $store.save($state.db, $saved, {settled: true}, []).row end
-  $state = release($state, $row)
+  $state = $q.release($state, $row)
   if $row.destination.scheme == "file" then return names($state, $row, "settle") end
   return connect($state, $row, "settle_connect")
 end
@@ -371,7 +364,7 @@ end
 
 fn after_discard($state, $saved, $body, $code, $stop)
   $row = $saved.row
-  if $stop then return release($state, $row) end
+  if $stop then return $q.release($state, $row) end
   $left = $row.leftovers
   if $code != "NOT_FOUND" and not contains(["Deleted", "NotFound"], $body.outcome) then
     push($left, {path: $row.partial.path})
@@ -380,7 +373,7 @@ fn after_discard($state, $saved, $body, $code, $stop)
   $row = $store.save($state.db, $saved, {state: $next, partial: nil, intent: nil,
     agreed: nil, error_code: nil, bytes: "0", copy_verified: false, settled: false, leftovers: $left}, []).row
   if $next == "queued" then
-    $state = terminal_op(release($state, $row), $row, "INTEGRITY")
+    $state = terminal_op($q.release($state, $row), $row, "INTEGRITY")
     return finish_work($state, $row)
   end
   return probe($state, $row)
@@ -412,7 +405,7 @@ fn settlement($state, $saved, $body)
     $patch = {state: $result.next, error_code: nil}
     if $result.next == "cancelled" then $patch = $q.cancel_intent($row, $patch) end
     $row = $store.save($state.db, $saved, $patch, []).row
-    return terminal_op(release($state, $row), $row, "CANCELLED")
+    return terminal_op($q.release($state, $row), $row, "CANCELLED")
   end
   if $result.next == "discard_temporary" then
     return submit($state, $row, "discard_temporary", {op: "delete", session: session_id($state, $row),
@@ -428,7 +421,7 @@ end
 fn closed_copy($state, $saved, $source_deleted = false)
   $row = $store.save($state.db, $saved, {state: "done", partial: nil, intent: nil, agreed: nil, review: nil,
     source_deleted: $source_deleted, error_code: nil}, []).row
-  $state = terminal_op(release($state, $row), $row, nil)
+  $state = terminal_op($q.release($state, $row), $row, nil)
   return finish_work($state, $row)
 end
 
@@ -521,11 +514,11 @@ fn check_source_later($state, $saved)
   $row = $saved.row
   if $row.intent.folder_delete then
     if not $row.intent.delete_sent then return closed_copy($state, $saved) end
-    $state = release($state, $row)
+    $state = $q.release($state, $row)
     if $row.source.scheme == "file" then return check_folder($state, $row) end
     return connect($state, $row, "folder_check_connect")
   end
-  $state = release($state, $row)
+  $state = $q.release($state, $row)
   if $row.source.scheme == "file" then return source_check($state, $row) end
   return connect($state, $row, "source_connect")
 end
@@ -549,7 +542,7 @@ fn reconcile_terminal($state, $saved, $job, $body, $code, $stopping)
   if $stage == "confirm_sync" and $code == nil then return published($state, $saved, $stopping) end
   if $stage == "settled_sync" and $code == nil then return closed_copy($state, $saved) end
   if $stage == "source_check" and $code == nil then return source_checked($state, $saved, $body) end
-  if $stopping then return release($state, $row) end
+  if $stopping then return $q.release($state, $row) end
   if $stage == "rename" and $code == "SOURCE_CHANGED" then return publish_failure($state, $saved, $code) end
   if $code != nil then
     if $stage == "delete_source" then return check_source_later($state, $saved) end
@@ -635,7 +628,7 @@ end
 
 fn recover_row_error($state, $id, $code)
   $code = if $code == "CONFLICT" then "CONFLICT" else "IO" end
-  $state = release($state, {item_id: $id})
+  $state = $q.release($state, {item_id: $id})
   $state.queue_recovery[$id] = $code
   for $question in values($state.questions)
     if $question.item_id == $id then $state = $s.drop_question($state, $question.challenge_id) end
@@ -671,9 +664,9 @@ fn terminal_row($state, $saved, $job, $data)
     $bound = bind_endpoint($state, $saved, $body.bound_endpoint)
     if $bound == nil then
       if $row.intent != nil then return settle_later($state, $saved, "STALE") end
-      if $state.queue_work[$row.item_id] != nil then return finish_work(release($state, $row), $row, "STALE") end
+      if $state.queue_work[$row.item_id] != nil then return finish_work($q.release($state, $row), $row, "STALE") end
       $row = $store.save($state.db, $saved, {state: "paused", error_code: "STALE"}, []).row
-      return terminal_op(release($state, $row), $row, "STALE")
+      return terminal_op($q.release($state, $row), $row, "STALE")
     end
     $saved = $bound
     $row = $saved.row
@@ -702,7 +695,7 @@ fn terminal_row($state, $saved, $job, $data)
   end
   if $body.restart == true then
     $saved = $store.save($state.db, $saved, merge($extra, {restart: true}), [])
-    $state = release($state, $row)
+    $state = $q.release($state, $row)
     return connect($state, $saved.row, "connect")
   end
   if $code != nil then
@@ -740,7 +733,7 @@ fn expire_questions($state)
         $op = $state.ops[$row.op_id]
         $s.record($state, $op, "expired")
         $state = $s.drop_question($state, $id)
-        $state = terminal_op(release($state, $row), merge($row, {state: "paused"}), $row.question_code)
+        $state = terminal_op($q.release($state, $row), merge($row, {state: "paused"}), $row.question_code)
       catch $message, $error
         $state = recover_row_error($state, $question.item_id, $error.code)
       end
@@ -790,7 +783,7 @@ end
 fn maintenance_delete($state, $row)
   $part = $row.partial
   $path = if $part != nil then $part.path else ($row.leftovers[0] ?? {}).path end
-  if $path == nil then return finish_work(release($state, $row), $row) end
+  if $path == nil then return finish_work($q.release($state, $row), $row) end
   $expected = if $row.destination.scheme == "file" and $part != nil and $part.inode != nil then
     {inode: $part.inode, device: $part.device, type: "file"} else nil end
   return submit($state, $row, "maintenance_delete", {op: "delete", session: session_id($state, $row),
@@ -800,17 +793,17 @@ end
 
 fn maintenance_terminal($state, $saved, $job, $body, $code, $stop)
   $row = $saved.row
-  if $stop then return release($state, $row) end
+  if $stop then return $q.release($state, $row) end
   if $job.stage == "maintenance_connect" then
     if $body.kind == "trust" then
       remote_drop_challenge($body.challenge_id)
       $code = "TRUST_REQUIRED"
     end
-    if $code != nil then return finish_work(release($state, $row), $row, $code) end
+    if $code != nil then return finish_work($q.release($state, $row), $row, $code) end
     return maintenance_delete($state, $row)
   end
   if $code != "NOT_FOUND" and not contains(["Deleted", "NotFound"], $body.outcome) then
-    return finish_work(release($state, $row), $row, $code ?? "REMOTE_REFUSED")
+    return finish_work($q.release($state, $row), $row, $code ?? "REMOTE_REFUSED")
   end
   $patch = if $row.partial != nil then {partial: nil, bytes: "0"} else {leftovers: slice($row.leftovers, 1)} end
   $row = $store.save($state.db, $saved, $patch, []).row
@@ -860,7 +853,7 @@ end
 
 fn folder_delete_terminal($state, $saved, $stage, $body, $code, $stop)
   $row = $saved.row
-  if $stop then return release($state, $row) end
+  if $stop then return $q.release($state, $row) end
   if $body.kind == "trust" then remote_drop_challenge($body.challenge_id) end
   if $stage == "folder_delete" and ($code != nil or $body.outcome == "Unknown") then
     return check_source_later($state, $saved)

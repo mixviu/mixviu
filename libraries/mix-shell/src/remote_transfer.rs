@@ -821,14 +821,19 @@ impl Runtime {
             let entry = self.entry(item, &location.path, None)?;
             if let Some(expected) = expected {
                 let seen = local_stat(&entry);
+                if !source && seen["present"] == false {
+                    return Ok(json!({"outcome":"NotFound"}));
+                }
                 let same = if source {
                     seen == expected
                 } else {
-                    seen["present"] == false
-                        || (seen["present"] == true
-                            && seen["inode"] == expected["inode"]
-                            && seen["device"] == expected["device"]
-                            && seen["type"] == expected["type"])
+                    // Maintenance has only the partial's identity. Replacement
+                    // also requires the size and time the person agreed to.
+                    seen["present"] == true
+                        && seen["inode"] == expected["inode"]
+                        && seen["device"] == expected["device"]
+                        && seen["type"] == expected["type"]
+                        && (expected.get("size").is_none() || agrees(&seen, &expected))
                 };
                 if !same {
                     return Ok(json!({"guard":"target","target":seen}));
@@ -906,6 +911,7 @@ fn scan(
     let mut entries = Vec::new();
     while let Some((source, destination, relative)) = pending.pop() {
         step.check()?;
+        let mut remaining = limit - entries.len();
         let mut child = |name: &[u8], kind: Option<remote::EntryType>| {
             step.check()?;
             worker.touched();
@@ -931,6 +937,9 @@ fn scan(
         if paths.source.local() {
             Entry::open(&source)?.visit_names(|name| child(name, None))?;
         } else {
+            // SFTP and FTPS lend the connection to the listing until EOF.
+            // Count unresolved names against the cap while deferring their stats.
+            let mut unknown = Vec::new();
             let mut listing = peer.list(&source, step)?;
             loop {
                 let page = listing.next_page(
@@ -942,15 +951,28 @@ fn scan(
                 )?;
                 let more = page.more();
                 for entry in page.into_entries() {
-                    child(
-                        entry.name.as_bytes(),
-                        Some(entry.meta.kind.unwrap_or(remote::EntryType::Other)),
-                    )?;
+                    step.check()?;
+                    if remaining == 0 {
+                        return Err(ProviderError::Unsupported.into());
+                    }
+                    remaining -= 1;
+                    if entry.meta.kind.is_some() {
+                        child(entry.name.as_bytes(), entry.meta.kind)?;
+                    } else {
+                        unknown.push(entry.name);
+                    }
                 }
                 if !more {
                     break;
                 }
                 worker.touched();
+            }
+            drop(listing);
+            for name in unknown {
+                step.check()?;
+                let path = child_path(&source, name.as_bytes())?;
+                let kind = peer.stat(&path, step)?.kind.ok_or(ProviderError::Unsupported)?;
+                child(name.as_bytes(), Some(kind))?;
             }
         }
         worker.touched();

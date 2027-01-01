@@ -1595,6 +1595,52 @@ async fn queue_fresh_look_protects_late_target_and_changed_source() {
 }
 
 #[tokio::test]
+async fn queue_trust_refusal_and_waiting_cancel_drop_the_challenge() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    for action in ["refuse", "cancel", "refuse"] {
+        let target = fixture.dir.path().join("protected");
+        let ticket = execute(
+            client,
+            "queue.add",
+            json!({"request_id":req(),"kind":"move","entries":[{
+                "source":location(&site,json!({"b64":"L3ZpZGVvL/8="})),
+                "destination":local_operand(&target)
+            }]}),
+        )
+        .await;
+        let id = &ticket["item_ids"][0];
+        let waiting = wait_queue(client, id, "waiting").await;
+        let trust = question(client, &waiting).await;
+        if action == "refuse" {
+            execute(
+                client,
+                "trust.answer",
+                json!({"request_id":req(),"challenge_id":trust["challenge_id"],"decision":"refuse"}),
+            )
+            .await;
+            let row = wait_queue(client, id, "failed").await;
+            assert_eq!(row["error_code"], "TRUST_REFUSED");
+        } else {
+            execute(
+                client,
+                "queue.cancel",
+                json!({"request_id":req(),"item_id":id,"if_attempt":waiting["attempt"]}),
+            )
+            .await;
+            wait_queue(client, id, "cancelled").await;
+        }
+        assert!(!target.exists());
+        let handles = control(client, "handles", Value::Null).await;
+        assert_eq!(handles["questions"], json!([]));
+        assert_eq!(handles["sessions"], json!([]));
+    }
+}
+
+#[tokio::test]
 async fn queue_overwrite_refusals_free_both_site_slots() {
     let mut fixture = Fixture::new();
     let desktop = fixture.client("dopus").await;
@@ -1760,7 +1806,7 @@ fn crash_points(root: &Path) {
             "  remote_queue_fault(\"intent\")\n",
         ),
         (
-            "  $state = terminal_op(release($state, $row), $row, nil)",
+            "  $state = terminal_op($q.release($state, $row), $row, nil)",
             "  remote_queue_fault(\"done\")\n",
         ),
     ] {
