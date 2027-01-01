@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::Path;
@@ -14,8 +15,8 @@ use crate::exec;
 /// Result of classifying a line of REPL input.
 pub enum InputKind {
     MixCode(Vec<Stmt>),
-    /// Shell-dispatch source after explicit physical-line continuations have
-    /// been spliced. Carry it so callers execute the same logical line the
+    /// Shell-dispatch source after continuations and comments are removed.
+    /// Carry it so callers execute the same logical line the
     /// classifier saw rather than the original physical input.
     ExternalCommand(String),
     /// A bareword invocation of a defined user function — `sc restart nginx`.
@@ -116,8 +117,13 @@ pub fn classify_input_fns(
     }
 
     // Expand aliases on the first word
-    let expanded = expand_alias(trimmed, aliases);
+    let expanded = expand_alias(&logical, aliases);
     let work = expanded.trim();
+    let command = exec::strip_shell_comments(&expanded);
+    let shell_work = command.trim();
+    if shell_work.is_empty() {
+        return InputKind::Empty;
+    }
 
     // NOTE: `&&`/`||`/`;` are NOT used to force the shell path here. Mix's own
     // grammar has `&&`/`||` statement chaining (Stmt::Chain), so a Mix-keyword
@@ -127,12 +133,12 @@ pub fn classify_input_fns(
     // via exec::parse_command_list; a Mix head uses Mix's native chaining.
 
     // Lines starting with $ are Mix code (with shell-chain fallback).
-    if work.starts_with('$') {
-        return try_mix_then_external(work);
+    if shell_work.starts_with('$') {
+        return try_mix_then_external(work, command);
     }
 
     // Skip leading KEY=VALUE env prefixes to find the actual command
-    let first_word = work
+    let first_word = shell_work
         .split_whitespace()
         .find(|w| {
             if let Some(eq) = w.find('=') {
@@ -146,14 +152,14 @@ pub fn classify_input_fns(
 
     // Route a leading exec directly, including attached shell operators.
     if is_exec_head(first_word) {
-        return InputKind::ExternalCommand(work.to_string());
+        return InputKind::ExternalCommand(command.into_owned());
     }
 
     // Mix keywords → Mix (with shell-chain fallback for `false || cmd` etc.)
     // A statement separator may be glued to a keyword (notably `try;`).
     let keyword = first_word.strip_suffix(';').unwrap_or(first_word);
     if MIX_KEYWORDS.contains(&keyword) {
-        return try_mix_then_external(work);
+        return try_mix_then_external(work, command);
     }
 
     // A definitive assignment-chain error means the parser SAW a real Mix
@@ -181,13 +187,13 @@ pub fn classify_input_fns(
 
     // Shell builtins → external command path
     if SHELL_BUILTINS.contains(&first_word) {
-        match exec::parse_command_list(work, &exec::NoVars) {
-            Ok(_) => return InputKind::ExternalCommand(work.to_string()),
+        match exec::parse_command_list(&command, &exec::NoVars) {
+            Ok(_) => return InputKind::ExternalCommand(command.into_owned()),
             Err(_) => {
                 let parsed = try_parse_mix(work);
                 // Not Mix either: a heredoc after a builtin says so itself.
                 if matches!(parsed, InputKind::ParseError(_))
-                    && let Err(refusal) = exec::refuse_bash_heredoc(work)
+                    && let Err(refusal) = exec::refuse_bash_heredoc(&command)
                 {
                     return InputKind::ParseError(refusal);
                 }
@@ -205,7 +211,7 @@ pub fn classify_input_fns(
     // the args must split cleanly with no shell metacharacters — anything with
     // pipes/redirects/chains/substitution falls through to the shell path.
     if functions.contains(first_word)
-        && let Some(args) = split_function_args(work, first_word)
+        && let Some(args) = split_function_args(shell_work, first_word)
     {
         return InputKind::FunctionCommand {
             name: first_word.to_string(),
@@ -221,8 +227,8 @@ pub fn classify_input_fns(
     // `$`/numeric/expression-led lines all remain Mix. Barewords never resolve
     // to live `$` variables, so classifier state must not affect this decision.
     if is_tight_hyphenated_command_head(first_word) {
-        match exec::parse_command_list(work, &exec::NoVars) {
-            Ok(_) => return InputKind::ExternalCommand(work.to_string()),
+        match exec::parse_command_list(&command, &exec::NoVars) {
+            Ok(_) => return InputKind::ExternalCommand(command.into_owned()),
             Err(e) => return InputKind::ParseError(e.to_string()),
         }
     }
@@ -230,8 +236,8 @@ pub fn classify_input_fns(
     // Shell-first: if first word is found on PATH or is a path itself,
     // treat as external command (design principle #8)
     if is_external_command(first_word) {
-        match exec::parse_command_list(work, &exec::NoVars) {
-            Ok(_) => return InputKind::ExternalCommand(work.to_string()),
+        match exec::parse_command_list(&command, &exec::NoVars) {
+            Ok(_) => return InputKind::ExternalCommand(command.into_owned()),
             // The head is a real program but the command line is malformed
             // (e.g. a bad redirect). Surface the shell tokenizer error.
             Err(e) => return InputKind::ParseError(e.to_string()),
@@ -258,11 +264,12 @@ pub fn classify_input_fns(
             // plain arguments, alone or before a `|` — or followed by a
             // `--option`, whatever follows, the Mix reading being a comment
             // — the shell's command-not-found (name on stderr, exit 127,
-            // nothing on stdout) must win.
-            if is_command_like_semicolon_list(work, first_word)
-                || is_unfound_bareword_command(work, functions)
+            // nothing on stdout) must win. Both guards read the line without
+            // its shell comments: `zqxbare # comment` is `zqxbare`.
+            if is_command_like_semicolon_list(shell_work, first_word)
+                || is_unfound_bareword_command(shell_work, functions)
             {
-                InputKind::ExternalCommand(work.to_string())
+                InputKind::ExternalCommand(command.into_owned())
             } else {
                 InputKind::MixCode(stmts)
             }
@@ -292,10 +299,10 @@ pub fn classify_input_fns(
             // head — a number (`1 +`), a lexer failure (`0755`, `print(0755)`),
             // an operator/paren — means the line was meant as Mix, so surface
             // its real lex/parse error instead of exec'ing a missing binary.
-            if head_is_command_like(work, first_word)
-                && exec::parse_command_list(work, &exec::NoVars).is_ok()
+            if head_is_command_like(shell_work, first_word)
+                && exec::parse_command_list(&command, &exec::NoVars).is_ok()
             {
-                return InputKind::ExternalCommand(work.to_string());
+                return InputKind::ExternalCommand(command.into_owned());
             }
             if typed_incomplete {
                 return InputKind::Incomplete;
@@ -752,7 +759,7 @@ fn try_parse_mix(input: &str) -> InputKind {
 /// parse AND is structurally a multi-command shell list (top-level `&&`/`||`/
 /// `;`) is a shell chain (e.g. `false || cmd`, `true && cmd`) — route it to
 /// the external path. A non-chain Mix parse failure is a real Mix error.
-fn try_mix_then_external(work: &str) -> InputKind {
+fn try_mix_then_external(work: &str, command: Cow<'_, str>) -> InputKind {
     match try_parse_mix_result(work) {
         Ok(stmts) => InputKind::MixCode(stmts),
         Err(error) => {
@@ -766,10 +773,10 @@ fn try_mix_then_external(work: &str) -> InputKind {
             if error.is_assignment_chain_parse_error() {
                 return InputKind::ParseError(msg);
             }
-            if let Ok(_list) = exec::parse_command_list(work, &exec::NoVars)
-                && exec::has_unquoted_control_op(work)
+            if exec::has_unquoted_control_op(&command)
+                && exec::parse_command_list(&command, &exec::NoVars).is_ok()
             {
-                return InputKind::ExternalCommand(work.to_string());
+                return InputKind::ExternalCommand(command.into_owned());
             }
             InputKind::ParseError(msg)
         }
@@ -1608,6 +1615,8 @@ mod unfound_bareword_tests {
     fn missing_bareword_commands_route_to_the_shell() {
         for line in [
             "zqxbare",
+            "zqxbare # comment",
+            "# comment\nzqxbare --x",
             "zqxbare --x",
             "zqxbare --x foo",
             "zqxbare foo",
@@ -1648,7 +1657,6 @@ mod unfound_bareword_tests {
             "print(1)",
             "'quoted'",
             "\"quoted\" | head -1",
-            "zqxbare # comment",
             "zqxbare |",
             "zqxbare|",
             "zqxbare (x)",
