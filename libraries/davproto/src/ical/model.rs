@@ -934,14 +934,14 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                         "{name}:{}",
                         esc_text(value.as_str().context("expected alarm text")?)
                     ));
+                } else if name == "TRIGGER" && super::alarm::fixed(token(value)?) {
+                    block.push(format!("{name};VALUE=DATE-TIME:{}", token(value)?));
                 } else if name == "TRIGGER"
                     && let Some(related) = alarm.get("related")
                 {
                     let related = token(related)?;
                     ensure!(matches!(related, "START" | "END"), "invalid alarm relation");
                     block.push(format!("{name};RELATED={related}:{}", token(value)?));
-                } else if name == "TRIGGER" && super::alarm::fixed(token(value)?) {
-                    block.push(format!("{name};VALUE=DATE-TIME:{}", token(value)?));
                 } else {
                     block.push(format!("{name}:{}", token(value)?));
                 }
@@ -1306,6 +1306,37 @@ mod tests {
         ] {
             assert!(patched.contains(line), "{patched}");
         }
+    }
+
+    #[test]
+    fn calendar_alarm_trigger_is_written_as_what_it_is() {
+        let raw = series("");
+        for (alarm, line) in [
+            (
+                json!({"trigger":"20260101T000000Z","related":"START"}),
+                "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            ),
+            (json!({"trigger":"20260101"}), "TRIGGER:20260101\r\n"),
+            (
+                json!({"trigger":"-PT5M","related":"END"}),
+                "TRIGGER;RELATED=END:-PT5M\r\n",
+            ),
+        ] {
+            let mut alarm = alarm;
+            alarm["action"] = json!("DISPLAY");
+            let patched = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap();
+            assert!(patched.contains(line), "{patched}");
+        }
+        // Another client may write the name in small letters.
+        let small = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\n",
+            "trigger;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{small}END:VEVENT"), 1);
+        let moved = json!({"changes":{"2026-01-02T09:00:00":{"patch":{"title":"Moved"}}}});
+        let patched = patch_item(&raw, &moved).unwrap();
+        assert!(patched.contains("RECURRENCE-ID"), "{patched}");
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 1, "{patched}");
     }
 
     #[test]

@@ -35,15 +35,17 @@ pub struct Alarm {
 pub fn alarms(raw: &str, calendar_zone: Option<&str>) -> Result<Vec<Alarm>> {
     let doc = Document::parse(raw)?;
     let found = find(&doc, calendar_zone)?;
+    // Thunderbird marks the whole item, and a changed date made since has no mark.
+    let all = utc(doc.master()?, "X-MOZ-LASTACK");
     Ok(found
         .into_iter()
         .filter_map(|found| {
             Some(Alarm {
                 trigger: trigger(found.alarm)?,
                 text: found.alarm.value("DESCRIPTION").map(unescape_text),
-                // Thunderbird marks the whole item.
                 acknowledged: utc(found.alarm, "ACKNOWLEDGED")
-                    .max(utc(found.owner, "X-MOZ-LASTACK")),
+                    .max(utc(found.owner, "X-MOZ-LASTACK"))
+                    .max(all),
                 original: found.original,
                 key: found.key,
             })
@@ -89,15 +91,19 @@ pub(super) fn blocks(doc: &Document<'_>, owner: &Component) -> Vec<Vec<String>> 
 
 /// An alarm at a fixed moment belongs to the series, not to each of its dates.
 pub(super) fn relative(block: &[String]) -> bool {
+    let named = |line: &str| {
+        let name = line.split([';', ':']).next().unwrap_or_default();
+        name.eq_ignore_ascii_case("TRIGGER")
+    };
     !block
         .iter()
-        .filter(|line| line.starts_with("TRIGGER"))
+        .filter(|line| named(line))
         .filter_map(|line| line.rsplit_once(':'))
         .any(|(_, value)| fixed(value))
 }
 
 pub(super) fn fixed(value: &str) -> bool {
-    WrittenTime::from_ical(value, None).is_some()
+    fixed_moment(value).is_some()
 }
 
 struct Found<'a> {

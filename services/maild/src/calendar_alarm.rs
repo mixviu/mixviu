@@ -27,7 +27,7 @@ pub(crate) struct Ringing {
     pub occurrence: Option<String>,
     pub alarm: String,
     pub due: i64,
-    /// A to-do may have no date at all.
+    /// Empty for a to-do without a date, and for an alarm at a moment in a series.
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub instant: Option<i64>,
@@ -45,6 +45,8 @@ pub(crate) struct Alarms {
     pub until: Option<i64>,
     /// The dates could not be worked out fully.
     pub limited: bool,
+    /// The time ran out: `next` and `until` say nothing, look again later.
+    pub timed_out: bool,
 }
 
 /// One date of an item, in seconds.
@@ -55,6 +57,8 @@ struct Place {
     duration: Option<String>,
     instant: Option<i64>,
     end: Option<i64>,
+    /// When a to-do is due. Days before that are counted on its own clock.
+    due: Option<WrittenTime>,
 }
 
 #[derive(Default)]
@@ -72,13 +76,16 @@ struct Look<'a> {
 impl Look<'_> {
     /// `fixed`: the moment of the alarm counts, not a date of the series.
     fn at(&self, alarm: &Alarm, place: &Place, fixed: bool, round: &mut Round) {
-        let moved = |from: Option<i64>, days, seconds| {
+        let (start, end) = (&place.start, place.due.as_ref().or(place.start.as_ref()));
+        let moved = |from: Option<i64>, clock: Option<&WrittenTime>, days, seconds| {
             let zones = &self.schedule.zones;
-            zones.moved(from?, place.start.as_ref()?, days, seconds)
+            zones.moved(from?, clock?, days, seconds)
         };
         let due = match alarm.trigger {
-            Trigger::Start { days, seconds } => moved(place.instant, days, seconds),
-            Trigger::End { days, seconds } => moved(place.end, days, seconds),
+            Trigger::Start { days, seconds } => {
+                moved(place.instant, start.as_ref(), days, seconds)
+            }
+            Trigger::End { days, seconds } => moved(place.end, end, days, seconds),
             Trigger::At(at) => Some(at),
         };
         let Some(due) = due else { return };
@@ -98,8 +105,10 @@ impl Look<'_> {
             }
             round.until = round.until.max(Some(stop));
         }
+        let none = Place::default();
+        let place = if fixed { &none } else { place };
         round.ringing.push(Ringing {
-            occurrence: place.occurrence.clone().filter(|_| !fixed),
+            occurrence: place.occurrence.clone(),
             alarm: alarm.key.clone(),
             due: due * 1000,
             start: place.start.clone(),
@@ -132,6 +141,7 @@ impl Look<'_> {
                 duration: duration.cloned(),
                 instant: Some(instant),
                 end: Some(end),
+                due: None,
             })
         };
         let fixed = |alarm: &Alarm| matches!(alarm.trigger, Trigger::At(_));
@@ -206,6 +216,7 @@ impl Look<'_> {
                     duration: date.duration,
                     instant: Some(date.instant),
                     end: Some(date.end),
+                    due: None,
                 };
                 for alarm in &own {
                     self.at(alarm, &place, false, &mut dates);
@@ -255,7 +266,8 @@ impl Look<'_> {
             changed = change.map(|_| open.original_local_start.clone());
             let due = written_due(schedule, change, &open.start, open.duration.as_deref());
             Place {
-                end: due.and_then(|due| zones.instant(&due, false)),
+                end: due.as_ref().and_then(|due| zones.instant(due, false)),
+                due,
                 occurrence: repeated.then_some(open.original_local_start),
                 instant: Some(open.instant),
                 duration: open.duration,
@@ -272,10 +284,12 @@ impl Look<'_> {
                 }
             };
             let start = known(start);
+            let due = due.as_ref().map(known);
             Place {
                 occurrence: None,
                 instant: zones.instant(&start, false),
-                end: due.and_then(|due| zones.instant(&known(&due), false)),
+                end: due.as_ref().and_then(|due| zones.instant(due, false)),
+                due,
                 duration: schedule.duration.clone(),
                 start: Some(start),
             }
@@ -324,11 +338,16 @@ pub(crate) fn alarms(raw: &str, zone: Option<&str>, now: i64, deadline: Instant)
     round
         .ringing
         .sort_by(|a, b| (b.due, b.instant, &b.alarm).cmp(&(a.due, a.instant, &a.alarm)));
+    // The same alarm written twice.
+    round.ringing.dedup_by(|a, b| {
+        (a.due, &a.occurrence, &a.alarm) == (b.due, &b.occurrence, &b.alarm)
+    });
     Ok(Alarms {
         ringing: round.ringing,
         next: round.next.map(|at| at * 1000),
         until: round.until.map(|at| at * 1000),
         limited: status != ExpansionStatus::Complete,
+        timed_out: status == ExpansionStatus::TimedOut,
     })
 }
 

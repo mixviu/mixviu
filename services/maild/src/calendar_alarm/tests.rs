@@ -356,7 +356,41 @@ fn alarm_seen_in_thunderbird_is_seen() {
             alarm("TRIGGER:-PT10M\r\n")
         )));
         assert_eq!(look(&raw, "2027-01-05T00:00:00Z").ringing.len(), rings);
+        // The mark of a series counts for a date changed since.
+        let bell = alarm("TRIGGER:-PT10M\r\n");
+        let moved = event(&format!(
+            "RECURRENCE-ID:20270105T000000Z\r\nDTSTART:20270105T000000Z\r\n{bell}"
+        ));
+        let raw = daily("20270104", &format!("X-MOZ-LASTACK:{seen}\r\n{bell}"), &moved);
+        assert_eq!(look(&raw, "2027-01-05T00:00:00Z").ringing.len(), rings);
     }
+}
+
+#[test]
+fn alarm_before_a_due_date_uses_its_clock() {
+    // Sydney puts the clock back on 4 April 2027, between alarm and due date.
+    let raw = file(&todo(&format!(
+        "DTSTART:20270401T000000Z\r\nDUE;TZID=Australia/Sydney:20270404T090000\r\n{}",
+        alarm("TRIGGER;RELATED=END:-P1D\r\n")
+    )));
+    let due = ms("2027-04-02T22:00:00Z");
+    assert_eq!(times(&raw, "2027-04-01T12:00:00Z"), (vec![], Some(due)));
+}
+
+#[test]
+fn alarm_written_twice_rings_once() {
+    let bell = alarm("TRIGGER:-PT10M\r\n");
+    let raw = file(&event(&format!("{MEETING}{bell}{bell}")));
+    assert_eq!(look(&raw, "2027-01-05T00:00:00Z").ringing.len(), 1);
+}
+
+#[test]
+fn alarm_says_when_the_time_ran_out() {
+    let raw = daily("20270104", &alarm("TRIGGER:-PT10M\r\n"), "");
+    let now = ms("2027-01-10T00:00:00Z");
+    let late = alarms(&raw, None, now, Instant::now()).unwrap();
+    assert!(late.timed_out && late.limited);
+    assert!(!look(&raw, "2027-01-10T00:00:00Z").timed_out);
 }
 
 #[test]
@@ -371,8 +405,10 @@ fn alarm_at_a_moment_rings_once_for_a_series() {
     assert_eq!(times(&raw, "2027-01-01T00:00:00Z").1, Some(due));
     let found = look(&raw, "2027-01-05T12:30:00Z");
     assert_eq!(found.ringing.len(), 1);
-    assert_eq!(found.ringing[0].occurrence, None);
-    assert_eq!(found.ringing[0].instant, Some(ms("2027-01-04T00:00:00Z")));
+    // It belongs to none of the dates.
+    let one = &found.ringing[0];
+    assert_eq!((&one.occurrence, &one.start), (&None, &None));
+    assert_eq!((one.instant, one.end), (None, None));
     assert_eq!(found.until, Some(ms("2027-01-05T13:00:00Z")));
     assert_eq!(times(&raw, "2027-01-05T13:00:00Z"), (vec![], None));
 }
