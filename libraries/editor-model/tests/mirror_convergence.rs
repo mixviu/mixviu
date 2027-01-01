@@ -1022,7 +1022,7 @@ fn an_untouched_scratch_is_clean() {
     assert!(net.mirror.meta().dirty, "the first key");
     net.process(step);
     net.mirror.note_saved(None, false);
-    assert!(net.mirror.meta().dirty, "a late list row does not take that away");
+    assert!(net.mirror.meta().dirty, "a late list row keeps the mark");
 
     let mut net = Net::new("seed", Some(DOC), 1, None);
     net.mirror.note_saved(None, false);
