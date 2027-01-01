@@ -161,6 +161,8 @@ fn quit_pending($s)
   return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish","light-apply"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
 fn begin_exit($s,$bus=false,$anyway=false)
+  -- A late Save first belongs to the previous close.
+  $s.exit_save_op=nil;$s.exit_save_as=false
   $s.exit_after_save=true
   $s.exit_dialog=false
   $s.exit_bus=$bus
@@ -194,7 +196,17 @@ fn finish_exit($s)
     eprint("Ced closed without saving open files and positions: "..json_encode($s.session_error))
   elif $s.session_dirty then return $s end
   $s.exit_dialog=false
-  if not quit_pending($s) then $s.window_close=true end
+  if quit_pending($s) then return $s end
+  -- A draft may have changed or started sending while the close waited.
+  $drafts=filter($session.unsaved($s),fn($r)=$s.mail[$r.document]!=nil)
+  if len($drafts)>0 then
+    $s.exit_after_save=false
+    if $s.exit_bus then return $s end
+    $draft=$drafts[0];$mail=$s.mail[$draft.document]
+    $why=if $mail.sending then "Wait for "..$draft.name.." to finish sending" elif $mail.saving then "Wait for "..$draft.name.." to finish saving" else "Save "..$draft.name.." before closing Ced" end
+    return require("actions.mix").failed($s,"file.exit",$why,{})
+  end
+  $s.window_close=true
   return $s
 end
 fn finish_restore($s)

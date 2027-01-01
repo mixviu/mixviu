@@ -86,13 +86,21 @@ fn save_hint($s,$dirty)
   $body={id:"file.save",params:{tab:to_number($row.document)}}
   if $row.path==nil and $mail==nil then
     $body.id="file.save_as"
-    $body.params.args={path:path_join(env("HOME",cwd()),$row.name..".txt")}
+    $stem=path_join(env("HOME",cwd()),$row.name)
+    $path=$stem..".txt";$n=1
+    while exists($path,{follow_symlinks:false})
+      $path=$stem.."-"..to_string($n)..".txt";$n=$n+1
+    end
+    $body.params.args={path:$path}
   end
   return {command:"ced.execute",body:$body,reason:"Save "..$row.name.." first (at any path, if it has none), then quit again"}
 end
 fn quit_failure($s,$action)
   $session=require("session.mix")
   $dirty=$session.unsaved($s)
+  if $s.session_error==nil and len($dirty)>0 then
+    return {error_code:"CONFLICT",reason:"dirty",message:"Save before quitting: "..$session.unsaved_names($dirty),hint:save_hint($s,$dirty)}
+  end
   $hint=if $action==nil then {command:"app.quit",body:{close_anyway:true}} else {command:"ced.execute",body:{id:"file.exit",params:{args:{close_anyway:true}}}} end
   $hint.reason="Close without saving the list of open files and positions"
   $message=$s.session_error ?? "Could not save open files and positions"
@@ -158,6 +166,12 @@ fn quit_call($s,$e,$args,$action=nil)
   end
   if $s.exit_after_save and not $s.exit_dialog then return refused($s,"CONFLICT","Ced is already closing","busy") end
   if $action!=nil then $s=$core.queue_job($s,"action-publish",{body:viu_action_event($action,"bus",$e.args.params,nil)}) end
+  -- A program's window menu pick has already been answered by the shell.
+  -- Leave the question with the person, just as for a direct menu pick.
+  if $action!=nil and from_comp($e.headers) then
+    $s=$core.pump($core.begin_exit($s))
+    reply(0,json_encode({id:$action,ok:true,result:nil}));return $s
+  end
   return $core.pump(hold_call($core.begin_exit($s,true,$anyway),$e,{kind:"quit",action:$action,timeout_ms:30000}))
 end
 fn bus_command($s,$e)

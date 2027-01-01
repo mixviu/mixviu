@@ -195,6 +195,7 @@ fn ced_ui_intent($s,$a)
     end
     if contains(["keep","close","cancel"],$choice) or (len($dirty)>0 and $choice=="save-first:"..$dirty[0].document) then
       $s.exit_after_save=false;$s.exit_dialog=false
+      $s.exit_save_op=nil;$s.exit_save_as=false
       $s=$dialogs.clear_busy($s)
       if starts_with($choice,"save-first:") then
         $s.active=$ced_bus.tab_index($s,{tab:to_number($dirty[0].document)})
