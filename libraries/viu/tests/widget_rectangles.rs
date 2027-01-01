@@ -593,6 +593,75 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
 }
 
 #[test]
+fn large_gallery_dialog_trigger_stays_clear_of_the_scrollbar() {
+    let source = scene(json!({
+        "root":{"widget":"column","fill":true,"scroll":true,"children":["dialog","space"]},
+        "dialog":{"widget":"control","definition":{"id":"dialog","kind":"dialog","label":"Confirmation dialog",
+            "initial":false,"properties":{"text":"Open confirmation…","title":"Confirmation","body":"Continue?"}}},
+        "space":{"widget":"spacer","size":500}
+    }));
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+        text_scale: 1.5,
+        ..Default::default()
+    });
+    toolkit::install(&ctx, &theme);
+    viu::icons::install(&ctx);
+    let parts = published_parts_at(&mut view, &ctx, 182., 260.);
+    let widgets = parts.as_array().unwrap();
+    let widget = |id: &str| widgets.iter().find(|w| w["id"] == id).unwrap();
+    let track = widget("root")["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["part"] == "scrollbar")
+        .unwrap();
+    let trigger = view.geometry["dialog"];
+    let left = track["rect"]["x"].as_f64().unwrap() as f32;
+    assert!(
+        trigger.right() <= left + 0.5,
+        "{trigger:?}, track starts at {left}"
+    );
+    let dialog = widget("dialog");
+    let text = &dialog["parts"][0]["text_rect"];
+    let end = text["x"].as_f64().unwrap() + text["w"].as_f64().unwrap();
+    assert!(end <= f64::from(trigger.right()) + 0.5, "{dialog}");
+}
+
+#[test]
+fn large_title_menu_fits_its_text_without_growing_the_band() {
+    let mut view = mounted_app("gallery");
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+        text_scale: 1.5,
+        ..Default::default()
+    });
+    toolkit::install(&ctx, &theme);
+    viu::icons::install(&ctx);
+    let parts = published_parts_at(&mut view, &ctx, 1000., 750.);
+    let menu = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "gold-menu")
+        .unwrap();
+    let band = view.allocated_region("gold-menu").unwrap();
+    assert_eq!(band.height(), 38.);
+    let titles = menu["parts"].as_array().unwrap();
+    for title in titles.iter().filter(|p| p["text_rect"].is_object()) {
+        let top = |r: &serde_json::Value| r["y"].as_f64().unwrap();
+        let end = |r: &serde_json::Value| top(r) + r["h"].as_f64().unwrap();
+        let (rect, text) = (&title["rect"], &title["text_rect"]);
+        assert!(
+            top(text) + 0.5 >= top(rect) && end(text) <= end(rect) + 0.5,
+            "{title}"
+        );
+    }
+    assert!(titles.iter().any(|p| p["text_rect"].is_object()));
+}
+
+#[test]
 fn compound_list_reports_captions_as_secondary() {
     let source = "---\nscene: 1\nname: rows\ncitizen: test\n---\n```mix\nroot: {widget:column, motion:false, children:[list]}\nlist: {widget:list, row:entry, rows:[{id:one, cells:[]}], row_height:24}\nentry: {widget:row, children:[name,detail]}\nname: {widget:text, text:\"Primary\"}\ndetail: {widget:text, size:\"design.text_caption\", text:\"Details\"}\n```\n";
     let mut view = SceneView::new(source).unwrap();

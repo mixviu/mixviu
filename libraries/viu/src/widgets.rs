@@ -3457,7 +3457,10 @@ impl Widgets {
                 button
             }
             "dialog" => {
-                let r = ui.add(toolkit::button::PushButton::secondary(widget.text("text")));
+                let r = ui.add(
+                    toolkit::button::PushButton::secondary(widget.text("text"))
+                        .max_width(ui.available_width()),
+                );
                 if r.clicked() {
                     changed = Some(json!(true));
                 }

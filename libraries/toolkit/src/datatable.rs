@@ -739,6 +739,13 @@ impl<'a> DataTable<'a> {
         // columns again when the table's width or a dragged width changes,
         // but not under somebody's hand.
         let shares = share_widths(columns, self.state, available, 2.0 * half_gap);
+        let text_scale = crate::ui_scale::of(ui.ctx()).text_scale;
+        let scale_changed = ui.data_mut(|d| {
+            let key = focus_id(self.id).with("column-text-scale");
+            let last = d.get_temp::<f64>(key);
+            d.insert_temp(key, text_scale);
+            last.is_some_and(|last| last != text_scale)
+        });
         let place = !ui.is_sizing_pass()
             && !dragged
             && ui.data_mut(|d| {
@@ -758,6 +765,10 @@ impl<'a> DataTable<'a> {
             .max_scroll_height(body);
         for (column, share) in columns.iter().zip(&shares) {
             builder = builder.column(egui_column(column, self.state, *share, place));
+        }
+        if scale_changed {
+            // Reload the widths from the model, including any saved widths.
+            builder.reset();
         }
         if let Some(offset) = scroll_offset {
             builder = builder.vertical_scroll_offset(offset);
@@ -1298,9 +1309,10 @@ fn inline_row(
 
 /// The width of each [`Width::Share`] column (0 for the others) in a table
 /// `available` points wide: the width the person dragged it to, or its share.
-/// The shared columns give way, down to their minimum, before a column after
-/// them is pushed out of the table.
-fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
+/// Reserve just the remainder's minimum. If the shares still need to give
+/// way, take space from the widest text columns before the numeric columns.
+/// Entries for other columns are zero.
+pub fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
     let dragged = |column: &Column| state.widths.get(column.id).copied();
     let mut taken = gap * columns.len().saturating_sub(1) as f32;
     let mut widths = Vec::with_capacity(columns.len());
@@ -1318,31 +1330,36 @@ fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32
         }
         widths.push(width);
     }
-    let mut room = (available - taken).max(0.0);
-    // One that would go below its minimum keeps that, and the others share
-    // the room that is left.
-    let mut held = vec![false; columns.len()];
-    loop {
-        let open = widths.iter().zip(&held).filter(|(_, held)| !**held);
-        let wanted: f32 = open.map(|(width, _)| width).sum();
-        let scale = if wanted > room { room / wanted } else { 1.0 };
-        let mut again = false;
-        for (i, column) in columns.iter().enumerate() {
-            if let Width::Share { min, .. } = column.width
-                && !held[i]
-                && widths[i] * scale < min
-            {
-                (widths[i], held[i], again) = (min, true, true);
-                room = (room - min).max(0.0);
-            }
-        }
-        if !again {
-            for (width, _) in widths.iter_mut().zip(&held).filter(|(_, held)| !**held) {
-                *width *= scale;
-            }
-            return widths;
+    let mut deficit = widths.iter().sum::<f32>() - (available - taken).max(0.0);
+    if deficit > 0.0 {
+        let mut shares = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, column)| match column.width {
+                Width::Share { min, .. } => {
+                    Some((
+                        i,
+                        min,
+                        dragged(column).is_some(),
+                        column.align == Align::End,
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        shares.sort_by(|(a, _, saved_a, end_a), (b, _, saved_b, end_b)| {
+            saved_a
+                .cmp(saved_b)
+                .then_with(|| end_a.cmp(end_b))
+                .then_with(|| widths[*b].total_cmp(&widths[*a]))
+        });
+        for (i, minimum, _, _) in shares {
+            let reduction = deficit.min(widths[i] - minimum);
+            widths[i] -= reduction;
+            deficit -= reduction;
         }
     }
+    widths
 }
 
 /// The egui column for `column`. A shared one starts at `share` points, and is
@@ -1370,6 +1387,27 @@ fn egui_column(
             .resizable(false),
     };
     out.clip(true)
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn table_uses_the_remainder_then_the_widest_text_column_before_numbers() {
+        let columns = [
+            Column::new("wide", "Wide").width(Width::Share { share: 0.5, min: 60. }),
+            Column::new("short", "Short").width(Width::Share { share: 0.25, min: 60. }),
+            Column::new("pid", "PID")
+                .width(Width::Share { share: 0.25, min: 50. })
+                .align(Align::End),
+            Column::new("rest", "Rest").width(Width::Remainder { min: 60. }),
+        ];
+        assert_eq!(
+            share_widths(&columns, &TableState::default(), 400., 0.),
+            [140., 100., 100., 0.]
+        );
+    }
 }
 
 /// `rect` as AccessKit bounds.

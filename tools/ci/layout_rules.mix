@@ -287,12 +287,15 @@ fn one_window($entries,$sizes)
           push($headers,{owner:$w.id,rect:$p.rect,at:$at})
         end
       end
-      if $p.text_rect!=nil and $p.text_clip!=nil and not contains(["field","multiline"],$kind) then
-        $available=intersection($p.rect,$p.text_clip)
-        $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
-        $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
-        $overflow_y=$p.text_rect.h-max(0,overlap_y($p.text_rect,$available))
-        $out=concat($out,compare("label-height",point($name,$overflow_y),point($name.."/clip",0)))
+      if $p.text_rect!=nil and not contains(["field","multiline"],$kind) then
+        if $p.text_clip!=nil then
+          $available=intersection($p.rect,$p.text_clip)
+          $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
+          $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
+        end
+        -- A scrolled row keeps its full allocation even if only part is painted.
+        $overflow_y=max(0,$p.text_rect.h-$p.rect.h)
+        $out=concat($out,compare("label-height",point($name,$overflow_y),point($name.."/box",0)))
       end
       $list_text=$list and contains(["label","cell"],$role)
       $body=$p.secondary!=true and (contains(["button","tab"],$role) or interactive_control($w) or $list_text or $kind=="menubar")
