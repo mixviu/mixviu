@@ -16,6 +16,11 @@
   What `mix --serve` itself says of the connection arrives as before, and the
   two names are no longer listed as commands.
 
+- `on bus.gap` runs only for the broker's own marker. Any client could send an
+  event with the headers of one, or with `bus.gap` as its command, and make a
+  service read its state again as often as it liked. The name is no longer
+  listed as a command.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
