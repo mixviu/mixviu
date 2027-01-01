@@ -929,6 +929,10 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                     ALARM_FIELDS.contains(&name.as_str()),
                     "unknown alarm property"
                 );
+                ensure!(
+                    name != "TRIGGER" || super::alarm::can_ring(token(value)?),
+                    "an alarm needs a length of time such as -PT10M or -P1D, or a UTC moment such as 20270105T090000Z"
+                );
                 if matches!(name.as_str(), "DESCRIPTION" | "SUMMARY") {
                     block.push(format!(
                         "{name}:{}",
@@ -1321,7 +1325,7 @@ mod tests {
                 json!({"trigger":"20260101T000000Z","related":"START"}),
                 "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
             ),
-            (json!({"trigger":"20260101"}), "TRIGGER:20260101\r\n"),
+            (json!({"trigger":"-P1D"}), "TRIGGER:-P1D\r\n"),
             (
                 json!({"trigger":"-PT5M","related":"END"}),
                 "TRIGGER;RELATED=END:-PT5M\r\n",
@@ -1331,6 +1335,12 @@ mod tests {
             alarm["action"] = json!("DISPLAY");
             let patched = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap();
             assert!(patched.contains(line), "{patched}");
+        }
+        // These never ring: a date, a time without a zone, something else.
+        for trigger in ["20260101", "20260101T090000", "tomorrow", "-P1M"] {
+            let alarm = json!({"action":"DISPLAY","trigger":trigger});
+            let error = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap_err();
+            assert!(error.to_string().contains("-PT10M"), "{error}");
         }
         // Another client may write the name in small letters.
         let small = concat!(

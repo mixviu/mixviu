@@ -700,7 +700,8 @@ CREATE TABLE IF NOT EXISTS calendar_alarm (
     account_id INTEGER NOT NULL,
     first INTEGER NOT NULL,
     next INTEGER,
-    until INTEGER
+    until INTEGER,
+    tries INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_alarm_get ON calendar_alarm(account_id, first);
 CREATE INDEX IF NOT EXISTS idx_alarm_next ON calendar_alarm(next) WHERE next IS NOT NULL;

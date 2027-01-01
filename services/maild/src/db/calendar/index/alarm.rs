@@ -16,6 +16,9 @@ use crate::db::{Db, changelog};
 use crate::jmap::StateChange;
 
 pub(crate) const RETRY: i64 = 60_000;
+/// An item that runs out of time this often in a row is left alone until it
+/// is written again.
+const TRIES: i64 = 3;
 /// How long one batch may keep the database from everybody else.
 pub(crate) const LOCK_TIME: Duration = if cfg!(test) {
     Duration::from_secs(10)
@@ -302,7 +305,9 @@ pub(crate) async fn batch_with_budget(
                 result.full = true;
                 break;
             }
-            let Some(doc) = Document::read(&tx, account, &id)? else {
+            let found = (id.parse::<Uuid>(), Document::read(&tx, account, &id)?);
+            let (Ok(item), Some(doc)) = found else {
+                store(&tx, account, &id, None)?;
                 continue;
             };
             let deadline = Instant::now() + budget;
@@ -319,14 +324,20 @@ pub(crate) async fn batch_with_budget(
                 }
             };
             if found.timed_out {
-                tx.execute(
-                    "UPDATE calendar_alarm SET next=?2,until=NULL WHERE event_id=?1",
-                    params![doc.id, now + RETRY],
-                )?;
+                let tries: i64 = tx
+                    .prepare_cached(
+                        "UPDATE calendar_alarm SET next=?2,until=NULL,tries=tries+1
+                         WHERE event_id=?1 RETURNING tries",
+                    )?
+                    .query_row(params![doc.id, now + RETRY], |row| row.get(0))?;
+                if tries >= TRIES {
+                    tracing::warn!(item = %doc.id, "calendar alarms take too long, given up");
+                    store(&tx, doc.account, &doc.id, None)?;
+                }
                 continue;
             }
             if !found.ringing.is_empty() {
-                let state = record(&tx, doc.account, doc.id.parse()?)?;
+                let state = record(&tx, doc.account, item)?;
                 result.states.insert(doc.account, state);
             }
             let mut times = Times::from(&found, now);

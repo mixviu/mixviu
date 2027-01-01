@@ -208,19 +208,28 @@ fn fixed_moment(value: &str) -> Option<i64> {
     }
 }
 
+/// Days and seconds from the start or the end.
+fn distance(value: &str) -> Option<(i64, i64)> {
+    let (sign, length) = match value.strip_prefix('-') {
+        Some(length) => (-1, length),
+        None => (1, value),
+    };
+    let span = duration_span(length).ok()?;
+    let days = i64::from(span.get_weeks()) * 7 + i64::from(span.get_days());
+    Some((sign * days, sign * (span_seconds(span)? - days * 86_400)))
+}
+
+/// Whether an alarm with this trigger can ring at all.
+pub(super) fn can_ring(value: &str) -> bool {
+    fixed(value) || distance(value).is_some()
+}
+
 fn trigger(alarm: &Component) -> Option<Trigger> {
     let property = alarm.property("TRIGGER")?;
     if let Some(at) = fixed_moment(&property.value) {
         return Some(Trigger::At(at));
     }
-    let (sign, length) = match property.value.strip_prefix('-') {
-        Some(length) => (-1, length),
-        None => (1, property.value.as_str()),
-    };
-    let span = duration_span(length).ok()?;
-    let days = i64::from(span.get_weeks()) * 7 + i64::from(span.get_days());
-    let seconds = sign * (span_seconds(span)? - days * 86_400);
-    let days = sign * days;
+    let (days, seconds) = distance(&property.value)?;
     let end = property
         .parameter("RELATED")
         .is_some_and(|related| related.eq_ignore_ascii_case("END"));

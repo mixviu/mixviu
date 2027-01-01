@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use datetime::Utc;
 
 use crate::db::calendar::alarm;
 use crate::jmap::{AppState, StateChange};
@@ -36,7 +37,9 @@ impl Pass {
             Err(error) => {
                 tracing::warn!(%error, "Calendar alarms will retry in 60 seconds");
                 self.as_of = None;
-                self.retry = Some(now + alarm::RETRY);
+                // It may have waited for a held send before it failed.
+                let failed = now.max(Utc::now().timestamp_millis());
+                self.retry = Some(failed + alarm::RETRY);
                 self.retry
             }
         };

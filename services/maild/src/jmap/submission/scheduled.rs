@@ -20,6 +20,9 @@ mod alarms;
 mod release;
 /// There is more to do now, whatever the clock has become since.
 const AT_ONCE: i64 = 0;
+/// The year 2200. With nothing to do the timer still tells of a clock that
+/// was set.
+const NEVER: i64 = 7_258_118_400_000;
 pub(crate) use release::spawn;
 #[cfg(test)]
 mod tests;

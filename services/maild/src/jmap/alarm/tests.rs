@@ -50,6 +50,27 @@ async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
 }
 
 #[tokio::test]
+async fn an_item_that_never_gets_done_is_given_up_until_it_is_written() {
+    let f = Fixture::new().await;
+    let start = (Utc::now() - datetime::Duration::minutes(5)).format("%Y%m%dT%H%M%SZ");
+    let body = format!(
+        "DTSTART:{start}\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"
+    );
+    f.put("VEVENT", "daily", &body).await;
+    let mut now = Utc::now().timestamp_millis();
+    for left in [1, 1, 0] {
+        alarm::batch_with_budget(&f.db, now, Duration::ZERO, alarm::LOCK_TIME)
+            .await
+            .unwrap();
+        assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), left);
+        now += alarm::RETRY;
+    }
+    assert_eq!(alarm::next(&f.db).await.unwrap(), None);
+    f.put("VEVENT", "daily", &body).await;
+    assert_eq!(f.page().await["list"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_broken_item_does_not_silence_the_others() {
     let f = Fixture::new().await;
     f.put("VTODO", "broken", &TODO.replace("2001", "2000"))

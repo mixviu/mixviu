@@ -520,13 +520,11 @@ async fn run_step(
     if next.is_some_and(|due| due <= Utc::now().timestamp_millis()) {
         return Ok(());
     }
-    timer.arm(next)?;
-    match next {
-        Some(due) => tokio::select! {
-            result = timer.wait(due) => result?,
-            _ = state.db.scheduled_wake.notified() => {},
-        },
-        None => state.db.scheduled_wake.notified().await,
+    let due = next.unwrap_or(super::NEVER);
+    timer.arm(due)?;
+    tokio::select! {
+        result = timer.wait(due) => result?,
+        _ = state.db.scheduled_wake.notified() => {},
     }
     Ok(())
 }
@@ -555,9 +553,8 @@ impl RealtimeTimer {
             .map_err(std::io::Error::from)
     }
 
-    fn arm(&self, due: Option<i64>) -> std::io::Result<()> {
+    fn arm(&self, due: i64) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
-        let due = due.unwrap_or(0);
         let time = libc::itimerspec {
             it_interval: libc::timespec {
                 tv_sec: 0,
@@ -846,7 +843,7 @@ async fn idle_scheduler_waits_only_for_a_change() {
 
 #[cfg(all(test, target_os = "linux"))]
 #[tokio::test]
-async fn idle_scheduler_disarms_previous_kernel_deadline() {
+async fn idle_scheduler_keeps_only_the_watch_for_a_clock_change() {
     use std::os::fd::AsRawFd;
 
     let (_dir, built) = super::tests::fixture().await;
@@ -854,7 +851,7 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
     drop(built);
     let timer = RealtimeTimer::new().unwrap();
     timer
-        .arm(Some(Utc::now().timestamp_millis() + 60_000))
+        .arm(Utc::now().timestamp_millis() + 60_000)
         .unwrap();
     state.db.scheduled_wake.notify_one();
     run_step(&state, &timer, &mut alarms::Pass::default())
@@ -869,7 +866,7 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
     );
     // SAFETY: timerfd_gettime succeeded and filled spec.
     let remaining = unsafe { spec.assume_init() }.it_value;
-    assert_eq!((remaining.tv_sec, remaining.tv_nsec), (0, 0));
+    assert!(remaining.tv_sec > 100 * 365 * 86_400);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -880,7 +877,7 @@ impl RealtimeTimer {
     fn new() -> std::io::Result<Self> {
         Ok(Self)
     }
-    fn arm(&self, _due: Option<i64>) -> std::io::Result<()> {
+    fn arm(&self, _due: i64) -> std::io::Result<()> {
         Ok(())
     }
     async fn wait(&self, due: i64) -> std::io::Result<()> {

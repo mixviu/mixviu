@@ -47,7 +47,11 @@ latest due first. `more` means there are others. Pass an array of IDs to
 check particular alarms. While the index rebuilds, `pending` is true and
 maild pushes again when it is ready. `pending` beside a list means that
 maild ran out of time: keep the alarms you know and ask again after a
-minute. The state only tracks pushes. An alarm can expire quietly between
+minute. Nothing in the answer says when an alarm stops: take it down when a
+read no longer lists it. After a clock was set back maild works every alarm
+out again, unless it was restarted in between; a mark made under the wrong
+clock stays. An alarm written with a date or a local time is refused by
+`CalendarEvent/set`, since it could never ring. The state only tracks pushes. An alarm can expire quietly between
 reads.
 
 Visible calendars ring for display and sound alarms, even on declined
