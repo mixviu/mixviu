@@ -83,7 +83,7 @@ datetime.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["std", "env-filter", "fmt", "registry", "tracing-log"] }
 tokio = { version = "=1.54.2", features = ["rt", "time", "macros", "sync"] }
-egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
+egui = { version = "=0.38.1", default-features = false, features = ["default_fonts"] }
 
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
