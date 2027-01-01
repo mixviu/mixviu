@@ -125,7 +125,7 @@ end
 -- stays reachable even at large text sizes.
 fn empty_panel($id,$hint,$action)
   $placements={}
-  $placements[$action]={edge:"bottom",size:"content",measure:true}
+  $placements[$action]={edge:"bottom",size:"content",measure:true,separator:false}
   $placements[$hint]={edge:"fill"}
   return part($id,{widget:"dock",children:[$action,$hint],placements:$placements})
 end

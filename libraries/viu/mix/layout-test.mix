@@ -34,6 +34,7 @@ $hint=$n.empty.definition.properties
 check($hint.wrap and $hint.centered_justified and $hint.align=="center","centre wrapped hints on both axes")
 $panel=$l.empty_panel("setup","hint","configure").setup
 check($panel.children[0]=="configure" and $panel.placements.configure.measure and $panel.placements.hint.edge=="fill","keep actions in view")
+check($panel.placements.configure.separator==false,"no line above setup actions")
 $nullable=$l.document("sample","sample",[{root:{widget:"control",definition:{id:"root",kind:"divider",initial:nil,label:"null"}}}])
 check(contains($nullable,": nil") and contains($nullable,'"null"'),"distinguish absent values from text")
 $tools=$l.tool_row("tools",["toggle","path"],{header:true}).tools
