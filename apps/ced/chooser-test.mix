@@ -72,7 +72,7 @@ end
   $key=require(path_join($dir,"key.mix"))
   $ui=require(path_join($dir,"ui.mix"))
   $mail=require(path_join($dir,"mail.mix"))
-  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
+  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},keys:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
   verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
@@ -328,6 +328,26 @@ end
   $picked=$chooser.chosen($asked,{request:"driven",correlation:$asked.chooser.body.correlation,response:0,uris:["file:///tmp/picked.txt"]})
   $command=json_parse(read_file($command_file))
   verify($picked.chooser==nil and $picked.status_failure==nil and $command.name=="save" and $command.path=="/tmp/picked.txt" and $command.caller=="local:agent","The answered requester of a program's pick saves under its name")
+  -- A row that is off by the time of the pick does nothing, and the status line says why.
+  for $name in [nil,"local:agent"]
+    $headers=merge({broker_origin:"local",from:"comp","viu-call":"stale-pick"},if $name==nil then {} else {comp_caller:$name} end)
+    for $case in [[{tabs:[]},"edit.undo","Undo isn't available now","action_conflict"],[{},"file.send","Send isn't available now","action_conflict"],[{goto_dialog:true},"edit.undo","Finish the open dialog first","dialog_busy"]]
+      $stale=merge($naming,merge({actions:[{id:"edit.undo",label:"Undo"},{id:"file.send",label:"Send"}]},$case[0]))
+      write_file($reply_file,"{}")
+      write_file($command_file,"{}")
+      $after=$bus.bus_command($stale,{command:"ced.execute",args:{id:$case[1]},headers:$headers})
+      $answered=json_parse(read_file($reply_file))
+      verify($answered.rc==10 and $answered.body.error_code=="CONFLICT" and $answered.body.message==$case[2],"A pick of a row that is off is refused: "..json_encode([$name,$case]))
+      verify($after.status=="Failed: "..$case[2] and $after.status_failure==$case[3],"And the status line says why: "..json_encode([$name,$case]))
+      verify(read_file($command_file)=="{}" and len($after.queue)==0,"And nothing runs: "..json_encode([$name,$case]))
+    end
+  end
+  -- So does a pick that fails for another reason, also a program's.
+  $second=$bus.bus_command($asked,merge($driven,{args:{id:"file.save_as"}}))
+  verify($second.chooser!=nil and $second.status=="Failed: Finish the open dialog first" and $second.status_failure=="dialog_busy","A program's pick behind an open requester says so")
+  -- A program's own call answers the program, and leaves the status line alone.
+  $quiet=$bus.bus_command(merge($naming,{actions:[{id:"file.save_as"}],goto_dialog:true,status:""}),{command:"ced.execute",args:{id:"file.save_as"},headers:{broker_origin:"local",from:"example","viu-call":"own-save"}})
+  verify($quiet.status=="" and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","A program's own call doesn't write the status line")
   -- The name still decides whose edit it is.
   $edited=$bus.bus_command(merge($naming,{actions:[{id:"edit.duplicate_line"}]}),merge($driven,{args:{id:"edit.duplicate_line"}}))
   $command=json_parse(read_file($command_file))
