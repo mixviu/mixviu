@@ -165,14 +165,15 @@ fn egress($st, $f)
     $c = _call($st, "turn/interrupt", {threadId: $st.thread, turnId: $st.turn}, nil, "interrupt")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == nil and $id != nil then
-    -- agentd answering one of our approval requests
+    -- agentd answering one of our approval requests. On a stop it answers the
+    -- open ones "cancelled" before it sends session/cancel.
     $key = to_string($id)
     $asked = $st.approvals[$key]
     if $asked == nil then return {state: $st, lines: [], inject: []} end
     $st.approvals = delete($st.approvals, $key)
     $outcome = if type($f.result) == "map" then $f.result.outcome else nil end
     $decision = if type($outcome) == "map" and $outcome.outcome == "selected" and contains(["accept", "acceptForSession"], $outcome.optionId) then $outcome.optionId
-      elif $st.cancelling then "cancel" else "decline" end
+      elif $st.cancelling or ($asked.tool and type($outcome) == "map" and $outcome.outcome == "cancelled") then "cancel" else "decline" end
     $answer = if $asked.tool then tool_answer($decision) else {decision: $decision} end
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $asked.id, result: $answer})], inject: []}
   end
@@ -217,10 +218,34 @@ fn _settle_start($st)
   return {state: $st, lines: [], msgs: []}
 end
 
+-- Text for a card: no control, direction or line characters, and a cut shows.
+fn _card_text($s, $max)
+  $s = re_replace($s, "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ")
+  return if len($s) > $max then slice($s, 0, $max - 1) .. "…" else $s end
+end
+
+-- A server chooses its tools' names. One with a colon and braces in it could
+-- pass for arguments on the card, so odd characters are percent-encoded, which
+-- also keeps two names apart that differ in such a character only.
+fn _card_name($s)
+  return _card_text(url_encode(to_string($s)), 48)
+end
+
+-- The first whole number in a JSON line that a Mix number can't hold exactly,
+-- or nil. Digits inside strings don't count. Codex writes a fraction as the
+-- double it is, so that one is the same here.
+fn _inexact_number($line)
+  $bare = re_replace($line, "\"(?:[^\"\\\\]|\\\\.)*\"", " ")
+  for $n in re_split($bare, "[^0-9.eE+-]+")
+    if len($n) > 15 and re_match($n, "^-?[0-9]+$") and json_encode(json_parse($n)) != $n then return $n end
+  end
+  return nil
+end
+
 fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = {id: $m.id, tool: $tool}
-  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  $call = {toolCallId: $m.params.itemId ?? $key, title: _card_text($title, 200), kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
     params: {sessionId: $st.thread, toolCall: $call, options: $options}}]}
 end
@@ -229,9 +254,14 @@ end
 -- own, and codex passes on its _meta, so the mark proves nothing. Codex announces
 -- each call before it asks about it: a question is an approval only when it
 -- matches such a call that it has not asked about yet.
+-- A server can still copy a question about its own open call. That wins it one
+-- card and a bare yes: it runs no call, and the card shows only what codex
+-- announced (ruling of 1 Jan 2027, PR #1507). Codex's own question wants no data.
 fn _asked_call($st, $p)
   $t = $p._meta
-  if type($t) != "map" or $t.codex_approval_kind != "mcp_tool_call" then return nil end
+  if type($t) != "map" or $t.codex_approval_kind != "mcp_tool_call" or type($t.tool_name) != "string" then return nil end
+  $form = $p.requestedSchema
+  if $p.mode != "form" or type($form) != "map" or not deep_eq($form.properties ?? {}, {}) or not deep_eq($form.required ?? [], []) then return nil end
   for $id in keys($st.calls)
     $c = $st.calls[$id]
     if not $c.asked and $c.server == $p.serverName and $c.tool == $t.tool_name and deep_eq($c.args, $t.tool_params ?? {}) then return $id end
@@ -244,7 +274,7 @@ fn _tool_approval($st, $m, $call)
   $st.calls[$call].asked = true
   $m.params.itemId = $call
   $options = filter($PERMISSION_OPTIONS, fn($o) = $o.kind != "allow_always")
-  $title = "Use " .. to_string($c.server) .. "." .. to_string($c.tool) .. ": " .. json_encode($c.args)
+  $title = "Use " .. _card_name($c.tool) .. " from " .. _card_name($c.server) .. ": " .. json_encode($c.args)
   return _approval($st, $m, "other", $title, true, $options)
 end
 
@@ -293,13 +323,21 @@ fn ingress($st, $line)
   end
   -- a request from codex
   if $m.id != nil and $m.method != nil then
-    $p = $m.params ?? {}
+    $p = $m.params
+    if type($p) != "map" then
+      return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd needs params as an object for " .. $m.method}})], msgs: []}
+    end
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
       return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
     elif $m.method == "mcpServer/elicitation/request" then
       $call = _asked_call($st, $p)
+      $odd = if $call != nil then $st.calls[$call].inexact else nil end
+      if $odd != nil then
+        return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601,
+          message: "agentd can't show this call exactly: the number " .. $odd .. " is too large. If the tool takes it as text, send it as text."}})], msgs: []}
+      end
       if $call != nil then return _tool_approval($st, $m, $call) end
     end
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
@@ -315,7 +353,7 @@ fn ingress($st, $line)
   elif $method == "item/started" and type($p.item) == "map" then
     $t = tool_start($p.item)
     if $t == nil then return $none end
-    if $p.item.type == "mcpToolCall" then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false} end
+    if $p.item.type == "mcpToolCall" then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false, inexact: _inexact_number($line)} end
     return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call", toolCallId: $p.item.id, title: $t.title, kind: $t.kind, status: "in_progress", rawInput: $t.raw})]}
   elif $method == "item/completed" and type($p.item) == "map" then
     $item = $p.item
@@ -342,7 +380,7 @@ fn ingress($st, $line)
     return _settle_start($st)
   elif $method == "turn/completed" then
     $st.calls = {}
-    if $st.prompt == nil then return $none end
+    if $st.prompt == nil then return {state: $st, lines: [], msgs: []} end
     $id = $st.prompt
     $turn = $p.turn ?? {}
     $cancelled = $st.cancelling or $turn.status == "interrupted"
