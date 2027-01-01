@@ -437,8 +437,8 @@ fn event_write($box, $b)
     $current = ($old.list ?? [])[0]
     if $current == nil or $current.id != $id or $current.kind != "event" then return rejected("CalendarEvent/get",{type:"notFound"}) end
     if not $R.private_event($current.item) then return rejected("CalendarEvent/get",{type:"notPrivate"}) end
+    if $R.repeated_event($current.item) then return rejected("CalendarEvent/get",{type:"repeatedEvent"}) end
     if $b.act == "event.change" then
-      if $R.repeated_event($current.item) then return rejected("CalendarEvent/get",{type:"repeatedEvent"}) end
       $update = {}
       $update[$id] = $R.event_patch($b)
       $r = method($box,"CalendarEvent/set",{update:$update})
@@ -846,28 +846,40 @@ fn submit_mail($box,$attempt)
   return $again
 end
 
-fn submission_id($box,$email,$stop = false)
+fn submissions($box,$email,$status = nil,$limit = 1)
   $filter = {emailIds:[$email]}
-  $r = method($box,"EmailSubmission/query",{filter:$filter,limit:1})
-  if type($r.ids) != "list" or (len($r.ids) > 0 and type($r.ids[0]) != "string") then raise("MAILD","EmailSubmission/query: invalidResponse") end
-  -- A reschedule can leave an older cancellation with a later sendAt.
-  if $stop and ($r.total ?? 0) > 1 then
-    for $status in ["pending","final"]
-      $match = method($box,"EmailSubmission/query",{filter:merge($filter,{undoStatus:$status}),limit:1})
-      if len($match.ids) > 0 then return $match.ids[0] end
-    end
-  end
-  return $r.ids[0]
+  if $status != nil then $filter.undoStatus = $status end
+  $ids = method($box,"EmailSubmission/query",{filter:$filter,limit:$limit}).ids
+  if type($ids) != "list" or any($ids,fn($id) = type($id) != "string") then raise("MAILD","EmailSubmission/query: invalidResponse") end
+  return $ids
 end
 
+-- What maild still sends by itself, for an operator who pauses the agent.
+fn held_mail($box)
+  $r = method($box,"EmailSubmission/query",{filter:{undoStatus:"pending"},sort:[{property:"sendAt",isAscending:true}],limit:1,calculateTotal:true})
+  if type($r.ids) != "list" or type($r.total) != "number" then raise("MAILD","EmailSubmission/query: invalidResponse") end
+  if len($r.ids) == 0 then return {mails:0} end
+  return {mails:$r.total,next:one($box,"EmailSubmission/get",$r.ids[0]).sendAt}
+end
+
+-- After a new time was set an older, cancelled submission is still there. So first
+-- what is held, then what has gone out, and last a stop that is only repeated.
+-- Only this call's own stop removes the draft: somebody else may have stopped the
+-- mail to work on it.
 fn stop_mail($box,$email)
-  $id = submission_id($box,$email,true)
-  if $id == nil then return rejected("EmailSubmission/query",{type:"notHeld"}) end
+  $ids = submissions($box,$email,"pending",50)
+  if len($ids) == 0 then
+    if len(submissions($box,$email,"final")) > 0 then return rejected("EmailSubmission/query",{type:"cannotUnsend"}) end
+    if len(submissions($box,$email)) > 0 then return {stopped:true} end
+    return rejected("EmailSubmission/query",{type:"notHeld"})
+  end
   $update = {}
-  $update[$id] = {undoStatus:"canceled"}
+  for $id in $ids $update[$id] = {undoStatus:"canceled"} end
   $r = method($box,"EmailSubmission/set",{update:$update})
-  if not has_key($r.updated ?? {},$id) then return rejected("EmailSubmission/set",($r.notUpdated ?? {})[$id]) end
-  -- A repeat after a lost answer may find the draft gone or filed elsewhere.
+  for $id in $ids
+    if not has_key($r.updated ?? {},$id) then return rejected("EmailSubmission/set",($r.notUpdated ?? {})[$id]) end
+  end
+  -- A person may have deleted the draft or filed it elsewhere.
   $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
   if not contains($draft.notFound ?? [],$email) then
     $folders = email_row($draft,$email).mailboxIds
@@ -886,9 +898,9 @@ fn settle_mail($box,$attempt,$now)
   -- A move to Sent between the query and destroy invalidates the destroy.
   $state = method($box,"Email/get",{ids:[]}).state
   if type($state) != "string" then raise("MAILD","Email/get: invalidResponse") end
-  if submission_id($box,$attempt.email) != nil then return $R.accepted_mail($attempt) end
+  if len(submissions($box,$attempt.email)) > 0 then return $R.accepted_mail($attempt) end
   discard_draft($box,$attempt.email,$state)
   -- Acceptance commits before filing. Check again with the draft gone.
-  if submission_id($box,$attempt.email) != nil then return $R.accepted_mail($attempt) end
+  if len(submissions($box,$attempt.email)) > 0 then return $R.accepted_mail($attempt) end
   return merge($attempt.refusal ?? {refused:"notSent",why:"EmailSubmission/query: notSent"},{removed:true})
 end

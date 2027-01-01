@@ -1068,7 +1068,8 @@ end
 on agentmail.pause desc "{address?}: its lines wait; without an address, all"
   if not for_operator() then return end
   if body().address != nil and bound() == nil then return end
-  for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
+  $paused = if body().address != nil then [body().address] else keys($S.a) end
+  for each $address in $paused
     $S.a[$address].paused = "asked"
     if $S.a[$address].replacing then
       cancel_replacement($address)
@@ -1080,7 +1081,13 @@ on agentmail.pause desc "{address?}: its lines wait; without an address, all"
     check_anew($address)
   end
   save()
-  reply(0, json_encode({ok: true}))
+  -- A pause doesn't reach what maild holds. Eight seconds for all mailboxes together.
+  $deadline = monotonic() + 8
+  $held = {}
+  for each $address in $paused
+    try $held[$address] = $M.held_mail(merge($S.box[$address],{deadline:$deadline})) catch $msg $held[$address] = {unknown:true} end
+  end
+  reply(0, json_encode({ok: true, held: $held}))
 end
 on agentmail.resume desc "{address}: offer what is unread again"
   if not for_operator() then return end
@@ -1254,8 +1261,9 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
     end
     if $no != nil then
       $why = {CONTACTS: $R.CONTACTS, STRANGER: "A limited session can write only to persons.",
-        UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered."}
-      refuse($no, $why[$no])
+        UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered.",
+        UNREADABLE: "An address on this mail cannot be read, so nobody was written to. You may reply to the sender alone."}
+      refuse(if $no == "UNREADABLE" then "REFUSED" else $no end, $why[$no])
       return
     end
   end
@@ -1325,7 +1333,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
       return
     end
     $messages = {cannotUnsend:"This mail has already gone out.",notHeld:"There is no held mail with this key.",
-      repeatedEvent:"This event repeats. A change would move the whole series."}
+      repeatedEvent:"This event repeats, and this would affect the whole series. Ask a person to do it."}
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $messages[$r.refused] ?? $why)
     return
   end

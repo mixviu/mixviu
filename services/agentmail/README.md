@@ -121,7 +121,8 @@ Only qualifying items carry `person: true`.
   when the mail goes out. The order uses a slot on the day it is placed.
 - `do {act: "mail.stop", key}` cancels a held mail and removes the draft.
   Wait for confirmation of the order first. A second stop is harmless.
-  Stopping does not restore the slot.
+  Stopping does not restore the slot. If a person stopped the mail first, the
+  draft stays.
 - `do {act: "mail.reply", key, text}` answers the verified sender. Add
   `all: true` to copy the original To and Cc recipients, excluding the
   sender, the mailbox's own addresses and duplicates. An unreadable address
@@ -133,7 +134,8 @@ Only qualifying items carry `person: true`.
   `2027-01-05T01:00:00Z`. For a private event that does not repeat, use
   `do {act: "event.change", key}` with a new `title`, both `start` and `end`,
   or all three. Only those fields change. Remove a private event with
-  `do {act: "event.remove", key}`.
+  `do {act: "event.remove", key}`. Both refuse an event that repeats: its key
+  stands for the whole series.
 
 In a wake or a read by key, `others` lists up to 20 plain addresses from To
 and Cc after the same exclusions. `others_left` counts any it cannot show,
@@ -215,7 +217,7 @@ agentmail asks maild to remove the draft. A lost or ambiguous answer, including
 `serverFail`, keeps both. Each action has up to 30 seconds. Mail submission
 starts only when at least eight seconds remain, and the tool waits up to 40
 seconds for the action's reply. A confirmed mail with the same goal, subject,
-text and send time is refused within the same turn. A plain reply and a
+text, send time and choice of `all` is refused within the same turn. A plain reply and a
 reply to all have the same goal. Different changes to one event and its
 removal count separately.
 
@@ -253,7 +255,10 @@ support again when the stream opens.
 
 - `agentmail.start {address}`, `agentmail.bind {address, session}`
 - `agentmail.pause {address?}`: lines wait, and the agent can't send. Without an
-  address, all of them.
+  address, all of them. `held` in the answer says for each mailbox how many mails
+  maild still holds and when the next goes out, or `unknown`. They go out
+  despite the pause. Stop them in the mailbox, or lock the account in maild,
+  which holds them back.
 - `agentmail.resume {address}`: what is unread is offered again. A line that wakes nobody by itself,
   such as one in a group that names nobody, comes with the next line that does. While a turn of a paused mailbox is
   still running it refuses with `BUSY`: that turn's end could mark lines read that nobody has

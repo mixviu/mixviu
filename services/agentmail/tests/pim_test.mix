@@ -99,7 +99,7 @@ $many = $good
 $many.cc = concat([{email:"not an address"},{email:nil}],map(range(1,21),fn($i) = {name:"private",email:to_string($i) .. "@example.test"}))
 $many.subject = repeat("x",16384)
 $all = $R.reply_to($many,[$me])
-check("unreadable refuses all",$R.permission("mail.reply",$all,[],filter($all,fn($p) = $p != nil),false) == "CONTACTS")
+check("unreadable refuses all",$R.permission("mail.reply",$all,[],filter($all,fn($p) = $p != nil),false) == "UNREADABLE")
 $one = batch([$R.wake_mail($many,[$me])]).lines[0]
 check("display cap counts unreadable",len($one.others) == 20 and $one.others_left == 3 and $one.others[0] == "1@example.test")
 check("addresses reduce text allowance",byte_length($one.subject) + byte_length(join($one.others,"")) < 16384 and $R.item_bytes($one) == 16384)

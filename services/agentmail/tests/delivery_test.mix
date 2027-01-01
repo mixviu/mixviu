@@ -138,16 +138,21 @@ fn answer($name,$a)
   if $name == "EmailSubmission/query" then
     check("query by email",deep_eq($a.filter.emailIds,["draft"]))
     if $mode == "pending" or $mode == "final" then
-      if $a.filter.undoStatus == nil then return {ids:["old-stop"],total:2} end
+      if $a.filter.undoStatus == nil then return {ids:["old-stop"]} end
       if $a.filter.undoStatus != $mode then return {ids:[]} end
+      if $mode == "pending" then return {ids:["sub","sub2"]} end
+    elif $a.filter.undoStatus != nil then
+      return {ids:[]}
     end
     return {ids:if $mode == "never" then [] else ["sub"] end}
   end
   if $name == "EmailSubmission/set" then
     if $a.update != nil then
-      check("cancel submission",deep_eq($a.update,{sub:{undoStatus:"canceled"}}))
+      $want = {}
+      for $id in if $mode == "pending" then ["sub","sub2"] else ["sub"] end $want[$id] = {undoStatus:"canceled"} end
+      check("cancel all that is held",deep_eq($a.update,$want))
       if $mode == "final" then return {notUpdated:{sub:{type:"cannotUnsend",undoStatus:"final"}}} end
-      return {updated:{sub:{undoStatus:"canceled"}}}
+      return {updated:$want}
     end
     if $mode == "contacts" then
       return {notCreated:{a:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
@@ -460,7 +465,7 @@ $M.draft_mail($box,$reply,$dest)
 $message = $calls[0][1].create.a
 check("sender only in To, distinct others in Cc",deep_eq($message.to,[{email:$ann}]) and deep_eq($message.cc,[{email:$bob},{email:$eve}]) and $message.bcc == nil)
 $plain = delete($reply,"all")
-check("one reply goal",deep_eq($M.destination($box,$plain).to,[$ann]) and $R.goal($plain) == $R.goal($reply) and $R.action_payload($plain) == $R.action_payload($reply))
+check("one reply goal",deep_eq($M.destination($box,$plain).to,[$ann]) and $R.goal($plain) == $R.goal($reply) and $R.action_payload($plain) != $R.action_payload($reply))
 $read = $M.read_item($box,{key:"mail:a"},[$ann])
 $ids = ["a"]
 $wake = $M.fresh_mail($box,$initial,$book,true)
@@ -477,13 +482,13 @@ for $mode_name in ["pending","canceled","final","never"]
   $calls = []
   $result = $M.perform($box,$stop,{})
   if $mode == "pending" then
-    check("stop active hold before removing draft",$result.stopped and $calls[4][0] == "Email/set" and $calls[4][1].ifInState == "fence" and deep_eq($calls[4][1].destroy,["draft"]))
+    check("stop active hold before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
   elif $mode == "canceled" then
-    check("stop again",$result.stopped and len($calls) == 3)
+    check("stop again, and leave the draft",$result.stopped and len($calls) == 3)
   elif $mode == "final" then
-    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 4)
+    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 2)
   else
-    check("never held",$result.refused == "notHeld" and len($calls) == 1)
+    check("never held",$result.refused == "notHeld" and len($calls) == 3)
   end
 end
 print("delivery and fault fixtures passed")

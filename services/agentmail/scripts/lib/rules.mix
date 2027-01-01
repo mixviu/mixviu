@@ -542,6 +542,7 @@ fn private_action($act) = contains(["event.add","event.change","event.remove","m
 fn permission($act, $to, $persons, $contacts, $restricted)
   if private_action($act) then return if $restricted then "STRANGER" else nil end end
   if $act == "mail.reply" and len($to) == 0 then return "UNVERIFIED" end
+  if $act == "mail.reply" and any($to, fn($p) = not recipient($p)) then return "UNREADABLE" end
   if len($to) == 0 or any($to, fn($p) = not _address($p) or not is_person($contacts, $p)) then return "CONTACTS" end
   if $restricted and len(missing($to, $persons)) > 0 then return "STRANGER" end
   return nil
@@ -739,7 +740,7 @@ end
 
 -- Full payload identity is separate from the recipient-level mail block.
 -- Keep a digest so the deduplication check does not depend on the excerpt.
-fn action_payload($b) = hash_sha256(json_encode([$b.act,goal($b),$b.subject,$b.text,$b.topic,$b.at]))
+fn action_payload($b) = hash_sha256(json_encode([$b.act,goal($b),$b.subject,$b.text,$b.topic,$b.at,$b.all == true]))
 
 fn accepted_mail($attempt)
   $answer = {key:"mail:" .. $attempt.email}

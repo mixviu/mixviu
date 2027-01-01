@@ -144,7 +144,9 @@ check($R.warn_action($prior,"second",$rename),"first change still warns in a lat
 for $extra in [{guests:[{address:$ann}]},{rule:"FREQ=WEEKLY"},{added:[{}]},{excluded:[{}]},{changes:{date:{cancelled:true}}}]
   $meeting.item = $extra
   $why = if $extra.guests != nil then "notPrivate" else "repeatedEvent" end
-  check($M.event_write($box,$rename).refused == $why,"no change to guest event or series")
+  for $write in [$rename,{act:"event.remove",key:$edit.key}]
+    check($M.event_write($box,$write).refused == $why,"no change to guest event or series, and no removal")
+  end
 end
 $meeting.kind = "todo"
 $meeting.item = {title:"task"}

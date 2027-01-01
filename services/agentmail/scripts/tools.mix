@@ -6,7 +6,7 @@ $str = {type: "string"}
 $many = {oneOf: [$str, {type: "array", items: $str}]}
 $TOOLS = [
   {name: "do", annotations: {readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false},
-    description: "chat.send with text and chat ID or to addresses and optional topic. mail.send with to, subject, text and optional at from one minute to 365 days ahead. mail.stop with a held mail key. mail.reply with key and text answers the verified sender. Set all to true to copy the other To and Cc recipients. All must be contacts. For private events use event.add with title, start and end, event.change with key and a new title or both times or both (no series), or event.remove with key. All times are UTC YYYY-MM-DDTHH:MM:SSZ. Limited sessions may write only to persons and cannot stop mail or change the calendar.",
+    description: "chat.send with text and chat ID or to addresses and optional topic. mail.send with to, subject, text and optional at from one minute to 365 days ahead. mail.stop with a held mail key. mail.reply with key and text answers the verified sender. Set all to true to copy the other To and Cc recipients. All must be contacts. For private events use event.add with title, start and end, event.change with key and a new title or both times or both, or event.remove with key. Neither takes an event that repeats. All times are UTC YYYY-MM-DDTHH:MM:SSZ. Limited sessions may write only to persons and cannot stop mail or change the calendar.",
     inputSchema: {type: "object", additionalProperties: false, required: ["act"], properties: {
       act: {type: "string", enum: ["chat.send","mail.send","mail.reply","mail.stop","event.add","event.change","event.remove"]},
       at: $str, all: {type:"boolean"},
