@@ -615,10 +615,7 @@ fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
 
 #[test]
 fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard() {
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
+    use egui_kittest::{Harness, kittest::Queryable};
     for (scene, actions) in [
         (
             include_str!("../../../share/scenes/calendar/scene.mix"),
@@ -695,10 +692,7 @@ fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard
 
 #[test]
 fn launcher_search_keeps_its_accessible_name_and_submits_after_typing() {
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
+    use egui_kittest::{Harness, kittest::Queryable};
     let view = SceneView::new(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(440.0, 700.0))

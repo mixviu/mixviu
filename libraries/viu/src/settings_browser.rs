@@ -5214,7 +5214,7 @@ mod search_input_tests {
                         let (mut side, _) = sidebar_card(ui, "test", card, look, false);
                         toolkit::pane_scroll::show(&mut side, egui::ScrollArea::vertical(), |ui| {
                             let row = Rect::from_min_size(card.min, vec2(card.width(), 30.0));
-                            collection::row_surface(ui, row, true, false);
+                            toolkit::collection::row_surface(ui, row, true, false);
                             ui.allocate_space(vec2(100., 800.));
                         });
                     });
