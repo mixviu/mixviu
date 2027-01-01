@@ -380,7 +380,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     {
         start["zone"] = json!(zone);
     }
-    let who = people(&field);
+    let who = people(field);
     let mut value = json!({
         "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
         "start": start, "duration": row.duration, "repeats": repeats,
@@ -389,7 +389,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     if repeats {
         value["occurrence"] = json!(row.original);
     }
-    pim::links(&mut value, &field);
+    pim::links(&mut value, field);
     Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
 }
 

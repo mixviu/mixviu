@@ -22,7 +22,6 @@ pub(super) struct Projection {
     kind: &'static str,
     ahead: Option<Entry>,
     past: Option<Entry>,
-    stamp: Option<i64>,
 }
 
 pub(super) fn project(
@@ -33,7 +32,6 @@ pub(super) fn project(
         kind: schedule.kind,
         ahead: None,
         past: None,
-        stamp: schedule.stamp.map(|at| at * 1000),
     };
     let changed = schedule.modified_at.or(schedule.stamp).map(|at| at * 1000);
     let mut status = ExpansionStatus::Complete;
@@ -146,7 +144,6 @@ pub(super) fn write(
                     .as_deref()
                     .and_then(super::super::parse_stored_dt)
                     .map(|time| time.timestamp_millis())
-                    .or(projection.stamp)
                     .unwrap_or(0)
             }
         };
