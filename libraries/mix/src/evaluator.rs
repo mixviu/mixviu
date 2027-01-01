@@ -16233,6 +16233,13 @@ impl Evaluator {
                             {
                                 msg.push_str(" — Python's `sys.argv`: ");
                                 msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            } else if matches!(field.as_str(), "stdout" | "exit_code")
+                                && matches!(obj, Value::String(_))
+                                && matches!(&**object, Expr::FunctionCall { name, .. } if name == "run_argv_must")
+                            {
+                                msg.push_str(
+                                    " — `run_argv_must` returns stdout directly. +                                     For a map with `stdout` and `exit_code`, use `run_argv`.",
+                                );
                             } else if let Some(example) =
                                 crate::analyzer::value_method_example(field)
                             {

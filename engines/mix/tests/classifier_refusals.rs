@@ -337,6 +337,14 @@ fn an_unclosed_mix_loop_with_a_semicolon_keeps_its_parse_error() {
     let (code, out, err) = run(&["-c", &format!("{source} end")]);
     assert_eq!(code, 0, "{err}");
     assert!(out.lines().any(|line| line == "/etc/hosts"), "{out}");
+    for (source, keyword) in [
+        ("for f in a b; do echo $f; done", "for"),
+        ("if [ -f x ]; then echo y; fi", "if"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains(&format!("`{keyword}` is bash")), "{err}");
+    }
 }
 
 #[test]
@@ -412,7 +420,7 @@ fn bash_last_status_points_to_the_process_status_and_run_argv() {
 fn index_suggests_index_of_in_subject_first_order() {
     let (code, out, err) = run(&["-c", r#"print(index("abc", "b"))"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("did you mean `index_of(haystack, needle)`"), "{err}");
+    assert!(err.contains("did you mean 'index_of'? (haystack, needle)"), "{err}");
     let (code, out, err) = run(&["-c", r#"print(index_of("abc", "b"))"#]);
     assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
 }
@@ -422,7 +430,7 @@ fn run_argv_must_field_access_explains_the_return_value() {
     let (code, out, err) = run(&["-c", r#"print(run_argv_must(["echo","a"]).stdout)"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(err.contains("`run_argv_must` returns stdout directly"), "{err}");
-    assert!(err.contains("use `run_argv` for a map with `stdout` and `exit_code`"), "{err}");
+    assert!(err.contains("For a map with `stdout` and `exit_code`, use `run_argv`"), "{err}");
     let (code, out, err) = run(&["-c", r#"print(trim(run_argv_must(["echo","a"])))"#]);
     assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
     let (code, out, err) = run(&[

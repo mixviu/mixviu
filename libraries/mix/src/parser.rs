@@ -574,6 +574,15 @@ impl Parser {
         Self::is_statement_terminator(self.peek())
     }
 
+    fn statement_separator_hint(&self) -> &str {
+        match self.peek() {
+            Token::For => " — put `;` or a newline before `for`",
+            Token::Print => " — put `;` or a newline before `print`",
+            Token::Eprint => " — put `;` or a newline before `eprint`",
+            _ => "",
+        }
+    }
+
     fn expect_end_of_statement(&mut self) -> MixResult<()> {
         match self.peek() {
             Token::Newline => {
@@ -606,7 +615,11 @@ impl Parser {
                 Err(self
                     .foreign_elif_error(self.pos)
                     .unwrap_or_else(|| MixError::ParseError {
-                        msg: format!("expected end of statement, got {:?}", other),
+                        msg: format!(
+                            "expected end of statement, got {:?}{}",
+                            other,
+                            self.statement_separator_hint()
+                        ),
                         span: self.peek_span(),
                     }))
             }
@@ -1104,10 +1117,11 @@ impl Parser {
     }
 
     fn parse_for(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'for'
 
         if self.match_token(&Token::Each) {
-            return self.parse_for_each(None);
+            return self.parse_for_each(None, opening_line);
         }
 
         let var = self.expect_variable()?;
@@ -1118,7 +1132,7 @@ impl Parser {
         // variable disambiguates: `in`/`,` is iteration, `=` keeps the
         // counted loop.
         if matches!(self.peek(), Token::In | Token::Comma) {
-            return self.parse_for_each(Some(var));
+            return self.parse_for_each(Some(var), opening_line);
         }
         self.expect(&Token::Assign)?;
         let start = self.parse_expression()?;
@@ -1151,7 +1165,11 @@ impl Parser {
     /// Body of both iteration spellings. `pre_var` carries the first
     /// variable when `parse_for` already consumed it deciding between the
     /// bare `for $x in …` form and the counted loop.
-    fn parse_for_each(&mut self, pre_var: Option<String>) -> MixResult<StmtKind> {
+    fn parse_for_each(
+        &mut self,
+        pre_var: Option<String>,
+        opening_line: usize,
+    ) -> MixResult<StmtKind> {
         // Check for index variable: for each $i, $item in $list
         let first_var = match pre_var {
             Some(v) => v,
@@ -1171,6 +1189,19 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Next, Token::End])?;
+        if self.is_at_end() {
+            // Only a final, standalone if statement proves what the last
+            // `end` closed. An if inside an expression or chain doesn't.
+            let hint = if matches!(body.last().map(|stmt| &stmt.kind), Some(StmtKind::If { .. })) {
+                " (the last `end` closed the `if`)"
+            } else {
+                ""
+            };
+            return Err(MixError::ParseError {
+                msg: format!("missing `end` for `for` opened on line {opening_line}{hint}"),
+                span: self.peek_span(),
+            });
+        }
         self.expect_end_or_legacy("for each", &Token::Next)?;
         self.expect_end_of_statement()?;
 
@@ -1410,7 +1441,7 @@ impl Parser {
             }
         }
 
-        if !self.at_end_of_statement() {
+        if !self.at_end_of_statement() && self.statement_separator_hint().is_empty() {
             if let Some(error) = self.foreign_elif_error(self.pos) {
                 return Err(error);
             }

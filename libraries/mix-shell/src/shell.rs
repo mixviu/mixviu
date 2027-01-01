@@ -300,6 +300,17 @@ pub fn classify_input_fns(
             if typed_incomplete {
                 return InputKind::Incomplete;
             }
+            if first_word == "[["
+                && work.starts_with("[[")
+                && work.split_whitespace().any(|word| word == "]]")
+            {
+                return InputKind::ParseError(
+                    "a bash test? `[[ … ]]` is bash. For a file check use \
+                     `if is_file(\"/etc/hosts\") then print(\"yes\") end` or \
+                     `test -f /etc/hosts && echo yes` (see: mix man from-bash)"
+                        .to_string(),
+                );
+            }
             InputKind::ParseError(msg)
         }
     }
