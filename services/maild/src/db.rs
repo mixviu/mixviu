@@ -141,6 +141,7 @@ impl Db {
                 std::fs::create_dir_all(parent)?;
             }
             let conn = Connection::open(&path)?;
+            contact::register_mailbox(&conn)?;
             conn.execute_batch(
                 "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
             )?;
@@ -181,6 +182,10 @@ impl Db {
             calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            // Admission reads exact aliases on this connection, including
+            // before the property runtime starts.
+            use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
+            JsonValuesMapping::new(crate::props::aliases::namespace_name()).bootstrap(&conn)?;
             {
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let has_authenticated: bool = tx.query_row(
@@ -431,6 +436,7 @@ impl Db {
                 )?;
             }
             contact::migrate_carddav(&tx)?;
+            contact::index_emails(&tx)?;
             tx.commit()?;
             contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing

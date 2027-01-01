@@ -90,11 +90,18 @@ async fn configured_fixture(
     Ok((built, tokio_rustls::TlsConnector::from(Arc::new(client))))
 }
 
+#[path = "support/contacts_only.rs"]
+mod contacts_only;
+
 async fn guard_props(
     built: &BuiltMaild,
     allowed: Option<Vec<&str>>,
     rate: Option<i64>,
 ) -> Result<()> {
+    set_guard(built, json!(allowed), rate).await
+}
+
+async fn set_guard(built: &BuiltMaild, allowed: Value, rate: Option<i64>) -> Result<()> {
     let value = json!({"email":"alice@example.com","allowed_recipients":allowed,"send_rate":rate});
     let version = built
         .accounts_runtime()
