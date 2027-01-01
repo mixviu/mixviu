@@ -1194,7 +1194,7 @@ impl FromEvidence<'_> {
         let (local_part, domain) = address.rsplit_once('@')?;
         let address = format!("{local_part}@{}", spf_domain(domain)?);
         let how = match self {
-            Self::Mx { verify, raw_data } => external_method(verify, &address, &message, raw_data)?,
+            Self::Mx { verify, raw_data } => external_method(verify, &address, raw_data)?,
             Self::Local(local) => {
                 crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
                     .await
@@ -1208,22 +1208,32 @@ impl FromEvidence<'_> {
 fn external_method(
     verify: &VerifyResult,
     address: &str,
-    message: &mail_parser::Message<'_>,
     raw_data: &[u8],
 ) -> Option<VerificationMethod> {
-    let unambiguous = super::headers::unambiguous_dkim_headers(raw_data);
+    let required = if verify.dkim.overall == DkimOutcome::Pass {
+        super::headers::unambiguous_dkim_headers(raw_data)
+            .filter(|raw| {
+                MessageParser::default()
+                    .parse_headers(raw_data)
+                    .is_some_and(|message| raw.matches_parser(message.headers()))
+            })
+            .map(|raw| ["From", "To", "Cc", "Subject"].map(|name| (name, raw.count(name).max(1))))
+    } else {
+        None
+    };
     strict_verification(verify, address, |signature| {
         // Each h= occurrence covers one field, from the bottom up. Require
         // absent fields too, so an unsigned recipient cannot be added later.
-        unambiguous
-            && ["From", "To", "Cc", "Subject"].into_iter().all(|name| {
+        required.is_some_and(|fields| {
+            fields.into_iter().all(|(name, count)| {
                 signature
                     .signed_headers
                     .iter()
                     .filter(|h| h.eq_ignore_ascii_case(name))
                     .count()
-                    >= message.header_values(name).count().max(1)
+                    >= count
             })
+        })
     })
 }
 
@@ -1449,7 +1459,7 @@ mod doorway_tests {
         let message = MessageParser::default().parse_headers(data).unwrap();
         let from = canonical_single_from(&message).unwrap();
         assert_eq!(from, "user@news.example.com");
-        let method = |result: &VerifyResult| external_method(result, &from, &message, data);
+        let method = |result: &VerifyResult| external_method(result, &from, data);
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.com".into(),
@@ -1483,8 +1493,7 @@ mod doorway_tests {
             .push(signature(domain, "FROM:to:Cc:SUBJECT"));
         assert_eq!(method(&verify), Some(Dkim));
         let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\nBody";
-        let message = MessageParser::default().parse_headers(extra).unwrap();
-        assert_eq!(external_method(&verify, &from, &message, extra), Some(Spf));
+        assert_eq!(external_method(&verify, &from, extra), Some(Spf));
     }
 
     #[tokio::test]
@@ -1529,9 +1538,8 @@ mod doorway_tests {
             let mut signed = raw.to_vec();
             signer.sign_dkim(&mut signed, &domain).await.unwrap();
             let end = signed.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
-            let insert_at = |offset: usize, line: &[u8]| {
-                [&signed[..offset], line, &signed[offset..]].concat()
-            };
+            let insert_at =
+                |offset: usize, line: &[u8]| [&signed[..offset], line, &signed[offset..]].concat();
             let variants = if sign_subject {
                 let prepend = |line: &[u8]| insert_at(0, line);
                 let append = |line: &[u8]| insert_at(end, line);
@@ -1540,14 +1548,39 @@ mod doorway_tests {
                 ))
                 .unwrap()
                 .replace("\r\nTo: bob@", "\r\nResent-Date: -Z\r\nTo: bob@")
-                .replace("\r\nSubject: Example", "\r\nResent-Date: -Z\r\nSubject: Example")
+                .replace(
+                    "\r\nSubject: Example",
+                    "\r\nResent-Date: -Z\r\nSubject: Example",
+                )
                 .into_bytes();
+                let mut trace = b"Date: Fri, 1 Jan 2027 10:00:00 Z\r\n".to_vec();
+                trace.extend(
+                    b"Received: from mail.example.org by mx.example.org; Fri, 1 Jan 2027 10:00:00 +0000\r\n"
+                        .repeat(32),
+                );
                 vec![
                     ("untouched", signed.clone(), Pass),
-                    ("Cc before-colon space", append(b"Cc : bob@example.org\r\n"), Pass),
-                    ("To before-colon tab", append(b"To\t: bob@example.org\r\n"), Pass),
-                    ("Subject before-colon space", append(b"Subject : Example\r\n"), Pass),
-                    ("other before-colon space", append(b"X-Note : example\r\n"), Any),
+                    ("folded with date and trace fields", append(&trace), Pass),
+                    (
+                        "Cc before-colon space",
+                        append(b"Cc : bob@example.org\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "To before-colon tab",
+                        append(b"To\t: bob@example.org\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "Subject before-colon space",
+                        append(b"Subject : Example\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "other before-colon space",
+                        append(b"X-Note : example\r\n"),
+                        Any,
+                    ),
                     ("folded first line", prepend(b"\tExample\r\n"), NoHeaders),
                     ("missing colon", append(b"Example\r\n"), Any),
                     ("bare CR", append(b"X-Note: one\rtwo\r\n"), Any),
@@ -1560,8 +1593,16 @@ mod doorway_tests {
                         prepend(b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
                         Any,
                     ),
-                    ("CR before line end", append(b"X-Note: example\r\r\n"), Any),
-                    ("whitespace within name", append(b"X-No te: example\r\n"), Any),
+                    (
+                        "CR before line end",
+                        append(b"X-Note: example\r\r\n"),
+                        Any,
+                    ),
+                    (
+                        "whitespace within name",
+                        append(b"X-No te: example\r\n"),
+                        Any,
+                    ),
                     ("duplicate fields after obsolete zones", hidden_fields, Pass),
                 ]
             } else {
@@ -1600,7 +1641,8 @@ mod doorway_tests {
                 };
                 assert_eq!(
                     mx.verify(envelope, &data).await.map(|proof| proof.how),
-                    (label == "untouched").then_some(VerificationMethod::Dkim),
+                    matches!(label, "untouched" | "folded with date and trace fields")
+                        .then_some(VerificationMethod::Dkim),
                     "{label}",
                 );
             }

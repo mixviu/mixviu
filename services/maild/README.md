@@ -263,3 +263,5 @@ this work or the measurement on token validity.
 Mail sent with the Bus command `maild.submit` has `verifiedFrom` set to
 null on local delivery, including queue retries. The command names an
 account without signing in to it.
+Mail sent to another machine is signed with the domain's DKIM key like its
+other mail and is verified there as mail from that domain.
