@@ -32,6 +32,9 @@ equal($page.ahead.rows[1].key,$surface_key.make("one","event","repeat",$first.ah
 equal($page.rows[0].held.id,"submission-1")
 equal($page.rows[0].held.sendAt,"2026-01-01T00:00:00Z")
 equal($page.one_list,nil)
+-- Item/query keeps the chat fields alongside title and who.
+$chats=agent_list({mailbox:"in"},$first).body.chats
+equal([$chats[0].topic,$chats[0].members],[$group.topic,$group.members])
 equal(wire_start("email.open",{key:$page.ahead.rows[1].key}).rc,0)
 
 $wire_data.one.chat_show="events"

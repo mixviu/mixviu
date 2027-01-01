@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+$wire_data.one.person=$ann.email
+$wire_data.one.person_addresses=[$ann.email,"alias@example.com"]
+$chat_state.form={account:"one",to:"original@example.com",instance:1}
+$before=$chat_state.form
+equal(contact_reader_intent({id:"person-ways",value:"alias@example.com"}).body.error_code,"STALE")
+equal($chat_state.form,$before)

@@ -809,9 +809,10 @@ impl<'a> DataTable<'a> {
             })
             .body(|table| {
                 widths = table.widths().to_vec();
+                let empty_tail = self.empty_tail.filter(|_| !rows.is_empty());
                 let paint = |mut row: egui_extras::TableRow<'_, '_>| {
                     let index = row.index();
-                    if let Some(text) = self.empty_tail.filter(|_| index == rows.len()) {
+                    if let Some(text) = empty_tail.filter(|_| index == rows.len()) {
                         let mut rect = Rect::NOTHING;
                         let mut clip = Rect::NOTHING;
                         row.set_hovered(false);
@@ -988,8 +989,8 @@ impl<'a> DataTable<'a> {
                         );
                     }
                 };
-                if self.empty_tail.is_some() || forms.iter().any(|form| *form != RowForm::Item) {
-                    let tail = self.empty_tail.map(|_| height);
+                if empty_tail.is_some() || forms.iter().any(|form| *form != RowForm::Item) {
+                    let tail = empty_tail.map(|_| height);
                     table.heterogeneous_rows(
                         tops.windows(2).map(|pair| pair[1] - pair[0]).chain(tail),
                         paint,
@@ -1252,9 +1253,15 @@ fn inline_row(
     let chrome = Chrome::of(ui.ctx());
     let metrics = design::collection::Metrics::of(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
-    let galley =
-        painter.layout_no_wrap(label.to_owned(), collection::font(ui, metrics.caption), ink);
     let left = rect.left() + metrics.pad;
+    let galley = line(
+        ui,
+        label,
+        collection::font(ui, metrics.caption),
+        ink,
+        rect.right() - metrics.pad - left,
+        true,
+    );
     let centre = rect.center().y;
     let right = left + galley.size().x + metrics.gap;
     painter.galley(pos2(left, centre - galley.size().y / 2.0), galley, ink);
