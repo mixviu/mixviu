@@ -168,6 +168,8 @@ fn settle_submission($address,$box,$id,$force = false)
   $a = $S.a[$address]
   $p = $a.unconfirmed[$id]
   if $p == nil or $a.paused == "asked" then return nil end
+  -- Without a draft nothing was submitted.
+  if $p.email == nil then return finish_mail($address,$box,$id,{refused:"noDraft"},true) end
   if not $force and not $R.submission_due($a,$p,time()) then
     later(max(1,$p.next - time()),"submission/" .. $id,$address)
     return nil
@@ -350,10 +352,14 @@ fn outcome($address, $op, $deadline = nil)
   return {op:$op,state:"done",address:$address,lines:$w.lines,left:$w.left + $left_pending,left_out:$w.left_out,person:$w.person}
 end
 
--- One timer at most for each address and reason.
+-- One timer at most for each address and reason: the one that is due first.
+-- The tick of a replaced timer finds no entry and does nothing.
 fn later($seconds, $why, $address)
-  if any(values($S.timers), fn($t) = $t.why == $why and $t.address == $address) then return nil end
-  $S.timers[timer_once($seconds, "agentmail")] = {why: $why, address: $address}
+  $due = monotonic() + $seconds
+  $left = $R.make_way($S.timers,$why,$address,$due)
+  if $left == nil then return nil end
+  $S.timers = $left
+  $S.timers[timer_once($seconds, "agentmail")] = {why: $why, address: $address, due: $due}
 end
 fn look($address,$deadline = nil)
   if $S.a[$address] == nil or $S.arming[$address] == true then return nil end

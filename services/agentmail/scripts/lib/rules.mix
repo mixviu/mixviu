@@ -784,6 +784,18 @@ fn settling($attempt,$now) = $now < ($attempt.tried ?? 0) + 60
 -- After a refused repeat, a conflict or 15 minutes only the question is left.
 fn repeats($attempt,$now) = not $attempt.fault and $attempt.refusal == nil and not overdue_attempt($attempt,$now)
 
+-- nil: a timer for this is due by then already. Else the timers without the later one.
+fn make_way($timers,$why,$address,$due)
+  for $id in keys($timers)
+    $t = $timers[$id]
+    if $t.why == $why and $t.address == $address then
+      if $t.due <= $due then return nil end
+      return delete($timers,$id)
+    end
+  end
+  return $timers
+end
+
 fn submission_due($a,$attempt,$now)
   return $a.paused != "asked" and ($attempt.email == nil or $now >= ($attempt.next ?? 0))
 end

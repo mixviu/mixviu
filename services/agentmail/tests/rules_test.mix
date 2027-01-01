@@ -130,5 +130,10 @@ check("goes on when no turn is running", $R.may_resume({paused: "asked", sent: {
 check("waits for a running turn", not $R.may_resume({paused: "asked", sent: {w1: {marks: {c1: 6}}}}) and not $R.may_resume({paused: "failed", sent: {w1: {marks: {c1: 6}}}}))
 check("isn't paused: only more wakes", $R.may_resume({paused: nil, sent: {w1: {marks: {c1: 6}}}}))
 
+$timers = {t1: {why: "retry", address: "a", due: 300}, t2: {why: "day", address: "a", due: 50}, t3: {why: "retry", address: "b", due: 10}}
+check("a later timer is not needed", $R.make_way($timers, "retry", "a", 300) == nil and $R.make_way($timers, "retry", "a", 400) == nil)
+check("an earlier timer takes the place of a later one", deep_eq(sort(keys($R.make_way($timers, "retry", "a", 60))), ["t2", "t3"]))
+check("other timers stay", deep_eq($R.make_way($timers, "draft", "a", 60), $timers))
+
 print(to_string($n - $bad) .. "/" .. to_string($n) .. " passed")
 exit(if $bad == 0 then 0 else 1 end)
