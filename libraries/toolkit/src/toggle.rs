@@ -558,7 +558,9 @@ mod tests {
         ] {
             // Down to a row with no room for anything but the control.
             for (taken, switch, label) in (120..=244).step_by(4).flat_map(|taken| {
-                [true, false].map(|switch| (taken, switch, long)).into_iter()
+                [true, false]
+                    .map(|switch| (taken, switch, long))
+                    .into_iter()
                     .chain([true, false].map(|switch| (taken, switch, "W")))
             }) {
                 let control = if switch { 32 } else { 16 };
@@ -592,8 +594,7 @@ mod tests {
                     }
                 }
                 // Only a row that can't wrap runs out of room.
-                let tight =
-                    layout.is_horizontal() && !layout.main_wrap && left < control + 4 + 16;
+                let tight = layout.is_horizontal() && !layout.main_wrap && left < control + 4 + 16;
                 assert!(drawn || tight, "{layout:?} {taken} {switch}");
                 output.drop_without_applying_deltas();
             }

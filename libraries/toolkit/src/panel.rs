@@ -278,14 +278,7 @@ fn section<R>(
         };
         // Every tab on the row can show at least its ellipsis.
         let minimum = (tokens.panel_pill_min as f32).max(pad + name_width(ui, "…", &font).ceil());
-        let fit = widths(
-            ui,
-            &names,
-            pad,
-            minimum,
-            room + inset,
-            state.selected,
-        );
+        let fit = widths(ui, &names, pad, minimum, room + inset, state.selected);
         let overflow_width = if fit.overflows() {
             tabs::chevron_of(ui.ctx()).clamp(0.0, room.max(0.0))
         } else {
