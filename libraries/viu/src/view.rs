@@ -87,10 +87,9 @@ pub struct SceneView {
     motion_parent: Option<String>,
     painted: PaintedGalleys,
     frame_palette: u64,
-    context_claimed: bool,
-    pending_context: Option<egui::Pos2>,
-    context_press_row: Option<egui::Id>,
-    context_over: bool,
+    presses: crate::press::Presses<PressTarget>,
+    press_parent: Option<usize>,
+    open_context: Option<(egui::Id, PressTarget)>,
     // Instance keys are unique within a list. The empty scope is the scene.
     reservations: BTreeMap<String, BTreeSet<String>>,
     collect_widget_rects: bool,
@@ -259,10 +258,9 @@ impl SceneView {
             motion_parent: None,
             painted: PaintedGalleys::default(),
             frame_palette: 0,
-            context_claimed: false,
-            pending_context: None,
-            context_press_row: None,
-            context_over: false,
+            presses: Default::default(),
+            press_parent: None,
+            open_context: None,
             reservations: BTreeMap::new(),
             frame: None,
             regions: BTreeMap::new(),
@@ -879,17 +877,15 @@ impl SceneView {
                 .data_mut(|d| d.remove::<String>(crate::widgets::focus_key()));
         }
         let mut events = Vec::new();
-        self.context_claimed = false;
-        self.pending_context = None;
-        self.context_over = false;
-        if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
-            self.context_press_row = None;
-        }
+        self.presses.begin(ui);
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
         let nodes = self.measurement_nodes.as_ref().unwrap().1.clone();
         self.node(ui, "root", &nodes, None, 0, &mut events);
+        if self.presses.active() || self.open_context.is_some() {
+            self.dispatch_presses(ui, &mut events);
+        }
         self.painted.end();
         self.motion.end(ui);
         self.numbers.end();
@@ -1344,9 +1340,42 @@ impl SceneView {
             .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        // Only ancestors may handle a child's unclaimed secondary click.
-        let sibling_context = self.pending_context.take();
-        let sibling_over = std::mem::take(&mut self.context_over);
+        let branch = self.presses.active().then(|| {
+            let parent = self.press_parent;
+            let row = route.map(|(list, _, item)| {
+                (
+                    list.to_owned(),
+                    item["id"].as_str().unwrap_or_default().to_owned(),
+                )
+            });
+            let identity = egui::Id::unique((&self.tree.name, self.cell_scope, &row, id));
+            let cell = row_context.map(|(list, source, _)| {
+                self.presses.push(
+                    parent,
+                    identity.with("cell"),
+                    PressTarget {
+                        node: list.to_owned(),
+                        row: row.clone(),
+                        cell: true,
+                    },
+                    source,
+                    true,
+                )
+            });
+            let index = self.presses.push(
+                cell.or(parent),
+                identity,
+                PressTarget {
+                    node: id.to_owned(),
+                    row,
+                    cell: false,
+                },
+                node,
+                false,
+            );
+            self.press_parent = Some(index);
+            (parent, cell, index)
+        });
         // Only a passive row root borrows the list's primary action.
         // Descendants still carry the item when they send their own command.
         let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
@@ -1360,7 +1389,7 @@ impl SceneView {
             )
             .with(self.cell_scope)
         });
-        let mut row_hit = None;
+        let mut hit_rect = None;
         let activate = |ui: &egui::Ui,
                         scene: &str,
                         hit: &egui::Response,
@@ -1384,23 +1413,9 @@ impl SceneView {
                 let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
                 toolkit::chrome::control_focus_ring(ui, rect, radius, &chrome);
             }
-            // clicked includes native Enter, Space and accessibility activation.
-            let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
-            let pointer_press =
-                on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
-            if pointer_press
-                || (hit.clicked()
-                    && (!on_press
-                        || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))))
-            {
-                let start = events.len();
+            if crate::press::non_pointer_click(hit) {
                 let target = inherited.or_else(|| route.map(|(_, _, item)| (id, &**node, item)));
                 route_event(scene, id, node, target, events);
-                if pointer_press {
-                    for event in &mut events[start..] {
-                        event.body["activation"] = json!("pointer");
-                    }
-                }
             }
         };
         let mut response = ui
@@ -1737,14 +1752,10 @@ impl SceneView {
                                 (list_id, list, item)
                             }
                         });
-                        for activation in button.activations(&response) {
-                            let start = events.len();
+                        if button.enabled && crate::press::non_pointer_click(&response) {
                             route_event(&self.tree.name,id,node,target,events);
-                            if activation == toolkit::button::Activation::PointerPress {
-                                for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
-                            }
                         }
-                        row_hit = Some(response);
+                        hit_rect = Some(response.interact_rect);
                     }
                     "field" | "toggle" => {
                         let mut properties = json!({"text":text(node,"label"),"placeholder":text(node,"placeholder"),"password":node.ports.get("password")});
@@ -2327,9 +2338,7 @@ impl SceneView {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             activate(ui, &self.tree.name, &hit, response.rect, events);
-                            if is_list_row || route.is_some() && own_click {
-                                row_hit = Some(hit.clone());
-                            }
+                            hit_rect = Some(hit.interact_rect);
                             let body = |kind| {
                                 let owner = if own_click { id } else { route.map_or(id, |(list,_,_)| list) };
                                 let mut body = json!({"scene":self.tree.name,"node":owner,"kind":kind});
@@ -2398,108 +2407,16 @@ impl SceneView {
             };
             let hit = cell.interact(ui, target, None, sense);
             activate(ui, &self.tree.name, &hit, response.rect, events);
-            row_hit = Some(hit);
+            hit_rect = Some(hit.interact_rect);
         }
-        // Unwind through the actual parents, keeping each row's own item.
-        // Only a completed hit can open a menu on behalf of a child.
-        if let Some(hit) = &row_hit
-            && hit.secondary_clicked()
-        {
-            self.pending_context = hit.interact_pointer_pos();
-        }
-        // A label on its own motion layer can contain the pointer while
-        // its enclosing row does not. Keep that hit within this subtree.
-        self.context_over |= response.contains_pointer();
-        // Every template root carries its list item, even when a specialised
-        // layout draws the children without registering a row hit.
-        let (owner, source) = if let Some((list_id, list, _)) = row_context
-            && !crate::native_menu::owns_context(node)
-        {
-            (list_id, list)
-        } else {
-            (id, &**node)
-        };
-        if row_hit.as_ref().unwrap_or(&response).enabled()
-            && crate::native_menu::owns_context(source)
-        {
-            let entries = context_entries(source);
-            let at = if row_hit.is_some() || self.pending_context.is_some() {
-                self.pending_context.take()
-            } else if let Some(target) = row_target {
-                // Match secondary presses by item without adding a primary
-                // hit above the children. The scope tracks the row's layer.
-                if !self.context_claimed && self.context_over {
-                    ui.input(|i| {
-                        if i.pointer.button_pressed(egui::PointerButton::Secondary) {
-                            self.context_press_row.get_or_insert(target);
-                        }
-                        if i.pointer.secondary_clicked() {
-                            self.context_claimed = true;
-                            if self.context_press_row == Some(target) {
-                                return i.pointer.interact_pos();
-                            }
-                        }
-                        None
-                    })
-                } else {
-                    None
-                }
-            } else {
-                ui.input(|i| {
-                    i.pointer
-                        .secondary_clicked()
-                        .then(|| i.pointer.interact_pos())
-                        .flatten()
-                })
-                .filter(|pos| {
-                    !self.context_claimed
-                        && response.rect.intersect(ui.clip_rect()).contains(*pos)
-                        && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
-                })
-            };
-            // A release over a replacement is not a click. Don't let the
-            // enclosing list reinterpret it as a background context event.
-            self.context_claimed |= at.is_some()
-                || row_hit.as_ref().is_some_and(|hit| {
-                    ui.input(|i| {
-                        i.pointer.secondary_clicked()
-                            && i.pointer
-                                .interact_pos()
-                                .is_some_and(|pos| hit.interact_rect.contains(pos))
-                    })
-                });
-            let item = route.map(|(_, _, item)| item);
-            if entries.is_empty() {
-                if at.is_some()
-                    && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
-                {
-                    events.push(Event {
-                        command: command.into(),
-                        body: context_body(&self.tree.name, owner, item),
-                    });
-                }
-            } else if let Some(command) = toolkit::menu::context_over(
-                ui,
-                row_hit
-                    .as_ref()
-                    .unwrap_or(&response)
-                    .id
-                    .with("context-menu"),
-                at,
-                &entries,
-            ) {
-                events.push(Event {
-                    command: command.into_owned(),
-                    body: if item.is_some() || node.family == "button" && owner == id {
-                        context_body(&self.tree.name, owner, item)
-                    } else {
-                        json!({})
-                    },
-                });
+        if let Some((parent, cell, index)) = branch {
+            let rect = hit_rect.unwrap_or(response.rect);
+            if let Some(cell) = cell {
+                self.presses.place(cell, ui, rect);
             }
+            self.presses.place(index, ui, rect);
+            self.press_parent = parent;
         }
-        self.pending_context = self.pending_context.or(sibling_context);
-        self.context_over |= sibling_over;
         if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
         }
@@ -4615,20 +4532,93 @@ mod scene_button_tests {
     }
 }
 
+#[derive(Clone)]
+struct PressTarget {
+    node: String,
+    row: Option<(String, String)>,
+    cell: bool,
+}
+
+impl PressTarget {
+    fn resolve<'a>(&self, view: &'a SceneView) -> Option<(&'a Node, Value)> {
+        let (_, nodes, lists) = view.measurement_nodes.as_ref()?;
+        let mut body = json!({"scene":view.tree.name,"node":self.node});
+        let Some((list, item)) = &self.row else {
+            return Some((nodes.get(&self.node)?, body));
+        };
+        let data = lists.get(list)?;
+        let owner = data.owner(&view.tree, lists)?;
+        let node = if self.cell {
+            body["node"] = json!(data.node);
+            owner
+        } else {
+            data.instances.get(item)?.get(&self.node)?
+        };
+        if !self.cell && node.family == "list" {
+            body["ancestors"] = json!([{"list":list,"item":item}]);
+        } else {
+            body["item"] = data.item(owner, item)?.clone();
+            if let Some(parent) = &data.parent {
+                body["ancestors"] = parent.path();
+            }
+        }
+        Some((node, body))
+    }
+}
+
+impl SceneView {
+    fn dispatch_presses(&mut self, ui: &mut egui::Ui, events: &mut Vec<Event>) {
+        use crate::press::Kind;
+        let mut opening = None;
+        for action in self.presses.finish(ui) {
+            let Some((source, mut body)) = action.target.resolve(self) else {
+                continue;
+            };
+            let port = if action.kind == Kind::Context {
+                if crate::native_menu::has_context_menu(source) {
+                    self.open_context = Some((action.id.with("context-menu"), action.target));
+                    opening = Some(action.pos);
+                    continue;
+                }
+                body["kind"] = json!("context");
+                "on_context"
+            } else {
+                body["kind"] = json!("click");
+                if action.kind == Kind::Press {
+                    body["activation"] = json!("pointer");
+                }
+                "on_click"
+            };
+            if let Some(command) = source.ports.get(port).and_then(Value::as_str) {
+                events.push(Event {
+                    command: command.into(),
+                    body,
+                });
+            }
+        }
+        if let Some((id, target)) = self.open_context.take()
+            && let Some((node, mut body)) = target.resolve(self)
+        {
+            let entries = context_entries(node);
+            if let Some(command) = toolkit::menu::context_over(ui, id, opening, &entries) {
+                body["kind"] = json!("context");
+                events.push(Event {
+                    command: command.into_owned(),
+                    body,
+                });
+            } else if toolkit::menu::context_is_open(ui.ctx(), id) {
+                self.open_context = Some((id, target));
+            }
+        }
+    }
+}
+
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
     node.ports
         .get("context_menu")
         .map_or_else(Vec::new, |items| {
             crate::native_menu::context_entries(items, None)
         })
-}
-
-fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
-    let mut body = json!({"scene":scene,"node":owner,"kind":"context"});
-    if let Some(item) = item {
-        body["item"] = item.clone();
-    }
-    body
 }
 
 fn instance_key(route: Option<(&str, &Node, &Value)>, id: &str) -> String {

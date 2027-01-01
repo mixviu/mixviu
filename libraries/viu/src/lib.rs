@@ -61,6 +61,7 @@ mod native_registration;
 mod native_theme;
 pub mod navigation_list;
 pub mod picture;
+pub mod press;
 pub mod raster;
 pub mod raster_decode;
 pub mod raster_fill;
