@@ -83,6 +83,8 @@ pub(crate) struct Parts {
     rows: usize,
     gap_size: Option<&'static str>,
     bar_layout: Option<&'static str>,
+    row_children: Vec<String>,
+    scroll: Option<(Rect, f32, Vec<String>)>,
     pub zoom: f32,
 }
 
@@ -118,6 +120,13 @@ impl Parts {
         }
         if let Some(layout) = self.bar_layout {
             value["bar_layout"] = json!(layout);
+        }
+        if !self.row_children.is_empty() {
+            value["row_children"] = json!(self.row_children);
+        }
+        if let Some((viewport, offset, children)) = &self.scroll {
+            value["scroll"] =
+                json!({"viewport":rect(*viewport),"offset_y":offset*z,"children":children});
         }
         if count == 0 {
             return;
@@ -205,6 +214,26 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    pub fn row_children<'a>(&mut self, children: impl Iterator<Item = &'a str>) {
+        self.parts.row_children = children.take(PART_LIMIT).map(str::to_owned).collect();
+    }
+
+    pub fn scroll<'a, R>(
+        &mut self,
+        ui: &Ui,
+        shown: &egui::scroll_area::ScrollAreaOutput<R>,
+        children: impl Iterator<Item = &'a str>,
+    ) {
+        self.parts.scroll = Some((
+            shown.inner_rect,
+            shown.state.clamped_offset().y,
+            children.take(PART_LIMIT).map(str::to_owned).collect(),
+        ));
+        if let Some(bar) = toolkit::pane_scroll::vertical_track(ui, shown) {
+            self.add("scrollbar", bar, None);
+        }
+    }
+
     pub fn start(ui: &Ui) -> Self {
         Self {
             start: ui
@@ -250,13 +279,22 @@ impl Capture {
         let geometry = &widgets.geometry;
         self.kind.clone_from(&widget.kind);
         match widget.kind.as_str() {
-            "button" | "field" | "label" => {
+            "button" | "combo" | "field" | "label" => {
                 if let Some(&r) = geometry.get(id) {
                     self.add(
                         props["role"].as_str().unwrap_or(&widget.kind),
                         r,
                         props["selected"].as_bool(),
                     );
+                }
+            }
+            "toolbar" => {
+                for item in props["items"].as_array().into_iter().flatten() {
+                    if let Some(name) = item["id"].as_str()
+                        && let Some(&rect) = geometry.get(&format!("{id}.{name}"))
+                    {
+                        self.add(name, rect, Some(value == name));
+                    }
                 }
             }
             "command-bar" | "menubar" => {
@@ -272,9 +310,15 @@ impl Capture {
                         "leading"
                     });
                 }
-                if !menu && props["vertical"] != true {
+                if !menu {
                     let title = props["style"] == "gold" && props["hostable"] != false;
-                    self.parts.gap_size = Some(if title { "space_snug" } else { "space_md" });
+                    self.parts.gap_size = Some(if props["vertical"] == true {
+                        "space_xs"
+                    } else if title {
+                        "space_snug"
+                    } else {
+                        "space_md"
+                    });
                 }
                 let prefix = if menu { "menu" } else { "command" };
                 let mut previous: Option<Rect> = None;
@@ -388,6 +432,9 @@ impl Capture {
             self.kind = family.into();
         }
         let kind = self.kind.as_str();
+        if kind == "dock" {
+            return self.parts;
+        }
         let clip = ui.clip_rect().intersect(rect);
         if !clip.is_positive() {
             return Parts::default();
@@ -480,7 +527,12 @@ impl Capture {
             self.parts.gap_size = Some("space_md");
         }
         for mut p in std::mem::take(items) {
-            if !p.rect.intersect(clip).is_positive() {
+            // A rail reports even the slots wholly outside its viewport, so
+            // consumers can distinguish clipping from a missing command.
+            if !p.rect.intersect(clip).is_positive()
+                && self.parts.bar_layout != Some("vertical")
+                && !(self.parts.scroll.is_some() && p.name == "scrollbar")
+            {
                 continue;
             }
             if p.row {

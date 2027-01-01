@@ -1404,6 +1404,11 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
+        if node.family == "row"
+            && let Some(c) = &mut capture
+        {
+            c.row_children(children(node));
+        }
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -1610,7 +1615,7 @@ impl SceneView {
                         ui.interact(rect,ui.scope_id().with((&key,"scroll")),Sense::hover());
                     }
 
-                    "dock"=>self.dock(ui,&key,node,nodes,route,depth,events),
+                    "dock"=>self.dock(ui,&key,node,nodes,route,depth,events,capture.as_mut()),
                     "band"=>{
                         let area=ui.available_rect_before_wrap();
                         let measure=|child:&str,minimum:bool| -> Result<f32, String> {
@@ -1932,7 +1937,7 @@ impl SceneView {
                             let mut draw=|ui:&mut egui::Ui| {
                                 for child in children(node) {self.node(ui,child,nodes,route,depth+1,events);}
                             };
-                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
+                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::scrolling_tools(ui,&mut draw);}
                             return;
                         }
                         let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
@@ -2269,8 +2274,15 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let scroll=egui::ScrollArea::vertical()
+                                        .id_salt(&key)
+                                        .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
+                                        .min_scrolled_height(0.0)
+                                        .max_height(flex_height.unwrap_or_else(||ui.available_height()));
                                     let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    if let Some(c) = &mut capture {
+                                        c.scroll(ui, &shown, children(node));
+                                    }
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     if flex_height.is_none() {
@@ -3307,6 +3319,7 @@ impl SceneView {
         route: Option<(&str, &Node, &Value)>,
         depth: usize,
         events: &mut Vec<Event>,
+        mut capture: Option<&mut crate::widget_rects::Capture>,
     ) {
         if let Some(target) = node.ports.get("focus_target").and_then(Value::as_str) {
             let area = ui.max_rect();
@@ -3378,6 +3391,12 @@ impl SceneView {
             }
             let placement = &placements[child];
             let edge = placement["edge"].as_str().unwrap_or("fill");
+            let sidebar = nodes
+                .get(child)
+                .is_some_and(|node| text(node, "frame") == "sidebar");
+            if sidebar && let Some(capture) = capture.as_deref_mut() {
+                capture.add(&format!("sidebar-slot/{child}"), remaining, None);
+            }
             if edge == "fill" && placement["passthrough"] == true {
                 self.node(ui, child, nodes, route, depth + 1, events);
                 continue;
@@ -3613,7 +3632,11 @@ impl SceneView {
                     "top" => egui::Panel::top(name),
                     _ => egui::Panel::bottom(name),
                 }
-                .frame(toolkit::bars::dock_frame(ui.ctx()));
+                .frame(if sidebar {
+                    pane_dock_frame(ui.ctx())
+                } else {
+                    toolkit::bars::dock_frame(ui.ctx())
+                });
                 if placement["resizable"] == true {
                     let (_, changed) = toolkit::saved::widgets::panel(
                         ui,

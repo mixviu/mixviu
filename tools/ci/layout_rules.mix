@@ -21,6 +21,12 @@ end
 fn mid($r) return $r.y + $r.h / 2 end
 fn right_edge($r) return $r.x + $r.w end
 fn point($name,$n) return {name:$name,value:$n} end
+fn bottom_edge($r) return $r.y+$r.h end
+fn overlap($a,$b) return min(right_edge($a),right_edge($b))-max($a.x,$b.x) end
+fn overlap_y($a,$b) return min(bottom_edge($a),bottom_edge($b))-max($a.y,$b.y) end
+fn intersection($a,$b)
+  return {x:max($a.x,$b.x),y:max($a.y,$b.y),w:max(0,overlap($a,$b)),h:max(0,overlap_y($a,$b))}
+end
 
 fn compare($rule,$a,$b)
   $delta = $a.value - $b.value
@@ -43,7 +49,7 @@ end
 
 -- Compare adjacent controls sharing a horizontal band. Don't compare a pane
 -- with itself, stacked sections or a table heading with a section title.
-fn neighbours($items,$rule)
+fn neighbours($items,$rule,$same_owner=false)
   $out = []
   $ordered = sort_by($items,fn($x)=$x.rect.x)
   for $i,$left in $ordered
@@ -51,7 +57,7 @@ fn neighbours($items,$rule)
       $other = $ordered[$j]
       $a = $left.rect
       $b = $other.rect
-      if $left.owner==$other.owner or right_edge($a)>$b.x+0.5 then continue end
+      if (not $same_owner and $left.owner==$other.owner) or right_edge($a)>$b.x+0.5 then continue end
       if min($a.y+$a.h,$b.y+$b.h)-max($a.y,$b.y) < min($a.h,$b.h)*0.5 then continue end
       $out = concat($out,compare($rule,$left.at,$other.at))
       break
@@ -98,6 +104,7 @@ fn role_of($kind,$p)
     return "button"
   end
   if $kind=="command-bar" then return "button" end
+  if $kind=="toolbar" or $kind=="combo" then return "button" end
   if $kind=="label" or $kind=="band" then return $p.part end
   return $kind
 end
@@ -138,12 +145,64 @@ fn pane_edge($entries,$list)
   return $edge
 end
 
+fn interactive_control($kind)
+  return contains(["button","field","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$kind)
+end
+
+fn row_alignment($row,$by_id)
+  $items=[]
+  for $id in ($row.row_children ?? [])
+    $child=$by_id[$id]
+    if $child!=nil and interactive_control($child.kind) then
+      push($items,{owner:$id,rect:$child.rect,at:point($id,mid($child.rect))})
+    end
+  end
+  return neighbours($items,"row-centre")
+end
+
+fn scroll_findings($container,$by_id)
+  $out=[]
+  $scroll=$container.scroll
+  $bars=filter($container.parts ?? [],fn($p)=$p.part=="scrollbar")
+  for $id in $scroll.children
+    $child=$by_id[$id]
+    if $child==nil then continue end
+    $view=intersection($scroll.viewport,$child.clip_rect ?? $scroll.viewport)
+    $controls=[]
+    if $child.kind=="command-bar" then
+      for $p in filter($child.parts ?? [],fn($p)=$p.part!="separator")
+        push($controls,{name:$id.."/"..$p.part,rect:$p.rect})
+      end
+    elif interactive_control($child.kind) then
+      push($controls,{name:$id,rect:$child.rect})
+    end
+    for $c in $controls
+      $r=$c.rect
+      if abs($scroll.offset_y)<=0.5 then
+        $outside=max($r.w-max(0,overlap($r,$view)),$r.h-max(0,overlap_y($r,$view)))
+        $out=concat($out,compare("control-clipped",point($c.name,$outside),point($container.id.."/viewport",0)))
+      end
+      for $p in $bars
+        if overlap_y($r,$p.rect)>0.5 then
+          $out=concat($out,compare("scrollbar-overlap",point($c.name,max(0,overlap($r,$p.rect))),point($container.id.."/scrollbar",0)))
+        end
+      end
+    end
+  end
+  return $out
+end
+
 fn one_window($entries,$sizes)
   $out=[]
   $fonts={}
   $starts={}
   $headers=[]
   $buttons=[]
+  $button_labels=[]
+  $by_id={}
+  for $w in $entries
+    $by_id[$w.id]=$w
+  end
   for $w in $entries
     $kind=$w.kind
     $list=contains(["tree-table","list"],$kind)
@@ -153,6 +212,8 @@ fn one_window($entries,$sizes)
     $items=[]
     $row=nil
     $insets={}
+    if $w.row_children!=nil then $out=concat($out,row_alignment($w,$by_id)) end
+    if $w.scroll!=nil then $out=concat($out,scroll_findings($w,$by_id)) end
     if not $vertical and contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
       $h=if $kind=="command-bar" then (if $title_tools then "title-tools" else "control-band" end) elif $kind=="status-line" then "row" elif $kind=="band" then "header" else $kind end
       $out=concat($out,named($sizes,"height",$h,$w.id,$w.rect.h))
@@ -161,6 +222,13 @@ fn one_window($entries,$sizes)
     for $p in ($w.parts ?? [])
       if $p.rect.w<=0 or $p.rect.h<=0 then continue end
       $name=$w.id.."/"..$p.part
+      if $kind=="dock" and starts_with($p.part,"sidebar-slot/") then
+        $pane=$by_id[substr($p.part,len("sidebar-slot/"))]
+        if $pane.kind=="section" then
+          $out=concat($out,compare("pane-top",point($pane.id,$pane.rect.y),point($name,$p.rect.y)))
+        end
+        continue
+      end
       $role=role_of($kind,$p)
       if $list and $role=="header" and not list_header($w,$p) then continue end
       if $p.part=="separator" then
@@ -173,7 +241,7 @@ fn one_window($entries,$sizes)
         $name=$row.name.."/"..$p.part
       end
       if $role=="scrollbar" then
-        $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w)))
+        if $list then $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w))) end
         continue
       end
       if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button" and not $vertical and not $title_tools and $w.bar_layout!="trailing") then
@@ -205,7 +273,9 @@ fn one_window($entries,$sizes)
           push($headers,{owner:$w.id,rect:$p.rect,at:$at})
         end
       end
-      if $p.text_size!=nil then
+      if $p.text_size!=nil and $role=="button" then
+        push($button_labels,{owner:$w.id,rect:$p.rect,at:point($name,$p.text_size)})
+      elif $p.text_size!=nil then
         $font=if $list or $kind=="status-line" then $kind.."/"..$role else $role end
         $now=point($name,$p.text_size)
         if $fonts[$font]==nil then $fonts[$font]=$now
@@ -220,6 +290,7 @@ fn one_window($entries,$sizes)
     if $tools then $out=concat($out,gaps($items,$sizes,$w.gap_size ?? "space_md")) end
   end
   $out=concat($out,neighbours($headers,"header-line"))
+  $out=concat($out,neighbours($button_labels,"button-text-size",true))
   return concat($out,neighbours($buttons,"button-line"))
 end
 

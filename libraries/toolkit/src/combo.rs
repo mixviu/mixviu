@@ -78,6 +78,29 @@ pub fn show<T: AsRef<str>>(
     options: &[T],
     width: Option<f32>,
 ) -> Response {
+    show_sized(ui, id_salt, selected, options, width, None)
+}
+
+/// A standalone form control, sized like the other controls in the form.
+pub fn show_control<T: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: impl AsIdSalt,
+    selected: &mut usize,
+    options: &[T],
+    width: Option<f32>,
+) -> Response {
+    let control = crate::chrome::Chrome::of(ui.ctx()).style.control as f32;
+    show_sized(ui, id_salt, selected, options, width, Some(control))
+}
+
+fn show_sized<T: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: impl AsIdSalt,
+    selected: &mut usize,
+    options: &[T],
+    width: Option<f32>,
+    height: Option<f32>,
+) -> Response {
     // The button's id, as egui's combo derives it.
     let button = ui.make_persistent_id(IdSalt::new(&id_salt));
     let mut changed = false;
@@ -118,8 +141,11 @@ pub fn show<T: AsRef<str>>(
         let mut classes = egui::class::Classes::default().with_class(ComboBox::CLASS);
         classes.add_class_if(ComboBox::CLASS_OPEN, open);
         let style: egui::widget_style::ButtonStyle = ui.widget_style(button, &classes);
-        let size = egui::vec2(width.unwrap_or(ui.spacing().combo_width), 0.0)
-            .max(style.atom_layout.min_size);
+        let size = egui::vec2(
+            width.unwrap_or(ui.spacing().combo_width),
+            height.unwrap_or(0.0),
+        )
+        .max(style.atom_layout.min_size);
         let visuals = if open {
             ui.visuals().widgets.open
         } else {
@@ -182,6 +208,10 @@ pub fn show<T: AsRef<str>>(
     if let Some(width) = width {
         combo = combo.width(width).truncate();
     }
+    let previous_height = ui.spacing().interact_size.y;
+    if let Some(height) = height {
+        ui.spacing_mut().interact_size.y = height;
+    }
     let mut response = combo
         .show_ui(ui, |ui| {
             for (index, option) in options.iter().enumerate() {
@@ -192,6 +222,7 @@ pub fn show<T: AsRef<str>>(
             }
         })
         .response;
+    ui.spacing_mut().interact_size.y = previous_height;
     if response.clicked() {
         response.request_focus();
     }

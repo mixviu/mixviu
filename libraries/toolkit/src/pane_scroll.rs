@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Vertical scrollbars that use their pane's edge, through intervening padding.
 
-use egui::{Rect, ScrollArea, Ui, UiBuilder, UiKind, UiStackInfo, scroll_area::ScrollAreaOutput};
+use egui::{
+    Color32, CornerRadius, Frame, Rect, ScrollArea, Ui, UiBuilder, UiKind, UiStackInfo,
+    scroll_area::ScrollAreaOutput,
+};
 
 const EDGE: &str = "toolkit.pane-scroll.right";
 
 pub fn boundary(right: f32) -> UiStackInfo {
     UiStackInfo::default().with_tag_value(EDGE, right)
+}
+
+/// Paint a pane and declare its fill for the native scroll fades. The stack
+/// composites this fill with the surrounding frames, including translucent
+/// panes and nested surfaces.
+pub fn paint_surface(ui: &Ui, rect: Rect, radius: CornerRadius, fill: Color32) -> UiStackInfo {
+    ui.painter().rect_filled(rect, radius, fill);
+    boundary(rect.right()).with_frame(Frame::new().fill(fill))
 }
 
 /// Keep a standalone window-edge pane along the straight part of the frame.
@@ -64,6 +75,21 @@ pub fn show<R>(
     draw: impl FnOnce(&mut Ui) -> R,
 ) -> ScrollAreaOutput<R> {
     show_viewport(ui, scroll, None, |ui, _| draw(ui))
+}
+
+/// The full-width vertical scrollbar target that egui allocates for this
+/// viewport. It includes the space the thumb can occupy when hovered.
+pub fn vertical_track<R>(ui: &Ui, shown: &ScrollAreaOutput<R>) -> Option<Rect> {
+    if shown.content_size.y <= shown.inner_rect.height().ceil() {
+        return None;
+    }
+    // egui keys its scrollbar response by the scroll axis (0 = x, 1 = y).
+    let rect = ui
+        .ctx()
+        .read_response(shown.id.with(1_usize))?
+        .rect
+        .intersect(ui.clip_rect());
+    rect.is_positive().then_some(rect)
 }
 
 /// Keep any gutter already reserved by the caller, and ensure the widest

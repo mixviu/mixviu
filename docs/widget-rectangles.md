@@ -68,8 +68,10 @@ captures once. Only replies that ask for parts include them.
            "text_rect":{"x":38,"y":56,"w":36,"h":14},"text_size":12.5}]}
 ```
 
-All boxes use the entry's surface coordinates. Wholly clipped parts are
-omitted. A partly visible part keeps its full box for centre comparisons.
+All boxes use the entry's surface coordinates. Parts replies include
+`clip_rect` when the layout clip is finite. A partly visible part keeps its
+full box for centre comparisons. Vertical command bars also keep the
+allocation of wholly clipped tools. Other wholly clipped parts are omitted.
 A part uses the item's id or a role. Role names can repeat. The optional text box is the painted
 galley at its draw position, including alignment offsets. The size comes
 from its first text section. The icon box comes from the painted image.
@@ -85,6 +87,9 @@ paint was observed.
   Server decorations belong to the compositor.
 * Sections report a header, visible tabs or actions, and content when open.
   Buttons, fields, labels, tabs and status lines report their painted parts.
+* Rows publish their authored `row_children`. A scrolling scene column
+  can publish its `scroll.viewport`, `scroll.offset_y` and
+  `scroll.children` together with the scrollbar's full-width hit target.
 * Lists and tree tables report at most 128 rows intersecting the viewport.
   Row keys identify rows, followed in order by their disclosure, icons, label,
   cells and count where drawn. Gold tables draw explicit cell markers only.
@@ -111,11 +116,24 @@ The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
 by role. Open sections have separate header and content inset comparisons.
+The checker compares neighbouring button and combo label sizes on the same
+horizontal row. A dock's `sidebar-slot/<id>` part gives the reference top
+for its sidebar. The sidebar starts at the slot's top below any earlier
+docked strips.
 For each horizontal tool group the first gap is checked against the entry's
-`gap_size` token. Ordinary tool rows and section actions use `item_spacing_x`.
-Gold command bars with hosting enabled use `title_control_spacing`.
+`gap_size` token. Ordinary tool rows and section actions use `space_md`.
+Gold command bars with hosting enabled use `space_snug`.
 Separators start a new group. Vertical bars and single items have no
-horizontal gap to check.
+horizontal gap to check. The vertical tool gap is `space_xs`.
+
+For a published row, the checker compares direct controls on the same
+horizontal band. For a scrolling column with viewport data, it checks direct
+controls and command-bar parts against the scrollbar target and checks
+their viewport clipping at zero offset. A legacy reply without scroll
+geometry cannot establish either condition. A smaller window can legitimately
+clip the last tools at rest, so inspect that finding at the normal size too.
+Pane tint, field fill and corner radius are paint properties absent from this
+query. Calendar and Launcher also run in the separate furniture scene host.
 
 The tolerance is half a logical pixel. Results give both names and
 values, sorted by absolute difference. The signed difference is first minus
