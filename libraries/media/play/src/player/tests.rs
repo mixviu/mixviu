@@ -360,7 +360,8 @@ fn steps_back_come_from_the_pictures_of_the_last_pass() {
     let held = |player: &TestPlayer| player.held.as_ref().unwrap().pts / MS;
     assert_eq!(held(&player), 720);
     // Back to the key picture without another seek, one picture at a time.
-    for want in (400..720).step_by(40).rev() {
+    for index in 1..=8 {
+        let want = 720 - index * 40;
         player.step(0, -1).unwrap();
         assert_eq!(player.phase, Phase::Paused);
         assert_eq!(held(&player), want);

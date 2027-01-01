@@ -956,7 +956,12 @@ mod provider_video {
             &mut win,
             Duration::from_secs(4),
             "the film stands",
-            |win| matches!(win.state()["media"]["phase"].as_str(), Some("ready" | "paused")),
+            |win| {
+                matches!(
+                    win.state()["media"]["phase"].as_str(),
+                    Some("ready" | "paused")
+                )
+            },
         );
         // A keyboard repeats about every 30 ms; egui marks the later presses.
         let key = |pressed| egui::Event::Key {

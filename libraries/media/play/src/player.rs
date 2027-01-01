@@ -331,13 +331,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return self.step_back_kept(now, back);
         }
         if let Some(pts) = self.held.as_ref().map(|p| p.pts).filter(|&pts| pts > 0) {
-            self.start_seek(
-                now,
-                pts - 1,
-                SeekMode::Exact,
-                0,
-                back,
-            )?;
+            self.start_seek(now, pts - 1, SeekMode::Exact, 0, back)?;
         }
         Ok(())
     }
@@ -407,10 +401,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.video.pump(&self.facts)?;
             match self.video.pending.as_ref() {
                 Some(picture) if due(picture.pts, position) => {
-                    if due_picture
-                        .replace(self.video.take().unwrap())
-                        .is_some()
-                    {
+                    if due_picture.replace(self.video.take().unwrap()).is_some() {
                         self.dropped += 1;
                     }
                 }
