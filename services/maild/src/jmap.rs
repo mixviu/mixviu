@@ -4,6 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 mod account_settings;
+mod alarm;
 mod item;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use item::benchmark::page_plan as item_query_page_plan;
@@ -551,6 +552,17 @@ pub async fn api(
             continue;
         }
 
+        let calendar_before = if method == "CalendarEvent/set"
+            && resolved_args["create"]
+                .as_object()
+                .is_some_and(|create| create.values().any(|item| item["calendarId"].is_null()))
+        {
+            db::changelog::current_state(&state.db.conn, account_id, "Calendar")
+                .await
+                .ok()
+        } else {
+            None
+        };
         let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
@@ -580,7 +592,7 @@ pub async fn api(
                     || method == "ContactCard/copy")
                     && !matches!(
                         method.split('/').next(),
-                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                        Some("Email" | "Mailbox" | "Chat" | "Account" | "Alarm")
                     )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
@@ -590,11 +602,17 @@ pub async fn api(
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
-                        let _ = state.state_tx.send(StateChange::single(
-                            account_id,
-                            object_type.into(),
-                            new_state,
-                        ));
+                        let mut change =
+                            StateChange::single(account_id, object_type.into(), new_state);
+                        if let Some(before) = calendar_before
+                            && let Ok(after) =
+                                db::changelog::current_state(&state.db.conn, account_id, "Calendar")
+                                    .await
+                            && before != after
+                        {
+                            change.changed.insert("Calendar".into(), after);
+                        }
+                        let _ = state.state_tx.send(change);
                     }
                     if method == "AddressBook/set"
                         && let Ok(new_state) =
@@ -762,6 +780,8 @@ async fn dispatch(
         "Calendar/set" => calendar::set(db, account_id, args).await,
         "Calendar/changes" => calendar::changes(db, account_id, args).await,
 
+        "Alarm/get" => alarm::get(db, account_id, args).await,
+        "Alarm/set" => alarm::set(db, account_id, args).await,
         "CalendarEvent/get" => calendar::event_get(db, account_id, args).await,
         "CalendarEvent/query" => calendar::event_query(db, account_id, args).await,
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
@@ -1390,6 +1410,7 @@ const PUSH_TYPES: &[&str] = &[
     "EmailDelivery",
     "Calendar",
     "CalendarEvent",
+    "Alarm",
     "AddressBook",
     "ContactCard",
     "Contact",

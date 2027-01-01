@@ -38,6 +38,40 @@ page includes `nextChange` in Unix milliseconds so the client can refresh
 when the earliest ahead event ends.
 Set the account's default calendar zone through `Account/set` with an IANA
 name or `null` to inherit the server zone.
+
+### Calendar alarms
+
+Subscribe to `Alarm` and call `Alarm/get` with `accountId` and `ids: null`
+on connection and after a push. The reply lists up to 200 ringing alarms,
+latest due first. `more` means there are others. Pass an array of IDs to
+check particular alarms. While the index rebuilds, `pending` is true and
+maild pushes again when it is ready. `pending` beside a list means that
+maild ran out of time: keep the alarms you know and ask again after a
+minute. Nothing in the answer says when an alarm stops: take it down when a
+read no longer lists it. After a clock was set back maild works every alarm
+out again, unless it was restarted in between; a mark made under the wrong
+clock stays. An alarm written with a date or a local time is refused by
+`CalendarEvent/set`, since it could never ring. The state only tracks pushes. An alarm can expire quietly between
+reads.
+
+Visible calendars ring for display and sound alarms, even on declined
+invitations. Maild keeps email alarms without sending them. An event alarm
+stops an hour after the event ends or an hour after the alarm falls due,
+whichever is later. A to-do keeps ringing until seen or done. Repeats of
+the same reminder are ignored. Compare both `id` and `due` across pushes.
+The due time is UTC, and so is `at`, the start of the event, for a reader
+that shows its own local time. `at` is null for whole days. An item whose
+alarms take too long three times in a row is left out and tried every
+quarter of an hour until it works or is written again. A reminder set for a fixed moment in a series can
+have no occurrence dates, as can an undated to-do.
+
+Use `Alarm/set` with `accountId` and `update: {ID: {acknowledged: true}}`
+to mark a reminder seen. Maild writes `ACKNOWLEDGED` into the calendar
+document so other devices see it too. Add or remove reminders by editing
+the item with `CalendarEvent/set`.
+
+### Held sends and mail
+
 Held sends use the source Email id for the row and the submission id for
 `held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
 new Email id.

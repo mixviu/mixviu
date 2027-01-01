@@ -217,10 +217,10 @@ fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
                 params![inbox.0.to_string(), now],
             )?;
             db.execute(
-                "INSERT INTO mail_envelopes(item_id,from_addr,subject)
+                "INSERT INTO mail_envelopes(item_id,from_addr,subject,message_id)
                  SELECT printf('00000000-0000-4000-a000-%012x',n),
                     CASE WHEN n%3=0 THEN ?1 ELSE printf('person-%d@example.org',n%5000) END,
-                    'Inbox message' FROM proof_seed",
+                    'Inbox message', printf('proof-%d@example.org',n) FROM proof_seed",
                 [PERSON],
             )?;
             db.execute_batch(
@@ -301,6 +301,7 @@ impl Drop for Stop {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// cargo test --release --locked -p maild --lib combined_list_release_proof -- --nocapture
 async fn combined_list_release_proof() {
     let filling = Instant::now();
     let dir = tempfile::tempdir().unwrap();
@@ -331,14 +332,42 @@ async fn combined_list_release_proof() {
         calendar::fill_benchmark_events(&conn, now, PERSON).unwrap();
         conn.execute_batch("ANALYZE").unwrap();
     }
+    crate::jmap::alarm::release_proof(&db).await;
     let (inbox, blob) = fill_mail(&store, now * 1000);
     println!("ITEM_FILL seconds={:.3}", filling.elapsed().as_secs_f64());
+    for (side, kind) in [("ahead", "todo"), ("past", "note")] {
+        let args = json!({"sides":[side],"show":[kind],"limit":50});
+        let reply = query(&db, &store, 1, args).await.unwrap();
+        let ids = pim::wanted_mail(&reply);
+        let mut timings = Vec::new();
+        for _ in 0..25 {
+            let clock = Instant::now();
+            let found = store.linked_mail(1, &ids).unwrap();
+            timings.push(clock.elapsed());
+            assert!(!found.is_empty() && found.len() < ids.len());
+        }
+        timings.sort_unstable();
+        println!(
+            "ITEM_LINKS kind={kind} ids={} median_ms={:.3} p95_ms={:.3}",
+            ids.len(),
+            timings[12].as_secs_f64() * 1000.0,
+            timings[23].as_secs_f64() * 1000.0
+        );
+        assert!(
+            timings[23] < Duration::from_millis(5),
+            "{kind} link lookup took {:?} at p95",
+            timings[23]
+        );
+    }
     common_inbox(&db, &store).await;
     let mut scenarios = Vec::new();
     for side in ["ahead", "past"] {
-        for person in [false, true] {
+        for (person, explicit_pim) in [(false, false), (true, false), (false, true)] {
             let filter = if person { json!([PERSON]) } else { json!([]) };
-            let first = json!({"sides":[side],"person":filter,"limit":50});
+            let mut first = json!({"sides":[side],"person":filter,"limit":50});
+            if explicit_pim {
+                first["show"] = json!(["mail", "chat", "event", "todo", "note"]);
+            }
             PLANS.store(true, Ordering::Relaxed);
             let reply = query(&db, &store, 1, first.clone()).await.unwrap();
             PLANS.store(false, Ordering::Relaxed);
@@ -352,7 +381,13 @@ async fn combined_list_release_proof() {
                 cursor = page[side]["cursor"].clone();
                 assert!(cursor.is_string());
             }
-            scenarios.push((side, person, first, json!({"cursor":cursor,"limit":50})));
+            scenarios.push((
+                side,
+                person,
+                explicit_pim,
+                first,
+                json!({"cursor":cursor,"limit":50}),
+            ));
         }
     }
     for incoming in [false, true] {
@@ -361,7 +396,7 @@ async fn combined_list_release_proof() {
             let (stop, store) = (stop.0.clone(), store.clone());
             tokio::task::spawn_blocking(move || mail_arrives(store, inbox, blob, stop))
         });
-        for (side, person, first, deep) in &scenarios {
+        for (side, person, explicit_pim, first, deep) in &scenarios {
             for (depth, args) in [(1, first), (21, deep)] {
                 let mut samples = Vec::new();
                 for _ in 0..25 {
@@ -374,13 +409,13 @@ async fn combined_list_release_proof() {
                 let median = samples[samples.len() / 2];
                 let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
                 println!(
-                    "ITEM_PROOF side={side} person={person} depth={depth} incoming={incoming} median_ms={:.3} p95_ms={:.3}",
+                    "ITEM_PROOF side={side} person={person} explicit_pim={explicit_pim} depth={depth} incoming={incoming} median_ms={:.3} p95_ms={:.3}",
                     median.as_secs_f64() * 1000.0,
                     p95.as_secs_f64() * 1000.0,
                 );
                 assert!(
                     median < Duration::from_millis(50) && p95 < Duration::from_millis(100),
-                    "{side} person={person} depth={depth} incoming={incoming}: {median:?}, {p95:?}"
+                    "{side} person={person} explicit_pim={explicit_pim} depth={depth} incoming={incoming}: {median:?}, {p95:?}"
                 );
             }
         }

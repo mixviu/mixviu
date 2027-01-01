@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
+pub(crate) mod alarm;
 pub(crate) mod item;
+pub(crate) mod pim;
 mod rebuild;
 
-pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
+pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bool) -> Result<()> {
     let tx = conn.transaction()?;
     let has_ends: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name='first_end')",
@@ -31,6 +33,31 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
         )?;
     }
+    for (column, sql) in [
+        (
+            "retry_at",
+            "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
+        ),
+        (
+            "retries",
+            "ALTER TABLE calendar_item_index ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name=?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute(sql, [])?;
+        }
+    }
+    if !had_pim_index {
+        tx.execute(
+            "UPDATE calendar_item_window SET ready=0, scan_after='', generation=generation+1, max_duration=0",
+            [],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -38,7 +65,19 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
 const DAY: i64 = 86_400;
 const MAX_WINDOW: i64 = davproto::ical::MAX_DURATION_SECONDS;
 const INDEX_BATCH: i64 = 64;
-const BATCH_TIME: Duration = Duration::from_millis(20);
+const FOREGROUND_TIME: Duration = Duration::from_millis(20);
+const BATCH_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    FOREGROUND_TIME
+};
+const RETRY_TIME: Duration = if cfg!(test) {
+    BATCH_TIME
+} else {
+    Duration::from_secs(2)
+};
+const RETRY_DELAY_MS: i64 = 60_000;
+const MAX_RETRIES: i64 = 3;
 
 #[derive(Debug)]
 pub struct StaleCursor;
@@ -58,6 +97,8 @@ struct Window {
     before: i64,
     scanned: String,
     ready: bool,
+    retry_due: bool,
+    retry_at: Option<i64>,
     max_duration: i64,
 }
 
@@ -102,7 +143,7 @@ pub struct Page {
 
 fn index_version() -> String {
     format!(
-        "7/{}/{}",
+        "10/{}/{}",
         zone_data_version(),
         davproto::ical::system_zone_name().unwrap_or("")
     )
@@ -135,7 +176,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6" | "7", _))
+        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9" | "10", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -151,10 +192,13 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
 
 fn read_window(conn: &Connection, account: i32) -> Result<Window> {
     Ok(conn.query_row(
-        "SELECT generation, zone_data, begin_at, end_at, scan_after, ready, max_duration
-         FROM calendar_item_window WHERE account_id = ?1",
+        "SELECT generation, zone_data, begin_at, end_at, scan_after, ready, max_duration,
+          (SELECT MIN(i.retry_at) FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
+           WHERE e.account_id=?1 AND i.generation=w.generation AND i.expansion='timedOut')
+         FROM calendar_item_window w WHERE account_id = ?1",
         [account],
         |row| {
+            let retry_at: Option<i64> = row.get(7)?;
             Ok(Window {
                 generation: row.get(0)?,
                 zone_data: row.get(1)?,
@@ -163,6 +207,8 @@ fn read_window(conn: &Connection, account: i32) -> Result<Window> {
                 scanned: row.get(4)?,
                 ready: row.get(5)?,
                 max_duration: row.get(6)?,
+                retry_due: retry_at.is_some_and(|at| at <= datetime::Utc::now().timestamp_millis()),
+                retry_at,
             })
         },
     )?)
@@ -184,9 +230,11 @@ pub(super) fn write(
     id: &str,
     raw: &str,
     zone: Option<&str>,
-) -> Result<()> {
+) -> Result<alarm::Write> {
     let window = window(tx, account)?;
-    write_window(tx, account, calendar, id, raw, zone, &window)
+    let previous = alarm::first(tx, id)?;
+    let retry = write_window(tx, account, calendar, id, raw, zone, &window)?;
+    alarm::Write::new(tx, account, id, previous, retry, window.ready)
 }
 
 fn address(value: &str) -> String {
@@ -202,9 +250,11 @@ fn write_window(
     raw: &str,
     zone: Option<&str>,
     window: &Window,
-) -> Result<()> {
+) -> Result<bool> {
     let built = prepare(raw, zone, window, None);
-    write_prepared(tx, account, calendar, id, window, built)
+    let timed_out = built.timed_out();
+    write_prepared(tx, account, calendar, id, window, built)?;
+    Ok(timed_out)
 }
 
 /// Stands in `calendar_item_person` for guests that could not be read.
@@ -212,24 +262,48 @@ fn write_window(
 const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
 struct Prepared {
+    alarm: Option<alarm::Times>,
     expanded: Option<(bool, Expanded)>,
+    pim: Option<pim::Projection>,
     /// `None` when the item's guests could not be read.
     people: Option<Vec<String>>,
 }
 
+impl Prepared {
+    fn timed_out(&self) -> bool {
+        self.expanded
+            .as_ref()
+            .is_some_and(|(_, expanded)| expanded.status == ExpansionStatus::TimedOut)
+    }
+}
+
 fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
     let people = item_addresses(raw).ok();
+    let mut pim = None;
     let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
-        let expanded = expand_until(
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
+        let (projection, status) = pim::project(&schedule, deadline);
+        pim = projection;
+        let mut expanded = expand_until(
             &schedule,
             window.after,
             window.before,
             MAX_OCCURRENCES,
-            deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME),
+            deadline,
         );
+        if status == ExpansionStatus::TimedOut
+            || status != ExpansionStatus::Complete && expanded.status != ExpansionStatus::TimedOut
+        {
+            expanded.status = status;
+        }
         (schedule.event, expanded)
     });
-    Prepared { expanded, people }
+    Prepared {
+        alarm: alarm::prepare(raw, zone, deadline),
+        expanded,
+        people,
+        pim,
+    }
 }
 
 fn write_prepared(
@@ -240,6 +314,7 @@ fn write_prepared(
     window: &Window,
     built: Prepared,
 ) -> Result<()> {
+    alarm::store(tx, account, id, built.alarm)?;
     let status = built
         .expanded
         .as_ref()
@@ -249,6 +324,7 @@ fn write_prepared(
         [id],
     )?;
     tx.execute("DELETE FROM calendar_item_person WHERE event_id = ?1", [id])?;
+    pim::write(tx, account, id, window.generation, built.pim)?;
     let mut duration = 0;
     let mut ends: Option<(i64, i64)> = None;
     if let Some((event, expanded)) = built.expanded {
@@ -297,10 +373,10 @@ fn write_prepared(
         }
     }
     tx.execute(
-        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(event_id) DO UPDATE SET
+        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span, retry_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END) ON CONFLICT(event_id) DO UPDATE SET
          generation = excluded.generation, expansion = excluded.expansion, first_end = excluded.first_end,
-         last_end = excluded.last_end, span = excluded.span",
+         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0",
         params![id, window.generation, serde_json::to_value(status)?.as_str(),
             ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration],
     )?;
@@ -353,7 +429,7 @@ fn scan_batch(
     deadline: Instant,
     mut expired: impl FnMut() -> bool,
 ) -> Result<()> {
-    let source = rebuild::read(conn, account, range, &mut expired)?;
+    let source = rebuild::read(conn, account, range, 0, &mut expired)?;
     let built = rebuild::build(source, range, deadline, expired);
     rebuild::apply(conn, account, range, built, deadline)?;
     Ok(())
@@ -361,31 +437,44 @@ fn scan_batch(
 
 type RefreshKey = (usize, i32);
 static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
-type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
+static RETRY_WAKES: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
+#[derive(Clone)]
+struct IndexPush {
+    conn: Weak<Mutex<Connection>>,
+    push: crate::jmap::StateChannels,
+    wake: Arc<tokio::sync::Notify>,
+}
 static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn set_index_push(conn: &Arc<Mutex<Connection>>, push: crate::jmap::StateChannels) {
+pub(crate) fn set_index_push(db: &crate::db::Db, push: crate::jmap::StateChannels) {
     if let Ok(mut connections) = INDEX_PUSH.lock() {
-        let conn = Arc::downgrade(conn);
-        connections.retain(|(old, _)| old.strong_count() > 0 && !old.ptr_eq(&conn));
-        connections.push((conn, push));
+        let conn = Arc::downgrade(&db.conn);
+        connections.retain(|old| old.conn.strong_count() > 0 && !old.conn.ptr_eq(&conn));
+        connections.push(IndexPush {
+            conn,
+            push,
+            wake: db.scheduled_wake.clone(),
+        });
     }
 }
 
-fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, state: String) {
+fn index_push(conn: &Arc<Mutex<Connection>>) -> Option<IndexPush> {
     let conn = Arc::downgrade(conn);
-    let push = INDEX_PUSH.lock().ok().and_then(|connections| {
-        connections
-            .iter()
-            .find(|(db, _)| db.ptr_eq(&conn))
-            .map(|(_, push)| push.clone())
-    });
-    if let Some(push) = push {
-        let _ = push.send(crate::jmap::StateChange::single(
-            account,
-            "CalendarEvent".into(),
-            state,
-        ));
+    INDEX_PUSH
+        .lock()
+        .ok()?
+        .iter()
+        .find(|db| db.conn.ptr_eq(&conn))
+        .cloned()
+}
+
+fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, (event, alarm): (i64, i64)) {
+    if let Some(db) = index_push(conn) {
+        let mut change =
+            crate::jmap::StateChange::single(account, "CalendarEvent".into(), event.to_string());
+        change.changed.insert("Alarm".into(), alarm.to_string());
+        let _ = db.push.send(change);
+        db.wake.notify_one();
     }
 }
 
@@ -412,29 +501,58 @@ impl Drop for Refresh {
     }
 }
 
+fn schedule_retry(conn: &Arc<Mutex<Connection>>, account: i32, at: Option<i64>) {
+    let Some(at) = at else { return };
+    let key = (Arc::as_ptr(conn) as usize, account);
+    if !RETRY_WAKES.lock().is_ok_and(|mut wakes| wakes.insert(key)) {
+        return;
+    }
+    let conn = Arc::downgrade(conn);
+    let delay = at
+        .saturating_sub(datetime::Utc::now().timestamp_millis())
+        .max(0) as u64;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if let Ok(mut wakes) = RETRY_WAKES.lock() {
+            wakes.remove(&key);
+        }
+        if let Some(conn) = conn.upgrade() {
+            refresh(conn, account);
+        }
+    });
+}
+
 pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
     let Some(mut refresh) = Refresh::claim(&conn, account) else {
         return;
     };
     tokio::spawn(async move {
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
+            let retry_before = datetime::Utc::now().timestamp_millis();
             loop {
                 let (range, source) = {
-                    let conn = conn
+                    let db = conn
                         .lock()
                         .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
                     let deadline = Instant::now() + BATCH_TIME;
-                    let range = window(&conn, account)?;
-                    if range.ready {
+                    let range = window(&db, account)?;
+                    if range.ready && !range.retry_due {
                         // Release the claim before another writer can invalidate this window.
                         refresh.finish();
+                        schedule_retry(&conn, account, range.retry_at);
                         return Ok(());
                     }
-                    let source =
-                        rebuild::read(&conn, account, &range, || Instant::now() >= deadline)?;
+                    let source = rebuild::read(&db, account, &range, retry_before, || {
+                        Instant::now() >= deadline
+                    })?;
+                    if range.ready && source.is_empty() {
+                        refresh.finish();
+                        schedule_retry(&conn, account, range.retry_at);
+                        return Ok(());
+                    }
                     (range, source)
                 };
-                let deadline = Instant::now() + BATCH_TIME;
+                let deadline = Instant::now() + if range.ready { RETRY_TIME } else { BATCH_TIME };
                 let built = rebuild::build(source, &range, deadline, || Instant::now() >= deadline);
                 let state = {
                     let conn = conn
@@ -450,20 +568,16 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                             uuid::Uuid::nil(),
                             "indexReady",
                         )?;
-                        Some(state.to_string())
+                        let alarm = alarm::record(&tx, account, uuid::Uuid::nil())?;
+                        Some((state, alarm))
                     } else {
                         None
                     };
                     tx.commit()?;
-                    if state.is_some() {
-                        // A subsequent invalidation can claim the next rebuild.
-                        refresh.finish();
-                    }
                     state
                 };
                 if let Some(state) = state {
                     index_ready(&conn, account, state);
-                    return Ok(());
                 }
                 std::thread::yield_now();
             }
@@ -508,8 +622,9 @@ pub async fn query_index(
             (position, limit),
             deadline,
         )?;
-        let rebuild = !range.ready
-            && (page.pending || page.after < range.after || page.before > range.before);
+        let rebuild = range.retry_due
+            || !range.ready
+                && (page.pending || page.after < range.after || page.before > range.before);
         tx.commit()?;
         Ok::<_, anyhow::Error>((page, rebuild))
     })
@@ -572,7 +687,7 @@ fn read_page(
     let person = filter.person.as_deref().map(address);
     page.recurrence_limited = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
-         WHERE i.generation = ?1 AND i.expansion IN ('limit', 'unsupportedRule', 'unknownZone') AND e.account_id = ?2
+         WHERE i.generation = ?1 AND i.expansion IN ('limit', 'timedOut', 'unsupportedRule', 'unknownZone') AND e.account_id = ?2
          AND (?3 IS NULL OR e.calendar_id = ?3)
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p
               WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address IN (?4, ?5))))",
@@ -763,7 +878,7 @@ fn read_outside_window(
         );
         limited |= matches!(
             found.status,
-            ExpansionStatus::Limit | ExpansionStatus::UnknownZone
+            ExpansionStatus::Limit | ExpansionStatus::TimedOut | ExpansionStatus::UnknownZone
         );
         page.total += found.occurrences.len() as i64;
         for occurrence in found.occurrences {
@@ -1240,7 +1355,7 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
         &filter,
         None,
         (0, 10),
-        started + BATCH_TIME,
+        started + FOREGROUND_TIME,
     )
     .unwrap();
     eprintln!(
