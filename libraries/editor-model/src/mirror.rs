@@ -1410,8 +1410,7 @@ impl Mirror {
         self.saved_known = true;
         self.meta.saved_rev = saved_rev;
         self.meta.recovered = recovered;
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
     }
 
     // ── internals ────────────────────────────────────────────────────────────
@@ -2034,8 +2033,16 @@ impl Mirror {
     /// After `rev` moved: the Server completion barrier and the dirty flag.
     fn after_rev(&mut self, step: &mut Step) {
         self.check_barrier(step);
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
+    }
+
+    /// The service's own rule: a scratch that nobody has typed in or saved is
+    /// clean. Seeded text and recovered contents are not.
+    fn is_dirty(&self) -> bool {
+        let untouched = self.meta.saved_rev.is_none() && self.rev == 0 && self.text.is_empty();
+        self.pending() > 0
+            || self.meta.recovered
+            || (self.meta.saved_rev != Some(self.rev) && !untouched)
     }
 
     fn check_barrier(&mut self, step: &mut Step) {

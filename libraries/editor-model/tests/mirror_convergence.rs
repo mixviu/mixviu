@@ -997,6 +997,39 @@ fn saved_state_follows_the_list_row_and_never_goes_back() {
 }
 
 #[test]
+fn an_untouched_scratch_is_clean() {
+    // What Ced gets for a new document: the list row has no saved rev.
+    let mut net = Net::new("", Some(DOC), 1, None);
+    net.mirror.note_saved(None, false);
+    assert!(!net.mirror.meta().dirty, "nobody has typed yet");
+    net.mirror.note_saved(None, true);
+    assert!(net.mirror.meta().dirty, "recovered contents");
+
+    let mut net = Net::new("", Some(DOC), 1, None);
+    net.mirror.note_saved(None, false);
+    let (step, _) = net
+        .mirror
+        .local_edit(
+            LocalEdit {
+                items: vec![(0..0, "x".into())],
+                coalesce: true,
+                caret_after: Selection { anchor: 1, head: 1 },
+            },
+            Intent::ui(1),
+            &mut net.ids,
+        )
+        .unwrap();
+    assert!(net.mirror.meta().dirty, "the first key");
+    net.process(step);
+    net.mirror.note_saved(None, false);
+    assert!(net.mirror.meta().dirty, "a late list row does not take that away");
+
+    let mut net = Net::new("seed", Some(DOC), 1, None);
+    net.mirror.note_saved(None, false);
+    assert!(net.mirror.meta().dirty, "text that it was opened with");
+}
+
+#[test]
 fn cursor_events_from_another_session_are_ignored() {
     let mut net = Net::new("hello world\n", Some(DOC), 1, None);
     let cursor = |epoch: &str| {
