@@ -32,31 +32,19 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
         )?;
     }
-    for (table, column, sql) in [
+    for (column, sql) in [
         (
-            "calendar_item_index",
             "retry_at",
             "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
         ),
         (
-            "calendar_item_index",
             "retries",
             "ALTER TABLE calendar_item_index ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
         ),
-        (
-            "calendar_item_pim",
-            "written_due",
-            "ALTER TABLE calendar_item_pim ADD COLUMN written_due TEXT",
-        ),
-        (
-            "calendar_item_pim",
-            "limited",
-            "ALTER TABLE calendar_item_pim ADD COLUMN limited INTEGER NOT NULL DEFAULT 0",
-        ),
     ] {
         let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-            params![table, column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name=?1)",
+            [column],
             |row| row.get(0),
         )?;
         if !exists {
