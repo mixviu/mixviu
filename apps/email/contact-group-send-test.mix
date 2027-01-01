@@ -77,5 +77,6 @@ chat_owner_close()
 $message_drafts={}
 equal(message_new({to:$ann.email,way:"email",text:"Private draft"},true).rc,0)
 $draft=$chat_state.form
+$wire_data.one.person_to=$ann.email
 equal(message_new({group:"family",to:nil},true).body.error_code,"BUSY")
 equal($chat_state.form,$draft)
