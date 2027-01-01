@@ -43,6 +43,8 @@ impl Lengths {
         let bar_line = (style.body_size * 1.2).ceil();
         let topbar_button = style.control.max(bar_line + 2.0 * style.space_snug);
         let panel_button = style.row_tall.max(bar_line + 2.0 * style.space_md);
+        let notes_heading = style.body_size * 1.5 + 2.0 * style.space_xs;
+        let notes_header = design::geometry::even_min(style.row.round().max(notes_heading) as f32);
         for (name, value) in [
             ("mark_slot", style.mark + style.mark_gap + style.space_mid),
             ("collapsed_dock", style.control + 2.0 * style.space_md),
@@ -57,14 +59,9 @@ impl Lengths {
             ),
             ("panel_button", panel_button),
             ("panel_height", (panel_button + 2.0 * style.space_md).ceil()),
-            // Match the shared button's even height so that the Notes card
-            // starts at the same whole logical coordinate as its toast.
-            (
-                "notes_header_height",
-                f64::from(design::geometry::even_min(
-                    style.row.round().max(bar_line + 2.0 * style.space_xs) as f32,
-                )),
-            ),
+            // Fit the heading and match the shared button's even height so
+            // the Notes card starts at the same coordinate as its toast.
+            ("notes_header_height", f64::from(notes_header)),
         ] {
             values.insert(name.into(), value);
         }

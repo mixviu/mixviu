@@ -74,7 +74,7 @@ fn notes_scene_source()
   $shell_order = ["root", "nh", "nh_t", "nh_fill", "nh_clear", "n_empty", "n_list", "n_pager", "n_newer", "n_older"]
   $shell = {
     root: {background: "panel.background", children: ["nh", "n_empty", "n_list", "n_pager"], fill: true, gap: "design.space_mid", motion: false, padding: "design.space_lg", scroll: true, scroll_key: "= $model.place", widget: "column"},
-    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", shrink: 0, widget: "row"},
+    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", max_height: "design.notes_header_height", shrink: 0, widget: "row"},
     nh_t: merge($controls.heading({color: "panel.foreground", text: "Notifications"}), {elide: true, min_width: "design.spacing_none", shrink: 1}),
     nh_fill: {widget: "spacer"},
     nh_clear: {button_style: "panel", context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", label: "Clear all", on_click: "notes_clear", widget: "button"},
