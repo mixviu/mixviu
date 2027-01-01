@@ -11,6 +11,10 @@
   event is dropped, and `HELP` and the list of commands leave these names out.
   A broker's drop marker still reaches `on bus.gap` or `topic.*`.
 
+- `on bus.gap` runs only for the broker's own marker. Any client could send an
+  event with the headers of one, and make a service read its state again as
+  often as it liked.
+
 - The same goes for a Bus message named `bus.connected` or `bus.disconnected`.
   Any client could make a service believe that its connection was lost or new.
   What `mix --serve` itself says of the connection arrives as before, and the

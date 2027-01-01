@@ -51,9 +51,17 @@ fn claims_native_name(event: &IncomingEvent) -> bool {
 }
 
 /// The broker's word that it dropped records of a topic.
+///
+/// Any client can send an event with `topic` and `gap` of its own. The broker
+/// stamps `broker_origin` on every delivery, and the sender's connection on a
+/// local client's. Its own marker is local and names no connection.
 fn is_drop_marker(event: &IncomingEvent) -> bool {
     let header = |name: &str| event.headers.get(name).map(String::as_str);
-    header("topic").is_some() && header("gap") == Some("true") && header("type") == Some("event")
+    header("topic").is_some()
+        && header("gap") == Some("true")
+        && header("type") == Some("event")
+        && header("broker_origin") == Some("local")
+        && header("broker_connection").is_none()
 }
 
 impl Evaluator {
@@ -20978,6 +20986,9 @@ mod invocation_reply_tests {
             marker.headers.insert("topic".into(), "other.news".into());
             marker.headers.insert("gap".into(), "true".into());
             marker
+                .headers
+                .insert("broker_origin".into(), "local".into());
+            marker
         };
         let connection = |command: &str| {
             let mut own = message(command, "event");
@@ -21096,6 +21107,7 @@ mod invocation_reply_tests {
                     ("type".into(), "event".into()),
                     ("topic".into(), "other.news".into()),
                     ("gap".into(), "true".into()),
+                    ("broker_origin".into(), "local".into()),
                 ]
                 .into(),
                 body: r#"{"gap":true,"lost_count":3}"#.into(),

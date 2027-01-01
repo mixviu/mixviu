@@ -123,6 +123,7 @@ end
         ("topic", "notify.changed"),
         ("topic_seq", "7"),
         ("gap", "true"),
+        ("broker_origin", "local"),
     ];
     let command = "notification.closed";
     let all = format!("$seen = []{GAP}{EXACT}{FALLBACK}");
@@ -195,10 +196,63 @@ end
         &[("id", "1"), ("topic", "notify.changed"), ("gap", "true")],
     ];
     for headers in not_markers {
+        // Not the missing stamp decides here.
+        let headers = [headers, &[("broker_origin", "local")]].concat();
         assert_eq!(
-            handlers_run(source, "notification.closed", headers).await,
+            handlers_run(source, "notification.closed", &headers).await,
             ["exact"],
             "{headers:?}"
+        );
+    }
+}
+
+/// A client's own event can carry every header of a marker but the stamps,
+/// which the broker writes over.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_cannot_send_a_drop_marker() {
+    let source = r#"
+$seen = []
+on bus.gap
+    push($seen, "gap")
+end
+on notification.closed
+    push($seen, "exact")
+end
+on timer.tick
+    push($seen, "tick")
+end
+"#;
+    let claimed = [
+        ("type", "event"),
+        ("topic", "notify.changed"),
+        ("topic_seq", "7"),
+        ("gap", "true"),
+    ];
+    let senders: [&[(&str, &str)]; 4] = [
+        // a program on this node
+        &[("broker_origin", "local"), ("broker_connection", "c-1")],
+        // another node, with and without an identity
+        &[
+            ("broker_origin", "mesh"),
+            ("broker_peer", "beta"),
+            ("broker_connection", "beta/c-1"),
+        ],
+        &[("broker_origin", "mesh")],
+        // no broker's stamp at all
+        &[],
+    ];
+    for stamps in senders {
+        let headers = [&claimed[..], stamps].concat();
+        assert_eq!(
+            handlers_run(source, "notification.closed", &headers).await,
+            ["exact"],
+            "{stamps:?}"
+        );
+        assert!(
+            handlers_run(source, "timer.tick", &headers)
+                .await
+                .is_empty(),
+            "{stamps:?}"
         );
     }
 }
