@@ -19,6 +19,9 @@ end
 fn owners($ctx)
   $t.define([$t.disk()], 3)
   denied(1)
+  $t.change({"scouts.disk.title": "Renamed"})
+  $t.until(fn() = $t.summary("disk").title == "Renamed", "invalid Scout renamed")
+  $t.check(len($t.rows("disk")) == 1, "an edit while invalid leaves the one error")
   $meter = $t.serve($ctx, "meter", "fixtures/meter.mix")
   try
     state_is("watching")

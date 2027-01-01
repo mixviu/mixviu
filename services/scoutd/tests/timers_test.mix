@@ -6,12 +6,17 @@ fn advance($seconds = 0) = $t.call("scout", "fixture.advance", {seconds: $second
 
 fn test_copy($ctx, $driven)
   $root = dirname(script_path())
-  $src = read_file($root .. "/../scripts/scoutd.mix")
-  $src = replace_must($src, '"lib/scout.mix"', json_encode(realpath($root .. "/../scripts/lib/scout.mix")))
+  $src = $t.scout_source()
   if $driven then
     $src = replace_must($src, "time()", "clock_time()")
     $src = replace_must($src, "monotonic()", "clock_time()")
     $src = replace_must($src, "interval(", "clock_interval(")
+    $src = replace_must($src, "timer_once(", "clock_once(")
+    -- Drop selected replies after the real Bus calls, as a send timeout would.
+    for $send in ["send noded noded.commands.owner body={command: $verb} timeout=3", "send $target HELP timeout=3"]
+      $kind = if contains($send, "HELP") then "HELP" else "owner" end
+      $src = replace_must($src, $send, $send .. "\n    if lose_answer(\"${kind}\") then $rc = -2; $reply = nil end")
+    end
     $src = replace_must($src, "cancel_timer(", "clock_cancel(")
     $src = read_file($root .. "/fixtures/clock.mix") .. "\n" .. $src
     $src = $src .. "\non fixture.advance\n  advance_clock($event.args.seconds, fn($t) tick($t) end)\n" ..
@@ -19,9 +24,27 @@ fn test_copy($ctx, $driven)
   else
     $src = replace_must($src, "interval($every,", "interval(0.25,")
   end
-  $file = $ctx.dir .. "/timed.mix"
-  write_file($file, $src)
-  return $t.start_child($ctx, "scout", [$t.mix, "--serve", $file, "--name", "scout"], $ctx.vars)
+  return $t.serve_copy($ctx, $src)
+end
+
+fn discovery()
+  $t.call("scout", "fixture.lose", {replies: ["owner", "HELP"]})
+  $t.change({"scouts.mail.actions.read": ["example.disk"]})
+  $t.until(fn() = $t.summary("mail").state == "invalid", "no read before discovery")
+  $first = advance()
+  $t.check(len($first.active) == 1 and values($first.active)[0].delay == 2, "lost owner reply schedules a retry")
+  $second = advance(2)
+  $t.check(len($second.active) == 1 and values($second.active)[0].delay == 4, "lost HELP backs off")
+  $t.check(deep_eq(advance(3), $second) and $t.summary("mail").state == "invalid", "no early retry")
+  $t.check(len(advance(1).active) == 0 and $t.summary("mail").state == "watching", "recovery without an edit or broker event")
+  $t.check(len($t.rows("mail")) == 1, "one error for the whole outage")
+  for $verb in ["example.missing", "example.erase"]
+    $t.change({"scouts.mail.actions.read": [$verb]})
+    $t.until(fn() = contains(json_encode($t.summary("mail").errors), $verb), "definitive answer for " .. $verb)
+    $t.check(len(advance().active) == 0, "no retry for " .. $verb)
+  end
+  $t.change({"scouts.mail.actions.read": []})
+  $t.until(fn() = $t.summary("mail").state == "watching", "mail restored")
 end
 
 fn edges($ctx)
@@ -50,6 +73,7 @@ fn edges($ctx)
   $t.check(advance(185).due == 1800000420, "missed deadlines keep the phase")
   $t.until(fn() = len($t.rows("disk")) == 6, "one late tick")
   $t.check($t.summary("disk").reads == 5, "missed ticks were skipped")
+  $before = $t.traffic()
   $t.change({"scouts.disk.title": "Renamed"})
   $t.until(fn() = $t.summary("disk").title == "Renamed", "new title")
   $t.check(len(advance().active) == 1 and advance().due == 1800000425, "only the changed definition restarts")
@@ -60,13 +84,16 @@ fn edges($ctx)
   $t.until(fn() = len(advance().active) == 1, "resume arms")
   $t.execute("scout.delete", {scout: "disk"})
   $t.check(len(advance().active) == 0, "delete cancels")
+  $sent = slice($t.traffic(), len($before))
+  $t.check(not contains($sent, "HELP") and not contains($sent, "noded.commands.owner"),
+    "edits and pause/resume reuse the command " .. json_encode($sent))
 end
 
 fn timers($ctx)
   $t.stop_scout($ctx.scout)
   $pid = test_copy($ctx, true)
   try
-    $t.with_meter($ctx, fn($c) edges($c) end)
+    $t.with_meter($ctx, fn($c) edges($c); discovery() end)
   finally
     $t.stop_scout($pid)
   end

@@ -195,6 +195,17 @@ fn start_scout($ctx)
   return $pid
 end
 
+fn scout_source()
+  $src = read_file($tests .. "/../scripts/scoutd.mix")
+  return replace_must($src, '"lib/scout.mix"', json_encode(realpath($tests .. "/../scripts/lib/scout.mix")))
+end
+
+fn serve_copy($ctx, $src)
+  $file = $ctx.dir .. "/scout.mix"
+  write_file($file, $src)
+  return start_child($ctx, "scout", [$mix, "--serve", $file, "--name", "scout"], $ctx.vars)
+end
+
 fn restart($ctx)
   stop_scout($ctx.scout)
   return start_scout($ctx)

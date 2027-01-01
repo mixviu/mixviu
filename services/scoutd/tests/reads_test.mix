@@ -33,14 +33,20 @@ fn checks($ctx)
   $t.check($t.next_run("disk", fn() $t.event("example.tick", {used: 0}) end) == "Already reported", "a topic tests the reply")
   $t.check(deep_eq($t.call("meter", "fixture.seen").calls, repeat_params(4)), "the read gets its parameters on every wake")
   $t.call("meter", "fixture.set", {value: -1})
-  $before = $t.sent("HELP")
+  $before = $t.traffic()
   for $i = 1 to 3
     $t.check($t.manual().value.error_code == "READ_FAILED", "failed read " .. $i)
   end
-  $t.until(fn() = $t.sent("HELP") >= $before + 3, "each error refreshes HELP")
   $t.until(fn() = len($t.published("disk")) >= 3, "read error published")
+  $t.change({"scouts.disk.title": "Renamed"})
+  $t.until(fn() = $t.summary("disk").title == "Renamed", "title changed during failure")
+  $t.check($t.manual().value.error_code == "READ_FAILED", "still failing after the edit")
+  $t.until(fn() = $t.sent("example.disk") >= 8, "observer saw the post-edit read")
   $t.check(len($t.rows("disk")) == 3 and $t.rows("disk")[2].kind == "error" and len($t.published("disk")) == 3 and
     $t.published("disk")[2].topic == "scout.error", "a failing read leaves one row and one error event")
+  $traffic = slice($t.traffic(), len($before))
+  $t.check(not contains($traffic, "HELP") and not contains($traffic, "noded.commands.owner"),
+    "no discovery for a failed read or title edit " .. json_encode($traffic))
   $t.call("meter", "fixture.set", {value: 10})
   $t.check($t.manual().rc == 0, "a good reply ends the failure")
   $t.call("meter", "fixture.set", {value: -1})

@@ -2,18 +2,48 @@
 -- version: 0.1.0
 $t = require("fixtures/case.mix")
 
-fn seen() = $t.call("meter", "fixture.seen")
+fn seen($name = "meter") = $t.call($name, "fixture.seen")
 
-fn hold_read()
-  $t.call("meter", "fixture.set", {hold: true})
+fn hold_read($name = "meter")
+  $t.call($name, "fixture.set", {hold: true})
   $t.event("example.tick", {})
-  $t.until(fn() = seen().waiting == 1, "one read in flight")
+  $t.until(fn() = seen($name).waiting == 1, "one read in flight")
 end
 
-fn release_read($label)
+fn release_read($label, $errors = 0)
+  $n = len(seen().calls)
   $t.call("meter", "fixture.set")
   $t.until(fn() = seen().waiting == 0, "the reply was sent")
-  $t.check(len($t.rows("disk")) == 0 and len($t.published("disk")) == 0, $label)
+  -- The last handler in the test copy runs after scoutd has taken or dropped the reply.
+  $t.until(fn() = $t.call("scout", "fixture.finished").total == $n, "scoutd handled the reply")
+  $t.check(len($t.rows("disk")) == $errors and len($t.published("disk")) == $errors, $label)
+end
+
+fn handover($ctx)
+  hold_read()
+  $other = $t.serve($ctx, "other", "fixtures/meter.mix")
+  try
+    $t.until(fn() = $t.summary("disk").state == "invalid" and len($t.published("disk")) == 1, "two owners")
+    $t.call("other", "fixture.declare", {names: ["fixture.declare"]})
+    $t.until(fn() = $t.summary("disk").state == "watching", "original owner again")
+    release_read("an answer from before ambiguity is dropped even with the same owner", 1)
+    hold_read()
+    $t.call("other", "fixture.declare", {names: ["example.disk"]})
+    $t.until(fn() = $t.summary("disk").state == "invalid" and len($t.published("disk")) == 2, "two owners again")
+    -- A can still answer its outstanding call after withdrawing the command.
+    $t.call("meter", "fixture.declare", {names: ["fixture.set", "fixture.seen"]})
+    $t.until(fn() = $t.summary("disk").state == "watching", "only the new owner")
+    release_read("the old owner's answer is dropped", 2)
+    $t.check($t.summary("disk").last_run == nil, "the stale answer did not update the summary")
+    hold_read("other")
+    $t.event("example.tick", {})
+    $t.call("other", "fixture.set")
+    $t.check($t.manual().value.fired and seen("other").peak == 1 and len(seen("other").calls) == 3,
+      "one read at a time, each wake served by the new owner")
+    $t.check(len($t.rows("disk")) == 4 and $t.rows("disk")[2].data.cause == "topic", "only the new owner triggered")
+  finally
+    kill($other, 9)
+  end
 end
 
 fn late($ctx)
@@ -35,11 +65,19 @@ fn late($ctx)
   $t.until(fn() = len($t.execute("scout.list").scouts) == 2, "deleted")
   release_read("a reply after delete is dropped")
   $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
-  hold_read()
-  $t.event("example.tick", {})
-  $t.call("meter", "fixture.set")
-  $t.check($t.manual().value.fired and seen().peak == 1 and len(seen().calls) == 6, "one read at a time, each wake served")
-  $t.check(len($t.rows("disk")) == 2 and $t.rows("disk")[0].data.cause == "topic", "only the new Scout triggered")
+  handover($ctx)
 end
 
-$t.run_case(fn($ctx) $t.with_meter($ctx, fn($c) late($c) end) end)
+fn ordered($ctx)
+  $t.stop_scout($ctx.scout)
+  $src = $t.scout_source() .. "\n$finished = 0\non scout.read\n  $finished = $finished + 1\nend\n" ..
+    "on fixture.finished\n  reply(0, json_encode({total: $finished}))\nend\n"
+  $pid = $t.serve_copy($ctx, $src)
+  try
+    $t.with_meter($ctx, fn($c) late($c) end)
+  finally
+    $t.stop_scout($pid)
+  end
+end
+
+$t.run_case(fn($ctx) ordered($ctx) end)

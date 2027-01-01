@@ -35,6 +35,9 @@ $RETRY_S = 2
 $RETRY_MAX_S = 300
 $retry = nil
 $retry_s = $RETRY_S
+-- Discovery outages must not change the settings retry schedule.
+$rediscover = nil
+$rediscover_s = $RETRY_S
 -- How much history stays: whichever of the two drops more, oldest first.
 $KEEP_ROWS = 10000
 $KEEP_S = 30 * 86400
@@ -127,50 +130,84 @@ fn watch_manifests($needed)
   end
 end
 
+-- One backoff timer for unanswered discovery requests. A broker event
+-- can settle them before the next attempt. Negative answers never poll.
+fn discovery_backoff()
+  global $rediscover, $rediscover_s
+  if not any(values($routes), fn($route) = $route.retry != nil) then
+    if $rediscover != nil then cancel_timer($rediscover) end
+    $rediscover = nil
+    $rediscover_s = $RETRY_S
+  elif $rediscover == nil then
+    $rediscover = timer_once($rediscover_s, "scouts.discover")
+    $rediscover_s = min($RETRY_MAX_S, $rediscover_s * 2)
+  end
+end
+
 -- The broker owns the command index. Fetch HELP once per target, including
 -- when several Scouts or commands share it. Plain handlers hold off sends
 -- until the new routes and the subscriptions are both installed.
-fn discover($ids)
+fn discover($refresh, $replaced)
   global $routes, $heard
   $wanted = {}
-  $refresh = {}
   for $id in keys($scouts)
     $d = $scouts[$id].definition
     if $d == nil then continue end
     for $verb in $d.actions.read
       $wanted[$verb] = true
-      if contains($ids, $id) or not has_key($routes, $verb) then $refresh[$verb] = true end
     end
   end
   for $verb in keys($routes)
     if not has_key($wanted, $verb) then $routes = delete($routes, $verb) end
   end
   watch_manifests(len($wanted) > 0)
-  if len($wanted) == 0 then return end
+  if len($wanted) == 0 then discovery_backoff(); return end
   if not has_key($heard, $registry) then
     subscribe($registry)
     $heard[$registry] = true
   end
   $help = {}
-  for $verb in keys($refresh)
-    send noded noded.commands.owner body={command: $verb} timeout=3
-    if $rc != 0 or type($reply) != "map" or type($reply.services) != "list" or len($reply.services) != 1 then
-      $routes[$verb] = {why: "Expected one local service for " .. $verb}
-      continue
+  $old = $routes
+  for $verb in keys($wanted)
+    if $refresh != nil and not has_key($refresh, $verb) and has_key($routes, $verb) then continue end
+    if $refresh != nil and $refresh[$verb] == "HELP" then
+      $target = $routes[$verb].target
+    else
+      send noded noded.commands.owner body={command: $verb} timeout=3
+      if $rc < 0 then
+        $routes[$verb] = {retry: "owner", why: "No answer about the owner of " .. $verb .. ". Retrying"}
+        continue
+      end
+      if $rc != 0 or type($reply) != "map" or type($reply.services) != "list" or len($reply.services) != 1 then
+        $routes[$verb] = {why: "Expected one local service for " .. $verb}
+        continue
+      end
+      $target = $reply.services[0]
     end
-    $target = $reply.services[0]
     $routes[$verb] = {target: $target}
     if not has_key($help, $target) then
       send $target HELP timeout=3
-      $help[$target] = if $rc == 0 then $reply else [] end
+      $help[$target] = {missing: $rc < 0, rows: if $rc == 0 then $reply else [] end}
     end
   end
   for $verb in keys($routes)
     $target = $routes[$verb].target
     if $target == nil or not has_key($help, $target) then continue end
-    $class = $rules.classify($verb, $help[$target])
-    $routes[$verb].why = if $class == "query" then nil else $verb .. " is not a read-only query" end
+    if $help[$target].missing then
+      $routes[$verb] = {target: $target, retry: "HELP", why: "No HELP answer for " .. $verb .. ". Retrying"}
+    elif $rules.classify($verb, $help[$target].rows) != "query" then
+      $routes[$verb] = {target: $target, why: $verb .. " is not a read-only query"}
+    else
+      -- Only an uninterrupted query route keeps its token. Ambiguity
+      -- breaks continuity even when the original service wins again.
+      $token = $old[$verb]?.token
+      if $token == nil or $old[$verb].target != $target or $replaced == nil or contains($replaced, $target) then
+        $token = uuid()
+      end
+      $routes[$verb] = {target: $target, token: $token}
+    end
   end
+  discovery_backoff()
 end
 
 -- Why a Scout cannot run, or nil.
@@ -229,9 +266,11 @@ fn reconcile($id)
 end
 
 -- One subscription for each topic, however many Scouts name it.
-fn arm($refresh = [])
+-- A nil refresh asks about all commands. A nil replacement list means
+-- we lost continuity with the broker and must retire every route token.
+fn arm($refresh = {}, $replaced = [])
   global $watch, $heard, $refused
-  discover($refresh)
+  discover($refresh, $replaced)
   $refused = {}
   for $name in keys(wakes())
     if has_key($heard, $name) or $name == $topic then continue end
@@ -272,13 +311,20 @@ fn install_prefix($body, $reconnect = false)
     $reads = delete($reads, $id)
     clear($id, "DELETE FROM state WHERE scout = ?")
   end
+  $added = {}
   for $id in concat($delta.added, $delta.changed)
     disarm($id)
+    $before = $scouts[$id]?.definition?.actions?.read ?? []
     $scouts[$id] = $rules.definition($id, $records[$id])
-    $live[$id] = load_state($id, if has_key($live, $id) then $live[$id].last_run else nil end)
+    for $verb in $scouts[$id].definition?.actions?.read ?? []
+      if not contains($before, $verb) then $added[$verb] = "owner" end
+    end
+    -- Reload the persisted check state without ending a failure or invalid episode.
+    $old = $live[$id] ?? {}
+    $live[$id] = merge($old, load_state($id, $old.last_run))
   end
   $held = $body
-  arm(if $reconnect then keys($scouts) else concat($delta.added, $delta.changed) end)
+  if $reconnect then arm(nil, nil) else arm($added) end
 end
 
 -- A Scout deleted while scoutd was away. Only settingsd itself can say so: the broker may hold an
@@ -310,13 +356,13 @@ fn read_prefix($reconnect = false)
   if $rc != 0 or not valid_prefix($reply) then
     eprint("scoutd could not read the scouts prefix from settingsd")
     try_later()
-    if $reconnect then arm(keys($scouts)) end
+    if $reconnect then arm(nil, nil) end
     return
   end
   if $held == nil or $rules.freshness($held, $reply) != "ignore" then
     install_prefix($reply, $reconnect)
   elif $reconnect then
-    arm(keys($scouts))
+    arm(nil, nil)
   end
   forget_deleted()
   settled()
@@ -447,10 +493,11 @@ on scout.read async
   $d = $scouts[$id].definition
   if obstacle($d) != nil then return end
   $verb = $d.check.read.verb
-  $target = $routes[$verb].target
+  $route = $routes[$verb]
+  $target = $route.target
   $reads[$id] = ($reads[$id] ?? 0) + 1
   send $target $verb body=($d.check.read.params ?? {}) timeout=3
-  $answers[$job.key] = {ok: $rc >= 0 and $rc < 10, body: $reply}
+  $answers[$job.key] = {token: $route.token, ok: $rc >= 0 and $rc < 10, body: $reply}
 end
 
 fn finish_read($job, $answer)
@@ -459,11 +506,13 @@ fn finish_read($job, $answer)
   if $answer == nil or $live[$id].invalid then
     return problem("INVALID", "The read is unavailable", "See scout.get for the reason")
   end
+  $verb = $scouts[$id].definition.check.read.verb
+  if $answer.token != $routes[$verb].token then
+    return problem("CHANGED", "The read's owner or permission changed", "Try the check again")
+  end
   if not $answer.ok then
     $live[$id].last_run = {at: now_iso(), result: "Read failed"}
-    arm([$id])
-    -- If rediscovery invalidated the Scout, reconcile already recorded it.
-    if not $live[$id].invalid and not ($live[$id].failed ?? false) then report_error($id, "READ_FAILED") end
+    if not ($live[$id].failed ?? false) then report_error($id, "READ_FAILED") end
     $live[$id].failed = true
     return problem("READ_FAILED", "The read failed", "Check the service and try again")
   end
@@ -489,7 +538,7 @@ fn publication($e)
   $h = $e.headers
   if $h.topic == nil or $h.broker_origin != "local" or $h.broker_peer != nil then return end
   if $h.topic == $registry and $h.broker_service == "noded" and ($h.gap != nil or $e.args.path == "services.registered") then
-    arm(keys($scouts))
+    arm(nil, if $h.gap != nil then nil else $e.args.reregistered ?? [] end)
   end
   -- An event from before the subscription, a cleared topic and lost records are no news.
   if $h.topic_replay != nil or $h.topic_op != nil or $h.gap != nil then return end
@@ -511,7 +560,7 @@ on noded.observe.event
   if $h.topic != nil then publication($event); return end
   if ($manifests != nil and $h.type == "event" and $h.from == "noded" and $h.subscription_id == $manifests and
     ($event.args.outcome == "broker_handled" or $event.args.dropped_count > 0)) then
-    arm(keys($scouts))
+    arm(nil, if $event.args.dropped_count > 0 then nil else [] end)
   end
 end
 
@@ -522,11 +571,18 @@ on bus.connected
 end
 
 fn tick($t)
-  global $retry, $timers
+  global $retry, $timers, $rediscover
   $id = $t.tag
   if $id == "scouts.read" and $t.id == $retry then
     $retry = nil
     read_prefix()
+  elif $id == "scouts.discover" and $t.id == $rediscover then
+    $rediscover = nil
+    $again = {}
+    for $verb in keys($routes)
+      if $routes[$verb].retry != nil then $again[$verb] = $routes[$verb].retry end
+    end
+    arm($again)
   elif has_key($timers, $id) and $timers[$id].token == $t.id then
     $every = $scouts[$id].definition.schedule.every_s
     $timers[$id].due = $rules.next_timer($t.due_at, $every, $t.now)
