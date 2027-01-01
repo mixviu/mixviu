@@ -639,6 +639,76 @@ map_test!(placement_focus_60_sticky_send_between_other_workspaces, {
     f.check_receiver("b", order);
 });
 
+map_test!(placement_focus_61_panel_pick_hidden_before_confirmation, {
+    use smithay::utils::SERIAL_COUNTER;
+    use wayland_client::Proxy as _;
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
+    use world::comp::latch;
+    use world::order::track::base::DrawLayer;
+
+    // Step the real seat and service separately so the change cannot race
+    // a timer or a Bus round trip.
+    let mut h = testkit::Harness::new();
+    h.client.bind_keyboards();
+    h.roundtrip();
+    let (parent, _, top) = h.mapped_toplevel(120, 120);
+    let (_, _, dialog) = h.mapped_toplevel(80, 80);
+    dialog.set_parent(Some(&top));
+    h.roundtrip();
+    h.focus_keyboard(&parent);
+    h.client.state.toplevel_configures.clear();
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    for (uuid, _) in h.wire.inner.draw_orders[0].ordered() {
+        lp.inner.register_drawable(uuid.0, DrawLayer::CONTENT);
+    }
+    let order = lp.inner.drawable_order();
+    let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+    let original = keyboard.current_focus().unwrap();
+    let owner = lp.inner.comp.id_for_surface(&original).unwrap();
+    let child = lp.inner.comp.registry.id_for_uuid(order[0]).unwrap();
+    assert_ne!(child, owner);
+    let registry = &mut lp.inner.comp.registry;
+    registry.set_all_workspaces(owner, true).unwrap();
+    registry.set_workspace(child, 2).unwrap();
+    lp.inner.set_activated_exclusive(None);
+    lp.state
+        .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
+    lp.drain_protocol();
+    let picked = latch::fallback(&mut lp).unwrap();
+    assert_eq!(lp.inner.comp.id_for_surface(&picked), Some(child));
+    lp.state
+        .focus_keyboard(&keyboard, Some(picked), SERIAL_COUNTER.next_serial());
+    lp.drain_protocol();
+    assert_eq!(lp.inner.comp.focused(), Some(child));
+    lp.inner
+        .comp
+        .registry
+        .set_all_workspaces(owner, false)
+        .unwrap();
+    assert!(lp.inner.comp.hidden_id(child));
+    latch::service(&mut lp);
+    lp.drain_protocol();
+    assert_eq!(keyboard.current_focus(), Some(original));
+    assert_eq!(lp.inner.comp.focused(), Some(owner));
+    assert_eq!(lp.inner.drawable_order(), order);
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    h.key(27, true, false);
+    h.key(27, false, false);
+    assert_eq!(h.client.state.keys, [(19, true), (19, false)]);
+    let activated: Vec<_> = h
+        .client
+        .state
+        .toplevel_configures
+        .iter()
+        .filter(|event| event.states.contains(&(State::Activated as u32)))
+        .map(|event| event.toplevel)
+        .collect();
+    assert_eq!(activated, [top.id().protocol_id()]);
+});
+
 map_test!(placement_focus_42_destroy_unmap_and_withdraw, {
     use smithay::reexports::x11rb::protocol::xproto::ConnectionExt;
     for edge in ["destroy", "unmap", "role"] {
