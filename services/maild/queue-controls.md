@@ -58,8 +58,12 @@ row committed. The audit actor comes from the broker: `connection:ID` for the
 command line on this node, `account@node` for an admitted remote caller. It does
 not accept a caller-supplied audit actor.
 
-Cancellation waits for an active delivery attempt to finish. It cannot recall
-mail already handed to a recipient. A slow or hanging SMTP attempt can delay
+Cancellation waits for an active delivery attempt of the worker to finish. A
+row whose first local delivery is under way is refused at once: try again. So
+is a row whose mail is already in the recipient's mailbox or was redirected
+while its receipt was lost; the worker finishes that row. A copy that Sieve
+redirected to another local mailbox is not looked up there. Cancellation
+cannot recall mail already handed to a recipient. A slow or hanging SMTP attempt can delay
 the cancel response until that attempt finishes or times out. Bus dispatch is
 serial: while cancel waits, other maild Bus requests, including submit and Sieve
 operations, also wait. Pending recipient receipts become terminal `bounced`

@@ -159,6 +159,15 @@ async fn lost_receipts_after_filing_do_not_reverse_acceptance_or_duplicate_mail(
     assert!(first["created"]["a"]["id"].is_string(), "{first}");
     assert_eq!(copies(state), [1, 1]);
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);
+    // Both copies have arrived, so the operator can't be told otherwise.
+    for id in ["min(id)", "max(id)"] {
+        let id = count(state, &format!("SELECT {id} FROM smtp_queue"));
+        let error = queue::cancel(&state.db, &state.mailstore, id, "operator")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already been delivered"), "{error}");
+    }
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);
     state.mailstore.delete_email(1, source).unwrap();
     assert_eq!(submit(state, &args).await["created"], first["created"]);
     assert_eq!(copies(state), [1, 1]);
@@ -547,6 +556,43 @@ async fn disconnected_client_leaves_the_task_to_finish_all_filings_and_sent() {
         2
     );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
+}
+
+#[tokio::test]
+async fn cancel_takes_a_row_that_filed_nothing_despite_an_old_mark() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let hook = Arc::new(|| anyhow::bail!("injected filing failure"));
+    let args = immediate(draft(state));
+    FILING_HOOK.scope(hook, submit(state, &args)).await;
+    let id = count(state, "SELECT max(id) FROM smtp_queue");
+    let account = count(state, "SELECT local_account_id FROM smtp_queue WHERE id=(SELECT max(id) FROM smtp_queue)");
+    // A mark of the same number from before a restore of the queue.
+    state
+        .mailstore
+        .mds()
+        .with_set_tx(&crate::mailstore::account_id_to_setid(account as i32), |tx| {
+            tx.tx()
+                .execute_batch(&format!(
+                    "CREATE TABLE IF NOT EXISTS mail_scheduled_filings(
+                        key TEXT PRIMARY KEY, item TEXT NOT NULL, mailbox TEXT NOT NULL,
+                        uid INTEGER NOT NULL, validity INTEGER NOT NULL,
+                        filed_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                        queue_id INTEGER, submission_id TEXT);
+                     INSERT INTO mail_scheduled_filings(key,item,mailbox,uid,validity,filed_at,queue_id)
+                     VALUES('old','old','old',1,1,unixepoch()-3600,{id})"
+                ))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        queue::cancel(&state.db, &state.mailstore, id, "operator")
+            .await
+            .unwrap()
+    );
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 1);
+    assert_eq!(copies(state), [0, 0]);
 }
 
 #[tokio::test]

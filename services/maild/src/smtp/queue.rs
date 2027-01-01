@@ -161,22 +161,48 @@ pub async fn cancel(
         "positive id and actor required"
     );
     let inline = db.inline_ids.clone();
-    let check = move || {
+    let busy = move || {
         anyhow::ensure!(
             !inline.lock().unwrap().contains(&id),
             "queue entry {id} is being delivered now, try again"
         );
         Ok::<_, anyhow::Error>(())
     };
-    check()?;
+    busy()?;
     let _delivery = DELIVERY_LOCK.lock().await;
     let conn = db.conn.clone();
     let root = store.mds().blobs_root();
     let actor = actor.to_string();
+    let mailboxes = store.clone();
     let cancelled = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let row: Option<(Option<i32>, i64, bool)> = {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            // Enqueue may have committed while we waited for the connection.
+            // A row that is here and not busy has its first attempt behind it,
+            // and the delivery lock keeps the worker away from it.
+            busy()?;
+            conn.query_row(
+                "SELECT local_account_id,COALESCE(unixepoch(created_at),0),
+                        EXISTS(SELECT 1 FROM scheduled_queue_payloads WHERE source_queue_id=?1)
+                 FROM smtp_queue WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        };
+        let Some((local, created, redirected)) = row else { return Ok(false); };
+        // A receipt can be lost after its copy was filed. Such a mail has
+        // arrived; the worker recognises the copy and settles the row.
+        // Neither database lock spans access to the other store.
+        let filed = match local {
+            Some(account) => mailboxes.filed_from_queue(account, id, created)?,
+            None => false,
+        };
+        anyhow::ensure!(
+            !filed && !redirected,
+            "queue entry {id} has already been delivered, at least in part; the delivery worker finishes it"
+        );
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        // Enqueue may have committed while we waited for the connection.
-        check()?;
         let tx = conn.transaction()?;
         let payload: Option<(Option<String>,Option<String>)> = tx.query_row(
             "SELECT COALESCE(blob_hash,(SELECT hash FROM blobs WHERE id=smtp_queue.blob_id)),blob_id FROM smtp_queue WHERE id=?1", [id],
