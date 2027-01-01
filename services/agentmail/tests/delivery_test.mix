@@ -3,6 +3,7 @@
 $M = require("../scripts/lib/mailbox.mix")
 $R = require("../scripts/lib/rules.mix")
 $me = "agent@example.test"
+$alias = "alias@example.test"
 $ann = "ann@example.test"
 $eve = "eve@example.test"
 $mode = ""
@@ -21,11 +22,15 @@ fn decision($id)
   if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
   if $mode == "junk" then $e.mailboxIds = {j:true} end
   if $mode == "contact-added" and $id == "b" then $e.keywords = {"mixviu-agentmail-given":true} end
+  if $mode == "copies" then
+    $e.messageId = [$id .. "@example.test"]
+    $e.subject = if $id == "new" then "new mail" else "copied mail" end
+  end
   return $e
 end
 fn answer($name,$a)
   global $bodies
-  if $name == "Identity/get" then return {list:[{email:$me}]} end
+  if $name == "Identity/get" then return {list:[{email:$me},{email:$alias}]} end
   if $name == "Email/changes" then
     if $mode == "forever" then return {hasMoreChanges:true,newState:"x"} end
     if $mode == "moved" then return {updated:["a"],newState:"moved"} end
@@ -65,8 +70,8 @@ fn answer($name,$a)
         $row.members = [{email:$me,me:true},{email:if $mode == "former" then $ann else $eve end,me:false}]
         $row.who = $row.members
       end
-    elif $mode == "event" then
-      $row = {id:"ev",kind:"event",at:1735689600000,title:"meeting",who:[{email:$eve,name:"Eve"}],unread:false,
+    elif contains(["event","own-event"],$mode) then
+      $row = {id:"ev",kind:"event",at:1735689600000,title:"meeting",who:[{email:if $mode == "own-event" then $alias else $eve end}],unread:false,
         start:{local:"2025-01-01T00:00:00",zone:"UTC"},duration:"PT1H",repeats:false,place:nil,calendarId:"cal"}
     end
     return {accountId:"acct",now:1735689600000,past:{rows:[$row],cursor:nil,total:1}}
@@ -92,8 +97,11 @@ fn answer($name,$a)
     if $mode == "gaps" then $r[$M.CHAT].chats.g = {id:"g",lastSeq:103,unread:103} end
     return $r
   end
-  if $name == "CalendarEvent/get" then return {list:[{id:"ev",item:{organiser:{address:"mailto:" .. $eve}}}]} end
-  if $name == "ContactCard/query" then return {queryState:$mode,total:1,ids:["p"]} end
+  if $name == "CalendarEvent/get" then
+    $organiser = if $mode == "own-event" then $alias else $eve end
+    return {list:[{id:"ev",item:{organiser:{address:"mailto:" .. $organiser}}}]}
+  end
+  if $name == "ContactCard/query" then return {queryState:$mode,total:if $mode == "slow-start" then 20 else 1 end,ids:["p"]} end
   if $name == "ContactCard/get" then
     if len($a.ids) == 0 then return {state:$mode,list:[]} end
     return {state:$mode,list:[{emails:{a:{address:if $mode == "v1" then $ann else $eve end}}}]}
@@ -119,6 +127,7 @@ fn fixture($body,$timeout)
   for $m in json_parse($body).methodCalls
     push($calls,$m)
     if $mode == "slow" then $tick = $tick + $timeout end
+    if contains(["slow-read","slow-start"],$mode) then $tick = $tick + min(3,$timeout) end
     if $mode == "late-draft" and $m[0] == "Email/set" and $m[1].create != nil then $tick = $tick + 2 end
     if $m[0] == "EmailSubmission/set" and $mode == "offline" then return {status:0} end
     if $m[0] == "EmailSubmission/set" and $mode == "proxy" then return {status:502} end
@@ -242,6 +251,9 @@ for $case in ["topic","pair","former","event","replay","own"]
   if $case == "replay" then check("replay hidden", $list.value.rows[0].title == nil) end
   if $case == "own" then check("own visible", $list.value.rows[0].title == "subject") end
 end
+$mode = "own-event"
+check("own event identity does not limit the list or read",
+  not $M.read_item($box,{},[$ann]).stranger and not $M.read_item($box,{key:"event:ev"},[$ann]).stranger)
 $mode = "former"
 $line = {chat:"g",group:true,members:[$me,$ann],seq:51,from:$ann,text:"agent",topic:"private topic"}
 $earlier = $M.wake_topics($box,[$line],[$ann])
@@ -316,6 +328,25 @@ $calls = []
 $tick = 0
 $cut = $M.fresh_mail(merge($box,{deadline:20,clock:fn() = $tick}),$initial,$book,true)
 check("one deadline covers every call",$cut.cut and $cut.progress and $cut.state == "next" and len($cut.pending) == len($ids) and $tick == 20 and len($calls) == 3)
+
+$mode = "slow-read"
+$tick = 0
+$calls = []
+$bounded = merge($box,{deadline:$R.handler_deadline("read",$tick),clock:fn() = $tick})
+$contacts = $M.contact_book($bounded)
+$why = nil
+try $M.read_item($bounded,{},$contacts.addresses) catch $msg $why = $msg end
+check("read shares 12 seconds with contacts and the item page",
+  $why == "Item/query: lookTimeout" and $tick == 12 and len($calls) == 4)
+
+$mode = "slow-start"
+$tick = 0
+$calls = []
+$bounded = merge($box,{deadline:$R.handler_deadline("start",$tick),clock:fn() = $tick})
+$why = nil
+try $M.contact_book($bounded) catch $msg $why = $msg end
+check("start caps the whole contact walk at 20 seconds",
+  $why == "ContactCard/get: lookTimeout" and $tick == 20 and len($calls) == 7)
 $given = {g:2,"mail:a":true,"mail:b":true}
 $marks = $M.mark_read($box,$given)
 check("partial mark success",deep_eq($R.retire_given($given,$marks.confirmed),{"mail:b":true}) and deep_eq($marks.errors,["Email/set: forbidden"]))
@@ -331,4 +362,18 @@ $ready = $R.read_confirmed($restored,$retry.confirmed)
 check("confirmed retry retires the obligation",deep_eq($ready.given,{}) and deep_eq($ready.read_pending,{}))
 $later = $R.read_confirmed({given:{g:11},read_pending:{g:11}},{g:7})
 check("an earlier confirmation cannot retire a later chat mark",$later.given.g == 11 and $later.read_pending.g == 11)
+
+$mode = "copies"
+$ids = concat(map(range(1,20),fn($i) = "copy-" .. to_string($i)),["new"])
+$limits = {wakes:0,today:0}
+$plan = {persons:[$ann],left:$limits,recent:$R.remember([],[$R.wake_mail(decision("original"))])}
+$bodies = []
+$copies = $M.fresh_mail($box,$initial,$book,true,[],{},$plan)
+check("copied bodies cannot restore the allowance",
+  len($bodies) == 20 and $R.next_wake([$ann],$me,$copies.items,$limits,[$ann],$plan.recent).hold == "wakes")
+$bodies = []
+$next = $M.fresh_mail($box,scan_state($copies),$book,false,$copies.items,$copies.meta,$plan)
+$wake = $R.next_wake([$ann],$me,$next.items,$limits,[$ann],$plan.recent)
+check("the next batch finds a genuine person mail after copies",
+  deep_eq($bodies,[["new"]]) and $wake.lines[0].mail == "new" and $wake.lines[0].person)
 print("delivery and fault fixtures passed")

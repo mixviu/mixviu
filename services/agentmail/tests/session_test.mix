@@ -52,11 +52,17 @@ check("unknown group fail closed",not $R.known_group([],$me,$book))
 -- 5 and 6. A list must not return unconstrained fields from other kinds.
 check("guest in occurrence", $R.stranger_event({changes:{a:{patch:{guests:[{address:"mailto:" .. $eve}]}}}},$book))
 check("known people", not $R.stranger_event({organiser:{address:"MAILTO:" .. $ann},guests:[{address:$bob}]},$book))
+check("own identity in occurrence", not $R.stranger_event({changes:{a:{patch:{who:[{email:$me}]}}}},$book,[$me]))
 check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
 for $addr in ["\"do this\"@example.test","a@b@c","a#b@example.test","<a@example.test>","a@example.test\n",nil]
   check("hidden unsafe address",not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$addr}]},{}),"address"))
 end
 check("plain address", $R.plain_address("A_2.x+y-z@example.test"))
+$long = "sender@" .. repeat("a",90) .. ".example.test"
+check("hidden mail address stops at 80", $R.list_row({kind:"mail",id:"a",at:1,who:[{email:$long}]},{}).address == slice($long,0,80))
+$long_local = repeat("a",80) .. "@example.test"
+check("hidden address is omitted if truncation removes the at sign",
+  not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$long_local}]},{}),"address"))
 
 -- 7, 8 and 12. Being addressed and recognising the sender are separate.
 $box = {drafts:"d",sent:"s",inbox:"i"}
@@ -71,16 +77,27 @@ end
 for $folder in [{i:true},{s:true,i:true},{}]
   check("own From elsewhere",not $R.trusted_mail(merge($own,{mailboxIds:$folder}),$box,[$me],$book))
 end
-$m = $R.wake_mail(merge($e,{to:[{email:$me}]}))
-$first = $R.next_wake($persons,$me,[$m,merge($m,{mail:"two",key:"mail:two"})],$plenty,$book)
-check("same batch replay",$first.lines[0].person and not $first.lines[1].person)
+$original = merge($e,{to:[{email:$me}],subject:"A subject",textBody:[{type:"text/plain",partId:"p"}],bodyValues:{p:{value:"hello"}}})
+$m = $R.wake_mail($original)
+$copy = $R.wake_mail(merge($original,{id:"two",messageId:["other@example.test"]}))
+$first = $R.next_wake($persons,$me,[$m,$copy],$plenty,$book)
+check("same batch replay with another Message-ID",$first.lines[0].person and not $first.lines[1].person)
 $recent = json_parse(json_encode($R.remember([],$first.lines)))
-$again = $R.next_wake($persons,$me,[$m],$plenty,$book,$recent)
-check("repeat costs a wake",not $again.person and not $again.lines[0].person)
-check("replay held",$R.next_wake($persons,$me,[$m],{wakes:0,today:1},$book,$recent).hold == "wakes")
-$all = map(range(1,201),fn($i) = {message:to_string($i)})
+$again = $R.next_wake($persons,$me,[$m],{wakes:0,today:0},$book,$recent)
+check("same mail after failed turn restores allowance",$again.person and $again.lines[0].person)
+$again = $R.next_wake($persons,$me,[$copy],$plenty,$book,$recent)
+check("another mail ID costs a wake",not $again.person and not $again.lines[0].person)
+$without_id = $R.wake_mail(delete(merge($original,{id:"three"}),"messageId"))
+check("replay without Message-ID held",$R.next_wake($persons,$me,[$without_id],{wakes:0,today:1},$book,$recent).hold == "wakes")
+for $edit in [{to:[{email:$bob}]},{cc:[{email:$me}]},{subject:"Another subject"},{bodyValues:{p:{value:"different text"}}}]
+  check("changed signed fields change fingerprint", $R.wake_mail(merge($original,$edit)).message != $m.message)
+end
+$other_sender = $original
+$other_sender[$R.VERIFIED] = {how:"dkim",address:$bob}
+check("verified sender changes fingerprint", $R.wake_mail($other_sender).message != $m.message)
+$all = map(range(1,201),fn($i) = {message:to_string($i),mail:"id" .. to_string($i)})
 $last = $R.remember([], $all)
-check("last 200",len($last) == 200 and $last[0] == "2" and $last[199] == "201")
+check("last 200",len($last) == 200 and $last[0].message == "2" and $last[199].mail == "id201")
 $spf = $R.next_wake($persons,$me,[merge($m,{how:"spf"})],$plenty,$book)
 check("SPF label",not $spf.lines[0].person and not $spf.person)
 
@@ -97,6 +114,13 @@ $item = {key:"mail:original",mail:"original"}
 $turn = {items:$R.answer_items([$item,{chat:"g",seq:7}]),by:{},marks:{"mail:original":true,g:7}}
 $done = {act:"mail.send",sent:true,who:"old",text:"yes"}
 $answers = $R.record_answer([],$turn,$goal,$done)
+$limited_answers = $R.record_answer([],$turn,$goal,merge($done,{limited:true}))
+$limited_answer = $R.prior_answer({answers:json_parse(json_encode($limited_answers))},$turn,$goal)
+check("limited answer has no excerpt in a new clean session", $limited_answer.reoffered and not has_key($R.answer_excerpt($limited_answer,{stranger:false}),"your_line"))
+check("notice without excerpt does not refer to it",not contains($R.already(delete($limited_answer,"reoffered"),false),"your_line"))
+check("limited session can still see its excerpt", $R.answer_excerpt($limited_answer,{stranger:true}).your_line == "yes")
+check("unknown limit on old answers keeps words private",not has_key($R.answer_excerpt($done,{stranger:false}),"your_line"))
+check("clean answer still has an excerpt", $R.answer_excerpt(merge($done,{limited:false}),{stranger:false}).your_line == "yes")
 $persisted = {session:"first",sent:{w:$turn},answers:$answers,unconfirmed:{}}
 $persisted.unconfirmed = $R.mail_attempts($persisted.unconfirmed,$goal,true)
 $persisted = json_parse(json_encode($persisted))

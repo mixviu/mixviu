@@ -34,6 +34,7 @@ fn check_conf($c)
     $m = $c.mailboxes[$address]
     -- Only what a line can name (names()).
     if not re_match($address, "^[a-z0-9]([a-z0-9._-]*[a-z0-9])?@[a-z0-9.-]*[a-z0-9]$") then _usage("mailbox " .. $address .. " must be an address in small letters, digits and . _ -") end
+    if is_person($out.persons,$address) then _usage("a mailbox cannot also be in persons") end
     if type($m) != "map" or type($m.url) != "string" or not starts_with($m.url, "https://") then _usage("mailbox " .. $address .. " needs an https url") end
     for each $k in ["password_file", "ca_file", "cwd"]
       if ($m[$k] != nil or $k == "password_file") and (type($m[$k]) != "string" or not starts_with($m[$k], "/")) then _usage("mailbox " .. $address .. " " .. $k .. " must be an absolute path") end
@@ -77,8 +78,8 @@ fn wake_order($persons,$address,$fresh,$left,$contacts,$recent)
   $person = any($waking, fn($l) = restores($persons, $l))
   if not $person and $left.wakes <= 0 then return {hold: "wakes"} end
   if not $person and $left.today <= 0 then return {hold: "day"} end
-  -- Chats with a person's line first, so that a backlog can't hide it.
-  $order = unique(map(concat(filter($waking, fn($l) = restores($persons, $l)), $fresh), fn($l) = $l.chat ?? $l.key))
+  -- Keep each chat in order, but take chats that wake before incidental chats.
+  $order = unique(map(concat(filter($waking, fn($l) = restores($persons, $l)), $waking, $fresh), fn($l) = $l.chat ?? $l.key))
   $groups = {}
   for $l in $fresh
     $id = $l.chat ?? $l.key
@@ -142,7 +143,7 @@ end
 
 -- What an agent hears when an earlier try of its turn wrote to them. Without the mail
 -- server's word that try may have sent nothing.
-fn already($was)
+fn already($was,$show_excerpt = true)
   if $was.reconciled then return "maild confirmed the earlier submission." end
   if is_mail($was.act) and $was.sent == false then return "Nobody confirmed the earlier mail. Do not send it again." end
   if $was.reoffered then
@@ -150,8 +151,14 @@ fn already($was)
     return "An earlier turn already took this action for an item that came back. Check what remains to be answered."
   end
   if starts_with($was.act ?? "", "event.") then return if $was.sent == false then "An earlier try may have changed the calendar. Check with read." else "An earlier try already changed the calendar." end end
+  if not $show_excerpt then return if $was.sent == false then "An earlier try may have sent a reply. Check with read." else "An earlier try already sent a reply. Check what remains to be answered." end end
   if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
   return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
+end
+
+fn answer_excerpt($was,$a)
+  if $was.limited == false or exposed($a) then return {your_line:$was.text} end
+  return {}
 end
 
 -- What a turn that ended well marks read. Not past lines that a failed turn left unread,
@@ -266,15 +273,17 @@ fn plain_mail($e)
 end
 
 -- Carry an opaque fingerprint through agentd so a recovered wait records
--- exactly what it took. A scan or an offer alone never spends a Message-ID.
+-- exactly what it took. A scan or an offer alone never records a fingerprint.
 fn wake_mail($e)
   $l = merge(plain_mail($e), {how: $e[$VERIFIED].how})
+  $to = map($e.to ?? [], fn($p) = [lower($p.email),$p.name])
+  $cc = map($e.cc ?? [], fn($p) = [lower($p.email),$p.name])
+  $l.message = hash_sha256(json_encode([verified($e),$to,$cc,$l.subject,$l.text]))
   -- Don't retain a page of full-size eligible bodies while assembling a wake.
   if byte_length($l.text) > $MAX_BYTES then
     $l.text = prefix_bytes($l.text,$MAX_BYTES)
     $l.shortened = true
   end
-  if len($e.messageId ?? []) > 0 then $l.message = hash_sha256($e.messageId[0]) end
   return $l
 end
 fn restores($persons, $l) = is_person($persons, $l.from) and ($l.mail == nil or (contains(["local","dkim"], $l.how) and $l.replay != true))
@@ -282,11 +291,14 @@ fn restores($persons, $l) = is_person($persons, $l.from) and ($l.mail == nil or 
 fn check_replays($items, $recent)
   $out = []
   $seen = {}
-  for $id in $recent $seen[$id] = true end
+  for $entry in $recent
+    if type($entry) == "map" then $seen[$entry.message] = $entry.mail end
+  end
   for $l in $items
     if $l.message != nil then
-      $l.replay = $seen[$l.message] == true
-      $seen[$l.message] = true
+      $original = $seen[$l.message] ?? $l.mail
+      $l.replay = $original != $l.mail
+      $seen[$l.message] = $original
     end
     push($out, $l)
   end
@@ -294,10 +306,13 @@ fn check_replays($items, $recent)
 end
 
 fn remember($recent, $lines)
+  $recent = filter($recent, fn($entry) = type($entry) == "map")
   for $l in $lines
     if $l.message == nil then continue end
-    $recent = filter($recent, fn($id) = $id != $l.message)
-    push($recent, $l.message)
+    $match = filter($recent, fn($entry) = $entry.message == $l.message)
+    $original = $match[0] ?? {message:$l.message,mail:$l.mail}
+    $recent = filter($recent, fn($entry) = $entry.message != $l.message)
+    push($recent, $original)
   end
   return slice($recent, max(0, len($recent) - 200))
 end
@@ -436,16 +451,16 @@ fn hide_topic($chat)
   return delete(delete($chat,"topic"),"title")
 end
 
-fn stranger_event($event, $contacts)
+fn stranger_event($event, $contacts, $own = [])
   $people = event_people($event)
   if $event.organiser != nil then push($people, $event.organiser) end
   for $p in $people
     $address = if type($p) == "string" then $p elif type($p) == "map" then $p.address ?? $p.email ?? "" else "" end
     $email = re_replace(lower($address), "^mailto:", "")
-    if not is_person($contacts, $email) then return true end
+    if not (is_person($own, $email) or is_person($contacts, $email)) then return true end
   end
   for $change in values($event.changes ?? {})
-    if stranger_event($change.patch ?? {}, $contacts) then return true end
+    if stranger_event($change.patch ?? {}, $contacts, $own) then return true end
   end
   return false
 end
@@ -459,8 +474,11 @@ fn list_row($row, $trusted)
   if not contains(["mail","chat","event"], $row.kind) then return {key: $key, kind: $row.kind, at: $row.at} end
   if $row.kind == "mail" and $trusted[$row.id] != true then
     $from = if len($row.who ?? []) > 0 then $row.who[0].email else nil end
-    if not plain_address($from) then return {key: $key, at: $row.at} end
-    return {key: $key, address: $from, at: $row.at}
+    if plain_address($from) then
+      $address = slice($from,0,80)
+      if plain_address($address) then return {key: $key, address: $address, at: $row.at} end
+    end
+    return {key: $key, at: $row.at}
   end
   if $row.kind == "chat" then
     -- The summary doesn't establish who wrote the last line.
@@ -840,6 +858,19 @@ fn charged_mails($count, $result) = if $result.refused != nil then $count - 1 el
 fn look_timeout($deadline, $now)
   if $deadline == nil then return 8 end
   return max(0,min(8,floor($deadline - $now)))
+end
+
+fn handler_deadline($handler,$now) = $now + {read:12,start:20}[$handler]
+
+fn await_rows($rc,$body)
+  if $rc != 0 then return nil end
+  try
+    $list = if type($body) == "string" then json_parse($body) else $body end
+    if type($list.awaits) == "list" then return $list.awaits end
+  catch $err
+    return nil
+  end
+  return nil
 end
 
 fn tool_timeout($command) = if $command == "agentmail.do" then 40 else 15 end

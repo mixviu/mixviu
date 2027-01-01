@@ -92,8 +92,9 @@ Chat and mail share `wakes` consecutive wakes and `day` per day. At the
 limit items wait unread and the operator hears once. A qualifying wake from
 `persons` bypasses the limits and restores the consecutive allowance. A chat
 line qualifies, as does mail verified by local submission or DKIM. SPF alone
-and a repeated Message-ID spend the ordinary allowance. The mailbox remembers
-the last 200 distinct Message-IDs as fingerprints. Only qualifying items
+and a mail that repeats another mail's verified sender, recipients, subject
+and text spend the ordinary allowance. The mailbox remembers the last 200
+distinct fingerprints with their original mail IDs. Only qualifying items
 carry `person: true`.
 
 ## The agent's tools
@@ -126,6 +127,7 @@ events. `agentmail.status` reports `stranger: true`. The operator hears once.
 The limit survives retries, resume, binding the same session and restarts.
 An older session with no record of its reads starts limited. Only starting
 a new session or binding a different session lifts it.
+Binding back to an earlier session forgets that session's limit.
 
 The service knows the agent by the Bus name of its tool server
 (`mcp-s-SESSION-…`), which the broker stamps on each call. An agent with only these

@@ -68,16 +68,19 @@ fn call($box, $calls, $minimum = 0)
   return map($out, fn($m) = $m[1])
 end
 
-fn open($address, $conf)
-  $box = {address: $address, url: $conf.url, ca_file: $conf.ca_file, headers: headers($address, $conf)}
-  $r = http_request("GET", $conf.url .. "/.well-known/jmap", nil, $box.headers, options($conf, 8))
+fn open($address, $conf, $deadline)
+  $box = {address: $address, url: $conf.url, ca_file: $conf.ca_file, headers: headers($address, $conf), deadline:$deadline}
+  $timeout = $R.look_timeout($deadline,monotonic())
+  if $timeout == 0 then raise("LOOK_TIMEOUT","Session/get: lookTimeout") end
+  $r = http_request("GET", $conf.url .. "/.well-known/jmap", nil, $box.headers, options($conf,$timeout))
+  if monotonic() >= $deadline then raise("LOOK_TIMEOUT","Session/get: lookTimeout") end
   if $r.status != 200 then raise("MAILD", "Session/get: HTTP" .. to_string($r.status)) end
   $s = json_parse($r.body)
   if $s.capabilities[$CHAT] == nil then raise("MAILD", "Session/get: noChat") end
   $box.account = $s.primaryAccounts["urn:ietf:params:jmap:mail"]
   $url = $box.url .. "/jmap"
   $headers = $box.headers
-  $transport = $box
+  $transport = $conf
   $box.post = fn($body,$timeout) = http_request("POST", $url, $body, $headers, options($transport,$timeout))
   $boxes = call($box, [["Mailbox/get", {accountId: $box.account}, "a"]])[0].list
   for $b in $boxes
@@ -85,7 +88,7 @@ fn open($address, $conf)
   end
   if $box.inbox == nil then raise("MAILD", "Mailbox/get: noInbox") end
   $box.verification = supports_verification($box)
-  return $box
+  return delete($box,"deadline")
 end
 
 fn _chats($box, $position)
@@ -489,7 +492,7 @@ fn email_one($box, $id, $props, $body = false)
   return email_row(email_rows($box,[$id],$props,$body),$id)
 end
 
-$WAKE_PROPERTIES = ["id","mailboxIds","keywords","to","cc","headers","messageId"]
+$WAKE_PROPERTIES = ["id","mailboxIds","keywords","to","cc","headers"]
 
 fn fetch_failure($id,$why,$attempts)
   $count = ($attempts[$id] ?? 0) + 1
@@ -516,7 +519,7 @@ fn mail_metadata($box,$ids,$own,$contacts,$attempts)
       $e = if $batch == nil then email_one($box,$id,$WAKE_PROPERTIES) else email_row($batch,$id) end
       if not has_key($e,$R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
       if $R.mail_wakes($e,$box,$own,$contacts) then
-        $stub = merge($R.wake_mail($e),{text:"",subject:"",attachments:[]})
+        $stub = merge($R.plain_mail($e),{how:$e[$R.VERIFIED].how,text:"",subject:"",attachments:[]})
         $checked[$id] = {stub:$stub,source:$e[$R.VERIFIED]}
       else
         $checked[$id] = {skip:true}
@@ -705,8 +708,8 @@ fn read_page($box, $b, $contacts)
   $page = $r[$side]
   $ids = map(filter($page.rows, fn($row) = $row.kind == "mail" and $row.held == nil), fn($row) = $row.id)
   $trusted = {}
+  $own = if len($ids) > 0 or any($page.rows, fn($row) = $row.kind == "event") then identities($box) else [] end
   if len($ids) > 0 then
-    $own = identities($box)
     for $e in emails($box, $ids, $SOURCE)
       $trusted[$e.id] = $R.trusted_mail($e, $box, $own, $contacts)
     end
@@ -720,7 +723,7 @@ fn read_page($box, $b, $contacts)
       $row.topic_author = $authors[$row.id]
       if $R.stranger_topic($row,$box.address,$contacts) then $row = $R.hide_topic($row) end
     end
-    if $row.kind == "event" and $R.stranger_event($row,$contacts) then $stranger = true end
+    if $row.kind == "event" and $R.stranger_event($row,$contacts,$own) then $stranger = true end
     push($rows, $R.list_row($row,$trusted))
   end
   return {stranger: $stranger, authors:$authors, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
@@ -740,7 +743,7 @@ fn read_item($box, $b, $contacts)
       stranger: $R.stranger_chat($chat.lines,$contacts)}
   elif starts_with($b.key,"event:") then
     $event = one($box, "CalendarEvent/get", $id)
-    return {value: $event.item, stranger: $R.stranger_event($event.item,$contacts)}
+    return {value: $event.item, stranger: $R.stranger_event($event.item,$contacts,identities($box))}
   end
   $e = email_one($box, $id, unique(concat($BODY, $SOURCE, ["threadId"])), true)
   $mail = $R.plain_mail($e)

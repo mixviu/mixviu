@@ -41,6 +41,7 @@ refuses("half a wake", merge(boxes("a@example.test", $ONE), {wakes: 1.5}))
 refuses("mail cap", merge(boxes("a@example.test", $ONE), {mails: 21}))
 refuses("fractional mails", merge(boxes("a@example.test", $ONE), {mails: 1.5}))
 refuses("persons not a list", merge(boxes("a@example.test", $ONE), {persons: "ann@example.test"}))
+refuses("a mailbox cannot also be a person", merge(boxes("a@example.test", $ONE), {persons: ["A@Example.test"]}))
 
 -- Names
 for each $t in ["agent2, are you there?", "Agent2: hi", "ask agent2.", "to agent2@example.test please", "(agent2)", "@agent2 hi", "Agent2@Example.test."]
@@ -90,6 +91,13 @@ $w = wake($mixed, $PLENTY)
 check("no later line of a chat goes before an earlier one", len($w.lines) == 1 and $w.left == 2)
 $w = wake(concat(many(30, "bob@example.test", "c1"), [line("ann@example.test", "hi", {group: false, chat: "c2"})]), $PLENTY)
 check("a person's chat goes first", $w.lines[0].chat == "c2" and $w.lines[0].person == true and $w.person == true)
+$incidental = map(many(20,"bob@example.test","background"),fn($l) = merge($l,{group:true}))
+$direct = line("bob@example.test","hi",{chat:"direct",group:false})
+$w = wake(concat($incidental,[$direct]),{wakes:1,today:1})
+check("waking chats beat incidental backlog on the last wake", $w.lines[0].chat == "direct" and $w.left == 1)
+$person = line("ann@example.test","hi",{chat:"person",group:false})
+$w = wake(concat($incidental,[$direct,$person]),$PLENTY)
+check("person then other waking chat then incidental",deep_eq(map(slice($w.lines,0,3),fn($l) = $l.chat),["person","direct","background"]))
 
 -- Enough
 $other = [line("bob@example.test", "hi", {group: false})]
@@ -104,6 +112,10 @@ check("the highest line of each chat", $m.c1 == 4 and $m.c2 == 7)
 -- What an earlier try wrote
 check("sent", contains($R.already({who: "a", text: "x", sent: true}), "has sent") and contains($R.already({who: "a", text: "x"}), "has sent"))
 check("the mail server never said", contains($R.already({who: "a", text: "x", sent: false}), "may have sent"))
+check("await server errors leave the check pending", $R.await_rows(10,'{"error_code":"BUSY","awaits":[]}') == nil and $R.await_rows(1,"") == nil)
+check("malformed success leaves the check pending", $R.await_rows(0,"broken") == nil and $R.await_rows(0,{}) == nil)
+check("unknown session has a confirmed empty list",deep_eq($R.await_rows(0,'{"awaits":[]}'),[]))
+check("later successful check sees the open wait", $R.await_rows(0,{awaits:[{id:"w"}]})[0].id == "w")
 
 -- What a turn that ended well marks read
 fn read_chats($by, $a) = keys($R.read_after({marks: {c1: 5}, by: $by}, merge({failed: {}, paused: nil}, $a)))
