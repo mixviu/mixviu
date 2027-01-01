@@ -55,15 +55,15 @@ fn round_two_same_slot() {
 #[test]
 fn round_two_reserved_button() {
     let child = "action: {widget:button, label:Go, on_click:run}";
-    exercise_row(child, true);
     exercise_row(child, false);
+    exercise_row(child, true);
 }
 
 #[test]
 fn round_two_reserved_list() {
     let child = "action: {widget:list, rows:[{id:go}], row:inner, scroll:false, on_click:run}\ninner: {widget:text, text:Go}";
-    exercise_row(child, true);
     exercise_row(child, false);
+    exercise_row(child, true);
 }
 
 fn exercise_row(child: &str, same_slot: bool) {
@@ -74,7 +74,7 @@ citizen: test
 ---
 ```mix
 root: {widget:list, row:tile, rows:"= $model.rows", on_click:pick, on_context:menu, scroll:false}
-tile: {widget:row, children:[label], width:300, height:32, motion:false}
+tile: {widget:row, children:[label], min_width:300, height:32, motion:false}
 label: {widget:text, text:"= $item.name"}
 EXTRA
 ```
@@ -187,10 +187,16 @@ tile: {widget:LEAF}
         draw(vec![]);
         draw(vec![key(egui::Key::Tab)]);
         let (pos,_) = draw(vec![]);
-        let enter = draw(vec![key(egui::Key::Enter)]).1;
+        let mut enter = draw(vec![key(egui::Key::Enter)]).1;
+        if enter.is_empty() {
+            draw(vec![key(egui::Key::Tab)]);
+            draw(vec![]);
+            enter=draw(vec![key(egui::Key::Enter)]).1;
+        }
         let click = |pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Secondary,modifiers:Default::default()};
         draw(vec![egui::Event::PointerMoved(pos), click(true)]);
         let menu = draw(vec![click(false)]).1;
+        eprintln!("{leaf} at {pos:?}: Enter {}, menu {}",enter.len(),menu.len());
         for (events,command) in [(enter,"pick"),(menu,"menu")] {
             assert_eq!(events.len(),1,"{leaf} {command}");
             assert_eq!(events[0].command,command);

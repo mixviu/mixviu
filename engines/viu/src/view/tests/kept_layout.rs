@@ -438,7 +438,8 @@ tile: {widget:text, text:Go}
     let hits=panel_click(&mut scene,&ctx,gap,egui::PointerButton::Primary);
     let mut offsets=std::collections::BTreeMap::new();
     viu::list_cells::scroll(&scene.layout,&mut offsets,egui::Rect::EVERYTHING,Some(gap),-12.);
-    assert_eq!(offsets.get(&key),Some(&12.));
+    let scroll_id=scene.layout.placed.iter().find(|p|p.id=="actions"&&!p.cell).unwrap().scroll_id();
+    assert_eq!(offsets.get(scroll_id),Some(&12.),"{gap:?} {:?} {hits:?}",scene.layout.lists);
     assert!(hits.is_empty(),"{hits:?}");
 }
 
