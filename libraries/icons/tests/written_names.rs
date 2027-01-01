@@ -9,22 +9,24 @@
 use icons::Icon;
 use std::path::Path;
 
-/// The quoted text that starts `source`, and what follows its closing quote.
-fn quoted(source: &str) -> Option<(&str, &str)> {
-    let quote = source.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    source[1..].split_once(quote)
-}
-
-fn is_name(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// The icon name at the start of `source`, inside a string closed by `quote`: all of
+/// the text, odd characters too, so that `check_extra` is not read as `check`.
+/// None for an empty text, a path, a program's own icon (`hicolor:photo`), or a
+/// piece that is joined to another with `..`.
+fn name(source: &str, quote: char) -> Option<&str> {
+    // A backslash ends a string that is written inside another.
+    let (text, rest) = source.split_at(source.find([quote, '\\'])?);
+    let joined = rest
+        .trim_start_matches(['\\', '"', '\''])
+        .trim_start()
+        .starts_with("..");
+    (!text.is_empty() && !text.contains([':', '/']) && !joined).then_some(text)
 }
 
 /// The names in both written forms: `"icon:bell"`, and `icon: "bell"`, which may
 /// have its key in quotes or be an assignment.
 fn names(line: &str) -> Vec<&str> {
+    let is_quote = |c: &char| matches!(c, '"' | '\'');
     let mut found = Vec::new();
     for (at, word) in line.match_indices("icon") {
         let before = line[..at].chars().next_back();
@@ -32,29 +34,21 @@ fn names(line: &str) -> Vec<&str> {
         if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
-        if matches!(before, Some('"' | '\''))
+        if let Some(quote) = before.filter(is_quote)
             && let Some(rest) = after.strip_prefix(':')
         {
-            let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .unwrap_or(rest.len());
-            // `"icon:" .. $name` has none, and `"icon:panel-" .. $side` half of one.
-            if end > 0 && !rest[..end].ends_with('-') {
-                found.push(&rest[..end]);
-            }
+            found.extend(name(rest, quote));
             continue;
         }
         let value = after
             .trim_start_matches(['"', '\''])
             .trim_start()
             .strip_prefix([':', '='])
-            .and_then(|rest| quoted(rest.trim_start()));
-        // Other values are a path, or the name of a program's own icon.
-        if let Some((name, rest)) = value
-            && is_name(name)
-            && !rest.trim_start().starts_with("..")
+            .map(str::trim_start);
+        if let Some(value) = value
+            && let Some(quote) = value.chars().next().filter(is_quote)
         {
-            found.push(name);
+            found.extend(name(&value[1..], quote));
         }
     }
     found
@@ -126,6 +120,13 @@ fn both_written_forms_are_read_and_computed_names_are_not() {
             vec![],
         ),
         (r#"$p.icon == "bell" icon: $name icons: "z""#, vec![]),
+        // A wrong name is read whole.
+        (
+            r#""icon:eye_x" "icon:eye!" {icon: "Eye"} "icon:eye-""#,
+            vec!["eye_x", "eye!", "Eye", "eye-"],
+        ),
+        (r#""icon:panel" .. $side "icon:hicolor:photo""#, vec![]),
+        (r#""= \"icon:check\" .. $x \"icon:eye\" end""#, vec!["eye"]),
     ] {
         assert_eq!(names(line), expected, "{line}");
     }
