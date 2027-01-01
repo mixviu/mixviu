@@ -163,7 +163,8 @@ fn shell_button_default_geometry() {
             "toast" => "0a8d984c8864442d72f57b30f519605bb6a8f0e93fc26b2d3a34c1d4f5ae10eb",
             "notes" => "56fff75a11dbbb89ee4ba70450c6fce1da0f4206f742c9549ade3e077d27366f",
             "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
-            "calendar" => "5b2d6b97802c035c4115962b6a436a211e99aef89af966c053a46acf5108b607",
+            // Weekday text uses the calendar's wrapped line boxes.
+            "calendar" => "773486e8c3d2050791d008dcaca746199be01d508c6edea362b876db9055e9f8",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
