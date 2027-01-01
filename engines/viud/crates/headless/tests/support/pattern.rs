@@ -909,6 +909,10 @@ impl Pattern {
     }
 
     pub fn popup(&mut self, grab: bool) -> (WlSurface, XdgPopup) {
+        self.popup_on(&self.xdg.clone(), grab)
+    }
+
+    pub fn popup_on(&mut self, parent: &XdgSurface, grab: bool) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -918,7 +922,7 @@ impl Pattern {
         positioner.set_gravity(Gravity::BottomRight);
         positioner.set_offset(180, 40);
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
-        let popup = xdg.get_popup(Some(&self.xdg), &positioner, &qh, ());
+        let popup = xdg.get_popup(Some(parent), &positioner, &qh, ());
         if grab {
             let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
             popup.grab(&seat, serial);

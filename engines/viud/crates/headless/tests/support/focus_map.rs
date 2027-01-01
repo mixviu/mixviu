@@ -407,6 +407,14 @@ map_test!(placement_focus_52_layer_relinquishes_keyboard, {
 });
 
 map_test!(placement_focus_53_popup_outlasts_latch, {
+    popup_outlasts_latch(KeyboardInteractivity::None);
+});
+
+map_test!(placement_focus_58_popup_delays_on_demand_downgrade, {
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand);
+});
+
+fn popup_outlasts_latch(mode: KeyboardInteractivity) {
     let mut f = Fixture::new("close-latch-popup", false, 0, "titlebar");
     f.assert_focus("a");
     let order = f.survivors("a");
@@ -416,7 +424,7 @@ map_test!(placement_focus_53_popup_outlasts_latch, {
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
     assert!(!f.b.state.activated);
     f.a.destroy_window();
-    role.set_keyboard_interactivity(KeyboardInteractivity::None);
+    role.set_keyboard_interactivity(mode);
     layer.commit();
     f.a.roundtrip();
     f.pump_for(70);
@@ -430,7 +438,7 @@ map_test!(placement_focus_53_popup_outlasts_latch, {
     f.a.roundtrip();
     f.check_receiver("b", order);
     assert!(f.b.state.activated);
-});
+}
 
 map_test!(placement_focus_54_lock_refuses_visibility_changes, {
     let mut f = Fixture::new("close-locked-dialog", false, 0, "titlebar");
@@ -513,6 +521,122 @@ map_test!(placement_focus_55_dialog_loses_inherited_stickiness, {
     lock.unlock_and_destroy();
     f.b.roundtrip();
     f.check_receiver_window("a", Some(parent_row), order);
+});
+
+impl Fixture {
+    fn send_away(&mut self, row: &Value, workspace: u32) {
+        let mut send = target(row);
+        send["index"] = json!(workspace);
+        send["follow"] = json!(false);
+        self.bus.call(COMP, "comp.window.send_to_workspace", send);
+        self.pump_for(70);
+        let moved = self.app_row(row["app_id"].as_str().unwrap()).unwrap();
+        assert_eq!(moved["workspace"], workspace);
+    }
+}
+
+map_test!(placement_focus_56_minimise_dialog_under_latch, {
+    let mut f = Fixture::new("close-minimised", false, 0, "titlebar");
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let _dialog = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
+    f.bus.call(COMP, "comp.window.minimize", target(&row));
+    f.pump_for(70);
+    assert_eq!(f.app_row("example.dialog").unwrap()["minimized"], true);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    role.destroy();
+    layer.destroy();
+    f.a.roundtrip();
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_57_send_dialog_under_popup, {
+    let mut f = Fixture::new("close-away-popup", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let (_surface, xdg, _dialog) = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    assert_eq!(f.keyboard("human"), target(&row));
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.move",
+        json!({"seat":"human","window":target(&row),"x":50,"y":80}),
+    );
+    f.button("human", "press");
+    f.pump_for(40);
+    let (surface, popup) = f.a.popup_on(&xdg, true);
+    f.button("human", "release");
+    f.pump_for(50);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    f.send_away(&row, 2);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    popup.destroy();
+    surface.destroy();
+    f.a.roundtrip();
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_59_parent_drops_stickiness, {
+    let mut f = Fixture::new("close-unstick", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    let parent = json!({"id":f.row("a")["id"]});
+    f.bus.call(COMP, "comp.window.all_workspaces", parent.clone());
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let _dialog = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    f.send_away(&row, 2);
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    f.bus.call(COMP, "comp.window.all_workspaces", parent);
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_60_sticky_send_between_other_workspaces, {
+    let mut f = Fixture::new("close-sticky-send", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":3,"persist":false}),
+    );
+    f.bus.call(
+        COMP,
+        "comp.window.all_workspaces",
+        json!({"id":f.row("a")["id"]}),
+    );
+    f.send_away(&f.row("b"), 2);
+    f.bus.call(COMP, "comp.workspace.switch", json!({"index":2}));
+    f.pump_for(70);
+    f.focus("a", true);
+    f.assert_focus("a");
+    let row = f.row("a");
+    assert_eq!(row["workspace"], 1);
+    let order = f.without(&Value::Null);
+    f.send_away(&row, 3);
+    f.check_receiver("b", order);
 });
 
 map_test!(placement_focus_42_destroy_unmap_and_withdraw, {
