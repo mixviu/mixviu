@@ -20,6 +20,7 @@ fn decision($id)
   if $mode == "replay" then $e.to = [{email:$eve}] end
   if $mode == "stranger" then $e[$R.VERIFIED] = nil end
   if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
+  if $mode == "quoted" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}],keywords:$keywords} end
   if $mode == "junk" then $e.mailboxIds = {j:true} end
   if $mode == "contact-added" and $id == "b" then $e.keywords = {"mixviu-agentmail-given":true} end
   if $mode == "copies" then
@@ -82,6 +83,7 @@ fn answer($name,$a)
     return {list:[{id:"g",kind:"group",topic:"private topic",members:[{email:$me,me:true},{email:if $mode == "former" then $ann else $eve end}]}]}
   end
   if $name == "Chat/lines" then
+    if $mode == "quoted-chat" then return {lines:[{seq:51,mine:true,text:"quoted"}]} end
     if $mode == "gaps" then
       return {lines:[{seq:$a.after + 1,from:{email:$ann},text:"hi",mine:false}],more:$a.after == 1}
     end
@@ -261,6 +263,22 @@ for $case in ["topic","pair","former","event","replay","own"]
   if $case == "replay" then check("replay hidden", $list.value.rows[0].title == nil) end
   if $case == "own" then check("own visible", $list.value.rows[0].title == "subject") end
 end
+$calls = []
+$M.draft_mail($box,{subject:"quoted",text:"quoted",limited:true},{to:[$ann]})
+$keywords = $calls[0][1].create.a.keywords
+check("limited keyword in draft",$keywords[$R.LIMITED_MAIL] and $keywords["$seen"])
+$mode = "quoted"
+$list = $M.read_item($box,{},[$ann])
+check("limited own subject hidden",not $list.stranger and $list.value.rows[0].title == nil)
+check("opening limited own mail limits again",$M.read_item($box,{key:"mail:a"},[$ann]).stranger)
+$mode = "quoted-chat"
+$ranges = $R.limited_range({}, "g", 53)
+$ranges = $R.limited_range($ranges,"g",49)
+$ranges = $R.limited_range($ranges,"g",51)
+$fresh = merge($box,{ranges:json_parse(json_encode($ranges))})
+check("own line in range limits again",$M.read_item($fresh,{key:"chat:g"},[$ann]).stranger)
+check("two bounds only",deep_eq($ranges.g,{low:49,high:53}) and not $R.stranger_chat([{mine:true,seq:54}],[$ann],$ranges.g))
+check("lost chat reply still protected",$R.stranger_chat([{mine:true,seq:54,lineId:$R.limited_id(uuid())}],[$ann]))
 $mode = "own-event"
 check("own event identity does not limit the list or read",
   not $M.read_item($box,{},[$ann]).stranger and not $M.read_item($box,{key:"event:ev"},[$ann]).stranger)

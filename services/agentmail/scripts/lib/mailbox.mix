@@ -296,7 +296,7 @@ fn last_lines($box, $chat, $limit)
   $c = one($box, "Chat/get", $chat)
   $peer = ($c.peer ?? {}).email
   return {id:$chat, more: $r.more, topic: $c.topic, kind: $c.kind, members: $c.members, peer: $c.peer,
-    lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
+    lines: map($r.lines, fn($l) = {seq: $l.seq, lineId:$l.lineId, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
 end
 
 fn method($box, $name, $args, $minimum = 0)
@@ -474,7 +474,7 @@ fn perform($box, $b, $dest)
 end
 
 $BODY = ["id","from","subject","receivedAt","textBody","bodyValues","attachments"]
-$SOURCE = ["id","from","to","cc","mailboxIds"]
+$SOURCE = ["id","from","to","cc","mailboxIds","keywords"]
 fn identities($box) = map(method($box, "Identity/get", {}).list, fn($p) = lower($p.email))
 
 fn email_rows($box, $ids, $props, $body)
@@ -672,6 +672,7 @@ end
 fn topic_author($box, $chat, $contacts, $authors)
   if ($chat.topic ?? "") == "" or not $R.topic_members($chat,$box.address,$contacts) then return $authors end
   $id = $chat.id ?? $chat.chat
+  if (($box.ranges ?? {})[$id] ?? {}).low == 1 then return delete($authors,$id) end
   if has_key($authors,$id) then return $authors end
   try
     $r = method($box,"Chat/lines",{chatId:$id,after:0,limit:1})
@@ -681,6 +682,7 @@ fn topic_author($box, $chat, $contacts, $authors)
   end
   $line = ($r.lines ?? [])[0]
   if $r.chatId != $id or $line == nil or $line.seq != 1 then return $authors end
+  if $R.limited_line($line,nil) then return $authors end
   $from = if $line.mine == true then $box.address else ($line.from ?? {}).email end
   -- Unaliased pairs omit from. The peer on the owning chat row is the sender.
   if $from == nil and ($chat.chatKind ?? $chat.kind ?? (if $chat.group then "group" else "pair" end)) == "pair" then
@@ -744,8 +746,10 @@ fn read_item($box, $b, $contacts)
     $authors = topic_author($box,$chat,$contacts,$box.topic_authors ?? {})
     $chat.topic_author = $authors[$id]
     if $R.stranger_topic($chat,$box.address,$contacts) then $chat = $R.hide_topic($chat) end
+    $limited = $R.stranger_chat($chat.lines,$contacts,($box.ranges ?? {})[$id])
+    $chat.lines = map($chat.lines,fn($l) = delete($l,"lineId"))
     return {value: delete(delete(delete($chat,"members"),"peer"),"topic_author"), authors:$authors,
-      stranger: $R.stranger_chat($chat.lines,$contacts)}
+      stranger:$limited}
   elif starts_with($b.key,"event:") then
     $item = one($box, "CalendarEvent/get", $id)
     return {value: $item.item, stranger: $R.stranger_event($item.item,$contacts,identities($box))}

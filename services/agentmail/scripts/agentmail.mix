@@ -243,6 +243,7 @@ fn outcome($address, $op, $deadline = nil)
     if $again then $S.box[$address].chat_dirty = false end
     $lines = $R.after_marks($walk.items,$given)
     $chat = $R.judge_lines($lines, $contacts, $skipped)
+    $box.ranges = $a.ranges
     $topics = $M.wake_topics($box,$chat.items,$contacts)
     $S.box[$address].topic_authors = $topics.authors
     $fresh = $topics.items
@@ -799,6 +800,7 @@ fn take_over($address, $session)
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? {}, limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
     unsent:$previous.unsent, discard:$previous.discard,
+    ranges:$previous.ranges,
     answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
     day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused,
@@ -1099,6 +1101,8 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     $S.a[$address].unconfirmed[$id] = {key:uuid(),goal:$goal,day:today(),request:$b.line_id}
   end
   $payload = $R.action_payload($b)
+  $b.limited = $R.exposed($a)
+  if $b.limited and $b.act == "chat.send" then $b.line_id = $R.limited_id($b.line_id) end
   $dispatch = $R.dispatch_id($a.sent[$turn],$was,$b)
   $idempotent = contains(["chat.send","event.add"],$b.act)
   $pending = $a.sent[$turn].action_pending ?? {}
@@ -1160,6 +1164,9 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   $attempt.sent = true
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   if $idempotent then $S.a[$address].sent[$turn].action_pending = delete($pending,$payload) end
+  if $b.act == "chat.send" and $b.limited then
+    $S.a[$address].ranges = $R.limited_range($a.ranges ?? {},$r.chatId ?? $b.chat,$r.seq)
+  end
   save()
   note("sent", $address, {act: $b.act})
   if $b.act == "chat.send" then $r = {chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state} end
@@ -1181,6 +1188,7 @@ on agentmail.read desc "for an agent's session: one list page, one key or contac
     $contacts = current_contacts($address,$deadline)
     $box = $S.box[$address]
     $box.deadline = $deadline
+    $box.ranges = $S.a[$address].ranges
     $r = $M.read_item($box, $b, $contacts)
     if $r.authors != nil then $S.box[$address].topic_authors = $r.authors end
     if $r.stranger == true then

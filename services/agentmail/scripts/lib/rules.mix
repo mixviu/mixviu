@@ -11,6 +11,7 @@ $MAX_LINES = 20
 $MAX_BYTES = 16384
 $VERIFIED = "https://mixviu.ai/jmap/mail:verifiedFrom"
 $GIVEN_MAIL = "mixviu-agentmail-given"
+$LIMITED_MAIL = "mixviu-agentmail-limited"
 $CONTACTS = "A person must add every recipient or chat member in Contacts."
 
 fn _usage($message)
@@ -241,6 +242,7 @@ end
 fn addressed($e, $identities) = any(concat($e.to ?? [], $e.cc ?? []), fn($p) = is_person($identities, $p.email))
 
 fn trusted_mail($e, $box, $identities, $contacts)
+  if ($e.keywords ?? {})[$LIMITED_MAIL] then return false end
   $folders = keys($e.mailboxIds ?? {})
   if len($e.from ?? []) == 1 and is_person($identities, $e.from[0].email) and len($folders) > 0 and all($folders, fn($id) = $id == $box.drafts or $id == $box.sent) then return true end
   return addressed($e, $identities) and is_person($contacts, verified($e))
@@ -252,7 +254,7 @@ fn mail_wakes($e, $box, $identities, $contacts)
   $folders = $e.mailboxIds ?? {}
   if $folders[$box.inbox] != true or ($box.junk != nil and $folders[$box.junk] == true) then return false end
   $keywords = $e.keywords ?? {}
-  if $keywords["$seen"] == true or $keywords["$junk"] == true or $keywords[$GIVEN_MAIL] == true then return false end
+  if $keywords["$seen"] == true or $keywords["$junk"] == true or $keywords[$GIVEN_MAIL] == true or $keywords[$LIMITED_MAIL] then return false end
   if not addressed($e, $identities) then return false end
   if type($e.headers) != "list" then return false end
   for $h in $e.headers
@@ -449,7 +451,22 @@ fn permission($act, $to, $persons, $contacts, $restricted)
   return nil
 end
 
-fn stranger_chat($lines, $contacts) = any($lines, fn($l) = $l.mine != true and not is_person($contacts, $l.from))
+fn limited_range($ranges,$chat,$seq)
+  $old = $ranges[$chat] ?? {low:$seq,high:$seq}
+  $ranges[$chat] = {low:min($old.low,$seq),high:max($old.high,$seq)}
+  return $ranges
+end
+
+-- A lost answer can leave us without a seq. Use a custom UUID (v8)
+-- for those writes so the returned line itself still tells us.
+fn limited_id($id) = slice($id,0,14) .. "8" .. slice($id,15)
+fn limited_line($l,$span)
+  return $l.mine == true and (slice($l.lineId ?? "",14,15) == "8" or ($span != nil and $l.seq >= $span.low and $l.seq <= $span.high))
+end
+
+fn stranger_chat($lines, $contacts, $span = nil)
+  return any($lines, fn($l) = limited_line($l,$span) or ($l.mine != true and not is_person($contacts, $l.from)))
+end
 
 fn known_group($members, $address, $contacts)
   return len($members) > 0 and all($members, fn($p) = is_person([$address], $p) or is_person($contacts, $p))
@@ -653,6 +670,7 @@ fn compose($address, $drafts, $to, $b, $original)
   $e = {from: [{email: $address}], to: map($to, fn($p) = {email: $p}), subject: $b.subject,
     mailboxIds: {}, keywords: {"$seen": true}, textBody: [{partId: "p", type: "text/plain"}], bodyValues: {p: {value: $b.text}}}
   $e.mailboxIds[$drafts] = true
+  if $b.limited then $e.keywords[$LIMITED_MAIL] = true end
   if $original != nil then
     -- maild takes 200 bytes of subject.
     $e.subject = prefix_bytes("Re: " .. re_replace($original.subject ?? "", '[\r\n\x00]', " "), 200)
