@@ -96,7 +96,8 @@ pub(crate) fn rasterise_at(
     ))
 }
 
-pub(crate) type Prepared = BTreeMap<(String, String, String), Asset>;
+pub(crate) type ImageKey = (String, String, String);
+pub(crate) type Prepared = BTreeMap<ImageKey, Asset>;
 type FileStamp = (Option<SystemTime>, u64);
 type AssetCache = crate::cache::Cache<
     (String, u32, Option<String>, Option<u32>),
@@ -223,16 +224,21 @@ thread_local! {
     pub(crate) static REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) struct RowImage<'a> {
+    pub key: &'a ImageKey,
+    pub node: &'a scene::Node,
+    pub app: &'a str,
+}
+
 pub(crate) fn prepare(
     tree: &scene::ResolvedScene,
-    lists: &crate::templates::PreparedLists,
+    row: Option<RowImage<'_>>,
     stroke: f32,
 ) -> Prepared {
     #[cfg(test)]
     REQUESTS.set(REQUESTS.get() + 1);
     // Embedded catalogue sources do not depend on XDG or the filesystem.
     // Keep the shell's fixed glyphs off the search-path validation path too.
-    let templates = crate::templates::template_ids(tree);
     let embedded = |id: &str, node: &scene::Node, row: bool| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return true;
@@ -247,29 +253,28 @@ pub(crate) fn prepare(
                         source.starts_with("icon:") || source == "brand:cyclops"
                     })))
     };
-    if tree
-        .nodes
-        .iter()
-        .all(|(id, node)| templates.contains(id) || embedded(id, node, false))
-        && lists.values().all(|data| {
-            data.instances
-                .values()
-                .all(|nodes| nodes.iter().all(|(id, node)| embedded(id, node, true)))
-        })
-    {
+    let builtin = if let Some(image) = &row {
+        embedded(&image.key.2, image.node, true)
+    } else {
+        let templates = crate::templates::template_ids(tree);
+        tree.nodes
+            .iter()
+            .all(|(id, node)| templates.contains(id) || embedded(id, node, false))
+    };
+    if builtin {
         #[cfg(test)]
         if let Some(prepared) = TEST_EMBEDDED.with(|cache| {
             cache
                 .borrow()
                 .as_ref()
-                .map(|cache| prepare_with(tree, lists, cache, stroke, |_, _, _| None))
+                .map(|cache| resolve_images(tree, row.as_ref(), cache, stroke, |_, _, _| None))
         }) {
             return prepared;
         }
         static EMBEDDED: OnceLock<Mutex<AssetCache>> = OnceLock::new();
-        return prepare_with(
+        return resolve_images(
             tree,
-            lists,
+            row.as_ref(),
             EMBEDDED.get_or_init(Mutex::default),
             stroke,
             |_, _, _| None,
@@ -290,7 +295,7 @@ pub(crate) fn prepare(
             cache.1.clear();
         }
         let assets = Mutex::new(std::mem::take(&mut cache.1));
-        let prepared = prepare_with(tree, lists, &assets, stroke, |source, size, app| {
+        let prepared = resolve_images(tree, row.as_ref(), &assets, stroke, |source, size, app| {
             if source.starts_with("mix:") {
                 return paths::resolve(source).ok().filter(|path| path.is_file());
             }
@@ -333,18 +338,22 @@ fn owned_icon(path: &Path) -> Option<viu::icons::Icon> {
     })
 }
 
-fn prepare_with(
+fn resolve_images(
     tree: &scene::ResolvedScene,
-    lists: &crate::templates::PreparedLists,
+    row: Option<&RowImage<'_>>,
     cache: &Mutex<AssetCache>,
     stroke: f32,
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
-    cache
-        .lock()
-        .unwrap()
-        .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
+    // Stroke is part of the bounded cache key. Sweep old weights once
+    // during document preparation, never once per visible picture.
+    if row.is_none() {
+        cache
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
+    }
     let mut insert = |key, id: &str, node: &scene::Node, app: Option<&str>| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return;
@@ -474,24 +483,9 @@ fn prepare_with(
             }
         }
     };
-    fn visible<'a>(
-        get: &impl Fn(&str) -> Option<&'a scene::Node>,
-        id: &str,
-        out: &mut BTreeSet<String>,
-        tree: Option<&scene::ResolvedScene>,
-    ) {
-        let Some(node) = get(id) else {
-            return;
-        };
-        if crate::view::flag(node, "hidden") || !out.insert(id.into()) {
-            return;
-        }
-        for child in crate::templates::children(node) {
-            visible(get, child, out, tree);
-        }
-        if let Some(target) = tree.and_then(|tree| fallback_reference(tree, id)) {
-            visible(get, target, out, tree);
-        }
+    if let Some(image) = row {
+        insert(image.key.clone(), &image.key.2, image.node, Some(image.app));
+        return prepared;
     }
     let mut drawn = BTreeSet::new();
     visible(&|id| tree.nodes.get(id), "root", &mut drawn, Some(tree));
@@ -501,30 +495,67 @@ fn prepare_with(
             insert(key(id, None), id, node, None);
         }
     }
+    prepared
+}
+
+fn visible<'a>(
+    get: &impl Fn(&str) -> Option<&'a scene::Node>,
+    id: &str,
+    out: &mut BTreeSet<String>,
+    tree: Option<&scene::ResolvedScene>,
+) {
+    let Some(node) = get(id) else {
+        return;
+    };
+    if crate::view::flag(node, "hidden") || !out.insert(id.into()) {
+        return;
+    }
+    for child in crate::templates::children(node) {
+        visible(get, child, out, tree);
+    }
+    if let Some(target) = tree.and_then(|tree| fallback_reference(tree, id)) {
+        visible(get, target, out, tree);
+    }
+}
+
+// Resolver fixtures have no viewport. Supply all their unhidden pictures.
+#[cfg(test)]
+fn prepare_with(
+    tree: &scene::ResolvedScene,
+    lists: &crate::templates::PreparedLists,
+    cache: &Mutex<AssetCache>,
+    stroke: f32,
+    resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
+) -> Prepared {
+    let mut prepared = resolve_images(tree, None, cache, stroke, &resolve);
+    let mut drawn = BTreeSet::new();
+    visible(&|id| tree.nodes.get(id), "root", &mut drawn, Some(tree));
     for (list, data) in lists {
-        if !drawn.contains(list) {
+        if !drawn.contains(data.parent.as_ref().map_or(list, |p| &p.list)) {
             continue;
         }
+        let Some(owner) = data.owner(tree, lists) else {
+            continue;
+        };
         for (item, nodes) in &data.instances {
             let mut drawn = BTreeSet::new();
             visible(
                 &|id| nodes.get(id),
-                crate::templates::text(&tree.nodes[list], "row"),
+                crate::templates::text(owner, "row"),
                 &mut drawn,
                 None,
             );
-            let app = tree
-                .nodes
-                .get(list)
-                .and_then(|node| {
-                    crate::templates::rows(node)
-                        .iter()
-                        .find(|row| row["id"].as_str() == Some(item.as_str()))
-                })
-                .and_then(|row| row["app_id"].as_str().or_else(|| row["id"].as_str()));
+            let app = data
+                .item(owner, item)
+                .and_then(|row| row["app_id"].as_str());
             for (id, node) in nodes {
-                if drawn.contains(id) {
-                    insert((list.clone(), item.clone(), id.clone()), id, node, app);
+                if drawn.contains(id) && node.family == "image" {
+                    let image = RowImage {
+                        key: &(list.clone(), item.clone(), id.clone()),
+                        node,
+                        app: app.unwrap_or(item),
+                    };
+                    prepared.extend(resolve_images(tree, Some(&image), cache, stroke, &resolve));
                 }
             }
         }

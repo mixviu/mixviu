@@ -50,6 +50,7 @@ pub mod icons;
 pub mod image_view;
 pub mod jobs;
 pub mod launch;
+pub mod list_cells;
 mod local_ui;
 pub mod macro_host;
 pub mod native_bus;

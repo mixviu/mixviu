@@ -111,7 +111,11 @@ fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
         Source::Tree => scene.content.tree.nodes.get(&placed.id),
         Source::Row { list, item } => {
             if placed.cell {
-                scene.content.tree.nodes.get(list)
+                scene
+                    .content
+                    .lists
+                    .get(list)?
+                    .owner(&scene.content.tree, &scene.content.lists)
             } else {
                 scene
                     .content
@@ -136,18 +140,18 @@ fn row_route(scene: &SceneUi, placed: &Placed, node: &Node, own: bool) -> Arc<Ro
     match &placed.source {
         Source::Tree => Arc::new(Route::new(tree, &placed.id, node)),
         Source::Row { list, item } => {
-            let list_node = tree.nodes.get(list).unwrap_or(node);
+            let lists = &scene.content.lists;
+            let data = &lists[list];
+            let list_node = data.owner(tree, lists).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
             let mut route = if own {
                 Route::new(tree, &placed.id, node)
             } else {
-                Route::new(tree, list, list_node)
+                Route::new(tree, &data.node, list_node)
             };
-            route.item = crate::templates::rows(list_node)
-                .iter()
-                .find(|row| row["id"].as_str() == Some(item.as_str()))
-                .cloned();
+            route.ancestors = data.parent.as_ref().map(|p| p.path());
+            route.item = data.item(list_node, item).cloned();
             Arc::new(route)
         }
     }
@@ -209,6 +213,9 @@ fn routed(
     if let Some(item) = &route.item {
         body["item"] = item.clone();
     }
+    if let Some(path) = &route.ancestors {
+        body["ancestors"] = path.clone();
+    }
     if pointer {
         body["activation"] = json!("pointer");
     }
@@ -246,32 +253,9 @@ pub(crate) fn paint(
     // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
-    let lists = &scene.layout.lists;
-    scene.scroll.retain(|id, _| lists.contains_key(id));
-    for (id, list) in lists {
-        let most = list.max_scroll();
-        if let Some(offset) = scene.scroll.get_mut(id) {
-            *offset = offset.clamp(0.0, most);
-        }
-    }
+    viu::list_cells::scroll(&scene.layout, &mut scene.scroll, full, pointer, wheel);
     let layout = scene.layout.clone();
     let placed = &layout.placed;
-    if wheel != 0.0 {
-        // Children follow parents in paint order. Only the innermost
-        // overflowing area under the pointer takes this wheel delta.
-        if let Some(item) = placed.iter().rev().find(|item| {
-            lists.get(item.scroll_id()).is_some_and(|area| {
-                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-                area.max_scroll() > 0.0
-                    && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
-            })
-        }) {
-            let id = item.scroll_id();
-            let area = &lists[id];
-            let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-            *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
-        }
-    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -315,7 +299,8 @@ pub(crate) fn paint(
             }
         }
         let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-        let visible = rect.intersect(clip);
+        let cell = viu::list_cells::Cell { rect, clip };
+        let visible = cell.visible();
         if !visible.is_positive() && !(rect.width() == 0.0 || rect.height() == 0.0) {
             motion.keep_unpainted(&item.key);
             continue;
@@ -398,18 +383,32 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
+        if !item.cell && item.source != Source::Tree && node.family == "list" {
+            // Behind inner cells and above the outer row, including gaps.
+            ui.interact(
+                visible,
+                id,
+                Sense::click() - Sense::focusable_noninteractive(),
+            );
+        }
         if item.cell {
             // The whole row is the list's click target (Quoin's ClickRow).
-            let response = ui.interact(visible, id, Sense::click());
+            let Source::Row { list, item: row } = &item.source else {
+                continue;
+            };
+            // Flat cells retain their native focus order and accessibility
+            // identity. Their child containers have separate press actions.
+            let data = &scene.content.lists[list];
+            let response = cell.interact(ui, id, None);
+            if data.parent.is_some() && node.ports.contains_key("on_click") {
+                let nodes = &data.instances[row];
+                let root = &nodes[crate::templates::text(&node, "row")];
+                viu::list_cells::label(&response, root, nodes);
+            }
             if response.clicked() {
                 emit.push(SceneMessage::Click(route_of(scene, item, &node)));
             }
-            if response.secondary_clicked() {
-                let route = route_of(scene, item, &node);
-                if route.context.is_some() {
-                    emit.push(SceneMessage::Context(route));
-                }
-            }
+            emit.extend(secondary(scene, item, &node, &response));
             motion.painted(ui, capture, rect);
             if let Some(readback) = readback.as_deref_mut() {
                 let transform = ui
@@ -445,15 +444,11 @@ pub(crate) fn paint(
                         .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
                     let hovered = if clickable || selected || hover != normal || tip.is_some() {
-                        let response = ui.interact(
-                            visible,
-                            id,
-                            if clickable {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            },
-                        );
+                        let response = if clickable {
+                            cell.interact(ui, id, None)
+                        } else {
+                            ui.interact(visible, id, Sense::hover())
+                        };
                         let on_press =
                             node.ports.get("activate_on_press") == Some(&Value::Bool(true));
                         let press_key = id.with("press-emitted");
@@ -994,6 +989,35 @@ fn paint_image(
         Source::Tree => (String::new(), String::new(), item.id.clone()),
         Source::Row { list, item: row } => (list.clone(), row.clone(), item.id.clone()),
     };
+    // Only document pictures can affect layout (panel substitutions).
+    // Resolve row assets after clipping, once per content or look change.
+    if let Source::Row { list, item: row } = &item.source
+        && !scene.images.contains_key(&key)
+        && !scene.missing_images.contains(&key)
+    {
+        let tree = &scene.content.tree;
+        let lists = &scene.content.lists;
+        let data = &lists[list];
+        let app = data
+            .owner(tree, lists)
+            .and_then(|owner| data.item(owner, row))
+            .and_then(|v| v["app_id"].as_str())
+            .unwrap_or(row);
+        let image = crate::images::RowImage {
+            key: &key,
+            node,
+            app,
+        };
+        let assets = crate::images::prepare(
+            tree,
+            Some(image),
+            toolkit::icons::stroke_width(&scene.panel.theme),
+        );
+        if assets.is_empty() {
+            scene.missing_images.insert(key.clone());
+        }
+        scene.images.extend(assets);
+    }
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
