@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$view=require("message-view.mix")
+$clock=require("one-list-clock.mix")
+
+fn row($summary)
+  $markers=concat(if $summary.attachment then ["paperclip"] else [] end,if $summary.flagged then ["flag"] else [] end)
+  return $view.row($summary.key,$summary.subject,$summary.sender,$summary.date,$summary.unread,$markers)
+end
+fn held_when($summary)
+  if $summary.held.sendAt<=$summary.list_now then return "Waiting to go out" end
+  return $clock.clock_label($summary.held.sendAt,$summary.list_now)
+end
+fn held_row($row,$summary)
+  $row.strong=false
+  $row.markers[0]=concat(["clock"],$row.markers[0])
+  $row.cells[2]=held_when($summary)
+  return $row
+end
+fn held_detail($summary)
+  return {title:$summary.title ?? "",lines:[held_when($summary)],body:$summary.preview ?? ""}
+end
+fn open($item)
+  return {reader:"mail",command:"email.open",args:{account:$item.account,id:$item.id}}
+end
+fn actions($keys)
+  return [
+    {id:"mail.reply",label:"Reply",icon:"reply",undo:false},
+    {id:"mail.reply_all",label:"Reply All",icon:"reply-all",undo:false},
+    {id:"mail.reply_quoted",label:"Reply with Quote",icon:"reply",undo:false},
+    {id:"mail.reply_unquoted",label:"Reply without Quote",icon:"reply",undo:false},
+    {id:"mail.reply_all_quoted",label:"Reply All with Quote",icon:"reply-all",undo:false},
+    {id:"mail.reply_all_unquoted",label:"Reply All without Quote",icon:"reply-all",undo:false},
+    {id:"mail.forward",label:"Forward",icon:"forward",undo:false},
+    {id:"mail.send_as_new",label:"Send as New",icon:"square-pen",undo:false},
+    {id:"mail.chat",label:"Chat",icon:"message-square",undo:false},
+    {id:"mail.flag",label:"Star",icon:"flag",undo:false},
+    {id:"mail.mark_unread",label:"Mark as Unread",icon:"mail",undo:false},
+    {id:"mail.junk",label:"Junk",icon:"circle-alert",undo:false},
+    {id:"mail.not_junk",label:"Not Junk",icon:"inbox",undo:false},
+    {id:"mail.move",label:"Move To…",icon:"folder",undo:false},
+    {id:"mail.delete",label:"Delete",icon:"trash",undo:false},
+    {id:"mail.attachments",label:"Attachments",icon:"paperclip",undo:false},
+    {id:"mail.save_attachments",label:"Save All Attachments",icon:"download",undo:false},
+    {id:"mail.print",label:"Print…",icon:"printer",undo:false},
+    {id:"view.reader.markdown",label:"Render Markdown",icon:"file-text",undo:false}
+  ]
+end
+fn affected($change)
+  if $change.state==nil then return nil end
+  if len(keys($change.state))==0 or any(keys($change.state),fn($type)=contains(["Email","Mailbox","EmailDelivery"],$type)) then
+    return {rows:"page",open:nil}
+  end
+  return nil
+end

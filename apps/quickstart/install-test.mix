@@ -213,7 +213,7 @@ fn fake_upgrade_run($argv,$timeout)
       expect($fixture.steps[0] == "verify","Guest settings accessed before release verification")
       if $fixture.settings_answer != nil then return {ok:true,stdout:$fixture.settings_answer,stderr:""} end
       -- Under app_mix /proc/self/exe is the Rust test host, so CI names Mix.
-      $r = run_argv([env("MIX_TEST_MIX_EXE",realpath("/proc/self/exe")),$cmd[1],$cmd[2],
+      $r = run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),$cmd[1],$cmd[2],
         replace($cmd[3],$settings,$fixture.settings_root)],{timeout:$timeout})
       $r.stderr = replace($r.stderr,$fixture.settings_root,$settings)
       return $r

@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Stands in for settingsd where the moment matters: it changes settings between a read and a write, or
+-- takes a write and does not answer. It publishes nothing, so nothing that scoutd does can come from a topic.
+$values = {}
+$revision = 5
+$steps = []
+$seen = []
+$receipts = {}
+
+on stub.set
+  $values = $event.args.values ?? $values
+  $steps = $event.args.steps ?? []
+  $seen = []
+  reply(0, "{}")
+end
+
+on stub.seen
+  reply(0, json_encode({writes: $seen, values: $values}))
+end
+
+on settings.get kind "query" desc "The values, as settingsd gives them"
+  reply(0, json_encode({binding: $event.args.binding, incarnation: "stub", revision: to_string($revision), values: $values}))
+end
+
+on settings.apply
+  $a = $event.args
+  $step = $steps[0] ?? "take"
+  $steps = slice($steps, 1)
+  push($seen, {operation_id: $a.operation_id, expected_revision: $a.expected_revision, changes: $a.changes, reset: $a.reset})
+  if $step == "refuse" then
+    reply(10, json_encode({status: "authority_unreachable", node: "elsewhere"}))
+    return
+  end
+  if has_key($receipts, $a.operation_id) then
+    reply(0, json_encode({status: "changed", receipt: $receipts[$a.operation_id], replayed: true}))
+    return
+  end
+  if starts_with($step, "edit ") then
+    $revision = $revision + 1
+    $values["scouts." .. slice($step, 5) .. ".title"] = "Edited"
+  end
+  if $a.expected_revision != to_string($revision) then
+    reply(10, json_encode({status: "conflict", incarnation: "stub", revision: to_string($revision)}))
+    return
+  end
+  $revision = $revision + 1
+  $receipts[$a.operation_id] = {operation_id: $a.operation_id, incarnation: "stub", revision: to_string($revision), outcome: "changed"}
+  $values = merge($values, $a.changes)
+  -- Longer than scoutd waits, and short enough that its second try gets an answer.
+  if $step == "lost" then sleep(4.5) end
+  reply(0, json_encode({status: "changed", receipt: $receipts[$a.operation_id], replayed: false}))
+end

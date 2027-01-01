@@ -37,6 +37,7 @@ pub struct QueueEntry {
     pub next_retry: String,
     pub last_error: Option<String>,
     pub local_account_id: Option<i32>,
+    pub(crate) submitter: Option<String>,
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
@@ -63,10 +64,19 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
         next_retry: row.get(6)?,
         last_error: row.get(7)?,
         local_account_id: row.get(8)?,
+        submitter: row.get(9)?,
     })
 }
 
-const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts, next_retry, last_error, local_account_id";
+// The queue can attribute a send only when its submission recorded a sign-in.
+const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts, next_retry, last_error, local_account_id,
+    CASE WHEN local_account_id IS NOT NULL THEN (
+        SELECT a.email FROM smtp_delivery d
+        JOIN email_submissions s ON s.id=d.submission_id
+        JOIN accounts a ON a.id=s.account_id
+        WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') AND s.authenticated=1
+        LIMIT 1
+    ) END";
 
 // Serialise cancellation with one complete delivery attempt. Cancellation waits
 // for an active attempt; a successful cancellation guarantees no later send.
@@ -772,6 +782,7 @@ pub(crate) async fn deliver_local(
     blob_hash: BlobHash,
     from: &str,
     to: &str,
+    submitter: Option<super::inbound::LocalSubmitter<'_>>,
 ) -> Result<&'static str> {
     use mds::Mds;
     let account = crate::db::account::get_by_id(&db.conn, account_id)
@@ -779,9 +790,10 @@ pub(crate) async fn deliver_local(
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    deliver_local_bytes(db, store, &account, &data, from, to, None).await
+    deliver_local_bytes(db, store, &account, &data, from, to, None, submitter).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn deliver_local_bytes(
     db: &Db,
     store: &Arc<crate::mailstore::SqliteMailStore>,
@@ -790,6 +802,7 @@ pub(crate) async fn deliver_local_bytes(
     from: &str,
     to: &str,
     attempt: Option<crate::sieve::delivery::ScheduledAttempt>,
+    submitter: Option<super::inbound::LocalSubmitter<'_>>,
 ) -> Result<&'static str> {
     use mds::Tags;
     let data = crate::sieve::delivery::stamp_spam(data, "UNKNOWN", 0.0);
@@ -812,6 +825,7 @@ pub(crate) async fn deliver_local_bytes(
             routing: None,
         },
         attempt,
+        submitter,
     )
     .await?;
     Ok(LOCAL_DELIVERED_REPLY)
@@ -1118,7 +1132,7 @@ mod cleanup_regressions {
             vec![fresh],
             "terminal local recipients must not starve fresh local work"
         );
-        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org").await?;
+        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org", None).await?;
         recipient_result(
             &db.conn,
             fresh,

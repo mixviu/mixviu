@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$email_protocol_transport={tokens:{},ambiguous:true}
+$job=require("wire-job-run.mix")
+
+$cap=require("one-list-wire.mix").capability()
+$session={account:"mail",api:"https://example.test/jmap",token:"fixture",using:[],
+  raw:{capabilities:{},accounts:{mail:{accountCapabilities:{}}}}}
+$session.raw.capabilities[$cap]={}
+$session.raw.accounts.mail.accountCapabilities[$cap]={itemQuery:true}
+$entry={password_file:"fixture",url:"https://example.test",user:"person@example.test"}
+$calls=[]
+fn equal($actual,$expected)
+  if not deep_eq($actual,$expected) then raise("TEST","Expected "..json_encode($expected)..", got "..json_encode($actual)) end
+end
+fn job_response($packet)
+  global $calls
+  $call=$packet.methodCalls[0]
+  push($calls,[$call[0],$call[1]])
+  $answer=if $call[0]=="EmailSubmission/query" then {accountId:"mail",
+    ids:if contains($call[1].filter.emailIds,"off-page") then ["held-submission"] else [] end}
+    elif $call[0]=="Mailbox/get" then {list:[{id:"trash",role:"trash"},{id:"junk",role:"junk"},{id:"inbox",role:"inbox"}]}
+    else {destroyed:$call[1].destroy,updated:$call[1].update} end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$answer,$call[2]]]})}
+end
+for $case in [["email.delete",{destroy:true}],["email.delete",{from:"inbox"}],
+    ["email.move",{mailbox:"archive",from:"inbox"}],["email.mark",{flagged:true}],
+    ["email.junk",{junk:true,from:"inbox"}],["email.junk",{junk:false,from:"junk"}]]
+  for $target in [{id:"off-page"},{ids:["off-page","off-page"]},{id:"ordinary",ids:["off-page"]}]
+    $calls=[]
+    $answer=$job.execute({entry:$entry,session:$session,command:$case[0],args:merge($case[1],$target)},fn($p)=job_response($p))
+    equal([$answer.rc,$answer.body.error_code],[10,"HELD"])
+    equal(contains($answer.body.hint,"email.held.stop"),true)
+    equal($calls,[["EmailSubmission/query",{accountId:"mail",filter:{emailIds:["off-page"],undoStatus:"pending"},limit:1}]])
+  end
+end
+
+$calls=[]
+$answer=$job.execute({entry:$entry,session:$session,command:"email.delete",
+  args:{ids:["ordinary","ordinary"],id:"off-page",destroy:true}},fn($p)=job_response($p))
+equal([$answer.rc,$answer.body.done],[0,["ordinary"]])
+equal([$calls[0][1].filter.emailIds,$calls[1][1].destroy],[["ordinary"],["ordinary"]])
+
+$calls=[]
+$attempt={email_id:"off-page",fingerprint:"previous"}
+$answer=$job.execute({entry:$entry,session:$session,command:"email.send",
+  args:{attempt:$attempt}},fn($p)=job_response($p))
+equal([$answer.body.error_code,$answer.attempt],["HELD",$attempt])
+equal(map($calls,fn($call)=$call[0]),["EmailSubmission/query"])

@@ -126,8 +126,13 @@ pub struct OutboundFire {
     service: String,
     command: String,
     body: Value,
+    caller: Option<String>,
     queued: std::time::Instant,
 }
+
+/// The program that asked for an app action, on the message to that app. Absent
+/// when the person did. It says something only on a message from the compositor.
+pub const CALLER_HEADER: &str = "comp_caller";
 
 /// The engine half of the outbound fires: [`FireSender::fire`] queues a
 /// send for the worker, which sends it once connected.
@@ -140,11 +145,23 @@ impl FireSender {
     /// Queue `command` with `body` for `service`. False when the queue is
     /// full or the worker has gone; the fire is then dropped.
     pub fn fire(&self, service: &str, command: &str, body: Value) -> bool {
+        self.fire_for(service, command, body, None)
+    }
+
+    /// The same, for the program `caller`.
+    pub fn fire_for(
+        &self,
+        service: &str,
+        command: &str,
+        body: Value,
+        caller: Option<&str>,
+    ) -> bool {
         self.0
             .try_send(OutboundFire {
                 service: service.to_owned(),
                 command: command.to_owned(),
                 body,
+                caller: caller.map(str::to_owned),
                 queued: std::time::Instant::now(),
             })
             .is_ok()
@@ -166,7 +183,7 @@ async fn fire_loop<C: WorkerClient>(client: Arc<C>, mut fires: FireReceiver) {
         }
         match tokio::time::timeout(
             FIRE_SEND_TIMEOUT,
-            client.send(&fire.service, &fire.command, fire.body),
+            client.send(&fire.service, &fire.command, fire.body, fire.caller),
         )
         .await
         {
@@ -1015,6 +1032,7 @@ trait WorkerClient: Send + Sync + 'static {
         to: &'a str,
         command: &'a str,
         body: Value,
+        caller: Option<String>,
     ) -> WorkerFuture<'a, Result<(), String>>;
 }
 
@@ -1098,15 +1116,20 @@ impl WorkerClient for SupervisedClient {
         to: &'a str,
         command: &'a str,
         body: Value,
+        caller: Option<String>,
     ) -> WorkerFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            let headers = caller
+                .map(|caller| (CALLER_HEADER.to_owned(), caller))
+                .into_iter()
+                .collect();
             // Plain `send` puts no id on it; this one does.
             let body = if body.is_null() {
                 String::new()
             } else {
                 body.to_string()
             };
-            SupervisedClient::send_with_headers(self, to, command, &BTreeMap::new(), &body)
+            SupervisedClient::send_with_headers(self, to, command, &headers, &body)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -1545,6 +1568,12 @@ fn from_local_broker(command: &bus::IncomingCommand) -> bool {
         .all(|(_, origin)| origin.eq_ignore_ascii_case("local"))
 }
 
+/// A request carries the broker's stamp, unlike a topic notice: without one it
+/// is not known to come from this machine.
+fn stamped_local(command: &bus::IncomingCommand) -> bool {
+    command.header("broker_origin").is_some() && from_local_broker(command)
+}
+
 const FOREIGN_BROKER_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
 /// At most one warning per interval: a peer replaying these must not flood
@@ -1791,9 +1820,9 @@ fn dispatch_incoming(
                     value,
                     generation,
                 } => ingress.request_set_fenced(path, value, generation),
-                Request::Window(op) => {
-                    // The app takes the action for the person at this desk.
-                    if matches!(op, WindowOp::Action { .. }) && !from_local_broker(&command) {
+                Request::Window(mut op) => {
+                    // An app may take the action for the person at this desk.
+                    if matches!(op, WindowOp::Action { .. }) && !stamped_local(&command) {
                         let reply = ControlReply::refused(
                             "forbidden",
                             json!({
@@ -1807,6 +1836,9 @@ fn dispatch_incoming(
                             PendingReply::new(command, reply.into_wire()),
                         );
                         return;
+                    }
+                    if let WindowOp::Action { asked_by, .. } = &mut op {
+                        asked_by.sender.clone_from(&command.from);
                     }
                     ingress.request_window(op)
                 }
