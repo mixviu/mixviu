@@ -35,7 +35,9 @@ fn decision($id)
   end
   return $e
 end
+$moved = 0
 fn answer($name,$a)
+  global $moved
   global $bodies
   if $name == "Identity/get" then return {list:[{email:$me},{email:$alias}]} end
   if $name == "Email/changes" then
@@ -140,7 +142,7 @@ fn answer($name,$a)
     if $mode == "pending" or $mode == "final" then
       if $a.filter.undoStatus == nil then return {ids:["old-stop"]} end
       if $a.filter.undoStatus != $mode then return {ids:[]} end
-      if $mode == "pending" then return {ids:["sub","sub2"]} end
+      if $mode == "pending" then return {ids:["sub","sub2"],queryState:"s" .. to_string(len($calls))} end
     elif $a.filter.undoStatus != nil then
       return {ids:[]}
     end
@@ -151,6 +153,11 @@ fn answer($name,$a)
       $want = {}
       for $id in if $mode == "pending" then ["sub","sub2"] else ["sub"] end $want[$id] = {undoStatus:"canceled"} end
       check("cancel all that is held",deep_eq($a.update,$want))
+      check("in the state that was read",$a.ifInState == "s" .. to_string(len($calls) - 1))
+      if $moved > 0 then
+        $moved = $moved - 1
+        return {error:"stateMismatch"}
+      end
       if $mode == "final" then return {notUpdated:{sub:{type:"cannotUnsend",undoStatus:"final"}}} end
       return {updated:$want}
     end
@@ -477,6 +484,15 @@ $stop = {act:"mail.stop",key:"mail:draft"}
 check("stop without contacts",$R.validate_tool("do",$stop) and $R.permission($stop.act,[],[],[],false) == nil)
 check("limited cannot stop",$R.permission($stop.act,[],[],[],true) == "STRANGER")
 check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$stop.key) and not $R.confirming({unconfirmed:{g:{email:"other"}}},$stop.key))
+$mode = "pending"
+$moved = 1
+$calls = []
+check("a new time in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 6 and $calls[2][0] == "EmailSubmission/query")
+$moved = 3
+$calls = []
+$why = ""
+try $M.perform($box,$stop,{}) catch $msg $why = $msg end
+check("give up without touching the draft",$why == "EmailSubmission/set: stateMismatch" and len($calls) == 6 and not any($calls,fn($c) = $c[0] == "Email/set"))
 for $mode_name in ["pending","canceled","final","never"]
   $mode = $mode_name
   $calls = []
