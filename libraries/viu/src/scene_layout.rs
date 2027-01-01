@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Geometry {
+    #[cfg(test)]
+    probes: usize,
     parents: BTreeMap<String, (String, usize, crate::templates::ParentRow)>,
     nodes: BTreeMap<String, Option<Rect>>,
     rows: BTreeMap<String, BTreeMap<String, Row>>,
@@ -63,7 +65,11 @@ impl Geometry {
             if let Some(parent) = &data.parent {
                 let Some(index) = rows(&tree.nodes[&parent.list])
                     .iter()
-                    .position(|v| v["id"] == parent.item)
+                    .position(|v| {
+                        #[cfg(test)]
+                        {self.probes+=1;}
+                        v["id"] == parent.item
+                    })
                 else {
                     return false;
                 };
@@ -146,6 +152,43 @@ impl Geometry {
 
 pub fn rect_json(rect: Rect) -> Value {
     json!({"x":rect.left(),"y":rect.top(),"width":rect.width(),"height":rect.height()})
+}
+
+#[cfg(test)]
+#[test]
+fn round_two_nested_readback_work_order_and_lifetime() {
+    let source = r#"---
+scene: 1
+name: parents
+citizen: test
+---
+```mix
+root: {widget:column, children:[z,a]}
+z: {widget:list, row:group, rows:[ROWS]}
+a: {widget:list, row:group, rows:[{id:last}]}
+group: {widget:column, children:[actions]}
+actions: {widget:list, rows:[{id:go}], row:tile}
+tile: {widget:text, text:Go}
+```
+"#.replace("ROWS",&(0..500).map(|i|format!("{{id:r{i}}}")).collect::<Vec<_>>().join(","));
+    let tree = scene::resolve(&scene::parse(&source).unwrap()).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let mut geometry = Geometry::default();
+    for list in ["z","a"] {
+        for item in rows(&tree.nodes[list]) {
+            let item = item["id"].as_str().unwrap();
+            let inner = crate::templates::nested_key(list,item,"actions");
+            geometry.row_node(&inner,"go","tile",true,Rect::EVERYTHING.intersect(Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(10.,10.))));
+        }
+    }
+    geometry.complete(&tree,&lists);
+    let (_,reply) = geometry.reply(TSTransform::IDENTITY,None);
+    geometry.complete(&tree,&PreparedLists::new());
+    let last = &reply["actions"][500]["ancestors"][0]["list"];
+    eprintln!("parent probes {}, stale keys {}, last {last}",geometry.probes,geometry.parents.len());
+    assert_eq!(last,"a");
+    assert!(geometry.parents.is_empty());
+    assert!(geometry.probes<=501);
 }
 
 pub fn node_filter(args: &Value) -> Result<Option<BTreeSet<String>>, &'static str> {

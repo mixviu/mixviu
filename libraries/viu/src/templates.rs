@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_inner_rows_or_an_over_budget_revision_leave_the_old_model_intact() {
+    fn round_two_invalid_inner_rows_or_an_over_budget_revision_leave_the_old_model_intact() {
         let source = r#"---
 scene: 1
 name: pages
@@ -372,11 +372,21 @@ caption: {widget:text, text:"Entry"}
         };
         let initial = model(1, 2);
         let mut view = crate::view::SceneView::with_model(source, initial.clone()).unwrap();
+        let ctx = egui::Context::default();
+        let render = |view:&mut crate::view::SceneView| {
+            view.request_scene_layout();
+            ctx.run_ui(Default::default(), |ui|{view.show(ui);}).drop_without_applying_deltas();
+            view.take_scene_layout().unwrap().2.reply(egui::emath::TSTransform::IDENTITY,None)
+        };
+        render(&mut view);
+        let original = render(&mut view);
+        assert_eq!(original.1["items"].as_array().unwrap().len(),2);
         let mut duplicate = initial.clone();
         duplicate["groups"][0]["entries"][1]["id"] = json!("0");
         for invalid in [duplicate, model(1, 501), model(17, 500)] {
             assert!(view.apply_model(invalid).is_err());
             assert_eq!(view.model(), &initial);
+            assert_eq!(render(&mut view),original);
         }
     }
 }
