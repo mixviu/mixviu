@@ -603,7 +603,8 @@ pub struct Roles {
     pub status_fallbacks: Vec<&'static str>,
 }
 
-/// A persistent control highlight with ink at least as strong as page ink.
+/// A persistent control highlight: the selected fill, kept wherever it stands
+/// clear of the page, with the stronger of black and white as its ink.
 #[derive(Clone, Copy, Debug)]
 pub struct ControlSelection {
     pub fill: LinearRgba,
@@ -612,9 +613,15 @@ pub struct ControlSelection {
 }
 
 impl ControlSelection {
-    fn new(seed: LinearRgba, surface: LinearRgba, ink: LinearRgba) -> Self {
-        let floor = ratio(ink, surface).max(7.0);
-        let score = |fill, ink| (ratio(fill, surface) / 1.2).min(ratio(fill, ink) / floor);
+    /// The fill's contrast with the page. A dark page leaves no room for this
+    /// step below it, so its highlight is always the lighter one: a darker fill
+    /// disappears on a dimmed monitor.
+    pub const STEP: f64 = 1.8;
+    pub const INK: f64 = 7.0;
+
+    fn new(seed: LinearRgba, surface: LinearRgba) -> Self {
+        let score =
+            |fill, ink| (ratio(fill, surface) / Self::STEP).min(ratio(fill, ink) / Self::INK);
         let (fill, ink, pole) = [
             (LinearRgba::BLACK, LinearRgba::WHITE),
             (LinearRgba::WHITE, LinearRgba::BLACK),
@@ -1025,7 +1032,6 @@ impl Roles {
             ControlSelection::new(
                 self.values["selected"].colour,
                 self.values["surface"].colour,
-                self.values["ink"].colour,
             )
         })
     }

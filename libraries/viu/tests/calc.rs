@@ -1178,7 +1178,7 @@ fn operator_background_shares_canvas_in_both_modes() {
         }
         assert_eq!(
             view.model()["keys"]["equals"]["background"],
-            "design.control.selected"
+            "design.accent_button"
         );
     }
 }
@@ -1288,7 +1288,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             let pressed = colour("control.selected");
             let pressed_ink = colour("control.selected.ink");
             assert!(
-                ratio(pressed_ink, colour("control.selected.hover")) >= ratio(ink, fill),
+                ratio(pressed_ink, colour("control.selected.hover")) >= 7.0,
                 "{scheme}/{mode} highlight hover label"
             );
             eprintln!(

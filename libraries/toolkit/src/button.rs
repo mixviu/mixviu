@@ -1343,7 +1343,7 @@ mod tests {
 
     #[test]
     fn scene_control_contrast_in_the_shipped_schemes() {
-        use design::roles::{from_bytes, ratio};
+        use design::roles::{ControlSelection, from_bytes, ratio};
         for scheme in design::Scheme::ALL {
             for mode in design::Mode::ALL {
                 for contrast in design::Contrast::ALL {
@@ -1375,17 +1375,29 @@ mod tests {
                     let page = crate::style::colour(colour("surface"));
                     let raised = crate::style::colour(colour("raised"));
                     eprintln!(
-                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3} brand_before={:.3}",
+                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} step={:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3} brand_before={:.3}",
+                        ratio(selected.fill, colour("surface")),
                         ratio(colour("selected.ink"), colour("selected")),
                         rest(page),
                         rest(raised),
                         ratio(design::LinearRgba::WHITE, colour("selected")),
                     );
                     assert!(
-                        lit >= regular && lit_hover >= regular,
+                        lit >= ControlSelection::INK && lit_hover >= ControlSelection::INK,
                         "{scheme:?}/{mode:?}/{contrast:?}"
                     );
-                    assert!(ratio(selected.fill, colour("surface")) >= 1.2);
+                    let step = ratio(selected.fill, colour("surface"));
+                    assert!(
+                        step >= ControlSelection::STEP,
+                        "{scheme:?}/{mode:?}/{contrast:?} step {step:.3}"
+                    );
+                    if mode == design::Mode::Dark {
+                        assert!(
+                            ratio(selected.fill, design::LinearRgba::BLACK)
+                                > ratio(colour("surface"), design::LinearRgba::BLACK),
+                            "{scheme:?}/{contrast:?} the highlight is darker than a dark page"
+                        );
+                    }
                     assert!(rest(page) >= 4.5 && rest(raised) >= 4.5);
                 }
             }

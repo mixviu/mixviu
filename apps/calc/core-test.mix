@@ -54,7 +54,7 @@ $presentation={calc:$c.fresh(),appearance:{scheme:"studio",mode:"dark"},mode:nil
 $keys=$view.render($presentation).keys
 for $id in $c.key_ids
   assert_equal($keys[$id].border,"design.control.outline")
-  assert_equal($keys[$id].background,$id=="equals" ? "design.control.selected" : "design.control.well")
+  assert_equal($keys[$id].background,$id=="equals" ? "design.accent_button" : "design.control.well")
 end
 assert_equal($view.render($presentation).local_mode,nil)
 $presentation.mode="light"
