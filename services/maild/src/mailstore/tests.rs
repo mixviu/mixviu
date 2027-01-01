@@ -222,7 +222,10 @@ fn invalid_stored_verified_from_keeps_the_email_readable() {
             0,
         )
         .unwrap();
-    for corrupt in [rusqlite::types::Value::Text("{".into()), rusqlite::types::Value::Blob(vec![255])] {
+    for corrupt in [
+        rusqlite::types::Value::Text("{".into()),
+        rusqlite::types::Value::Blob(vec![255]),
+    ] {
         mds.with_set_tx(&set, |tx| {
             tx.tx()
                 .execute(

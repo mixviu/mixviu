@@ -413,19 +413,34 @@ async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()>
             "rcptTo":[{"email":"bob@example.com"}]}}}}),
     )
     .await?;
-    let id = created["created"]["x"]["id"].as_str()
+    let id = created["created"]["x"]["id"]
+        .as_str()
         .ok_or_else(|| anyhow::anyhow!("expected a JMAP submission: {created}"))?
         .parse()?;
-    assert_eq!(status(&built, id).await?["recipients"][0]["status"], "deferred");
-    ms.update_mailbox(bob, inbox, None, None, Some(Some(MailboxRole::Inbox)), None, None)?;
+    assert_eq!(
+        status(&built, id).await?["recipients"][0]["status"],
+        "deferred"
+    );
+    ms.update_mailbox(
+        bob,
+        inbox,
+        None,
+        None,
+        Some(Some(MailboxRole::Inbox)),
+        None,
+        None,
+    )?;
     maild::smtp::queue::flush(db).await?;
     wait_delivered(&built, id).await?;
     let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;
     assert_eq!(copies.len(), 1);
-    assert_eq!(ms.get_email(bob, copies[0].id)?.verified_from, Some(maild::mailstore::VerifiedFrom {
-        address: "alice@example.com".into(),
-        how: maild::mailstore::VerificationMethod::Local,
-    }));
+    assert_eq!(
+        ms.get_email(bob, copies[0].id)?.verified_from,
+        Some(maild::mailstore::VerifiedFrom {
+            address: "alice@example.com".into(),
+            how: maild::mailstore::VerificationMethod::Local,
+        })
+    );
     Ok(())
 }
 

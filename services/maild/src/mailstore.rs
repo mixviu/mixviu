@@ -4464,7 +4464,9 @@ impl MailStore for SqliteMailStore {
                                 match r.get_ref(8)? {
                                     rusqlite::types::ValueRef::Null => Ok(None),
                                     rusqlite::types::ValueRef::Text(bytes) => {
-                                        serde_json::from_slice(bytes).map(Some).map_err(|_| "invalid JSON or structure")
+                                        serde_json::from_slice(bytes)
+                                            .map(Some)
+                                            .map_err(|_| "invalid JSON or structure")
                                     }
                                     _ => Err("invalid column type"),
                                 },

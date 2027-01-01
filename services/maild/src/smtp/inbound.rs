@@ -1215,14 +1215,15 @@ fn external_method(
     strict_verification(verify, address, |signature| {
         // Each h= occurrence covers one field, from the bottom up. Require
         // absent fields too, so an unsigned recipient cannot be added later.
-        unambiguous && ["From", "To", "Cc", "Subject"].into_iter().all(|name| {
-            signature
-                .signed_headers
-                .iter()
-                .filter(|h| h.eq_ignore_ascii_case(name))
-                .count()
-                >= message.header_values(name).count().max(1)
-        })
+        unambiguous
+            && ["From", "To", "Cc", "Subject"].into_iter().all(|name| {
+                signature
+                    .signed_headers
+                    .iter()
+                    .filter(|h| h.eq_ignore_ascii_case(name))
+                    .count()
+                    >= message.header_values(name).count().max(1)
+            })
     })
 }
 
@@ -1476,7 +1477,10 @@ mod doorway_tests {
             domain: domain.into(),
         };
         assert_eq!(method(&verify), Some(Spf));
-        verify.dkim.signatures.push(signature(domain, "FROM:to:Cc:SUBJECT"));
+        verify
+            .dkim
+            .signatures
+            .push(signature(domain, "FROM:to:Cc:SUBJECT"));
         assert_eq!(method(&verify), Some(Dkim));
         let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\nBody";
         let message = MessageParser::default().parse_headers(extra).unwrap();
@@ -1485,7 +1489,9 @@ mod doorway_tests {
 
     #[tokio::test]
     async fn real_dkim_requires_unambiguous_headers_and_signed_subject() {
-        use maild_auth::{Canon, DkimAlgorithm, DkimSignerConfig, Domain, HeaderSpec, MailAuthSigner, Signer};
+        use maild_auth::{
+            Canon, DkimAlgorithm, DkimSignerConfig, Domain, HeaderSpec, MailAuthSigner, Signer,
+        };
 
         let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
         let domain = Domain::new("example.org");
@@ -1503,7 +1509,10 @@ mod doorway_tests {
                 selector: "2026a".into(),
                 algorithm: DkimAlgorithm::RsaSha256,
                 private_key_pem: zeroize::Zeroizing::new(
-                    include_bytes!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt").to_vec()
+                    include_bytes!(
+                        "../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt"
+                    )
+                    .to_vec(),
                 ),
                 canonicalization: (Canon::Relaxed, Canon::Relaxed),
                 headers_to_sign: headers,
@@ -1527,7 +1536,11 @@ mod doorway_tests {
                     ("non-ASCII name", end, b"X-\xff: example\r\n"),
                     ("non-ASCII value", end, b"X-Note: \xff\r\n"),
                     ("empty name", end, b": Example\r\n"),
-                    ("mbox separator", 0, b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
+                    (
+                        "mbox separator",
+                        0,
+                        b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n",
+                    ),
                     ("CR before line end", end, b"X-Note: example\r\r\n"),
                     ("whitespace within name", end, b"X-No te: example\r\n"),
                 ]
@@ -1550,7 +1563,14 @@ mod doorway_tests {
                 )
                 .await
                 .unwrap();
-                if line.is_empty() || matches!(label, "Cc before-colon space" | "To before-colon tab" | "Subject before-colon space") {
+                if line.is_empty()
+                    || matches!(
+                        label,
+                        "Cc before-colon space"
+                            | "To before-colon tab"
+                            | "Subject before-colon space"
+                    )
+                {
                     assert_eq!(verify.dkim.overall, DkimOutcome::Pass, "{label}");
                 }
                 let mx = FromEvidence::Mx {

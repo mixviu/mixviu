@@ -424,7 +424,13 @@ mod tests {
             .list_emails_in_mailbox(local.id, inbox, crate::mailstore::ListOpts::default())
             .unwrap();
         assert_eq!(copies.len(), 1);
-        assert_eq!(store.get_email(local.id, copies[0].id).unwrap().verified_from, None);
+        assert_eq!(
+            store
+                .get_email(local.id, copies[0].id)
+                .unwrap()
+                .verified_from,
+            None
+        );
         let mut changed: Value = serde_json::from_str(&cmd.body).unwrap();
         changed["text"] = json!("different");
         cmd.body = changed.to_string();
