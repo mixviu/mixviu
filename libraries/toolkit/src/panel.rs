@@ -281,7 +281,7 @@ fn section<R>(
             &font,
             pad,
             tokens.panel_pill_min as f32,
-            room,
+            room + inset,
             state.selected,
         );
         let overflow_width = if fit.overflows() {
@@ -290,7 +290,9 @@ fn section<R>(
             0.0
         };
         let tab_end = start + room - overflow_width;
-        let mut x = start;
+        // The first tab's text stands where a title would: its margin lies before
+        // the row.
+        let mut x = start - inset;
         let mut hidden = Vec::new();
         for (index, (name, width)) in tabs.iter().zip(&fit.widths).enumerate() {
             let Some(width) = *width else {
@@ -305,7 +307,8 @@ fn section<R>(
             }
             let rect = Rect::from_min_max(pos2(x, header.top()), pos2(end, header.bottom()));
             x = end;
-            let response = ui.interact(rect, id.with(("pill", index)), Sense::click());
+            let hit = rect.with_min_x(rect.left().max(start));
+            let response = ui.interact(hit, id.with(("pill", index)), Sense::click());
             let selected = index == state.selected;
             response.widget_info(|| {
                 WidgetInfo::selected(
@@ -315,11 +318,7 @@ fn section<R>(
                     name,
                 )
             });
-            let label_rect = if index == 0 {
-                rect
-            } else {
-                rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0))
-            };
+            let label_rect = rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0));
             let ink = if selected || response.hovered() {
                 p.text
             } else {
@@ -499,6 +498,62 @@ pub fn header_of(ctx: &egui::Context) -> f32 {
 mod tests {
     use super::*;
     use egui::Rangef;
+
+    #[test]
+    fn a_tab_is_underlined_as_wide_as_its_name_and_all_gaps_are_equal() {
+        let ctx = egui::Context::default();
+        crate::install(
+            &ctx,
+            &crate::Theme::for_context(design::DesignContext::default()),
+        );
+        let names = ["Inbox", "Sent mail", "Drafts"];
+        let accent = Chrome::of(&ctx).palette.accent;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 200.0));
+        for selected in 0..names.len() {
+            let mut left = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let id = ui.make_persistent_id("mail");
+                let state = GroupState {
+                    selected,
+                    ..Default::default()
+                };
+                ui.data_mut(|d| d.insert_temp(id, state));
+                left = group(ui, "mail", &names, |_, _| ()).header.left();
+            });
+            let text = |name: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == name => {
+                            Some(Rect::from_min_size(t.pos, t.galley.size()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let line = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.fill == accent => Some(r.rect),
+                    _ => None,
+                })
+                .unwrap();
+            let chosen = text(names[selected]);
+            assert!((line.left() - chosen.left()).abs() < 1.5, "{line} {chosen}");
+            assert!((line.right() - chosen.right()).abs() < 1.5, "{line} {chosen}");
+            assert!((text("Inbox").left() - left).abs() < 1.5);
+            let first = text("Sent mail").left() - text("Inbox").right();
+            let second = text("Drafts").left() - text("Sent mail").right();
+            assert!((first - second).abs() < 1.5, "{first} {second}");
+            output.drop_without_applying_deltas();
+        }
+    }
 
     /// The band and the scroll bars have no name, no ring and no keys. A focus
     /// on one of them is a focus the person cannot see or use.
