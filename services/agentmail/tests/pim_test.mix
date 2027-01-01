@@ -138,6 +138,9 @@ end
 check("no reply-all",invalid("do",{act:"mail.reply",key:"mail:1",text:"yes",all:true}))
 check("no contact writes",invalid("do",{act:"contacts.add",email:$eve}))
 check("no guests or email alarm",invalid("do",merge($event,{guests:[$eve]})) and invalid("do",merge($event,{alarm:"EMAIL"})))
+for $bad in [{},{title:""},{title:"hi\nthere"},{title:"meeting",start:$event.start},{end:$event.end},{start:$event.end,end:$event.start},{title:"hi",place:"here"}]
+  check("invalid change",invalid("do",merge({act:"event.change",key:"event:ev"},$bad)))
+end
 check("no old tool",invalid("send",{text:"hi",to:$ann}))
 check("unconfirmed mail",contains($R.already({act:"mail.send",sent:false}),"Do not send"))
 for $code in ["UNCONFIRMED","PENDING"]

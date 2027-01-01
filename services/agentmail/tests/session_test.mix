@@ -25,7 +25,7 @@ for $overlap in [false,true]
   check("session permits persons", $R.permission("chat.send",[$ann],$persons,$book,$R.exposed($a)) == nil)
   check("same bind stays limited", $R.session_limit($a,"first"))
   check("new bind clears", not $R.session_limit($a,"second"))
-  for $act in ["event.add","event.remove"]
+  for $act in ["event.add","event.change","event.remove"]
     check("limited calendar " .. $act, $R.permission($act,[],$persons,$book,$R.exposed($a)) == "STRANGER")
   end
 end

@@ -111,7 +111,7 @@ fn answer($name,$a)
   end
   if $name == "CalendarEvent/get" then
     $organiser = if $mode == "own-event" then $alias else $eve end
-    return {list:[{id:"ev",item:{organiser:{address:"mailto:" .. $organiser}}}]}
+    return {list:[{id:"ev",kind:"event",item:{organiser:{address:"mailto:" .. $organiser}}}]}
   end
   if $name == "ContactCard/query" then return {queryState:$mode,total:if $mode == "slow-start" then 20 else 1 end,ids:["p"]} end
   if $name == "ContactCard/get" then

@@ -1317,7 +1317,8 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
       refuse("CONTACTS",$R.CONTACTS)
       return
     end
-    $messages = {cannotUnsend:"This mail has already gone out.",notHeld:"There is no held mail with this key."}
+    $messages = {cannotUnsend:"This mail has already gone out.",notHeld:"There is no held mail with this key.",
+      repeatedEvent:"This event repeats. A change would move the whole series."}
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $messages[$r.refused] ?? $why)
     return
   end

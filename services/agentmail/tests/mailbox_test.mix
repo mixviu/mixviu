@@ -7,10 +7,13 @@ $me = "agent@example.test"
 $e = {id:"1",from:[{email:$ann}],to:[{email:$me}],mailboxIds:{i:true},headers:[],subject:"hello",
   replyTo:[{email:"other@example.test"}],threadId:"t",textBody:[{partId:"1",type:"text/plain"}],bodyValues:{"1":{value:"hi"}}}
 $e[$R.VERIFIED] = {address:$ann, how:"local"}
+$meeting = {id:"ev",kind:"event",uid:"once",item:{title:"tea",place:"park",text:"bring milk",alarms:[{action:"display"}],recurrenceStatus:"complete"}}
+$patches = []
 fn check($ok,$name)
   if not $ok then raise("FAIL",$name) end
 end
 fn answer($name,$a)
+  global $patches
   check($a.accountId == "acct",$name)
   if $name == "ContactCard/query" then return {ids:["p"],total:1,queryState:"s"} end
   if $name == "ContactCard/get" then return {state:"s",list:[{emails:{second:{address:$ann}}}]} end
@@ -60,8 +63,12 @@ fn answer($name,$a)
     return {created:{a:{id:"s"}}}
   end
   if $name == "Calendar/get" then return {list:[{id:"home",allowedKinds:["event"]}]} end
-  if $name == "CalendarEvent/get" then return {list:[{id:"ev",kind:"event",uid:"once",item:{title:"tea"}}]} end
+  if $name == "CalendarEvent/get" then return {list:[$meeting]} end
   if $name == "CalendarEvent/set" then
+    if $a.update != nil then
+      push($patches,$a.update)
+      return {updated:{ev:nil}}
+    end
     if $a.destroy != nil then return {destroyed:$a.destroy} end
     check($a.create.a.uid == "once" and $a.create.a.calendarId == "home","same UID")
     return {notCreated:{a:{type:"serverFail"}}}
@@ -116,4 +123,31 @@ for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"ev
   end
 end
 check($M.event_write($box,{act:"event.remove",key:"event:ev"}).removed,"remove")
+$edit = {act:"event.change",key:"event:ev"}
+$title = {title:"coffee"}
+$times = {start:"2027-01-03T00:00:00Z",end:"2027-01-03T00:30:00Z"}
+$turn = {items:[{key:"mail:1"}],by:{}}
+$state = {answers:[]}
+for $action in [merge($edit,$title),merge($edit,$times),{act:"event.remove",key:"event:ev"}]
+  $goal = $R.goal($action)
+  check($R.validate_tool("do",$action) and $R.prior_answer($state,$turn,$goal) == nil,"distinct actions in one turn")
+  $result = $M.event_write($box,$action)
+  check($result.key == $edit.key or $result.removed,"change then remove")
+  $turn.by[$goal] = {sent:true,who:"first",act:$action.act}
+  $state.answers = $R.record_answer($state.answers,$turn,$goal,$turn.by[$goal])
+end
+check(deep_eq($patches,[{ev:$title},{ev:$times}]),"only the requested fields, leaving text, place and alarms alone")
+$rename = merge($edit,$title)
+$prior = $R.prior_answer($state,{items:$turn.items,by:{}},$R.goal($rename))
+check($R.warn_action($prior,"second",$rename),"first change still warns in a later turn")
+for $extra in [{guests:[{address:$ann}]},{rule:"FREQ=WEEKLY"},{added:[{}]},{excluded:[{}]},{changes:{date:{cancelled:true}}}]
+  $meeting.item = $extra
+  $why = if $extra.guests != nil then "notPrivate" else "repeatedEvent" end
+  check($M.event_write($box,$rename).refused == $why,"no change to guest event or series")
+end
+$meeting.kind = "todo"
+$meeting.item = {title:"task"}
+$why = ""
+try $M.read_item($box,{key:$edit.key},[]) catch $msg $why = $msg end
+check($why == "CalendarEvent/get: notFound" and $M.event_write($box,$rename).refused == "notFound" and len($patches) == 2,"no to-do under event key")
 print("JMAP fixtures passed")

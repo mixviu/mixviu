@@ -427,11 +427,21 @@ fn destination($box, $b)
 end
 
 fn event_write($box, $b)
-  if $b.act == "event.remove" then
+  if $b.act != "event.add" then
     $id = $R.key_id($b.key)
     $old = method($box,"CalendarEvent/get",{ids: [$id]})
-    if contains($old.notFound ?? [], $id) then return {removed: true} end
-    if $old.list[0].kind != "event" or not $R.private_event($old.list[0].item) then return rejected("CalendarEvent/get",{type:"notPrivate"}) end
+    if $b.act == "event.remove" and contains($old.notFound ?? [], $id) then return {removed: true} end
+    $current = ($old.list ?? [])[0]
+    if $current == nil or $current.id != $id or $current.kind != "event" then return rejected("CalendarEvent/get",{type:"notFound"}) end
+    if not $R.private_event($current.item) then return rejected("CalendarEvent/get",{type:"notPrivate"}) end
+    if $b.act == "event.change" then
+      if $R.repeated_event($current.item) then return rejected("CalendarEvent/get",{type:"repeatedEvent"}) end
+      $update = {}
+      $update[$id] = $R.event_fields($b)
+      $r = method($box,"CalendarEvent/set",{update:$update})
+      if has_key($r.updated ?? {},$id) then return {key:$b.key} end
+      return rejected("CalendarEvent/set",($r.notUpdated ?? {})[$id])
+    end
     $r = method($box,"CalendarEvent/set",{destroy: [$id]})
     if contains($r.destroyed ?? [], $id) then return {removed: true} end
     return rejected("CalendarEvent/set", ($r.notDestroyed ?? {})[$id])
@@ -439,7 +449,7 @@ fn event_write($box, $b)
   $calendars = method($box,"Calendar/get",{}).list
   $own = filter($calendars, fn($c) = contains($c.allowedKinds ?? ["event"],"event"))
   if len($own) == 0 then return rejected("Calendar/get",{type:"noEventCalendar"}) end
-  $e = {calendarId: $own[0].id, uid: $b.line_id, title: $b.title, start: $b.start, end: $b.end}
+  $e = merge($R.event_fields($b),{calendarId:$own[0].id,uid:$b.line_id})
   $r = method($box,"CalendarEvent/set",{create: {a: $e}})
   if ($r.created ?? {}).a != nil then return {key: "event:" .. $r.created.a.id} end
   -- A duplicate uid and other storage failures both give serverFail.
@@ -754,6 +764,7 @@ fn read_item($box, $b, $contacts)
       stranger:$limited}
   elif starts_with($b.key,"event:") then
     $item = one($box, "CalendarEvent/get", $id)
+    if $item.kind != "event" then raise("MAILD","CalendarEvent/get: notFound") end
     return {value: $item.item, stranger: $R.stranger_event($item.item,$contacts,identities($box))}
   end
   $e = email_one($box, $id, unique(concat($BODY, $SOURCE, ["threadId"])), true)

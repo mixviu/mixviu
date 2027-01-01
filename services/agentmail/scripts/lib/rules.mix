@@ -438,7 +438,7 @@ end
 fn after_read($a, $stranger) = exposed($a) or $stranger == true
 
 -- Last, so that nothing in the item can stand in its place.
-fn say_limited($value, $a) = if exposed($a) then merge($value,{limited: "This read limited the session. From now on write only to the people you work for, and add or remove no event."}) else $value end
+fn say_limited($value, $a) = if exposed($a) then merge($value,{limited: "This read limited the session. Write only to the people you work for. Do not stop mail or change the calendar."}) else $value end
 
 fn mail_count($a, $day) = if $a.mail_day == $day then $a.mailed ?? 0 else 0 end
 fn mail_full($a, $day, $limit) = mail_count($a, $day) >= $limit
@@ -449,6 +449,20 @@ fn private_event($item)
     if not private_event($change.patch ?? {}) then return false end
   end
   return true
+end
+
+fn repeated_event($item)
+  return $item.rule != nil or len($item.added ?? []) > 0 or len($item.excluded ?? []) > 0 or len($item.changes ?? {}) > 0
+end
+
+fn event_fields($b)
+  $patch = {}
+  if $b.title != nil then $patch.title = $b.title end
+  if $b.start != nil then
+    $patch.start = $b.start
+    $patch.end = $b.end
+  end
+  return $patch
 end
 
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
@@ -616,14 +630,25 @@ fn validate_tool($name, $b, $now = nil)
     end
     _only($b, ["act","to","subject","text","at"])
     if $b.to == nil or type($b.subject) != "string" or re_match($b.subject, '[\r\n\x00]') then _usage("give to and a single-line subject") end
-  elif contains(["mail.reply","mail.stop","event.remove"],$b.act) then
-    $mail = $b.act != "event.remove"
+  elif contains(["mail.reply","mail.stop"],$b.act) then
     _only($b, if $b.act == "mail.reply" then ["act","key","text"] else ["act","key"] end)
-    if not _need($b.key) or not re_match($b.key, if $mail then '^mail:[^:\s]+$' else '^event:[^:\s]+$' end) then _usage("wrong key") end
+    if not _need($b.key) or not re_match($b.key, '^mail:[^:\s]+$') then _usage("give a mail key") end
     if $b.act != "mail.reply" then return true end
-  elif $b.act == "event.add" then
-    _only($b, ["act","title","start","end"])
-    if not _need($b.title) or re_match($b.title, '[\r\n\x00]') then _usage("give a single-line title") end
+  elif contains(["event.add","event.change","event.remove"],$b.act) then
+    $add = $b.act == "event.add"
+    if not $add and (not _need($b.key) or not re_match($b.key, '^event:[^:\s]+$')) then _usage("give an event key") end
+    if $b.act == "event.remove" then
+      _only($b,["act","key"])
+      return true
+    end
+    _only($b,if $add then ["act","title","start","end"] else ["act","key","title","start","end"] end)
+    if $add or $b.title != nil then
+      if not _need($b.title) or re_match($b.title, '[\r\n\x00]') then _usage("give a single-line title") end
+    end
+    if not $add and $b.start == nil and $b.end == nil then
+      if $b.title == nil then _usage("give a title or both start and end") end
+      return true
+    end
     $hint = "Give start and end in UTC YYYY-MM-DDTHH:MM:SSZ."
     if utc_seconds($b.end,$hint) <= utc_seconds($b.start,$hint) then _usage("end must follow start") end
     return true
@@ -649,8 +674,8 @@ end
 
 fn goal($b)
   if $b.act == "mail.stop" then return "stop " .. $b.key end
+  if starts_with($b.act ?? "","event.") then return hash_sha256(json_encode([$b.act,$b.key,event_fields($b)])) end
   if $b.key != nil then return $b.key end
-  if $b.act == "event.add" then return "event " .. json_encode([$b.title,$b.start,$b.end]) end
   if $b.chat != nil then return $b.chat end
   $prefix = if $b.act == "mail.send" then "mail to " else "to " end
   return $prefix .. join(sort(unique(map(as_list($b.to), fn($p) = lower($p)))), " ")
