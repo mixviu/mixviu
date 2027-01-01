@@ -210,9 +210,12 @@ pub(super) fn close(lp: &mut Loop) {
         .focus
         .filter(|surface| {
             super::focus_return::can_restore(lp, surface)
-                && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
-                    record.generation() == menu.state.generation
-                })
+                && lp
+                    .inner
+                    .comp
+                    .registry
+                    .get(menu.id)
+                    .is_some_and(|record| record.generation() == menu.state.generation)
         })
         .or_else(|| super::latch::fallback(lp));
     lp.state

@@ -46,7 +46,9 @@ impl CompState {
             return;
         }
         let parent = self.registry.placement_chain(id).get(1).and_then(|&id| {
-            self.registry.get(id).map(|record| (id, record.generation()))
+            self.registry
+                .get(id)
+                .map(|record| (id, record.generation()))
         });
         self.focus_return.lender = None;
         self.focus_return.pending = Some(Loss { parent });
@@ -73,9 +75,10 @@ pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
     let comp = &lp.inner.comp;
     let mut root = surface.clone();
     while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
-        if comp.id_for_surface(&root).is_some_and(|id| {
-            comp.registry.get(id).is_none_or(|r| !r.mapped())
-        }) {
+        if comp
+            .id_for_surface(&root)
+            .is_some_and(|id| comp.registry.get(id).is_none_or(|r| !r.mapped()))
+        {
             return false;
         }
         root = parent;
@@ -94,9 +97,13 @@ fn under_pointer(lp: &Loop) -> Option<SurfaceId> {
     }
     let comp = &lp.inner.comp;
     let location = lp.state.seat.seat.get_pointer()?.current_location();
-    let id = |window: &Window| comp.registry.id_for_handle(&SurfaceHandle::of_window(window)?);
+    let id = |window: &Window| {
+        comp.registry
+            .id_for_handle(&SurfaceHandle::of_window(window)?)
+    };
     let hit = surface_under_filtered(lp, location, &|hit| {
-        hit.window().is_none_or(|w| id(w).is_some_and(|id| shown(comp, id)))
+        hit.window()
+            .is_none_or(|w| id(w).is_some_and(|id| shown(comp, id)))
     })?;
     id(hit.window()?)
 }
@@ -105,14 +112,21 @@ fn under_pointer(lp: &Loop) -> Option<SurfaceId> {
 pub(super) fn pick(lp: &mut Loop) -> Option<WlSurface> {
     let loss = lp.inner.comp.focus_return.pending.take();
     let comp = &lp.inner.comp;
-    let parent = loss.and_then(|loss| loss.parent).and_then(|(id, generation)| {
-        (comp.registry.get(id)?.generation() == generation).then_some(id)
-    });
+    let parent = loss
+        .and_then(|loss| loss.parent)
+        .and_then(|(id, generation)| {
+            (comp.registry.get(id)?.generation() == generation).then_some(id)
+        });
     let spaces = lp.inner.all_world_spaces();
     let target = parent
         .into_iter()
         .chain(under_pointer(lp))
-        .chain(lp.inner.drawable_order().into_iter().filter_map(|uuid| comp.registry.id_for_uuid(uuid)))
+        .chain(
+            lp.inner
+                .drawable_order()
+                .into_iter()
+                .filter_map(|uuid| comp.registry.id_for_uuid(uuid)),
+        )
         .find_map(|id| {
             if !shown(comp, id) {
                 return None;
@@ -122,7 +136,8 @@ pub(super) fn pick(lp: &mut Loop) -> Option<WlSurface> {
             let surface = protocols::window::ident::surface(&window)?;
             surface.is_alive().then_some((window, surface))
         });
-    lp.inner.set_activated_exclusive(target.as_ref().map(|(window, _)| window));
+    lp.inner
+        .set_activated_exclusive(target.as_ref().map(|(window, _)| window));
     target.map(|(_, surface)| surface)
 }
 
@@ -142,18 +157,36 @@ pub(super) fn service(lp: &mut Loop) {
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
-    // An ended popup grab can still be installed until the next key.
-    if keyboard.with_grab(|_, grab| !grab.is::<PopupKeyboardGrab<dispatcher::state::Dispatch>>()).unwrap_or(false) {
-        return;
+    // An ended popup grab can still be installed until the next key. Give
+    // its live bar back first: only the bar knows when its page is done.
+    if let Some(popup) =
+        keyboard.with_grab(|_, grab| grab.is::<PopupKeyboardGrab<dispatcher::state::Dispatch>>())
+    {
+        if !popup {
+            return;
+        }
+        if let Some(root) = keyboard.grab_start_data().and_then(|start| start.focus)
+            && can_restore(lp, &root)
+        {
+            lp.state
+                .focus_keyboard_guarded(&keyboard, Some(root), SERIAL_COUNTER.next_serial());
+            return;
+        }
     }
     if let Some(current) = keyboard.current_focus()
         && can_restore(lp, &current)
     {
-        if lp.inner.comp.id_for_surface(&current).is_some_and(|id| shown(&lp.inner.comp, id)) {
+        if lp
+            .inner
+            .comp
+            .id_for_surface(&current)
+            .is_some_and(|id| shown(&lp.inner.comp, id))
+        {
             lp.inner.comp.focus_return.pending = None;
         }
         return;
     }
     let target = pick(lp);
-    lp.state.focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+    lp.state
+        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
 }
