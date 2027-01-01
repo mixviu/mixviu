@@ -43,8 +43,8 @@ fn _text($args, $key, $max, $required)
   return $v
 end
 
--- A card has one line for the app name and for each button, so line breaks and
--- control characters there become a space.
+-- A card has one line for the app name and for each button: each run of white
+-- space or control characters there becomes one space, and none at the ends.
 fn _one_line($text)
   return trim(re_replace($text, "[\\s\\p{Cc}]+", " "))
 end
@@ -62,7 +62,7 @@ fn _actions($args)
     end
     if not re_match($a.id, "^[a-z0-9_-]{1,32}$") then _usage("action id must match [a-z0-9_-]{1,32}") end
     $label = _one_line($a.label)
-    if $label == "" or len($a.label) > 32 then _usage("action label must be 1 to 32 characters") end
+    if $label == "" or len($label) > 32 then _usage("action label must be 1 to 32 characters") end
     if $seen[$a.id] != nil then _usage("duplicate action id " .. $a.id) end
     $seen[$a.id] = true
     $action = {id: $a.id, label: $label}
