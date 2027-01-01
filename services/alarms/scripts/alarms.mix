@@ -82,7 +82,7 @@ fn render($slots = 3)
   for $key in keys($S.open)
     if ($S.open[$key] ?? {}).unsure == true then settled($key) end
   end
-  for $try in range(1, 4)
+  for $try in range(1, 6)
     if draw($slots) then break end
   end
   -- A pressed button or a new card must not wait for the next alarm.
@@ -116,7 +116,11 @@ fn draw($slots)
       $req = uuid()
       $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", request_id: $req})
       $r = notify_call("notify.send", $post)
-      if $r.rc == 16 and $single then return draw($used) end
+      if $r.rc == 16 and $single then
+        -- plan() takes the alarms being marked off the slots by itself.
+        $marking = reduce(values($S.live), 0, fn($n, $a) = $n + len(filter(values($a.shown), fn($m) = $m == "marking")))
+        return draw($used + $marking)
+      end
       if contains([10, 16], $r.rc) then break end
       $S.open[$key] = {request: $req, members: $v.members}
       if not $single then $S.open[$key].post = $v.post end
