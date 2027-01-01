@@ -87,17 +87,26 @@ impl PreparedIcon {
     }
 
     pub(crate) fn image(&self, ctx: &egui::Context, colour: Color32) -> Image<'static> {
-        let mut image = Image::new(self.source.clone()).fit_to_exact_size(Vec2::splat(self.size));
-        if let Some(mask) = self.mask {
+        self.image_sized(ctx, colour, Vec2::splat(self.size))
+    }
+
+    pub(crate) fn image_sized(
+        &self,
+        ctx: &egui::Context,
+        colour: Color32,
+        size: Vec2,
+    ) -> Image<'static> {
+        let image = Image::new(self.source.clone());
+        let tint = if let Some(mask) = self.mask {
             if let Some(uri) = image.uri() {
                 toolkit::icons::track_uri(ctx, "viu.icon-uris", uri);
             }
             let [r, g, b, a] = icons::tint(colour.to_array(), mask);
-            image = image.tint(Color32::from_rgba_premultiplied(r, g, b, a));
+            Color32::from_rgba_premultiplied(r, g, b, a)
         } else {
-            image = image.tint(colour);
-        }
-        image
+            colour
+        };
+        crate::picture::image(image, size, Some(tint))
     }
 }
 

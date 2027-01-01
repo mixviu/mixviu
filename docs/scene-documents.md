@@ -500,7 +500,7 @@ llvmpipe available. The two commits must exist in the worker's Git history.
 ```text
 mix tools/scene-pixels.mix list
 mix tools/scene-pixels.mix prove
-mix tools/scene-pixels.mix --filter volume HEAD~1 HEAD
+mix tools/scene-pixels.mix --keep captures --filter volume HEAD~1 HEAD
 ```
 
 `prove` captures twice with the same build. It checks a one-unit change to
@@ -509,7 +509,9 @@ the reference. Both builds receive the invoking checkout's scene sources,
 models and test adapter. This isolates renderer changes and lets A predate
 the harness. Use the same worker for both sides.
 
-The printed temporary directory contains PNG and JSON files named by
+Scratch files and archive builds are removed even on failure. Pass
+`--keep DIR` to retain captures and reports in a new directory.
+It contains PNG and JSON files named by
 scene, model, width, host and sample. `revisions/report.json` lists every
 difference with paths to both pictures, changed pixel count, inclusive
 physical pixel bounds and maximum absolute channel change (0–255, including
