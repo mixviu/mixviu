@@ -15,6 +15,14 @@ pub struct CommandDescriptor {
 }
 
 impl CommandDescriptor {
+    /// Protocol discovery for services whose two replies use the same list.
+    pub fn discovery() -> [Self; 2] {
+        [
+            Self::new("HELP", &[], "List all commands this service accepts", true),
+            Self::new("app.describe", &[], "Describe the service commands", true),
+        ]
+    }
+
     pub fn new(name: &str, args: &[&str], description: &str, read_only: bool) -> Self {
         Self {
             name: name.into(),
@@ -25,9 +33,35 @@ impl CommandDescriptor {
     }
 }
 
+/// Also usable by dispatchers reached without the native HELP reader.
+pub fn discovery_reply(
+    command: &str,
+    manifest: fn() -> Vec<CommandDescriptor>,
+) -> Option<(u8, String)> {
+    matches!(command, "HELP" | "app.describe").then(|| {
+        let body = serde_json::to_string(&manifest()).expect("command descriptors serialise");
+        (0, body)
+    })
+}
+
 #[cfg(test)]
 mod command_descriptor_tests {
     use super::CommandDescriptor;
+
+    #[test]
+    fn discovery_returns_the_same_descriptors_only_for_protocol_queries() {
+        let manifest = || Vec::from(CommandDescriptor::discovery());
+        let commands = manifest();
+        assert_eq!(commands[0].name, "HELP");
+        assert_eq!(commands[1].name, "app.describe");
+        let body = serde_json::to_string(&commands).unwrap();
+        for command in commands {
+            assert!(command.read_only);
+            let reply = super::discovery_reply(&command.name, manifest).unwrap();
+            assert_eq!(reply, (0, body.clone()));
+        }
+        assert!(super::discovery_reply("example.get", manifest).is_none());
+    }
 
     #[test]
     fn help_shape_is_additive_to_mix_descriptors() {

@@ -48,6 +48,7 @@ Bus runtime and its reserved commands.
 - Usage statistics stored under the XDG state directory, with JSON rotation
   and optional SQLite queries.
 - Bus adapters for transient scripts and supervised `--serve` citizens.
+- Default `app.describe` returning the `HELP` list unless the script handles it.
 - Runtime-owned `HELP`, `INFO`, `QUIT`, and L1 property commands for every served
   citizen.
 

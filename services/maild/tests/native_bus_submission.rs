@@ -193,6 +193,8 @@ async fn run_child() -> Result<()> {
         )
         .await;
         if matches!(help,Ok(Ok(ref value)) if value.to_string().contains("maild.submit")) {
+            let describe = first_actor.call("maild", "app.describe", json!({})).await?;
+            assert_eq!(describe, help.unwrap().unwrap());
             break;
         }
         ensure!(

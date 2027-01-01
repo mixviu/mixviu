@@ -989,7 +989,18 @@ fn status_pump_scenarios(editor: &str) {
         let descriptors: Vec<bus::CommandDescriptor> =
             serde_json::from_value(help.clone()).unwrap();
         assert_eq!(descriptors[0].name, "HELP");
-        assert_eq!(descriptors.len(), 8);
+        assert_eq!(descriptors.len(), 9);
+        assert_eq!(descriptors[1].name, "app.describe");
+        let describe = tokio::time::timeout(
+            Duration::from_secs(3),
+            owner
+                .client()
+                .call(&bound.name, "app.describe", serde_json::json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(describe, help);
         let help_body = help.to_string();
         for private in [
             "grant",

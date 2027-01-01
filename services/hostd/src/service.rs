@@ -112,18 +112,14 @@ pub fn command_name(name: &str) -> Option<&'static Command> {
 }
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    std::iter::once(bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List served commands",
-        true,
-    ))
-    .chain(
-        COMMANDS
-            .iter()
-            .map(|v| bus::CommandDescriptor::new(v.name, &[], v.summary, v.tier == Tier::Read)),
-    )
-    .collect()
+    bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(
+            COMMANDS
+                .iter()
+                .map(|v| bus::CommandDescriptor::new(v.name, &[], v.summary, v.tier == Tier::Read)),
+        )
+        .collect()
 }
 
 /// Where hostd reads the host and keeps its state: the real system in
@@ -252,11 +248,12 @@ async fn serve(
     origin: &Origin,
     peer: Option<Arc<Peer>>,
 ) -> Result<Value, Value> {
+    // Fixed text about commands. The Bus client gives HELP to any caller too.
+    if matches!(name, "HELP" | "app.describe") {
+        return Ok(json!(manifest()));
+    }
     if matches!(origin, Origin::Unstamped) {
         return Err(refuse("unstamped", name));
-    }
-    if name == "HELP" {
-        return Ok(json!(manifest()));
     }
     let Some(command_name) = command_name(name) else {
         return Err(unknown_command(name));
@@ -642,6 +639,7 @@ mod tests {
             names,
             [
                 "HELP",
+                "app.describe",
                 "host.info",
                 "net.state",
                 "hostd.status",
@@ -662,8 +660,8 @@ mod tests {
         assert_eq!(
             read_only,
             [
-                true, true, true, true, true, false, false, false, false, false, false, false,
-                false, false, false
+                true, true, true, true, true, true, false, false, false, false, false, false,
+                false, false, false, false
             ]
         );
     }
@@ -811,6 +809,12 @@ mod tests {
                 .unwrap_err()["status"],
             "unstamped"
         );
+        for name in ["HELP", "app.describe"] {
+            assert_eq!(
+                dispatch(&host, name, &json!({}), &Origin::Unstamped).await,
+                Ok(json!(manifest()))
+            );
+        }
     }
 
     #[tokio::test]
