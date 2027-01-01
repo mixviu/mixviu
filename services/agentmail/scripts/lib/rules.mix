@@ -126,7 +126,7 @@ fn resumed($a, $wakes)
   end
   $a.told = $told
   $a.wakes = $wakes
-  $a.given = {}
+  $a.given = protect_reads($a,{})
   for $s in values($a.sent)
     $a.given = include_marks($a.given, $s.marks)
   end
@@ -164,6 +164,23 @@ fn read_after($turn, $a)
     if $a.failed[$chat] != true and ($a.paused != "asked" or ($by != nil and $by.sent != false)) then $out[$chat] = $turn.marks[$chat] end
   end
   return $out
+end
+
+fn queue_read($a,$turn)
+  return include_marks($a.read_pending ?? {},read_after($turn,$a))
+end
+
+fn protect_reads($a,$given) = include_marks($given,$a.read_pending ?? {})
+
+fn read_confirmed($a,$marks)
+  return merge($a,{given:retire_given($a.given,$marks),
+    read_pending:retire_given($a.read_pending ?? {},$marks),
+    answers:retire_answers($a.answers ?? [],$marks)})
+end
+
+fn chat_contacts($a,$state)
+  if $a.chat_contacts != $state then return merge($a,{chat_contacts:$state,skipped:{}}) end
+  return $a
 end
 
 -- The highest line of each chat, and each individual mail.
@@ -360,7 +377,7 @@ fn mail_count($a, $day) = if $a.mail_day == $day then $a.mailed ?? 0 else 0 end
 fn mail_full($a, $day, $limit) = mail_count($a, $day) >= $limit
 
 fn private_event($item)
-  if type($item) != "map" or $item.more == true or len($item.guests ?? []) > 0 then return false end
+  if type($item) != "map" or $item.more == true or len(event_people($item)) > 0 then return false end
   for $change in values($item.changes ?? {})
     if not private_event($change.patch ?? {}) then return false end
   end
@@ -420,10 +437,11 @@ fn hide_topic($chat)
 end
 
 fn stranger_event($event, $contacts)
-  $people = $event.guests ?? $event.who ?? []
+  $people = event_people($event)
   if $event.organiser != nil then push($people, $event.organiser) end
   for $p in $people
-    $email = re_replace(lower($p.address ?? $p.email ?? ""), "^mailto:", "")
+    $address = if type($p) == "string" then $p elif type($p) == "map" then $p.address ?? $p.email ?? "" else "" end
+    $email = re_replace(lower($address), "^mailto:", "")
     if not is_person($contacts, $email) then return true end
   end
   for $change in values($event.changes ?? {})
@@ -431,6 +449,8 @@ fn stranger_event($event, $contacts)
   end
   return false
 end
+
+fn event_people($event) = concat($event.guests ?? [],$event.who ?? [],$event.contacts ?? [])
 
 fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9._+-]+$")
 
@@ -538,6 +558,32 @@ fn goal($b)
   return $prefix .. join(sort(unique(map(as_list($b.to), fn($p) = lower($p)))), " ")
 end
 
+-- Full payload identity is separate from the recipient-level mail block.
+-- Keep a digest so the deduplication check does not depend on the excerpt.
+fn action_payload($b) = hash_sha256(json_encode([$b.act,goal($b),$b.subject,$b.text,$b.topic]))
+
+fn same_mail_sent($turn,$b)
+  if not is_mail($b.act) then return false end
+  $was = ($turn.by ?? {})[goal($b)]
+  return ($turn.mail_sent ?? {})[action_payload($b)] == true or ($was != nil and $was.sent == true and $was.request == $b.line_id)
+end
+
+fn warn_action($was,$who,$b)
+  if is_mail($b.act) and $was != nil and $was.sent == true and not $was.reoffered and $was.payload != nil and $was.payload != action_payload($b) then
+    return false
+  end
+  return answer_warning($was,$who,$b.line_id)
+end
+
+fn dispatch_id($turn,$was,$b)
+  if not contains(["chat.send","event.add"],$b.act) then return $b.line_id end
+  $payload = action_payload($b)
+  $pending = ($turn.action_pending ?? {})[$payload]
+  if $pending != nil then return $pending end
+  if $was != nil and $was.sent == false and $was.payload == $payload then return $was.request ?? $b.line_id end
+  return $b.line_id
+end
+
 fn compose($address, $drafts, $to, $b, $original)
   $e = {from: [{email: $address}], to: map($to, fn($p) = {email: $p}), subject: $b.subject,
     mailboxIds: {}, keywords: {"$seen": true}, textBody: [{partId: "p", type: "text/plain"}], bodyValues: {p: {value: $b.text}}}
@@ -631,7 +677,13 @@ fn confirmed_attempt($a,$id)
     for $wait in keys($a.sent)
       for $goal in keys($a.sent[$wait].by)
         if $a.sent[$wait].by[$goal].request == $request then
-          $a.sent[$wait].by[$goal] = merge($a.sent[$wait].by[$goal],{sent:true,reconciled:true})
+          $attempt = $a.sent[$wait].by[$goal]
+          $a.sent[$wait].by[$goal] = merge($attempt,{sent:true,reconciled:true})
+          if $attempt.payload != nil then
+            $sent = $a.sent[$wait].mail_sent ?? {}
+            $sent[$attempt.payload] = true
+            $a.sent[$wait].mail_sent = $sent
+          end
         end
       end
     end
@@ -672,6 +724,7 @@ fn released_answers($by,$unconfirmed)
 end
 
 fn restore_answers($a)
+  $a.given = protect_reads($a,$a.given ?? {})
   $a.answers = $a.answers ?? []
   $a.unconfirmed = $a.unconfirmed ?? {}
   for $turn in values($a.sent ?? {})
@@ -789,6 +842,8 @@ fn look_timeout($deadline, $now)
   return max(0,min(8,floor($deadline - $now)))
 end
 
+fn tool_timeout($command) = if $command == "agentmail.do" then 40 else 15 end
+
 fn notice_accepted($rc,$result)
   if $rc != 0 then return false end
   try
@@ -807,6 +862,12 @@ end
 fn verification_notice($supported)
   if $supported then return nil end
   return "maild has no verifiedFrom. Mail wakes and replies are disabled."
+end
+
+fn verification_action($supported,$told)
+  if $supported then return "clear" end
+  if ($told ?? {}).verify != true then return "tell" end
+  return nil
 end
 
 fn stream_delay($since,$now)

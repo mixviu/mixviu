@@ -39,6 +39,10 @@ fn answer($name,$a)
   if $name == "Chat/lines" then return {lines:[{mine:false,text:"hello"}]} end
   if $name == "Chat/get" then return {list:[{id:"c",peer:{email:"unknown@example.test"}}]} end
   if $name == "Email/set" then
+    if ($a.create ?? {}).l != nil then
+      check($a.create.l[$M.CHAT].lineId == "once","repeat uses the same chat line ID")
+      return {created:{l:{chatId:"c",seq:1}}}
+    end
     if $a.update != nil then
       check($a.update["1"]["keywords/$seen"] == true,"mark mail")
       check($a.update["1"]["keywords/" .. $R.GIVEN_MAIL] == true,"keep a receipt after retiring the mark")
@@ -100,5 +104,15 @@ $b = {act:"mail.reply",key:"mail:1",text:"ok"}
 check($M.perform($box,$b,$M.destination($box,$b)).key == "mail:sent","submit reply")
 check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read event")
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
+for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
+  $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}
+  $action.line_id = $R.dispatch_id({},$earlier,$action)
+  $r = $M.perform($box,$action,{})
+  if $action.act == "chat.send" then
+    check($r.seq == 1,"chat retry with original ID")
+  else
+    check($r.key == "event:ev","event retry with original UID")
+  end
+end
 check($M.event_write($box,{act:"event.remove",key:"event:ev"}).removed,"remove")
 print("JMAP fixtures passed")

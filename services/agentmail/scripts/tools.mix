@@ -26,8 +26,9 @@ fn ask($command, $args)
   $b = json_encode($args)
   $tries = 0
   $end = monotonic() + 70
+  $timeout = $R.tool_timeout($command)
   loop
-    send agentmail $command body=$b timeout=15
+    send agentmail $command body=$b timeout=$timeout
     $text = if type($result) == "string" then $result else json_encode($result) end
     if $rc == 0 then return {text: $text, bad: false} end
     $error = nil

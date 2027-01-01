@@ -135,4 +135,48 @@ check("confirmed notification counts",$told.verify == true)
 check("session sees own mailbox only",$R.mailbox_access(false,{address:$me}).address == $me and not $R.mailbox_access(false,{address:$me},$ann).allowed)
 check("operator can see all mailboxes",$R.mailbox_access(true,nil).allowed and $R.mailbox_access(true,nil).address == nil)
 check("unbound or remote gets no status or history",not $R.mailbox_access(false,nil).allowed)
+
+$first_mail = {act:"mail.send",to:[$ann,$bob],subject:"Subject",text:repeat("a",1001),line_id:"first"}
+$again = merge($first_mail,{to:[$bob,$ann],line_id:"fresh"})
+$different = merge($again,{text:repeat("a",1000) .. "b"})
+$turn = {by:{},mail_sent:{}}
+$turn.mail_sent[$R.action_payload($first_mail)] = true
+$turn.mail_sent[$R.action_payload($different)] = true
+check("lost reply cannot repeat an already sent payload",$R.same_mail_sent($turn,$again))
+check("another subject can be sent",not $R.same_mail_sent($turn,merge($again,{subject:"New subject"})))
+check("another full body can be sent",not $R.same_mail_sent($turn,merge($again,{text:repeat("a",1000) .. "c"})))
+check("different mail in this turn avoids prior-answer warning",not $R.warn_action({sent:true,who:"old",payload:$R.action_payload($first_mail)},"new",$different))
+check("tool waits past the action budget",$R.tool_timeout("agentmail.do") == 40 and $R.tool_timeout("agentmail.read") == 15)
+
+for $action in [{act:"chat.send",chat:"g",text:"hello",line_id:"x"},
+  {act:"event.add",title:"meeting",start:"2027-01-05T01:00:00Z",end:"2027-01-05T02:00:00Z",line_id:"x"}]
+  $repeat = merge($action,{line_id:"y"})
+  $payload = $R.action_payload($action)
+  $pending = {}
+  $pending[$payload] = $action.line_id
+  check("repeat uses the original id " .. $action.act,$R.dispatch_id({action_pending:$pending},nil,$repeat) == "x")
+  check("reoffered ambiguous action keeps its id " .. $action.act,$R.dispatch_id({}, {sent:false,payload:$payload,request:"x"},$repeat) == "x")
+end
+$c = {act:"chat.send",chat:"g",text:"hello",line_id:"x"}
+check("different chat text has a fresh id",$R.dispatch_id({}, {sent:false,payload:$R.action_payload($c),request:"x"},merge($c,{text:"again",line_id:"y"})) == "y")
+
+$wait = {chat:"waiting",seq:1,from:$eve,text:"hi",group:false}
+$skipped = $R.judge_lines([$wait],[$ann],{}).skipped
+check("stranger line was skipped", $R.judged({},$skipped).waiting == 1)
+$book_changed = $R.chat_contacts({chat_contacts:"old",skipped:$skipped},"new")
+$walk = $R.after_marks([$wait],$R.judged({},$book_changed.skipped))
+check("new contact can wake with their old unread line",
+  $R.next_wake([], $me,$walk,{wakes:1,today:1},[$eve]).lines[0].seq == 1)
+check("unchanged contacts keep skip marks",deep_eq($R.chat_contacts({chat_contacts:"old",skipped:$skipped},"old").skipped,$skipped))
+
+$verify = $R.notice_marks({},$notice,true)
+check("ongoing verification outage is quiet",$R.verification_action(false,$verify) == nil)
+if $R.verification_action(true,$verify) == "clear" then $verify = delete($verify,"verify") end
+check("second loss of verification is told",$R.verification_action(false,$verify) == "tell")
+
+$also = {guests:[{address:$ann}],who:[{email:$bob}],contacts:["mailto:" .. $eve]}
+check("check guest, who and contact representations together",$R.stranger_event($also,[$ann,$bob]) and not $R.stranger_event($also,[$ann,$bob,$eve]))
+check("empty guest list cannot mask who",$R.stranger_event({guests:[],who:[{email:$eve}]},[$ann]))
+check("event removal rejects participants in who or contacts",not $R.private_event({guests:[],who:[{email:$eve}]}) and not $R.private_event({guests:[],contacts:[$ann]}))
+check("extra event properties alone do not taint reads",not $R.stranger_event({more:true},[$ann]))
 print("session policy passed")

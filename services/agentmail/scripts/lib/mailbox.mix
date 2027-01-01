@@ -33,10 +33,11 @@ fn options($conf, $timeout)
   return $o
 end
 
-fn call($box, $calls)
+fn call($box, $calls, $minimum = 0)
   $name = $calls[0][0]
   $clock = $box.clock ?? fn() = monotonic()
   $timeout = $R.look_timeout($box.deadline,$clock())
+  if $timeout < $minimum then raise("NOT_DISPATCHED",$name .. ": actionTimeout") end
   if $timeout == 0 then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
   try $r = $box.post(json_encode({using: $USING, methodCalls: $calls}),$timeout) catch $err
     raise("TRANSPORT", $name .. ": connectionFailed")
@@ -292,9 +293,9 @@ fn last_lines($box, $chat, $limit)
     lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
 end
 
-fn method($box, $name, $args)
+fn method($box, $name, $args, $minimum = 0)
   $args.accountId = $box.account
-  return call($box, [[$name, $args, "a"]])[0]
+  return call($box, [[$name, $args, "a"]],$minimum)[0]
 end
 
 fn one($box, $name, $id)
@@ -780,14 +781,18 @@ fn submit_mail($box, $b, $dest, $remember = nil)
   if $id == nil then return rejected("Email/set",($draft.notCreated ?? {}).a) end
   if $remember != nil then $remember($id) end
   try
-    $s = method($box,"EmailSubmission/set",{create: {a: {emailId: $id}}})
+    $s = method($box,"EmailSubmission/set",{create: {a: {emailId: $id}}},8)
   catch $msg, $err
-    if $err.code != "MAILD_NO" then raise("TRANSPORT",$R.cause($msg)) end
+    if $err.code == "NOT_DISPATCHED" then
+      return discard_draft($box,$id,rejected("EmailSubmission/set",{type:"actionTimeout"}))
+    end
+    if $err.code != "MAILD_NO" or $msg == "EmailSubmission/set: serverFail" then raise("TRANSPORT",$R.cause($msg)) end
     return discard_draft($box,$id,{refused: "refused", why: $R.cause($msg)})
   end
   if ($s.created ?? {}).a != nil then return {key: "mail:" .. $id} end
-  if ($s.notCreated ?? {}).a == nil then raise("TRANSPORT","EmailSubmission/set: invalidResponse") end
-  return discard_draft($box,$id,rejected("EmailSubmission/set",$s.notCreated.a))
+  $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
+  if contains(["serverFail","invalidResponse"],$no.refused) then raise("TRANSPORT",$no.why) end
+  return discard_draft($box,$id,$no)
 end
 
 fn has_submission($box,$attempt)

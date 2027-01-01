@@ -116,6 +116,15 @@ fn limited_notice($address)
   end
 end
 
+fn check_verification_notice($address,$supported)
+  $action = $R.verification_action($supported,$S.a[$address].told)
+  if $action == "tell" then
+    tell($address,"verify",$R.verification_notice(false))
+  elif $action == "clear" then
+    forget_notice($address,"verify")
+  end
+end
+
 fn settle_submission($address,$box,$id)
   $attempt = $S.a[$address].unconfirmed[$id]
   if $attempt == nil then return nil end
@@ -163,8 +172,7 @@ fn outcome($address, $op)
       $S.box[$address].verification = $box.verification
       $S.box[$address].probe = false
     end
-    $notice = $R.verification_notice($box.verification)
-    if $notice != nil then tell($address,"verify",$notice) end
+    check_verification_notice($address,$box.verification)
     $settle_by = monotonic() + 2
     $goals = sort(keys($a.unconfirmed ?? {}))
     $last_goal = $box.submission_after ?? ""
@@ -176,8 +184,18 @@ fn outcome($address, $op)
       if $R.look_timeout($settle_by,monotonic()) > 0 then $S.box[$address].submission_after = $id end
       settle_submission($address,$check,$id)
     end
+    flush_read_marks($address,$box,min($deadline,monotonic() + 4))
+    $a = $S.a[$address]
     if $a.paused != nil then return {op:$op,state:"running"} end
     $contacts = current_contacts($address,$deadline)
+    $book_state = $S.box[$address].book.state
+    if $a.chat_contacts != $book_state then
+      $a = $R.chat_contacts($a,$book_state)
+      $S.a[$address] = $a
+      $S.box[$address].chat_walk = {}
+      $box.chat_walk = {}
+      save()
+    end
     $skipped = $a.skipped ?? {}
     $given = $R.judged($a.given,$skipped)
     $walk = $M.unread_walk($box,$given,$skipped,$box.chat_walk ?? {})
@@ -423,17 +441,45 @@ end
 fn went_well($address, $await)
   $s = $S.a[$address].sent[$await]
   if $s == nil then return nil end
+  $S.a[$address].read_pending = $R.queue_read($S.a[$address],$s)
+  $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  -- Keep the read obligation even if maild or this process goes away.
+  save()
+  flush_read_marks($address,$S.box[$address],monotonic() + 8)
+  note("done", $address, {answered: len(keys($s.by)), s: floor((time() - $s.at) * 10) / 10})
+end
+
+fn flush_read_marks($address,$box,$deadline)
+  $pending = $S.a[$address].read_pending ?? {}
+  if len(keys($pending)) == 0 then return nil end
+  if $box == nil then
+    later(10,"read-mark",$address)
+    return nil
+  end
+  $after = $box.read_after ?? ""
+  $ids = sort(keys($pending))
+  $ids = concat(filter($ids,fn($id) = $id > $after),filter($ids,fn($id) = $id <= $after))
+  $marks = {}
+  -- One JMAP method per pass so a slow Chat/set cannot consume the time
+  -- allotted to every Email/set retry.
+  $mail = starts_with($ids[0],"mail:")
+  for $id in slice($ids,0,50)
+    if starts_with($id,"mail:") != $mail then break end
+    $marks[$id] = $pending[$id]
+    $S.box[$address].read_after = $id
+  end
+  $box.deadline = $deadline
   try
-    $r = $M.mark_read($S.box[$address], $R.read_after($s, $S.a[$address]))
-    $S.a[$address].given = $R.retire_given($S.a[$address].given, $r.confirmed)
-    $S.a[$address].answers = $R.retire_answers($S.a[$address].answers ?? [],$r.confirmed)
+    $r = $M.mark_read($box,$marks)
+    if len(keys($r.confirmed)) > 0 then
+      $S.a[$address] = $R.read_confirmed($S.a[$address],$r.confirmed)
+      save()
+    end
     for $why in $r.errors diagnose($address,$why) end
   catch $m
     diagnose($address,$m)
   end
-  $S.a[$address].sent = delete($S.a[$address].sent, $await)
-  save()
-  note("done", $address, {answered: len(keys($s.by)), s: floor((time() - $s.at) * 10) / 10})
+  if len(keys($S.a[$address].read_pending ?? {})) > 0 then later(10,"read-mark",$address) end
 end
 fn went_wrong($address, $await, $reason)
   $s = $S.a[$address].sent[$await]
@@ -568,8 +614,7 @@ end
 fn open($address)
   try
     $S.box[$address] = $M.open($address, $CONF.mailboxes[$address])
-    $notice = $R.verification_notice($S.box[$address].verification)
-    if $notice != nil then tell($address,"verify",$notice) end
+    check_verification_notice($address,$S.box[$address].verification)
     listen($address)
   catch $m
     diagnose($address,$m)
@@ -670,7 +715,8 @@ fn take_over($address, $session)
   for $why in keys($previous.told ?? {})
     if $why == "verify" or starts_with($why,"submission/") then $told[$why] = $previous.told[$why] end
   end
-  $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes,
+  $read_pending = $previous.read_pending ?? {}
+  $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? [], limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry,
     answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
@@ -877,9 +923,11 @@ fn mailbox_of($me)
 end
 
 on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, event.add or event.remove"
+  $deadline = monotonic() + 30
   $me = caller()
   $box = mailbox_of($me)
   if $box == nil then return end
+  $box.deadline = $deadline
   $b = body()
   try
     $R.validate_tool("do", delete($b, "line_id"))
@@ -913,7 +961,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     refuse("NO_TURN","Wait for a mailbox turn before writing.")
     return
   end
-  if $R.mail_attempt_blocked($a,$b) then
+  if not $R.same_mail_sent($a.sent[$turn],$b) and $R.mail_attempt_blocked($a,$b) then
     if not settle_submission($address,$box,hash_sha256($goal)) then
       refuse("ALREADY_ANSWERED","Nobody confirmed the earlier mail. An operator can release it with agentmail.resume.")
       return
@@ -921,7 +969,12 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     $a = $S.a[$address]
     $was = $R.prior_answer($a,$a.sent[$turn],$goal)
   end
-  if $R.answer_warning($was, $me.who, $b.line_id) then
+  if $R.same_mail_sent($a.sent[$turn],$b) then
+    $message = if $was != nil and $was.reconciled and $was.payload == $R.action_payload($b) then $R.already($was) else "This mail was already sent in this turn." end
+    refuse("ALREADY_ANSWERED",$message)
+    return
+  end
+  if $R.warn_action($was,$me.who,$b) then
     $S.a[$address].sent[$turn].by[$goal] = merge(delete($was,"reoffered"),{warned:$me.who,warned_line:$b.line_id})
     save()
     note("held", $address)
@@ -940,7 +993,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   end
   try
     $dest = $M.destination($box, $b)
-    $contacts = current_contacts($address)
+    $contacts = current_contacts($address,$deadline)
     $no = $R.permission($b.act, $dest.to, $CONF.persons, $contacts, $R.exposed($a))
   catch $err
     refuse("REFUSED",diagnose($address,$err))
@@ -959,7 +1012,16 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     $S.a[$address].mail_day = today()
     $S.a[$address].unconfirmed = $R.mail_attempts($a.unconfirmed,$goal,true,time(),nil,$b.line_id)
   end
-  $attempt = {who:$me.who,text:slice($b.text ?? $b.title ?? $b.act,0,1000),sent:false,act:$b.act,request:$b.line_id}
+  $payload = $R.action_payload($b)
+  $dispatch = $R.dispatch_id($a.sent[$turn],$was,$b)
+  $idempotent = contains(["chat.send","event.add"],$b.act)
+  $pending = $a.sent[$turn].action_pending ?? {}
+  if $idempotent then
+    $pending[$payload] = $dispatch
+    $S.a[$address].sent[$turn].action_pending = $pending
+  end
+  $b.line_id = $dispatch
+  $attempt = {who:$me.who,text:slice($b.text ?? $b.title ?? $b.act,0,1000),sent:false,act:$b.act,request:$dispatch,payload:$payload}
   $S.a[$address].sent[$turn].by[$goal] = $attempt
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   save()
@@ -982,6 +1044,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   if $r.refused != nil then
+    if $idempotent then $S.a[$address].sent[$turn].action_pending = $a.sent[$turn].action_pending ?? {} end
     $previous_attempt = $a.sent[$turn].by[$goal]
     if $previous_attempt == nil then
       $S.a[$address].sent[$turn].by = delete($S.a[$address].sent[$turn].by, $goal)
@@ -1003,7 +1066,13 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   $S.a[$address].sent[$turn].by[$goal].sent = true
   $attempt.sent = true
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
-  if $mail then $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false) end
+  if $idempotent then $S.a[$address].sent[$turn].action_pending = delete($pending,$payload) end
+  if $mail then
+    $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false)
+    $sent = $a.sent[$turn].mail_sent ?? {}
+    $sent[$payload] = true
+    $S.a[$address].sent[$turn].mail_sent = $sent
+  end
   save()
   note("sent", $address, {act: $b.act})
   if $b.act == "chat.send" then $r = {chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state} end

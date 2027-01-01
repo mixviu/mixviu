@@ -152,6 +152,8 @@ rescans unread Inbox mail, and an email update can make mail moved out of
 Junk eligible. A successful turn marks its items read. Agentmail sets the
 `mixviu-agentmail-given` keyword with that read mark so a later rescan can
 recognise the mail after the local record has been retired.
+Unconfirmed read marks are retried and kept across session replacement.
+When Contacts changes, agentmail revisits skipped unread chat lines.
 Failed items and unanswered items during an operator pause stay unread for
 `resume`. A chat's read mark never advances past a failed turn.
 
@@ -163,8 +165,13 @@ unchanged. Three consecutive failed scans, a missing person in Contacts,
 a paging limit (200 pages) and the first
 daily mail refusal at the cap also notify the operator. Status gives the last
 error's method and type. A definite submission refusal releases the slot and
-agentmail asks maild to remove the draft. A lost or ambiguous answer keeps
-both. Agentmail checks maild for a submission for that draft before allowing
+agentmail asks maild to remove the draft. A lost or ambiguous answer, including
+`serverFail`, keeps both. Each action has up to 30 seconds. Mail submission
+starts only when at least eight seconds remain, and the tool waits up to 40
+seconds for the action's reply. A confirmed mail with the same goal, subject
+and text is refused within the same turn.
+
+Agentmail checks maild for a submission for that draft before allowing
 another send to the same goal. A matching record confirms the earlier send.
 The absence of a record leaves the block in place, since local delivery can
 happen before maild records the submission. After 15 minutes, agentmail
@@ -192,9 +199,8 @@ support again when the stream opens.
   answered. `agentmail.status` says `open: 0` when it is over. `resume` also refuses
   with `BUSY` while agentd is being asked which turns are open, for a moment after a
   pause, a send refused for it, a restart or a lost connection. After a turn that failed that is all
-  of its chat since then, also lines that came while that turn ran and that the agent has answered
-  since. The agent takes each as not answered, so a person may get such an answer twice; no line is
-  left out.
+  of its chat since then, including lines that arrived while that turn ran.
+  The retained answer records help identify previous attempts when items return.
 - `agentmail.status` and `agentmail.history {address?, limit?}` for 30 days.
   A bound session can see its own mailbox and a local operator can see all
   mailboxes. History records what happened and when. The private state

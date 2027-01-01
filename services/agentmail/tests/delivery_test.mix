@@ -100,12 +100,15 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
+    if $a.update != nil and $mode == "mark-recovered" then return {updated:{b:nil}} end
     if $a.update != nil then return {updated:{a:nil},notUpdated:{b:{type:"forbidden",description:"private"}}} end
     if $a.destroy != nil then return {destroyed:$a.destroy} end
     return {created:{a:{id:"draft"}}}
   end
   if $name == "EmailSubmission/set" then
+    if $mode == "confirmed" then return {created:{a:{id:"sent"}}} end
     if $mode == "method" then return {error:"invalidArguments"} end
+    if $mode == "method-serverFail" then return {error:"serverFail"} end
     return {notCreated:{a:{type:$mode,description:"never pass this on"}}}
   end
   return {error:"unexpected"}
@@ -116,6 +119,7 @@ fn fixture($body,$timeout)
   for $m in json_parse($body).methodCalls
     push($calls,$m)
     if $mode == "slow" then $tick = $tick + $timeout end
+    if $mode == "late-draft" and $m[0] == "Email/set" and $m[1].create != nil then $tick = $tick + 2 end
     if $m[0] == "EmailSubmission/set" and $mode == "offline" then return {status:0} end
     if $m[0] == "EmailSubmission/set" and $mode == "proxy" then return {status:502} end
     if $m[0] == "EmailSubmission/set" and $mode == "redirect" then return {status:307} end
@@ -275,7 +279,7 @@ $mode = "forever"
 $why = ""
 try $M.arrivals($box,"old") catch $msg $why = $msg end
 check("page limit visible",$why == "Email/changes: pageLimit" and $R.page_limit($why))
-for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","forbiddenToSend","method","http-refusal","offline","proxy","redirect"]
+for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","forbiddenToSend","method","http-refusal","offline","proxy","redirect","serverFail","method-serverFail"]
   $mode = $case
   $calls = []
   $why = ""
@@ -284,8 +288,8 @@ for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","for
   catch $msg
     $why = $msg
   end
-  if contains(["offline","proxy","redirect"],$case) then
-    $reason = if $case == "proxy" then "HTTP502" elif $case == "redirect" then "HTTP307" else "noResponse" end
+  if contains(["offline","proxy","redirect","serverFail","method-serverFail"],$case) then
+    $reason = if $case == "proxy" then "HTTP502" elif $case == "redirect" then "HTTP307" elif $case == "offline" then "noResponse" else "serverFail" end
     check("uncertain result retains draft and reservation " .. $case,$why == "EmailSubmission/set: " .. $reason and len($calls) == 2)
   else
     check("draft removed " .. $case, $why == "" and len($calls) == 3 and deep_eq($calls[2][1].destroy,["draft"]))
@@ -294,6 +298,16 @@ for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","for
     check("refusal cause " .. $case,$result.why == "EmailSubmission/set: " .. $kind)
   end
 end
+$mode = "late-draft"
+$calls = []
+$tick = 22
+$late = $M.submit_mail(merge($box,{deadline:30,clock:fn() = $tick}),{subject:"hi",text:"hi"},{to:[$ann]})
+check("never begin a submission with less than eight seconds left",
+  $late.refused == "actionTimeout" and not any($calls,fn($m) = $m[0] == "EmailSubmission/set") and deep_eq($calls[1][1].destroy,["draft"]))
+$mode = "confirmed"
+$tick = 22
+$ok = $M.submit_mail(merge($box,{deadline:30,clock:fn() = $tick}),{subject:"hi",text:"hi"},{to:[$ann]})
+check("eight seconds is enough to begin submission",$ok.key == "mail:sent")
 $mode = "moved-during-fetch"
 $r = $M.fresh_mail($box,$initial,$book,true)
 check("body row in Junk cannot wake",len($r.items) == 0 and len($r.pending) == 0)
@@ -305,4 +319,16 @@ check("one deadline covers every call",$cut.cut and $cut.progress and $cut.state
 $given = {g:2,"mail:a":true,"mail:b":true}
 $marks = $M.mark_read($box,$given)
 check("partial mark success",deep_eq($R.retire_given($given,$marks.confirmed),{"mail:b":true}) and deep_eq($marks.errors,["Email/set: forbidden"]))
+$a = {given:$given,sent:{},failed:{},answers:[]}
+$a.read_pending = $R.queue_read($a,{marks:$given,by:{}})
+$a = $R.read_confirmed($a,$marks.confirmed)
+$restored = $R.restore_answers(json_parse(json_encode($a)))
+check("rebind still suppresses finished mail after partial read failure",
+  deep_eq($restored.read_pending,{"mail:b":true}) and len($R.pending(["b"],$R.protect_reads($restored,{}))) == 0)
+$mode = "mark-recovered"
+$retry = $M.mark_read($box,$restored.read_pending)
+$ready = $R.read_confirmed($restored,$retry.confirmed)
+check("confirmed retry retires the obligation",deep_eq($ready.given,{}) and deep_eq($ready.read_pending,{}))
+$later = $R.read_confirmed({given:{g:11},read_pending:{g:11}},{g:7})
+check("an earlier confirmation cannot retire a later chat mark",$later.given.g == 11 and $later.read_pending.g == 11)
 print("delivery and fault fixtures passed")
