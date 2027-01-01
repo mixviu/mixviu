@@ -401,7 +401,10 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
                     ("selected-hover", expected.control_selection().hover),
                     ("selected-foreground", expected.control_selection().ink),
                     ("selected-border", expected.values["selected.border"].colour),
-                    ("selected-hover-border", expected.values["selected.hover.border"].colour),
+                    (
+                        "selected-hover-border",
+                        expected.values["selected.hover.border"].colour,
+                    ),
                 ] {
                     assert_eq!(
                         scene_colour(theme, &format!("panel.{alias}")),

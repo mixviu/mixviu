@@ -1313,7 +1313,10 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             );
             assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
             assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
-            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.outline");
+            assert_eq!(
+                view.model()["keys"]["7"]["border"],
+                "design.control.outline"
+            );
             assert_eq!(viu::appearance::colour(&ctx, "control.outline"), None);
             for _ in 0..4 {
                 ctx.run_ui(

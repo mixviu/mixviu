@@ -619,9 +619,19 @@ impl ControlSelection {
     pub const STEP: f64 = 1.8;
     pub const INK: f64 = 7.0;
 
-    fn new(seed: LinearRgba, surface: LinearRgba) -> Self {
-        let score =
-            |fill, ink| (ratio(fill, surface) / Self::STEP).min(ratio(fill, ink) / Self::INK);
+    /// Keep the highlight when its label already matches the neighbouring
+    /// labels. Otherwise solve from the same hue with their contrast floor.
+    pub fn beside(self, ink: LinearRgba, surface: LinearRgba) -> Self {
+        let floor = Self::INK.max(ratio(ink, surface));
+        if ratio(self.ink, self.fill) >= floor && ratio(self.fill, surface) >= Self::STEP {
+            self
+        } else {
+            Self::new(self.fill, surface, floor)
+        }
+    }
+
+    fn new(seed: LinearRgba, surface: LinearRgba, floor: f64) -> Self {
+        let score = |fill, ink| (ratio(fill, surface) / Self::STEP).min(ratio(fill, ink) / floor);
         let (fill, ink, pole) = [
             (LinearRgba::BLACK, LinearRgba::WHITE),
             (LinearRgba::WHITE, LinearRgba::BLACK),
@@ -1032,6 +1042,7 @@ impl Roles {
             ControlSelection::new(
                 self.values["selected"].colour,
                 self.values["surface"].colour,
+                ControlSelection::INK,
             )
         })
     }
