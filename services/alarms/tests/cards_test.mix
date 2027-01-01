@@ -3,6 +3,10 @@ fn assert($ok)
   if not $ok then raise("FAILED", "unexpected card plan") end
 end
 $c = require("../scripts/lib/cards.mix")
+assert($c.seen({kind: "action", action: "seen"}))
+for $kind in ["expired", "dismissed", "closed"]
+  assert(not $c.seen({kind: $kind, action: nil}))
+end
 $mail = require("../scripts/lib/mail.mix")
 $file = {is_file: true, uid: uid(), perm: 0o400}
 assert($mail.private_file($file))
@@ -13,13 +17,18 @@ $now = date_parse("2027-01-02T01:00:00Z")
 $r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", start: {local: "2027-01-02T11:30:00"}}
 $past = merge($r, {due: "2027-01-01T23:59:59Z"})
 $p = {list: [$r, $past, merge($past, {id: "y"})]}
-$a = $c.snapshot($c.fresh(), $p, $now)
+$boot = $c.snapshot($c.fresh(), {list: [], pending: true}, $now)
+assert($boot.first and $boot.delay == nil)
+$a = $c.snapshot($boot, $p, $now)
 $plan = $c.plan({a: $a}, {})
 $key = keys($plan.want)[0]
 $one = $plan.want[$key].post
 assert(len(keys($plan.want)) == 2 and $plan.want.old.post.summary == "2 overdue alarms")
 assert($one.summary == "Meeting" and $one.body == "2027-01-02 11:30:00 · Office")
 assert(deep_eq($one.actions, [{id: "seen", label: "Seen"}]))
+$restart = $c.snapshot($c.fresh($a.shown), $p, $now + 1)
+$overdue = $c.plan({a: $restart}, $plan.want)
+assert($overdue.want.old.post.summary == "3 overdue alarms" and contains($overdue.close, $key))
 $again = $c.snapshot($a, $p, $now + 6000)
 $same = $c.plan({a: $again}, $plan.want)
 assert(len($same.close) == 0 and all(values($same.want), fn($v) = $v.post == nil))

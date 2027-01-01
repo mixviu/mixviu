@@ -47,6 +47,11 @@ fn card($row, $more, $failed)
     body: join($parts, " · "), actions: [{id: "seen", label: "Seen"}]}
 end
 
+-- Only the explicit button may cause a write, even when history expired.
+fn seen($outcome)
+  return $outcome != nil and $outcome.kind == "action" and $outcome.action == "seen"
+end
+
 fn total($n, $label, $more)
   return {summary: to_string($n) .. $label .. (if $n == 1 then "" else "s" end),
     body: if $more then "and others" else "" end, actions: []}

@@ -49,15 +49,20 @@ fn notify_call($cmd, $body)
   return {rc: $rc, value: $reply}
 end
 
--- Reconcile withdrawals first. A full shared button budget falls back to
--- the count and the next notification.closed/answered frees a slot.
+fn withdraw($key)
+  $r = notify_call("notify.close", {id: $S.open[$key].id})
+  if not contains([0, 14, 15], $r.rc) then return false end
+  $S.open = delete($S.open, $key)
+  return true
+end
+
+-- Retire buttons first. Keep the old count until notifyd accepts a
+-- promotion, otherwise its withdrawal would trigger another failed try.
 fn render($slots = 3)
   if not $S.ready then return end
   $p = $cards.plan($S.live, $S.open, $slots)
   for $key in $p.close
-    $r = notify_call("notify.close", {id: $S.open[$key].id})
-    if not contains([0, 14, 15], $r.rc) then return end
-    $S.open = delete($S.open, $key)
+    if not contains(["old", "rest"], $key) and not withdraw($key) then return end
   end
   $used = 0
   for $key in keys($p.want)
@@ -66,6 +71,7 @@ fn render($slots = 3)
     if $v.post == nil then
       $S.open[$key].members = $v.members
     else
+      if not $single and $S.open[$key] != nil and not withdraw($key) then return end
       $req = uuid()
       $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", request_id: $req})
       $r = notify_call("notify.send", $post)
@@ -79,6 +85,9 @@ fn render($slots = 3)
       save()
     end
     if $single then $used = $used + 1 end
+  end
+  for $key in ["old", "rest"]
+    if $S.open[$key] != nil and $p.want[$key] == nil then withdraw($key) end
   end
   save()
 end
@@ -216,7 +225,7 @@ fn settled($key)
     $pair = substr($member, len($id) + 1)
     if $S.live[$id] == nil or $S.live[$id].shown[$pair] == nil then continue end
     $S.live[$id].shown[$pair] = "quiet"
-    if $same and $r.value.outcome.kind == "action" and $r.value.outcome.action == "seen" then
+    if $same and $cards.seen($r.value.outcome) then
       $S.live[$id].shown[$pair] = "marking"
       enqueue($id, $pair)
     end
