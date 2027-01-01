@@ -46,7 +46,7 @@ fn merge_page($before,$after,$side,$budget,$append=nil)
   return $before
 end
 fn refreshed_row($row,$patches)
-  if $row.kind!="mail" or $patches[$row.id]==nil then return $row end
+  if $row.kind!="mail" or $row.held!=nil or $patches[$row.id]==nil then return $row end
   return merge($row,$patches[$row.id])
 end
 -- A refresh has a new clock and authoritative first pages. Reconcile the
@@ -61,7 +61,7 @@ fn refresh($before,$fresh,$delta,$stable_past)
     $page=$fresh[$side]
     $old=$before[$side]
     if $page==nil or $old==nil then continue end
-    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $tombstones[$row.id]!=true)
+    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $row.held!=nil or $tombstones[$row.id]!=true)
     if $side=="past" then $page.rows=map($page.rows,fn($row)=refreshed_row($row,$patches)) end
     $fresh[$side]=$page
     $incoming={}
@@ -73,7 +73,7 @@ fn refresh($before,$fresh,$delta,$stable_past)
     for $row in $old.rows
       $known=$incoming[identity($row)]
       if $known!=nil then push($tail,$known);continue end
-      if $row.kind=="mail" and $tombstones[$row.id]==true then continue end
+      if $row.kind=="mail" and $row.held==nil and $tombstones[$row.id]==true then continue end
       if $side=="ahead" then
         -- A complete ahead page, or the part of ahead covered by a short
         -- window, tells us which old rows have crossed the line.

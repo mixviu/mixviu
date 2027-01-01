@@ -7,6 +7,7 @@ $owner_kinds=require("item-kinds.mix")
 $owner_key=require("item-key.mix")
 $owner_chat_view=require("chat-view.mix")
 $owner_list=require("item-list.mix")
+$owner_shape=require("chat-shape.mix")
 fn item_open($key)
   return wire_start("email.open",{key:$key},nil,"row-open")
 end
@@ -23,7 +24,7 @@ fn item_open_route($key,$route,$args,$focus)
     if not $wire_chat_owner or not $owner_chat_view.availability($wire_sessions[$account]).read then
       return wire_refuse("DISABLED","This account can’t open chats. Use an email key from this account or select a chat-capable account.")
     end
-    if byte_length($route.args.id)>255 then return wire_refuse("INVALID_ARGUMENT","Use a chat key returned by email.list.") end
+    if not $owner_shape.id_ok($route.args.id) then return wire_refuse("INVALID_ARGUMENT","Use a chat key returned by email.list.") end
     $row=($summary ?? {}).data ?? $owner_chat_view.selected_chat($data.mixed,$account,$key)
     $match=$args.matchSeq ?? ($row ?? {}).matchSeq
     if $match!=nil and (type($match)!="number" or $match<1 or floor($match)!=$match) then

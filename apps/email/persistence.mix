@@ -26,6 +26,10 @@ fn config_load()
     if $ui.mode!=nil and not contains(["mail","calendar","contacts"],$ui.mode) then raise("CONFIG","Invalid mode") end
     if $ui.attachments_inline!=nil and type($ui.attachments_inline)!="bool" then raise("CONFIG","Invalid inline flag") end
     if $ui.attachments_expanded!=nil and type($ui.attachments_expanded)!="bool" then raise("CONFIG","Invalid attachment flag") end
+    for $field in ["people_seen","group_modes"]
+      $flags=$ui[$field] ?? {}
+      if type($flags)!="map" or not all(values($flags),fn($flag)=type($flag)=="bool") then raise("CONFIG","Invalid "..$field) end
+    end
     $places_ratio=min(0.35,max(0.1,$panes.places ?? 0.2));$list_ratio=1-min(0.8,max(0.25,$panes.reader ?? 0.625));$mode=$ui.mode ?? "mail";$attachments_inline=$ui.attachments_inline ?? true
     $attachments_expanded=$ui.attachments_expanded ?? false
     -- Rows start folded and only opened ones are saved. Files from when they
@@ -60,6 +64,7 @@ fn config_load()
     else
       $cache=$v.cache ?? {}
       if type($cache)!="map" or any(keys($cache),fn($k)=not contains(["accounts","default_account","contacts_home","mail","reader","composer"],$k)) then raise("CONFIG","Invalid cached settings") end
+      if $cache.contacts_home!=nil and type($cache.contacts_home)!="string" then raise("CONFIG","Invalid contacts home account") end
       $accounts=$cache.accounts ?? []
       if type($accounts)!="list" or len($accounts)>64 then raise("CONFIG","Invalid account cache") end
       for $e in $accounts $account_policy.validate_entry(merge({enabled:true,signature:"",identities:[],ca_path:nil},$e)) end

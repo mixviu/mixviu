@@ -24,8 +24,13 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
     return {args:merge($args,{_item_query:$query})}
   end
   $new_args=$args.person!=nil or $args.show!=nil or $args.sides!=nil or $args.text!=nil or $args.cursor!=nil
+  if $command=="email.list" and $purpose=="query" and $args.ascending==true and $new_args then
+    return {result:{rc:10,body:{error_code:"DISABLED",message:"These filters need the Inbox timeline in descending order.",
+      hint:"Omit ascending or set it to false. For ascending mail use mailbox, query and offset."}}}
+  end
   $eligible=($command=="email.list" and $offer!=nil and contains(["date","receivedAt"],$args.sort ?? "receivedAt") and
-    ($args.offset ?? 0)==0 and (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and ($args.person!=nil or $args.cursor!=nil))))
+    $args.ascending!=true and ($args.offset ?? 0)==0 and
+    (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and ($args.person!=nil or $args.cursor!=nil))))
   if $eligible then
     $people=if $data.person==nil then nil else $data.person_addresses ?? [$data.person] end
     $budget=if contains(["list","refresh-list"],$purpose) then max(1,floor($mail_settings.page_size/2)) else min($mail_settings.page_size,200) end
@@ -51,6 +56,10 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   if $data.person!=nil and $args.mailbox==$data.box then
     $addresses=$data.person_addresses ?? [$data.person]
     if not $wire_chat_view.availability($session).people or $args.chat_show==nil or len($addresses)>10 then
+      if $args.ascending==true then
+        return {result:{rc:10,body:{error_code:"DISABLED",message:"The older ascending query cannot show this contact’s history.",
+          hint:"Sort by date descending to use the contact timeline."}}}
+      end
       return {result:wire_refuse("DISABLED","History is unavailable. Open the Inbox or connect to a server that offers contact history.")}
     end
     $args.person=if len($addresses)>1 then $addresses else $addresses[0] end

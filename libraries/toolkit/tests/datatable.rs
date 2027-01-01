@@ -594,5 +594,32 @@ fn an_empty_table_says_so() {
     assert!(h.query_by_label("No rows").is_some());
 }
 
+#[test]
+fn an_empty_table_omits_the_tail() {
+    let ctx = egui::Context::default();
+    let columns = columns();
+    let state = Sample::new(5).state;
+    let rows = TextRows {
+        columns: vec!["from", "subject", "date"],
+        rows: Vec::new(),
+    };
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        DataTable::new("empty-tail", &columns, &state)
+            .empty_text("Empty table message")
+            .empty_tail("Empty tail message")
+            .show(ui, &rows);
+    });
+    let painted: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(painted.contains(&"Empty table message"), "{painted:?}");
+    assert!(!painted.contains(&"Empty tail message"), "{painted:?}");
+}
+
 #[path = "support/harness.rs"]
 mod test_harness;

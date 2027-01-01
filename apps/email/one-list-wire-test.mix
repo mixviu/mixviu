@@ -5,6 +5,9 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $body=one_list_fixture("server","same",$group)
+$chat_row=$body.past.rows[1]
+equal($one.row_ok(merge($chat_row,{id:repeat("x",255)})),true)
+equal($one.row_ok(merge($chat_row,{id:repeat("x",256)})),false)
 for $bad in [1798611799000,"2026-02-30T06:23:19Z","2026-12-30T06:23:19+00:00"]
   $malformed=$body
   $malformed.ahead.rows[0].held.sendAt=$bad

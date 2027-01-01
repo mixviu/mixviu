@@ -82,7 +82,7 @@ fn contact_reader_intent($a)
   $d=$wire_data[$active] ?? {}
   $person=$d.person
   if $a.id=="person-ways" then
-    if $mode!="mail" or not chat_owner_visible() or not contains($d.person_addresses ?? [],$a.value) then return wire_refuse("STALE","Choose an address for this contact.") end
+    if $mode!="mail" or ($chat_state.form ?? {}).key==nil or not chat_owner_visible() or not contains($d.person_addresses ?? [],$a.value) then return wire_refuse("STALE","Choose an address for this contact.") end
     return message_intent({kind:"new_input",to:$a.value})
   end
   if $mode=="contacts" and $contact_detail!=nil then $card=$contacts_index.rows[$contact_detail]

@@ -37,7 +37,7 @@ fn one_list_clock_sync($enabled,$mono=monotonic(),$wall=time())
   if $wake.ticket==$data.one_list_base and $wake.spent==true then return end
   $elapsed=max(0,round(($mono-$data.one_clock.mono)*1000))
   $suspended=round(($wall-$data.one_clock.wall)*1000)-$elapsed
-  $extra=$wake.extra ?? 0
+  $extra=if $wake.ticket==$data.one_list_base then $wake.extra ?? 0 else 0 end
   if $suspended>$extra+1500 then $extra=$suspended end
   if $wake.ticket==$data.one_list_base and $wake.extra==$extra then return end
   $delay=max(1,$next-$data.one_list.now-$elapsed-$extra)

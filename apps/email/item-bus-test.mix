@@ -42,9 +42,11 @@ $wire_data.one.chat_ids={same:true}
 equal(wire_start("email.get",{id:"same"}).body.error_code,"CHAT_TARGET")
 equal(wire_start("email.get",{key:$mail}).rc,0)
 equal([last_job().account,last_job().args.id,last_job().args.key],["one","same",nil])
+equal(last_job().typed,true)
 equal(wire_start("email.get",{key:$other}).rc,0)
 equal([last_job().account,last_job().args.id],["two","same"])
 equal(wire_start("email.get",{account:"two",id:"same"}).rc,0)
+equal(last_job().typed,false)
 
 $delete=wire_start("email.delete",{keys:[$event_key,$mail,$chat]},$call)
 equal($delete.body.notice,"1 event was left alone. Chats were left alone.")

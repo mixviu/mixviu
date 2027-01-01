@@ -2,6 +2,7 @@
 -- host: viu
 $protocol=require("protocol.mix")
 $arg=require("arguments.mix")
+$shape=require("chat-shape.mix")
 
 fn capability()
   return "https://mixviu.ai/jmap/pim"
@@ -62,7 +63,7 @@ fn utc_text($value)
 end
 fn row_ok($row)
   return (type($row)=="map" and contains(["mail","chat","event"],$row.kind) and
-    type($row.id)=="string" and $row.id!="" and byte_length($row.id)<=256 and millis($row.at) and
+    $shape.id_ok($row.id) and millis($row.at) and
     type($row.title)=="string" and ($row.occurrence==nil or (type($row.occurrence)=="string" and $row.occurrence!="")) and
     ($row.held==nil or ($row.kind=="mail" and type($row.held)=="map" and type($row.held.id)=="string" and utc_text($row.held.sendAt))) and
     ($row.kind!="event" or type($row.start)=="map"))

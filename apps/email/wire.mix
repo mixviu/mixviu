@@ -73,6 +73,7 @@ fn wire_schedule($command,$args,$event,$purpose,$target)
     $implicit=wire_implicit_items($command,$args,$id,$event)
     if $implicit.result!=nil then return $implicit.result end
     $args=$implicit.args;$target=merge($target,delete($implicit,"args"))
+    if wire_held_mutation($command,$id,$args) then return held_refusal() end
     if $command=="email.print" then
       $args.id=$argument_policy.text($args,"id") ?? ((($wire_data[$id] ?? {}).message ?? {}).id)
       if $args.id==nil then return wire_refuse("NOT_FOUND","No email is open") end
@@ -100,7 +101,7 @@ fn wire_schedule($command,$args,$event,$purpose,$target)
   $token=if $event!=nil then $event.headers["viu-call"] else $selection_token end
   if $token!=nil and $selection_token==nil and not wire_receipt("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
-  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose,notice:$target.notice}
+  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose,notice:$target.notice,typed:$target.typed==true}
   if contains(["list","refresh-list"],$purpose) then $wire_list_targets[$id]=$job end
   if $purpose=="boxes" and $args._push_epoch==nil then $wire_box_asked[$id]=$wire_sequence end
   if $purpose=="events" then $wire_pim_targets[$id.."/"..$purpose]=$job end
@@ -340,7 +341,14 @@ fn wire_pump()
       if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
       continue
     end
-    if wire_chat_denied($job.command,$job.account,$job.args) then
+    if wire_held_mutation($job.command,$job.account,$job.args) then
+      $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
+      $refusal=held_refusal()
+      if $job.account==$active then selection_set_notice($refusal.body.message) end
+      if $job.token!=nil then wire_receipt("finish",$job.token,$refusal) end
+      continue
+    end
+    if not $job.typed and wire_chat_denied($job.command,$job.account,$job.args) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
       $refusal=$wire_chat_view.refusal()
       selection_notice(1)
