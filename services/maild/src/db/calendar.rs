@@ -11,6 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod index;
+pub(crate) use index::alarm;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use index::item::fill_benchmark_events;
 pub(crate) use index::item::{EventPage, EventRow, EventWindow, event_page, event_window};
@@ -370,6 +371,17 @@ pub async fn update_calendar(
         } else {
             false
         };
+        let visibility = if let Some(visible) = patch["isVisible"].as_bool() {
+            tx.query_row(
+                "SELECT is_visible FROM calendars WHERE account_id=?1 AND id=?2",
+                params![account_id, id_str],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .is_some_and(|old| old != visible)
+        } else {
+            false
+        };
         let changes = tx.execute(&sql, refs.as_slice())?;
         if changes > 0 {
             crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "updated")?;
@@ -377,7 +389,11 @@ pub async fn update_calendar(
         if reindex {
             index::invalidate(&tx, account_id)?;
         }
+        let alarm = visibility.then(|| alarm::record(&tx, account_id, id)).transpose()?;
         tx.commit()?;
+        if visibility {
+            alarm::notify(&update_conn, account_id, alarm);
+        }
         Ok((changes > 0, reindex))
     })
     .await??;
@@ -395,10 +411,17 @@ pub async fn delete_calendar(
     let conn = conn.clone();
     let id_str = id.to_string();
     tokio::task::spawn_blocking(move || {
+        let signals = conn.clone();
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.unchecked_transaction()?;
+        let alarms: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM calendar_events e JOIN calendar_alarm r ON r.event_id=e.id
+             WHERE e.account_id=?1 AND e.calendar_id=?2)",
+            params![account_id, id_str],
+            |row| row.get(0),
+        )?;
         let changes = tx.execute(
             "DELETE FROM calendars WHERE account_id = ?1 AND id = ?2",
             params![account_id, id_str],
@@ -406,7 +429,11 @@ pub async fn delete_calendar(
         if changes != 0 {
             crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "destroyed")?;
         }
+        let state = alarms.then(|| alarm::record(&tx, account_id, id)).transpose()?;
         tx.commit()?;
+        if alarms {
+            alarm::notify(&signals, account_id, state);
+        }
         Ok(changes > 0)
     })
     .await?
@@ -596,7 +623,7 @@ pub async fn conditional_upsert_event_by_uid(
                 (id, true)
             }
         };
-        let timed_out = index::write(
+        let write = index::write(
             &tx,
             account_id,
             &cal,
@@ -607,9 +634,7 @@ pub async fn conditional_upsert_event_by_uid(
         let (_, etag, _) = read_event_etag_row(&tx, account_id, &cal, &uid)?
             .context("stored calendar resource is missing")?;
         tx.commit()?;
-        if timed_out {
-            index::refresh(refresh_conn, account_id);
-        }
+        write.committed(refresh_conn, account_id);
         Ok(EventPutOutcome::Stored { id, created, etag })
     })
     .await?
@@ -630,6 +655,7 @@ pub async fn conditional_delete_event_by_uid(
     let uid = uid.to_string();
     let precond = precond.clone();
     tokio::task::spawn_blocking(move || {
+        let signals = conn.clone();
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
@@ -651,13 +677,16 @@ pub async fn conditional_delete_event_by_uid(
         // row gone without a tombstone (which would make sync-collection
         // silently miss the removal).
         let tx = conn.unchecked_transaction()?;
+        let previous = alarm::first(&tx, &id_str)?;
         tx.execute(
             "DELETE FROM calendar_events WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3",
             params![account_id, cal, uid],
         )?;
         crate::db::tombstone::insert(&tx, account_id, "CalendarEvent", id, &cal, &uid)?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "destroyed")?;
+        let write = alarm::Write::new(&tx, account_id, &id_str, previous, false, true)?;
         tx.commit()?;
+        write.committed(signals, account_id);
         Ok(DeleteOutcome::Deleted(id))
     })
     .await?
@@ -859,12 +888,10 @@ pub async fn create_event(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![id_str, account_id, calendar_id_str, uid, data_json, title, start_str, end_str, now.to_rfc3339()],
         )?;
-        let timed_out = index::write(&tx, account_id, &calendar_id_str, &id_str, &raw, zone.as_deref())?;
+        let write = index::write(&tx, account_id, &calendar_id_str, &id_str, &raw, zone.as_deref())?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
         tx.commit()?;
-        if timed_out {
-            index::refresh(refresh_conn, account_id);
-        }
+        write.committed(refresh_conn, account_id);
         Ok((id, calendar_id_str))
     }).await?
 }
@@ -934,6 +961,21 @@ pub async fn update_event(
     id: Uuid,
     edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
+    Ok(edit_event(conn, account_id, id, move |event, zone| {
+        edit(event, zone)?;
+        Ok(((), true))
+    }, false).await?.is_some())
+}
+
+/// Read, edit and reindex under the same lock. An idempotent acknowledgement
+/// can return its per-id results without changing the DAV revision.
+pub(crate) async fn edit_event<T: Send + 'static>(
+    conn: &Arc<Mutex<Connection>>,
+    account_id: i32,
+    id: Uuid,
+    edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<(T, bool)> + Send + 'static,
+    acknowledge: bool,
+) -> Result<Option<T>> {
     let conn = conn.clone();
     let id_str = id.to_string();
     let now = datetime::Utc::now().to_rfc3339();
@@ -953,10 +995,13 @@ pub async fn update_event(
             )
             .optional()?;
         let Some(mut event) = current else {
-            return Ok(false);
+            return Ok(None);
         };
         let zone = collection_zone(&tx, account_id, &event.calendar_id)?.flatten();
-        edit(&mut event, zone.as_deref())?;
+        let (result, changed) = edit(&mut event, zone.as_deref())?;
+        if !changed {
+            return Ok(Some(result));
+        }
         clear_preserved_etag(&tx, &id_str)?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
@@ -971,7 +1016,7 @@ pub async fn update_event(
                 now
             ],
         )?;
-        let timed_out = index::write(
+        let mut write = index::write(
             &tx,
             account_id,
             &event.calendar_id,
@@ -980,11 +1025,12 @@ pub async fn update_event(
             zone.as_deref(),
         )?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
-        tx.commit()?;
-        if timed_out {
-            index::refresh(refresh_conn, account_id);
+        if acknowledge && write.state.is_none() {
+            write.state = Some(alarm::record(&tx, account_id, id)?);
         }
-        Ok(true)
+        tx.commit()?;
+        write.committed(refresh_conn, account_id);
+        Ok(Some(result))
     })
     .await?
 }
@@ -997,6 +1043,7 @@ pub async fn delete_event(
     let conn = conn.clone();
     let id_str = id.to_string();
     tokio::task::spawn_blocking(move || {
+        let signals = conn.clone();
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
@@ -1016,6 +1063,7 @@ pub async fn delete_event(
             }
         };
         let tx = conn.unchecked_transaction()?;
+        let previous = alarm::first(&tx, &id_str)?;
         let changes = tx.execute(
             "DELETE FROM calendar_events WHERE account_id = ?1 AND id = ?2",
             params![account_id, id_str],
@@ -1026,7 +1074,9 @@ pub async fn delete_event(
             crate::db::tombstone::insert(&tx, account_id, "CalendarEvent", id, &calendar_id, &uid)?;
             crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "destroyed")?;
         }
+        let write = alarm::Write::new(&tx, account_id, &id_str, previous, false, true)?;
         tx.commit()?;
+        write.committed(signals, account_id);
         Ok(changes > 0)
     })
     .await?

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
+pub(crate) mod alarm;
 pub(crate) mod item;
 pub(crate) mod pim;
 mod rebuild;
@@ -142,7 +143,7 @@ pub struct Page {
 
 fn index_version() -> String {
     format!(
-        "9/{}/{}",
+        "10/{}/{}",
         zone_data_version(),
         davproto::ical::system_zone_name().unwrap_or("")
     )
@@ -175,7 +176,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9", _))
+        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9" | "10", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -229,9 +230,11 @@ pub(super) fn write(
     id: &str,
     raw: &str,
     zone: Option<&str>,
-) -> Result<bool> {
+) -> Result<alarm::Write> {
     let window = window(tx, account)?;
-    write_window(tx, account, calendar, id, raw, zone, &window)
+    let previous = alarm::first(tx, id)?;
+    let retry = write_window(tx, account, calendar, id, raw, zone, &window)?;
+    alarm::Write::new(tx, account, id, previous, retry, window.ready)
 }
 
 fn address(value: &str) -> String {
@@ -259,6 +262,7 @@ fn write_window(
 const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
 struct Prepared {
+    alarm: Option<alarm::Times>,
     expanded: Option<(bool, Expanded)>,
     pim: Option<pim::Projection>,
     /// `None` when the item's guests could not be read.
@@ -295,6 +299,7 @@ fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Inst
         (schedule.event, expanded)
     });
     Prepared {
+        alarm: alarm::prepare(raw, zone, deadline),
         expanded,
         people,
         pim,
@@ -309,6 +314,7 @@ fn write_prepared(
     window: &Window,
     built: Prepared,
 ) -> Result<()> {
+    alarm::store(tx, account, id, built.alarm)?;
     let status = built
         .expanded
         .as_ref()
@@ -432,31 +438,39 @@ fn scan_batch(
 type RefreshKey = (usize, i32);
 static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
 static RETRY_WAKES: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
-type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
+#[derive(Clone)]
+struct IndexPush {
+    conn: Weak<Mutex<Connection>>,
+    push: crate::jmap::StateChannels,
+    wake: Arc<tokio::sync::Notify>,
+}
 static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn set_index_push(conn: &Arc<Mutex<Connection>>, push: crate::jmap::StateChannels) {
+pub(crate) fn set_index_push(db: &crate::db::Db, push: crate::jmap::StateChannels) {
     if let Ok(mut connections) = INDEX_PUSH.lock() {
-        let conn = Arc::downgrade(conn);
-        connections.retain(|(old, _)| old.strong_count() > 0 && !old.ptr_eq(&conn));
-        connections.push((conn, push));
+        let conn = Arc::downgrade(&db.conn);
+        connections.retain(|old| old.conn.strong_count() > 0 && !old.conn.ptr_eq(&conn));
+        connections.push(IndexPush {
+            conn,
+            push,
+            wake: db.scheduled_wake.clone(),
+        });
     }
 }
 
-fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, state: String) {
+fn index_push(conn: &Arc<Mutex<Connection>>) -> Option<IndexPush> {
     let conn = Arc::downgrade(conn);
-    let push = INDEX_PUSH.lock().ok().and_then(|connections| {
-        connections
-            .iter()
-            .find(|(db, _)| db.ptr_eq(&conn))
-            .map(|(_, push)| push.clone())
-    });
-    if let Some(push) = push {
-        let _ = push.send(crate::jmap::StateChange::single(
-            account,
-            "CalendarEvent".into(),
-            state,
-        ));
+    INDEX_PUSH.lock().ok()?.iter().find(|db| db.conn.ptr_eq(&conn)).cloned()
+}
+
+fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, (event, alarm): (i64, i64)) {
+    if let Some(db) = index_push(conn) {
+        let mut change = crate::jmap::StateChange::single(
+            account, "CalendarEvent".into(), event.to_string(),
+        );
+        change.changed.insert("Alarm".into(), alarm.to_string());
+        let _ = db.push.send(change);
+        db.wake.notify_one();
     }
 }
 
@@ -550,7 +564,8 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                             uuid::Uuid::nil(),
                             "indexReady",
                         )?;
-                        Some(state.to_string())
+                        let alarm = alarm::record(&tx, account, uuid::Uuid::nil())?;
+                        Some((state, alarm))
                     } else {
                         None
                     };

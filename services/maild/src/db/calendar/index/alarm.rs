@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2027 Mark Constable <mc@mixviu.ai>
+
+//! A disposable calendar index. Only the document can tell us what rings.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use datetime::Utc;
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use crate::calendar_alarm::{Alarms, alarms};
+use crate::db::{Db, changelog};
+use crate::jmap::StateChange;
+
+pub(crate) const RETRY: i64 = 60_000;
+
+pub(super) struct Times {
+    first: i64,
+    next: Option<i64>,
+    until: Option<i64>,
+    future: Option<i64>,
+}
+
+impl Times {
+    fn from(found: &Alarms, now: i64) -> Option<Self> {
+        if found.timed_out {
+            let retry = Some(now + RETRY);
+            return Some(Self {
+                first: now,
+                next: retry,
+                until: None,
+                future: retry,
+            });
+        }
+        let first = found.ringing.last().map(|r| r.due).or(found.next)?;
+        Some(Self {
+            first,
+            next: Some(first),
+            until: found.until,
+            future: found.next,
+        })
+    }
+
+    pub(super) fn advance(&mut self) {
+        self.next = self.future;
+    }
+}
+
+pub(super) fn prepare(raw: &str, zone: Option<&str>, deadline: Option<Instant>) -> Option<Times> {
+    let now = Utc::now().timestamp_millis();
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + super::BATCH_TIME);
+    match alarms(raw, zone, now, deadline) {
+        Ok(found) => Times::from(&found, now),
+        Err(error) => {
+            tracing::warn!(%error, "cannot read calendar alarms");
+            None
+        }
+    }
+}
+
+pub(super) fn store(tx: &Connection, account: i32, id: &str, times: Option<Times>) -> Result<()> {
+    if let Some(t) = times {
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO calendar_alarm(event_id,account_id,first,next,until)
+             VALUES(?1,?2,?3,?4,?5)",
+        )?
+        .execute(params![id, account, t.first, t.next, t.until])?;
+    } else {
+        tx.prepare_cached("DELETE FROM calendar_alarm WHERE event_id=?1")?
+            .execute([id])?;
+    }
+    Ok(())
+}
+
+pub(in crate::db::calendar) fn first(tx: &Connection, id: &str) -> Result<Option<i64>> {
+    Ok(tx
+        .prepare_cached("SELECT first FROM calendar_alarm WHERE event_id=?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?)
+}
+
+pub(in crate::db::calendar) fn record(tx: &Connection, account: i32, id: Uuid) -> Result<i64> {
+    Ok(changelog::record_tx(tx, account, "Alarm", id, "updated")?)
+}
+
+pub(in crate::db::calendar) fn notify(
+    conn: &Arc<Mutex<Connection>>,
+    account: i32,
+    state: Option<i64>,
+) {
+    if let Some(db) = super::index_push(conn) {
+        if let Some(state) = state {
+            let _ = db.push.send(StateChange::single(account, "Alarm".into(), state.to_string()));
+        }
+        db.wake.notify_one();
+    }
+}
+
+pub(in crate::db::calendar) struct Write {
+    pub state: Option<i64>,
+    wake: bool,
+    refresh: bool,
+}
+
+impl Write {
+    pub(in crate::db::calendar) fn new(
+        tx: &Connection,
+        account: i32,
+        id: &str,
+        previous: Option<i64>,
+        retry: bool,
+        ready: bool,
+    ) -> Result<Self> {
+        let current = first(tx, id)?;
+        let now = Utc::now().timestamp_millis();
+        // A DAV edit can silence a ringing alarm. A replacement already due
+        // will instead be announced by the timer.
+        let state = if previous.is_some_and(|at| at <= now) && current.is_none_or(|at| at > now) {
+            Some(record(tx, account, id.parse()?)?)
+        } else {
+            None
+        };
+        let wake = previous.is_some() || current.is_some();
+        Ok(Self {
+            state,
+            wake,
+            refresh: retry || (wake && !ready),
+        })
+    }
+
+    pub fn committed(self, conn: Arc<Mutex<Connection>>, account: i32) {
+        if self.wake || self.state.is_some() {
+            notify(&conn, account, self.state);
+        }
+        if self.refresh {
+            super::refresh(conn, account);
+        }
+    }
+}
+
+/// Check the version even when no client opens a calendar after an upgrade.
+pub(crate) async fn resume(db: &Db) -> Result<()> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let accounts = {
+            let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            db.prepare("SELECT DISTINCT account_id FROM calendar_events")?
+                .query_map([], |row| row.get::<_, i32>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for account in accounts {
+            let range = {
+                let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                super::window(&db, account)?
+            };
+            if !range.ready || range.retry_at.is_some() {
+                super::refresh(conn.clone(), account);
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+pub(crate) fn ready(conn: &Connection, account: i32) -> Result<bool> {
+    Ok(super::window(conn, account)?.ready)
+}
+
+pub(crate) struct Document {
+    pub id: String,
+    pub account: i32,
+    pub data: String,
+    pub zone: Option<String>,
+}
+
+impl Document {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            account: row.get(1)?,
+            data: row.get(2)?,
+            zone: row.get(3)?,
+        })
+    }
+
+    pub fn raw(&self) -> Result<String> {
+        let data = serde_json::from_str(&self.data)?;
+        Ok(davproto::ical::raw_ical(&data)?
+            .ok_or_else(|| anyhow::anyhow!("missing calendar document"))?
+            .to_owned())
+    }
+}
+
+const VISIBLE: &str = "FROM calendar_alarm r
+    JOIN calendar_events e ON e.id=r.event_id AND e.account_id=r.account_id
+    JOIN calendars c ON c.id=e.calendar_id AND c.account_id=r.account_id
+    JOIN accounts a ON a.id=r.account_id
+    JOIN calendar_item_window w ON w.account_id=r.account_id
+    WHERE w.ready=1 AND c.is_visible<>0";
+
+pub(crate) fn candidates(
+    db: &Connection,
+    account: i32,
+    now: i64,
+    items: Option<&str>,
+) -> Result<Vec<Document>> {
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
+         AND r.account_id=?1 AND r.first<=?2 AND (r.until IS NULL OR r.until>?2)
+         AND (?3 IS NULL OR r.event_id IN (SELECT value FROM json_each(?3)))"
+    ))?;
+    Ok(stmt.query_map(params![account, now, items], Document::read)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) async fn next(db: &Db) -> Result<Option<i64>> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT MIN(at) FROM (
+               SELECT MIN(r.next) AS at {VISIBLE} AND r.next IS NOT NULL
+               UNION ALL SELECT MIN(until) FROM calendar_alarm WHERE next IS NULL)"
+        ))?;
+        Ok(stmt.query_row([], |row| row.get(0))?)
+    })
+    .await?
+}
+
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub states: std::collections::BTreeMap<i32, i64>,
+    pub full: bool,
+}
+
+pub(crate) async fn batch(db: &Db, now: i64) -> Result<Batch> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<Batch> {
+        let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = db.unchecked_transaction()?;
+        let mut result = Batch::default();
+        let expired = tx.execute(
+            "DELETE FROM calendar_alarm WHERE event_id IN
+             (SELECT event_id FROM calendar_alarm WHERE next IS NULL AND until<=?1 LIMIT 64)",
+            [now],
+        )?;
+        let docs = tx.prepare_cached(&format!(
+            "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
+             AND r.next<=?1 ORDER BY r.next LIMIT ?2"
+        ))?.query_map(params![now, 64 - expired], Document::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        result.full = expired + docs.len() == 64;
+        for doc in docs {
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let found = alarms(&doc.raw()?, doc.zone.as_deref(), now, deadline)?;
+            if found.timed_out {
+                tx.execute(
+                    "UPDATE calendar_alarm SET next=?2,until=NULL WHERE event_id=?1",
+                    params![doc.id, now + RETRY],
+                )?;
+                continue;
+            }
+            if !found.ringing.is_empty() {
+                let state = record(&tx, doc.account, doc.id.parse()?)?;
+                result.states.insert(doc.account, state);
+            }
+            let mut times = Times::from(&found, now);
+            if let Some(times) = &mut times {
+                times.advance();
+            }
+            store(&tx, doc.account, &doc.id, times)?;
+        }
+        tx.commit()?;
+        Ok(result)
+    })
+    .await?
+}

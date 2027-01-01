@@ -119,12 +119,16 @@ pub(super) fn build(
             let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
             let raw = event.document()?;
             let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
-            let built = prepare(
+            let mut built = prepare(
                 &raw,
                 zone.as_deref(),
                 range,
                 (source.retrying || !first).then_some(deadline),
             );
+            // The ready frame covers everything already ringing in this batch.
+            if let Some(times) = &mut built.alarm {
+                times.advance();
+            }
             Ok(RebuildRow {
                 event,
                 parsed,
@@ -257,6 +261,7 @@ fn write_row(
                 id,
                 range,
                 Prepared {
+                    alarm: None,
                     expanded: None,
                     people: None,
                     pim: None,

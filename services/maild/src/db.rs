@@ -695,6 +695,16 @@ CREATE TABLE IF NOT EXISTS calendar_item_window (
     ready INTEGER NOT NULL DEFAULT 0,
     max_duration INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS calendar_alarm (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    first INTEGER NOT NULL,
+    next INTEGER,
+    until INTEGER
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_alarm_get ON calendar_alarm(account_id, first);
+CREATE INDEX IF NOT EXISTS idx_alarm_next ON calendar_alarm(next) WHERE next IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_alarm_expiry ON calendar_alarm(until) WHERE next IS NULL;
 CREATE TABLE IF NOT EXISTS calendar_item_index (
     event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
