@@ -93,8 +93,16 @@ fn alarm_stops_an_hour_after_the_event() {
 fn alarm_keeps_the_time_on_the_clock_when_it_changes() {
     // Sydney: back one hour on 4 April 2027, forward on 3 October 2027, both at night.
     for (start, day, hours) in [
-        ("20270404T090000", "2027-04-02T22:00:00Z", "2027-04-02T23:00:00Z"),
-        ("20271003T090000", "2027-10-01T23:00:00Z", "2027-10-01T22:00:00Z"),
+        (
+            "20270404T090000",
+            "2027-04-02T22:00:00Z",
+            "2027-04-02T23:00:00Z",
+        ),
+        (
+            "20271003T090000",
+            "2027-10-01T23:00:00Z",
+            "2027-10-01T22:00:00Z",
+        ),
     ] {
         for (trigger, due) in [("-P1D", day), ("-PT24H", hours)] {
             let raw = file(&event(&format!(
@@ -161,7 +169,9 @@ fn alarm_of_a_todo_rings_until_it_is_done() {
     // No date: only an alarm at a moment can ring.
     let raw = file(&todo(&bell));
     assert_eq!(times(&raw, "2027-03-01T00:00:00Z"), (vec![], None));
-    let raw = file(&todo(&alarm("TRIGGER;VALUE=DATE-TIME:20270104T120000Z\r\n")));
+    let raw = file(&todo(&alarm(
+        "TRIGGER;VALUE=DATE-TIME:20270104T120000Z\r\n",
+    )));
     let found = look(&raw, "2027-03-01T00:00:00Z");
     assert_eq!(found.ringing[0].due, ms("2027-01-04T12:00:00Z"));
     assert_eq!(found.ringing[0].start, None);
@@ -296,11 +306,7 @@ fn alarm_of_a_changed_date_is_its_own() {
         ))
     };
     let now = "2027-01-05T12:00:00Z";
-    let moved = daily(
-        "20270104",
-        &bell,
-        &changed(&alarm("TRIGGER:-PT30M\r\n")),
-    );
+    let moved = daily("20270104", &bell, &changed(&alarm("TRIGGER:-PT30M\r\n")));
     assert_eq!(times(&moved, now).1, Some(ms("2027-01-06T04:30:00Z")));
     let found = look(&moved, "2027-01-06T05:00:00Z");
     assert_eq!(found.ringing.len(), 1);

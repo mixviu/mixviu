@@ -283,9 +283,8 @@ impl Look<'_> {
             Place::default()
         };
         for alarm in alarms {
-            let fixed = repeated
-                && alarm.original.is_none()
-                && matches!(alarm.trigger, Trigger::At(_));
+            let fixed =
+                repeated && alarm.original.is_none() && matches!(alarm.trigger, Trigger::At(_));
             let copied = alarm.original.is_some()
                 && matches!(alarm.trigger, Trigger::At(_))
                 && alarms
@@ -304,12 +303,7 @@ fn repeated(schedule: &Schedule) -> bool {
 }
 
 /// What rings at `now`, and when to look again. `zone` is the account's.
-pub(crate) fn alarms(
-    raw: &str,
-    zone: Option<&str>,
-    now: i64,
-    deadline: Instant,
-) -> Result<Alarms> {
+pub(crate) fn alarms(raw: &str, zone: Option<&str>, now: i64, deadline: Instant) -> Result<Alarms> {
     let written = davproto::ical::alarms(raw, zone)?;
     if written.is_empty() {
         return Ok(Alarms::default());

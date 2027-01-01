@@ -42,7 +42,8 @@ pub fn alarms(raw: &str, calendar_zone: Option<&str>) -> Result<Vec<Alarm>> {
                 trigger: trigger(found.alarm)?,
                 text: found.alarm.value("DESCRIPTION").map(unescape_text),
                 // Thunderbird marks the whole item.
-                acknowledged: utc(found.alarm, "ACKNOWLEDGED").max(utc(found.owner, "X-MOZ-LASTACK")),
+                acknowledged: utc(found.alarm, "ACKNOWLEDGED")
+                    .max(utc(found.owner, "X-MOZ-LASTACK")),
                 original: found.original,
                 key: found.key,
             })

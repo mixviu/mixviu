@@ -1335,7 +1335,10 @@ mod tests {
         let mut both = moved.clone();
         both["alarms"] = json!([{"action":"DISPLAY","trigger":"-PT5M"}]);
         let patched = patch_item(&raw, &both).unwrap();
-        assert_eq!(its(&patched), json!([{"action":"DISPLAY","trigger":"-PT5M"}]));
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT5M"}])
+        );
         let cancelled = json!({"changes":{(key):{"cancelled":true}}});
         let patched = patch_item(&raw, &cancelled).unwrap();
         assert_eq!(patched.matches("BEGIN:VALARM").count(), 2);
