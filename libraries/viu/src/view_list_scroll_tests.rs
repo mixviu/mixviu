@@ -227,7 +227,8 @@ child: {widget:button, label:Go, on_click:child}
     draw(&mut view, vec![]);
     let viewport = view.scroll_layouts.last().unwrap().1;
     let row = view.geometry["one#tile"];
-    let inside = egui::pos2(row.right() - 10., viewport.center().y);
+    // Clear of both the child button and the floating scrollbar.
+    let inside = egui::pos2(row.center().x, viewport.center().y);
     let outside = egui::pos2(inside.x, viewport.bottom() + 30.);
     assert!(row.contains(outside));
     for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
