@@ -5,6 +5,7 @@
 use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 #[cfg(test)]
 #[path = "roles_contrast_tests.rs"]
@@ -597,8 +598,64 @@ pub struct Roles {
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
+    control_selection: OnceLock<ControlSelection>,
     /// Status projections whose shared-hue ramp could not clear all surfaces.
     pub status_fallbacks: Vec<&'static str>,
+}
+
+/// A persistent control highlight: the selected fill, kept wherever it stands
+/// clear of the page, with the stronger of black and white as its ink.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlSelection {
+    pub fill: LinearRgba,
+    pub hover: LinearRgba,
+    pub ink: LinearRgba,
+}
+
+impl ControlSelection {
+    /// The fill's contrast with the page. A dark page leaves no room for this
+    /// step below it, so its highlight is always the lighter one: a darker fill
+    /// disappears on a dimmed monitor.
+    pub const STEP: f64 = 1.8;
+    pub const INK: f64 = 7.0;
+
+    /// Keep the highlight when its label already matches the neighbouring
+    /// labels. Otherwise solve from the same hue with their contrast floor.
+    pub fn beside(self, ink: LinearRgba, surface: LinearRgba) -> Self {
+        let floor = Self::INK.max(ratio(ink, surface));
+        if ratio(self.ink, self.fill) >= floor && ratio(self.fill, surface) >= Self::STEP {
+            self
+        } else {
+            Self::new(self.fill, surface, floor)
+        }
+    }
+
+    fn new(seed: LinearRgba, surface: LinearRgba, floor: f64) -> Self {
+        let score = |fill, ink| (ratio(fill, surface) / Self::STEP).min(ratio(fill, ink) / floor);
+        let (fill, ink, pole) = [
+            (LinearRgba::BLACK, LinearRgba::WHITE),
+            (LinearRgba::WHITE, LinearRgba::BLACK),
+        ]
+        .map(|(ink, pole)| {
+            let fill = repair_lightness(seed, |fill| score(fill, ink));
+            (fill, ink, pole)
+        })
+        .into_iter()
+        .filter(|(fill, ink, _)| score(*fill, *ink) >= 1.0)
+        .min_by(|(a, ..), (b, ..)| ratio(seed, *a).total_cmp(&ratio(seed, *b)))
+        .unwrap_or_else(|| {
+            if ratio(surface, LinearRgba::WHITE) > ratio(surface, LinearRgba::BLACK) {
+                (LinearRgba::WHITE, LinearRgba::BLACK, LinearRgba::WHITE)
+            } else {
+                (LinearRgba::BLACK, LinearRgba::WHITE, LinearRgba::BLACK)
+            }
+        });
+        Self {
+            fill,
+            hover: gamma(fill, pole, 0.04),
+            ink,
+        }
+    }
 }
 
 impl Roles {
@@ -970,12 +1027,24 @@ impl Roles {
             scale,
             values,
             selection: selected,
+            control_selection: OnceLock::new(),
             status_fallbacks,
         })
     }
 
     pub fn colour(&self, name: &str) -> Option<LinearRgba> {
         self.values.get(name).map(|r| r.colour)
+    }
+
+    /// Resolve the selected control faces when a scene needs them.
+    pub fn control_selection(&self) -> ControlSelection {
+        *self.control_selection.get_or_init(|| {
+            ControlSelection::new(
+                self.values["selected"].colour,
+                self.values["surface"].colour,
+                ControlSelection::INK,
+            )
+        })
     }
 
     /// Every native window outline shares the panel edge's border role.
@@ -991,6 +1060,12 @@ impl Roles {
 
     /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
     pub fn panel(&self, name: &str) -> Option<LinearRgba> {
+        match name {
+            "selected" => return Some(self.control_selection().fill),
+            "selected-hover" => return Some(self.control_selection().hover),
+            "selected-foreground" => return Some(self.control_selection().ink),
+            _ => {}
+        }
         self.colour(match name {
             "background" => "surface",
             "foreground" => "ink",
@@ -1000,8 +1075,6 @@ impl Roles {
             "accent-fill" => "accent",
             "accent-hover" => "accent.hover",
             "accent-soft" => "accent.soft",
-            "selected-hover" => "selected.hover",
-            "selected-foreground" => "selected.ink",
             "highlight-foreground" => "highlight.ink",
             "selected-border" => "selected.border",
             "selected-hover-border" => "selected.hover.border",
