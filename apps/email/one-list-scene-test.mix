@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+
+connect_mail_fixture()
+
+$wire_data.a.items=blended_fixture("mail",{id:"chat-a",peer:{},unread:0})
+$event_key=$surface_key.make("a","event","mail","2027-02-08")
+$rows=[$surface_kinds.row("a","event",$wire_data.a.items[0])]
+check(surface_intent({id:"emails",value:{event:"activate",key:$event_key}}).rc==0,"mixed event opens from the email table")
+$scene=email_scene_model()
+check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"event uses the existing event reader")
+check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
+  ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
+verify_scene("mixed event reader")
+verify_pane_button("event","pim-reader","pim-list-toggle")
+$before_item=$wire_data.a.open_item;$before_key=$wire_data.a.open_key
+$wire_data.a.open_key=$surface_key.make("a","mail","waiting")
+$wire_data.a.open_item=one_list_fixture("a","mail",{}).ahead.rows[0]
+$wire_data.a.open_item.held.sendAt=0
+$wire_data.a.open_item.list_now=1
+check(email_scene_model().reader_kind=="held","fixture opens a held message")
+verify_pane_button("held message","pim-reader","pim-list-toggle")
+$wire_data.a.open_item=$before_item;$wire_data.a.open_key=$before_key
+$mail_key=$surface_key.make("a","mail","mail")
+push($rows,$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"",date:"",unread:false}))
+surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key],focus:0}})
+$scene=email_scene_model()
+check($scene.values["mixed-selection-line"]=="2 selected · No shared actions","mixed selection reports its size and shared actions")
+$menu=filter($actions.registry(action_context()),fn($a)=$a.id=="mail.delete" or $a.id=="mail.move")
+check(all($menu,fn($a)=not $a.enabled),"mixed selection hides mail-only actions")
+check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete still gives a read-only notice")
+verify_scene("mixed selection")
+
+$one_list=one_list_fixture("a","mail",{kind:"pair",id:"chat-a",peer:{name:"Ann"},topic:"Chat",unread:0})
+$mixed_wire=require("one-list-wire.mix")
+fn fixture_mail_rows($messages)
+  return map($messages,fn($mail)=$surface_kinds.row("a","mail",{id:$mail.id,subject:$mail.subject,sender:"Ann",date:"Today",unread:true}))
+end
+$only_past=merge($one_list,{ahead:{total:0,cursor:nil,rows:[]}})
+$fixture_list=$mixed_wire.project($only_past,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$only_past
+$wire_data.a.items=$fixture_list.items
+check(not any(email_scene_model().values.emails.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
+verify_scene("Item/query with only past",true)
+
+$fixture_list=$mixed_wire.project($one_list,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$one_list
+$wire_data.a.items=$fixture_list.items
+$mail_selection=[$mail_key];$mail_focus=$mail_key
+$scene=email_scene_model()
+check($scene.values.emails.focused_key==$mail_key,"focus stays on the mail key")
+check(deep_eq(map(slice($scene.values.emails.rows,0,4),fn($r)=$r.kind ?? $r.divider),["event","mail","Now","mail"]),"soonest sits just above Now and newest below")
+check(deep_eq($scene.values.emails.selected_keys,[$mail_key]),"the table has one selection")
+$wire_data.a.one_list.indexPending=true
+$wire_data.a.one_list.recurrenceLimited=true
+$wire_data.a.list_args={_item_query:{text:"planning",show:["mail","chat","event"]}}
+$notices=email_scene_model().now_list
+check($notices.index_pending and $notices.recurrence_limited and $notices.search_mail_and_chat,"the list and reader get maild's notices")
+$desk=one_list_desk_fixture("a")
+$mixed_wire.check($desk,"a",{sides:["ahead","past"],limit:20})
+$fixture_list=$mixed_wire.project($desk,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$desk
+$wire_data.a.items=$fixture_list.items
+$wire_data.a.one_list.ahead.total=8
+$wire_data.a.one_list.ahead.cursor="desk-ahead-next"
+check(email_scene_model().values.emails.rows[0].label=="5 more ahead","the toggle uses the server total across pages")
+$wire_data.a.one_list=$desk
+$shown=email_scene_model().values.emails.rows
+check($shown[0].label=="3 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
+verify_scene("Item/query with both sides",true,true)
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
+$shown=email_scene_model().values.emails.rows
+check($shown[0].label=="Show fewer" and $shown[7].divider=="Now" and len($shown)==28,"expansion stays in memory")
+verify_scene("Item/query with ahead opened",true,true)
+if $native then
+  $blank_headers=email_scene_model()
+  $blank_headers.values.emails.columns=map($blank_headers.values.emails.columns,fn($column)=merge($column,{label:""}))
+  send "viu-local" "scene.validate" body={source:$source,model:$blank_headers,draw:true,paint_text:"Now"}
+  check($rc==0 and $reply.painted==true,"the blank headers from the desk trial draw in the real scene")
+
+  $wire_list_targets.a="refused"
+  $wire_data.a.one_error={ticket:"refused",message:"Invalid Item/query page."}
+  send "viu-local" "scene.validate" body={source:$source,model:email_scene_model(),draw:true,paint_text:"Try again"}
+  check($rc==0 and $reply.painted==true,"the refused page visibly offers Try again")
+  $wire_data.a.one_error=nil
+end
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
+$wire_data.a.one_list.past.rows=[]
+$rows=filter($rows,fn($r)=$r.side=="ahead")
+$scene=email_scene_model()
+check($scene.values.emails.rows[-1].divider=="Now" and $scene.values.emails.after_divider=="No emails","Now stays with the empty text when there is nothing past")
+$wire_data.a.one_list.ahead={total:0,cursor:nil,rows:[]}
+$wire_data.a.ahead_expanded=true
+$rows=[]
+check(len(email_scene_model().values.emails.rows)==0,"nothing ahead also hides the toggle while expanded")
