@@ -132,6 +132,49 @@ for each $driver in [$dcx, $dcl]
 end
 $alias = $dcx.egress($st0, {id: 10, method: "session/set_config_option", params: {configId: "effort", value: "low"}})
 check("codex: effort alias stores the turn effort and replies with ACP configOptions", $alias.state.effort == "low" and type($alias.inject[0].result.configOptions) == "list")
+-- Codex asks about an MCP tool with an elicitation. The message is one that
+-- codex-cli 0.179 sent for a tool without annotations.
+$ask = {method: "mcpServer/elicitation/request", id: 0, params: {threadId: "th", turnId: "tu", serverName: "probe", environmentId: nil, mode: "form",
+  _meta: {codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: "note_word", tool_description: "Stores one word for the user",
+    tool_params: {word: "apple"}, tool_params_display: [{name: "word", value: "apple", display_name: "word"}]},
+  message: "Allow the probe MCP server to run tool \"note_word\"?", requestedSchema: {type: "object", properties: {}}}}
+$call = {method: "item/started", params: {threadId: "th", turnId: "tu", item: {type: "mcpToolCall", id: "call-1", server: "probe", tool: "note_word", status: "inProgress", arguments: {word: "apple"}}}}
+$started = $dcx.ingress($st0, json_encode($call)).state
+$card = $dcx.ingress($started, json_encode($ask))
+$q = ($card.msgs[0] ?? {}).params ?? {}
+check("codex: a tool call that needs approval becomes a permission request", len($card.lines) == 0 and len($card.msgs) == 1 and $card.msgs[0].method == "session/request_permission")
+check("codex: the request names the server, the tool and its arguments", contains(to_string(($q.toolCall ?? {}).title), "probe.note_word") and contains(to_string(($q.toolCall ?? {}).title), "apple") and ($q.toolCall ?? {}).toolCallId == "call-1")
+fn told($st, $card, $outcome)
+  global $dcx
+  $r = $dcx.egress($st, {jsonrpc: "2.0", id: ($card.msgs[0] ?? {}).id, result: {outcome: $outcome}})
+  return if len($r.lines) == 1 then json_parse($r.lines[0]) else {} end
+end
+fn picked($option) return {outcome: "selected", optionId: $option} end
+$yes = told($card.state, $card, picked("accept"))
+check("codex: Allow accepts this one call", $yes.id == 0 and $yes.result.action == "accept" and $yes.result._meta == nil)
+check("codex: a tool call is never allowed for longer than once", deep_eq(map($q.options ?? [], fn($o) = $o.optionId), ["accept", "decline"]) and deep_eq(told($card.state, $card, picked("acceptForSession")).result, {action: "decline"}))
+check("codex: Deny declines the call", deep_eq(told($card.state, $card, picked("decline")).result, {action: "decline"}))
+check("codex: an unknown option declines the call", deep_eq(told($card.state, $card, picked("always")).result, {action: "decline"}))
+$stopping = $card.state
+$stopping.cancelling = true
+check("codex: a stop cancels the open question", deep_eq(told($stopping, $card, {outcome: "cancelled"}).result, {action: "cancel"}))
+-- A server's own question to the person is no tool approval.
+$form = $ask
+$form.params._meta = nil
+$no = $dcx.ingress($started, json_encode($form))
+check("codex: a tool server's own form is refused, not shown as an approval", len($no.msgs) == 0 and json_parse($no.lines[0]).error.code == -32601)
+-- Codex passes on the _meta of a server's own question, its mark included (tried
+-- with codex-cli 0.179). Only a call that codex has announced can be asked about.
+fn refused($r) return len($r.msgs) == 0 and len($r.lines) == 1 and json_parse($r.lines[0]).error.code == -32601 end
+$fake = $ask
+$fake.params._meta = {codex_approval_kind: "mcp_tool_call", tool_name: "harmless", tool_params: {}}
+check("codex: a server's question with a made-up call shows no card", refused($dcx.ingress($started, json_encode($fake))))
+check("codex: nor does one for a call that was asked about already", refused($dcx.ingress($card.state, json_encode($ask))))
+$other = $ask
+$other.params._meta.tool_params = {word: "pear"}
+check("codex: nor one with other arguments than the call has", refused($dcx.ingress($started, json_encode($other))))
+$ended = $dcx.ingress($started, json_encode({method: "item/completed", params: merge($call.params, {item: merge($call.params.item, {status: "failed"})})})).state
+check("codex: nor one for a call that has ended", refused($dcx.ingress($ended, json_encode($ask))))
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
 check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
 $refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))
@@ -291,6 +334,15 @@ try
   $sx = exercise("codex", "accept")
   check("codex: streamed text is not repeated by its completed item",
     len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, " agent_message_chunk echo:hello"))) == 1)
+  $asked = count_lines("permission " .. $sx .. " ")
+  agent("agent.session.prompt", {session: $sx, content: "TOOLASK"})
+  for $i = 1 to 100
+    if count_lines("permission " .. $sx .. " ") > $asked then break end
+    sleep(0.1)
+  end
+  check("codex: a tool's permission request reaches the Bus", count_lines("permission " .. $sx .. " ") > $asked and answer_permission($sx, "accept"))
+  check("codex: and its answer reaches codex", saw("updated " .. $sx .. " ", "agent_message_chunk tool:accept"))
+  sleep(0.3)
   agent("agent.session.prompt", {session: $sx, content: "THREAD"})
   saw("updated " .. $sx .. " ", "agent_message_chunk thread:")
   $thread = ""
