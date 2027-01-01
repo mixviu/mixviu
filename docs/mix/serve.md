@@ -549,8 +549,8 @@ automatically trusted). The real error — with the command, handler index, and
 the failing line — is **logged instead**, and that's where you debug:
 
 - **Interactive** (`mix --serve foo.mix` in a terminal): faults print straight
-  to the terminal, e.g. `ERROR … Handler body errored … command=risky.op
-  error=Runtime error at line 2: …`.
+  to the terminal, e.g. `ERROR … Handler risky.op[0] errored: Runtime error
+  at line 2: … (handler remains registered)`.
 - **Under systemd** (the citizen has no terminal): the fault goes to journald —
   `journalctl -t mix-shell -f` (filter further on the `service = <svc>` field).
 

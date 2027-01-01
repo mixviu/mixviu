@@ -6,6 +6,25 @@ fn _id($s)
   return type($s) == "string" and re_match($s, '^[a-z][a-z0-9-]{0,31}$')
 end
 
+fn valid_id($s) = _id($s)
+
+-- The flat settings fields of a definition as `scout.get` shows it. A name that settings don't know stays
+-- as it is, so that they refuse it by name.
+fn flat_fields($d)
+  $out = {}
+  for $k in keys($d)
+    if $k == "scout" then continue end
+    if ($k == "schedule" or $k == "actions") and type($d[$k]) == "map" then
+      for $part in keys($d[$k])
+        $out[$k .. "." .. $part] = $d[$k][$part]
+      end
+    else
+      $out[$k] = $d[$k]
+    end
+  end
+  return $out
+end
+
 fn _command($s)
   return type($s) == "string" and byte_length($s) <= 96 and re_match($s, '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$')
 end
