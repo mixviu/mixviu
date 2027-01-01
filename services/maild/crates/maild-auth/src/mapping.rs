@@ -88,9 +88,9 @@ pub fn surface_dkim_parse_errors<'x>(
 }
 
 pub(crate) fn map_dkim_signature(out: &DkimOutput<'_>) -> DkimSignatureResult {
-    let (d, s) = match out.signature() {
-        Some(sig) => (sig.d.clone(), sig.s.clone()),
-        None => (String::new(), String::new()),
+    let (d, s, signed_headers) = match out.signature() {
+        Some(sig) => (sig.d.clone(), sig.s.clone(), sig.h.clone()),
+        None => Default::default(),
     };
     let result = match out.result() {
         DkimResult::Pass => DkimSignatureOutcome::Pass,
@@ -100,7 +100,12 @@ pub(crate) fn map_dkim_signature(out: &DkimOutput<'_>) -> DkimSignatureResult {
         DkimResult::PermError(_) => DkimSignatureOutcome::PermError,
         DkimResult::None => DkimSignatureOutcome::Neutral,
     };
-    DkimSignatureResult { d, s, result }
+    DkimSignatureResult {
+        d,
+        s,
+        signed_headers,
+        result,
+    }
 }
 
 /// Collapse per-signature outcomes into a message-level outcome. The
@@ -339,11 +344,13 @@ mod tests {
             DkimSignatureResult {
                 d: "a".into(),
                 s: "x".into(),
+                signed_headers: vec![],
                 result: DkimSignatureOutcome::Fail,
             },
             DkimSignatureResult {
                 d: "b".into(),
                 s: "y".into(),
+                signed_headers: vec![],
                 result: DkimSignatureOutcome::Pass,
             },
         ];
@@ -356,11 +363,13 @@ mod tests {
             DkimSignatureResult {
                 d: "a".into(),
                 s: "x".into(),
+                signed_headers: vec![],
                 result: DkimSignatureOutcome::PermError,
             },
             DkimSignatureResult {
                 d: "b".into(),
                 s: "y".into(),
+                signed_headers: vec![],
                 result: DkimSignatureOutcome::TempError,
             },
         ];
@@ -377,6 +386,7 @@ mod tests {
         let sigs = vec![DkimSignatureResult {
             d: "a".into(),
             s: "x".into(),
+            signed_headers: vec![],
             result: DkimSignatureOutcome::Neutral,
         }];
         assert_eq!(collapse_dkim_outcome(&sigs), DkimOutcome::None);

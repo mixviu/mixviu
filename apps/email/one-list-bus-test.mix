@@ -39,6 +39,20 @@ equal(wire_start("email.open",{key:$page.ahead.rows[1].key}).rc,0)
 
 $wire_data.one.chat_show="events"
 $wire_data.one.person="different@example.com"
+equal(agent_list({mailbox:"in",text:"planning"},$first).query,
+  {limit:100,sides:["ahead","past"],show:["mail","chat","event"],text:"planning"})
+equal(agent_list({person:[$ann.email]},$first).query,
+  {limit:100,sides:["ahead","past"],show:["mail","chat","event"],person:[$ann.email]})
+equal(agent_list({},$first).query,{limit:100,sides:["ahead","past"],show:["mail","chat","event"]})
+$wire_sessions.one=$session
+$wire_data.one.box="in"
+$wire_data.one.chat_show="chats"
+equal(wire_start("email.list",{mailbox:"in",query:"planning",ascending:true},{headers:{"viu-call":"agent"}}).rc,0)
+$legacy=last_job().args
+equal([$legacy._item_query,$legacy.person,$legacy.chat_show,$legacy.query,$legacy.ascending],[nil,nil,"all","planning",true])
+equal(wire_start("email.search",{mailbox:"in",text:"planning"},{headers:{"viu-call":"agent"}}).rc,0)
+equal([last_job().args.person,last_job().args.chat_show],[nil,"all"])
+$wire_sessions.one=one_list_offer($session)
 $later={accountId:"server",now:$first.now,past:{rows:[],cursor:"next"},states:$first.states}
 $next=agent_list({cursor:$page.past.cursor},$later)
 equal($next.query,{cursor:"maild-past-cursor",limit:100})

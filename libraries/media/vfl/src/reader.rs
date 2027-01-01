@@ -523,6 +523,9 @@ impl Reader {
     pub fn completion_file(&self) -> Option<&'static str> {
         self.completion_file
     }
+    pub fn recorded_error(&self) -> Option<&str> {
+        self.receipt.as_ref()?.get("error")?.as_str()
+    }
     pub fn origin(&self) -> Option<&Value> {
         self.origin.as_ref()
     }

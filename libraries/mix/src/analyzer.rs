@@ -6360,6 +6360,7 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
         " (the text first, then the pattern; it gives every match as a map: match, start, end, and groups if the pattern has any)",
     ),
     ("substring", "substr", " (text, start, length)"),
+    ("index", "index_of", " (haystack, needle)"),
     (
         "format",
         "fmt",

@@ -316,6 +316,43 @@ async fn failed_release_rolls_back_and_stop_races_for_one_result() {
 }
 
 #[tokio::test]
+async fn empty_envelope_sender_excludes_verified_from_for_authorised_local_account() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let bob = crate::db::account::get_by_id(&state.db.conn, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    let alice = crate::smtp::inbound::LocalSubmitter {
+        email: "alice@example.com",
+        aliases: &state.aliases_runtime,
+    };
+    for from in [alice.email, ""] {
+        queue::deliver_local_bytes(
+            &state.db,
+            &state.mailstore,
+            &bob,
+            MESSAGE,
+            from,
+            &bob.email,
+            None,
+            Some(alice),
+        )
+        .await
+        .unwrap();
+        let copies = items(state, 2, MailboxRole::Inbox);
+        assert_eq!(copies.len(), 1);
+        let record = state.mailstore.get_email(2, copies[0]).unwrap();
+        if from.is_empty() {
+            assert_eq!(record.verified_from, None);
+        } else {
+            assert_eq!(record.verified_from.unwrap().address, alice.email);
+        }
+        state.mailstore.delete_email(2, copies[0]).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn local_retry_after_filing_is_idempotent_even_after_recipient_deletes_copy() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
@@ -333,6 +370,7 @@ async fn local_retry_after_filing_is_idempotent_even_after_recipient_deletes_cop
             "alice@example.com",
             "bob@example.com",
             key,
+            None,
         )
     };
     deliver().await.unwrap();
@@ -364,6 +402,7 @@ async fn local_retry_tracks_mailboxes_after_sieve_filing_order_changes() {
             "alice@example.com",
             "bob@example.com",
             key,
+            None,
         )
     };
     put(
@@ -501,7 +540,7 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
         )
         .unwrap();
 
-    let error = crate::jmap::submission::create_submission_strict(
+    let error = crate::jmap::submission::create_bus_submission(
         &state.db,
         &state.mailstore,
         &state.aliases_runtime,
@@ -1208,6 +1247,15 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
         .unwrap();
     assert_eq!(fetched["list"][0]["undoStatus"], "final");
     assert_eq!(fetched["list"][1]["undoStatus"], "pending");
+    let copy = items(state, 2, MailboxRole::Inbox)[0];
+    let proof = state
+        .mailstore
+        .get_email(2, copy)
+        .unwrap()
+        .verified_from
+        .unwrap();
+    assert_eq!(proof.address, "alice@example.com");
+    assert_eq!(proof.how, crate::mailstore::VerificationMethod::Local);
 }
 
 #[tokio::test]

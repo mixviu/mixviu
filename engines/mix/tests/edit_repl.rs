@@ -91,6 +91,70 @@ fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
     );
 }
 
+/// A loop typed one line at a time was refused at its first line, and its body
+/// and its `end` then ran alone.
+#[test]
+fn a_loop_can_be_typed_over_several_lines() {
+    let out = repl(
+        "for $i in [5,6]\nprint(\"in=${i}\")\nend\n\
+         for $i = 7 to 8\nif $i == 8 then\nprint(\"to=${i}\")\nend\nend\n\
+         $n = 0\nwhile $n < 2\n$n = $n + 1\nprint(\"while=${n}\")\nend\n\
+         try\nraise(\"X\", \"no\")\ncatch $e\nprint(\"caught\")\nend\nexit\n",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for wanted in ["in=5", "in=6", "to=8", "while=1", "while=2", "caught"] {
+        assert!(
+            stdout.contains(wanted),
+            "missing {wanted}; stdout: {stdout} stderr: {stderr}"
+        );
+    }
+    assert!(!stdout.contains("to=7"), "stdout: {stdout}");
+    assert!(!stderr.contains("error"), "stderr: {stderr}");
+}
+
+/// The prompt never waits for messages, so a handler typed there could not
+/// fire. Its body used to run line by line as programs.
+#[test]
+fn a_handler_typed_at_the_prompt_is_read_whole_and_refused() {
+    let temp = workdir("handler");
+    let file = temp.path().join("svc.mix");
+    fs::write(
+        &file,
+        "on demo.ping\n  print(\"body\")\nend\nfn twice($x) return $x * 2 end\n",
+    )
+    .unwrap();
+    for typed in [
+        "on demo.ping\nprint(\"body\")\nend",
+        "if true then\non demo.ping\nprint(\"body\")\nend\nend",
+        "print(\"first\"); on demo.ping print(\"body\") end",
+    ] {
+        let out = repl(&format!("{typed}\nprint(\"next\")\nexit\n"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr
+                .matches("on demo.ping: a handler never runs at the prompt")
+                .count(),
+            1,
+            "{typed}: {stderr}"
+        );
+        assert!(stderr.contains("`mix FILE`"), "{typed}: {stderr}");
+        assert!(!stderr.contains("No such file"), "{typed}: {stderr}");
+        assert!(!stdout.contains("body"), "{typed}: {stdout}");
+        assert!(stdout.contains("next"), "{typed}: {stdout}");
+    }
+    // A service file still loads, so that its functions can be tried.
+    let out = repl(&format!(
+        "source \"{}\"\nprint(twice(21))\nexit\n",
+        file.display()
+    ));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("42"), "stdout: {stdout} stderr: {stderr}");
+    assert!(!stderr.contains("a handler never runs"), "{stderr}");
+}
+
 /// `remote`, `lint`, `try` and `install` had the same gap as `edit`. The last
 /// two are asked for help only, so nothing is installed. The general help the
 /// prompt used to print for some of them leaves `$status` alone, so it is set

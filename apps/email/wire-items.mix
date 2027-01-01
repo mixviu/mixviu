@@ -49,6 +49,9 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
       end
       if len($mail)<len($values) then
         $scope=selection_scope($target.account,$values)
+        if $command=="email.delete" and $scope.counts.chat!=nil and $scope.counts.mail!=nil then
+          return wire_refuse("MIXED_SELECTION","Supply only email keys for this action.")
+        end
         if $command=="email.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then
           $target.notice=selection_read_only_notice($scope)
           selection_set_notice($target.notice)
