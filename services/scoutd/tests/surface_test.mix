@@ -25,7 +25,7 @@ fn surface($ctx)
   $t.check($bad.rc != 0 and $bad.value.error_code == "ARGUMENT", "reject unbounded history requests")
   for $id in ["mail", "old", "mail", "mail"]
     sqlexec($db, "INSERT INTO history(ts_utc,node,kind,class,scout,data) VALUES(?,?,?,?,?,?)",
-      ["2026-01-01T00:00:00Z", "fixture", "error", "system", $id, json_encode({scout: $id, error_code: "TEST", text: "private"})])
+      [date_format(time(), "%Y-%m-%dT%H:%M:%SZ", {utc: true}), "fixture", "error", "system", $id, json_encode({scout: $id, error_code: "TEST", text: "private"})])
   end
   sqlclose($db)
   $page = $t.call("scout", "scout.history", {scout: "mail", since_seq: 1, limit: 1})
