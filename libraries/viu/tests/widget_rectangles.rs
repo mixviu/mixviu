@@ -594,15 +594,16 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
 
 #[test]
 fn compound_list_reports_captions_as_secondary() {
-    let source = "---\nscene: 1\nname: rows\ncitizen: test\n---\n```mix\nroot: {widget:list, row:entry, rows:[{id:one, cells:[]}], scroll:false}\nentry: {widget:row, children:[name,detail]}\nname: {widget:text, text:Primary}\ndetail: {widget:text, size:\"design.text_caption\", text:Details}\n```\n";
+    let source = "---\nscene: 1\nname: rows\ncitizen: test\n---\n```mix\nroot: {widget:column, motion:false, children:[list]}\nlist: {widget:list, row:entry, rows:[{id:one, cells:[]}], row_height:24}\nentry: {widget:row, children:[name,detail]}\nname: {widget:text, text:\"Primary\"}\ndetail: {widget:text, size:\"design.text_caption\", text:\"Details\"}\n```\n";
     let mut view = SceneView::new(source).unwrap();
     let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
     let parts = published_parts_at(&mut view, &ctx, 350., 160.);
     let parts = parts
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["id"] == "root")
+        .find(|w| w["id"] == "list")
         .unwrap()["parts"]
         .as_array()
         .unwrap();

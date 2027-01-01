@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn shell_body_text_is_22_points_at_one_and_a_half() {
         let look = body_size_fixture(1.5);
-        let source = "---\nscene: 1\nname: body\ncitizen: test\n---\n```mix\nroot: {widget: text, text: Body}\n```\n";
+        let source = "---\nscene: 1\nname: body\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [text, button]}\ntext: {widget: text, text: Body}\nbutton: {widget: button, label: Save}\n```\n";
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let mut view = crate::view::SceneUi::with_look(
@@ -151,18 +151,20 @@ mod tests {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             view.show(ui, &mut Vec::new());
         });
-        let size = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Body" => {
-                    Some(text.galley.job.sections[0].format.font_id.size)
-                }
-                _ => None,
-            })
-            .unwrap();
         output.textures_delta.clear();
-        assert!((size - 22.0).abs() < 0.001, "{size}");
+        for label in ["Body", "Save"] {
+            let size = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.galley.job.sections[0].format.font_id.size)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!((size - 22.0).abs() < 0.001, "{label}: {size}");
+        }
     }
 
     #[test]

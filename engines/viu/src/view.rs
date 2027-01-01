@@ -612,6 +612,10 @@ impl SceneUi {
     pub(crate) fn text_styles(&self) -> flex::TextStyles {
         let theme = self.theme();
         let scale = self.text_scale();
+        let body_size = self
+            .look
+            .as_ref()
+            .map_or(self.panel.style.body_size, |look| look.length_style.body_size);
         let role = |role| {
             let scale = scale
                 * if role == design::TypographyRole::Mono {
@@ -622,7 +626,7 @@ impl SceneUi {
             let record = design::active_typography(Some(theme.typography()), role);
             flex::TextStyle {
                 size: if role == design::TypographyRole::Ui {
-                    (theme.style().body_size * f64::from(self.text_scale())) as f32
+                    body_size as f32
                 } else if record.font_size > 0.0 {
                     record.font_size as f32 * scale
                 } else {

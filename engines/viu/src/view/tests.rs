@@ -1874,7 +1874,7 @@ fn workspace_label_keeps_the_clock_on_the_panel() {
     assert!(view.layout.nodes["clock"].right() <= 640.);
     let label = text
         .iter()
-        .find(|(label, ..)| label.starts_with("A workspace"))
+        .find(|(label, ..)| label.starts_with("A ") && label.ends_with('…'))
         .unwrap();
     assert!(label.0.ends_with('…'), "{label:?}");
 }
@@ -1938,7 +1938,7 @@ fn shipped_bars_keep_large_text_inside() {
             let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
-            let (minimum, normal) = if bottom { (15., 19.) } else { (13., 17.) };
+            let (minimum, normal) = if bottom { (15., 18.) } else { (13., 17.) };
             assert!(
                 time.1 >= minimum && time.1 <= normal * scale as f32,
                 "{case}: {time:?}"

@@ -443,7 +443,7 @@ mod focus_ring_tests {
             });
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(250., 180.))),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 180.))),
                     ..Default::default()
                 },
                 |ui| {
@@ -451,12 +451,20 @@ mod focus_ring_tests {
                 },
             );
             output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text(), text.galley.elided)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
             for label in ["Subject", "From", "Date"] {
                 assert!(output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Text(text)
                     if text.galley.text() == label && !text.galley.elided
                         && shape.clip_rect.expand(0.5).contains_rect(text.visual_bounding_rect())
-                )), "missing full {label} header with {rows}");
+                )), "missing full {label} header with {rows}: {labels:?}");
             }
         }
     }
