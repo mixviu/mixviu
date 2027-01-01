@@ -431,7 +431,11 @@ fn a_handler_may_open_a_command_line_source() {
         "on timer.tick; print(\"fired\"); exit(); end; $t = timer_once(0.01, \"go\"); print(\"armed\")",
     ] {
         let (code, out, err) = run(&["-c", source]);
-        assert_eq!((code, out.as_str()), (0, "armed\nfired\n"), "{source}: {err}");
+        assert_eq!(
+            (code, out.as_str()),
+            (0, "armed\nfired\n"),
+            "{source}: {err}"
+        );
     }
 }
 
