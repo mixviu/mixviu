@@ -7,6 +7,8 @@ $entries=[{id:"local",user:$me.email}]
 $sent={from:[{email:"ALIAS@example.com"}],to:[$ann,$bob]}
 equal(message_peer(wire_entry("local"),$sent),$ann.email)
 equal(message_peer(wire_entry("local"),merge($sent,{from:[$me]})),$ann.email)
+equal(message_peer(wire_entry("local"),merge($sent,{to:[$me,{email:"ALIAS@example.com"},$ann]})),$ann.email)
+equal(message_peer(wire_entry("local"),merge($sent,{to:[$me]})),"")
 equal(len($calls),0)
 equal(message_from_mail($sent).rc,0)
 equal(latest().args.to,$ann.email)

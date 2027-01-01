@@ -1,0 +1,208 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "surface.mix"
+include "selection.mix"
+include "navigation.mix"
+include "reader-files.mix"
+include "previews.mix"
+include "composer.mix"
+include "forms.mix"
+include "chat-owner.mix"
+include "items-fixture.mix"
+$c=require("core.mix")
+$frame=require("frame.mix")
+$actions=require("actions.mix")
+$chat=require("chat.mix")
+$chat_scene=require("chat-scene.mix")
+$dir=dirname(script_path())
+$source=read_file($dir.."/scene.mix")
+$nodes=data_parse(before(after($source,"```mix\n"),"\n```"))
+$widgets=read_file($dir.."/../../libraries/viu/src/widgets.rs")
+$kinds=map(re_find(before(after($widgets,"pub const KINDS: &[&str] = &["),"];"),'"([^"]+)"'),fn($m)=$m.groups[0])
+$native=false
+try
+  $native=viu_context().host=="viu-local"
+catch $standalone
+  -- Plain mix checks the model directly. A headless host also validates the scene.
+end
+
+$active="";$entries=[];$boxes=[];$box="";$rows=[];$revision=0;$offset=0;$total=0;$message=nil;$connected=false
+$fixture=false;$view="Mail";$status="";$account="No account connected";$mailbox="No mailbox";$reader="No message open"
+$draft={to:"",subject:"",text:""};$push={}
+$chrome={bindings:{},theme_choice:{scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil},
+  theme_effective:{scheme:"mono",mode:"dark"},dialog:nil,macros_open:false,window_close:false}
+fn reader_shown($text)
+  return $text
+end
+fn check($condition,$message)
+  if not $condition then raise("TEST",$message) end
+end
+fn check_icon($button,$id,$label,$icon,$enabled)
+  check(deep_eq([$button.id,$button.kind,$button.label,$button.properties.style,$button.properties.icon,$button.properties.enabled ?? true],
+    [$id,"button",$label,"icon",$icon,$enabled]),$id.." icon, label and eligibility")
+  check($button.properties.button_size=="toolbar",$id.." uses the reader toolbar size")
+  check($nodes[$id].on_intent=="chat.intent" or $nodes[$id].on_intent=="email.intent",$id.." intent route")
+end
+fn resolve_definition($value,$model)
+  if type($value)=="map" then return $value end
+  $parts=split($value," ?? ")
+  check(starts_with($parts[0],'= $model.'),"unexpected definition expression "..$value)
+  $current=$model
+  for $part in split(substr($parts[0],9),".")
+    $current=($current ?? {})[$part]
+  end
+  if $current==nil and len($parts)==2 then return data_parse($parts[1]) end
+  return $current
+end
+fn bounded_text($value,$limit)
+  return type($value)=="string" and byte_length($value)<=$limit
+end
+fn whole_number($n)
+  return type($n)=="number" and $n>=0 and floor($n)==$n
+end
+fn verify_value($control,$value,$where)
+  $p=$control.properties ?? {}
+  $kind=$control.kind
+  if $kind=="command-bar" then
+    check(type($value)=="list" and all($value,fn($a)=type($a.id)=="string" and type($a.enabled)=="bool"),$where.." needs command items")
+  elif contains(["tabs","combo"],$kind) then
+    check(type($value)=="string" and type($p.choices)=="list" and contains($p.choices,$value),$where.." needs a valid choice")
+  elif $kind=="block-list" then
+    check(type($value)=="list" and all($value,fn($r)=type($r.id)=="string" and type($r.kind)=="string"),$where.." needs block ids and kinds")
+    for $key in ["report_scroll","anchor"]
+      if has_key($p,$key) then check(type($p[$key])=="bool",$where.." needs a boolean "..$key) end
+    end
+    if $p.anchor then check(len(unique(map($value,fn($r)=$r.id)))==len($value),$where.." needs unique block ids") end
+    if has_key($p,"jump_bottom") then check(whole_number($p.jump_bottom),$where.." needs a whole jump_bottom") end
+  elif $kind=="tree-table" then
+    check(bounded_text($value.key,4096) and $value.key!="" and type($value.rows)=="list",$where.." needs a key and rows")
+    $columns=$value.columns
+    check(type($columns)=="list" and len($columns)>=1 and len($columns)<=16,$where.." needs 1–16 columns")
+    $ids=[]
+    for $column in $columns
+      check(type($column.id)=="string" and $column.id!="" and type($column.label)=="string",$where.." needs named columns")
+      push($ids,$column.id)
+    end
+    check(len(unique($ids))==len($ids),$where.." column ids must be unique")
+    $keys=[]
+    for $row in $value.rows
+      if $p.style=="gold" and ($row.divider!=nil or $row.action!=nil) then
+        check(type($row.key)=="string" and $row.key!="" and
+          ((bounded_text($row.divider,4096) and len(keys($row))==2) or
+           (bounded_text($row.action,4096) and bounded_text($row.label,4096) and len(keys($row))==3)),$where.." has an invalid divider or action")
+        continue
+      end
+      check(type($row.key)=="string" and $row.key!="" and whole_number($row.depth) and $row.depth<=256,$where.." has an invalid row key or depth")
+      for $flag in ["branch","expanded","selected","focused"]
+        check(type($row[$flag])=="bool",$where.." has an invalid row flag "..$flag)
+      end
+      check(type($row.cells)=="list" and len($row.cells)==len($columns) and all($row.cells,fn($cell)=bounded_text($cell,4096)),$where.." row must match columns")
+      push($keys,$row.key)
+    end
+    check(len(unique($keys))==len($keys),$where.." row keys must be unique")
+    $selection=$value.selected_keys ?? []
+    check(type($selection)=="list" and len(unique($selection))==len($selection) and all($selection,fn($key)=contains($keys,$key)),$where.." selection must be on this page")
+    check($value.focused_key==nil or contains($keys,$value.focused_key),$where.." focus must be on this page")
+  elif contains(["file-tiles","file-previews"],$kind) then
+    check(type($value.expanded)=="bool" and type($value.items)=="list" and len($value.items)<=1024,$where.." needs bounded file items")
+    for $key in ["title","count","size","actions","save_all","open_all","save","open","save_only","undecodable"]
+      check(bounded_text($value[$key],4096),$where.." needs a valid "..$key.." label")
+    end
+    for $item in $value.items
+      for $key in ["key","name","size","label","icon"]
+        check(bounded_text($item[$key],4096),$where.." needs a valid item "..$key)
+      end
+      check(type($item.enabled)=="bool" and type($item.save_only)=="bool",$where.." needs file eligibility")
+      if $kind=="file-previews" then
+        check(type($item.preview)=="map" and bounded_text($item.alt,4096) and bounded_text($item.status,8192),$where.." needs a bounded preview")
+      end
+    end
+  elif contains(["editor","markdown"],$kind) then
+    $budget=if $p.read_only then $p.max_bytes ?? 65536 else 65536 end
+    check(bounded_text($value,$budget),$where.." text exceeds the editor budget")
+    if $p.rows!=nil then check(whole_number($p.rows) and $p.rows>=1 and $p.rows<=100,$where.." has invalid rows") end
+    if has_key($p,"submit_chord") then
+      check(contains(["Shift+Enter","Ctrl+Enter"],$p.submit_chord),$where.." has an invalid submit chord")
+    end
+    if has_key($p,"max_rows") then
+      check(whole_number($p.max_rows) and $p.max_rows>=($p.rows ?? 24) and $p.max_rows<=100,$where.." has invalid max_rows")
+    end
+    if has_key($p,"max_rows") or $p.submit_chord=="Shift+Enter" then
+      check($p.read_only!=true and $p.native_document!=true,$where.." needs an editable text buffer")
+    end
+  elif $kind=="header-form" then
+    -- Only the file requester of this control is used in a chat.
+    if $control.id=="chat-address-headers" then
+      check($value.fields[0].label=="" and $value.attach_label=="",$where.." has no outside label or attachment row")
+      check($value.fields[0].id=="to" and $value.fields[0].visible and deep_eq($value.attachments,[]),$where.." needs a To field")
+    else check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester") end
+    for $key in ["attachment_label","attach_label","remove_label"]
+      check(bounded_text($value[$key],4096),$where.." needs a valid "..$key)
+    end
+    check(type($value.chooser.open)=="bool" and bounded_text($value.chooser.title,4096) and bounded_text($value.chooser.directory,4096),$where.." needs a requester")
+  else
+    check(contains(["label","field","button","separator"],$kind),$where.." needs validation for its kind")
+    check(bounded_text($value,$p.max_bytes ?? 4096),$where.." needs bounded text")
+  end
+end
+fn verify_scene($case,$draw=false,$shows_now=false)
+  $model=email_scene_model()
+  if $native then
+    send "viu-local" "scene.validate" body={source:$source,model:$model,draw:$draw,paint_text:"Now"}
+    check($rc==0 and ($reply ?? {}).valid==true,$case..": viu rejected the scene: "..to_string($result))
+    if $draw then
+      check($reply.drawn==true,$case..": the host did not draw the scene")
+      check($reply.painted==$shows_now,$case..": unexpected Now divider on screen")
+    end
+  end
+  $count=0
+  for $id in sort(keys($nodes))
+    $node=$nodes[$id]
+    if $node.widget!="control" then continue end
+    $control=resolve_definition($node.definition,$model)
+    check(type($control)=="map",$case..": "..$id.." needs a control definition")
+    check($control.id==$id,$case..": control ID "..to_string($control.id).." differs from node "..$id)
+    check(contains($kinds,$control.kind),$case..": unsupported kind "..$control.kind)
+    check(type($control.label)=="string" and type($control.properties ?? {})=="map",$case..": invalid control "..$id)
+    $props=$control.properties ?? {}
+    if $node.on_intent=="chat.intent" or has_key($props,"context") then
+      check(bounded_text($props.context,128) and $props.context!="",$case..": invalid context on "..$id)
+    end
+    if has_key($props,"enabled") then
+      check(type($props.enabled)=="bool",$case..": invalid enabled on "..$id)
+    end
+    verify_value($control,$control.initial,$case..": "..$id)
+    if has_key($model.values,$id) then verify_value($control,$model.values[$id],$case..": model value for "..$id) end
+    $count=$count+1
+  end
+  check($count>=40,"the scene test must cover hidden controls")
+end
+fn verify_pane_button($case,$header,$id="list-toggle")
+  $model=email_scene_model()
+  $node=$nodes[$id]
+  $button=resolve_definition($node.definition,$model)
+  $icon=if $button.kind=="button" then $button.properties.icon else $button.initial[0].icon end
+  check($node.hidden!=true and $icon=="panel-left",$case.." has a list toggle")
+  check(($button.kind=="command-bar")==($nodes[$header].widget=="section"),$case.." uses a bar only in a fixed-height header")
+  check(($nodes[$header].leading ?? $nodes[$header].children[0])==$id,$case.." puts the list toggle first")
+  if $native then
+    $probe=$nodes
+    $probe[$id].definition={id:$id,kind:"label",label:"",initial:"Pane toggle probe",properties:{}}
+    $probe_source=before($source,"```mix\n").."```mix\n"..json_encode($probe).."\n```\n"
+    send "viu-local" "scene.validate" body={source:$probe_source,model:$model,draw:true,paint_text:"Pane toggle probe"}
+    check($rc==0 and $reply.painted,$case.." shows the toggle in the reader")
+  end
+end
+
+fn connect_mail_fixture()
+  global $entries,$active,$wire_views,$connected,$boxes,$box,$wire_data,$wire_sessions,$message,$rows
+  $entries=[{id:"a",name:"Example",enabled:true}]
+  $active="a";$wire_views.a={state:"ready"};$connected=true
+  $boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
+  $wire_data.a={box:$box,boxes:$boxes}
+  $wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+  $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
+    attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:len("a note."),undecodable:false}]}
+  $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
+end

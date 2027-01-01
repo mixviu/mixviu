@@ -12,7 +12,8 @@ fn supported($session)
 end
 fn address_list($card)
   $out=[];$seen={}
-  for $field in values($card.emails ?? {})
+  for $field in sort_by(values($card.emails ?? {}),fn($field)=
+    if type($field.pref)=="number" and $field.pref>=1 and $field.pref<=100 and floor($field.pref)==$field.pref then $field.pref else 101 end)
     $email=$field.address
     if type($email)!="string" or byte_length($email)>255 or re_match($email,"[\\p{Cc}\\p{Bidi_Control}]") then continue end
     try
