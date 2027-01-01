@@ -396,6 +396,43 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_inline_labels_elide_in_a_narrow_table() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
+        widget.properties = json!({"style":"gold","pager":false});
+        let divider = "Upcoming events and held email".repeat(8);
+        let action = "Load more upcoming events and held email".repeat(8);
+        let value = json!({
+            "key":"messages",
+            "columns":[{"id":"title","label":"Title","width":120}],
+            "rows":[{"key":"now","divider":divider},{"key":"more","action":"ahead","label":action}]
+        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(160., 160.))),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
+        );
+        out.textures_delta.clear();
+        for label in [&divider, &action] {
+            let painted = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.as_str() == label.as_str() => {
+                    Some(text)
+                }
+                _ => None,
+            });
+            assert!(
+                painted.is_some_and(|text| text.galley.elided),
+                "inline label was not drawn elided: {label}"
+            );
+        }
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
