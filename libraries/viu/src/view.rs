@@ -151,6 +151,7 @@ impl SceneView {
             .get(key)
             .or_else(|| self.widgets.geometry.get(key))
     }
+    const MAX_NODE_DEPTH: usize = 128;
 
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
@@ -1364,7 +1365,7 @@ impl SceneView {
         depth: usize,
         events: &mut Vec<Event>,
     ) {
-        if depth > 128 {
+        if depth > Self::MAX_NODE_DEPTH {
             return;
         }
         let Some(node) = nodes.get(id) else {
@@ -1391,18 +1392,7 @@ impl SceneView {
             }
         }
         let node = &painted_node;
-        if self.overlays.contains(id) {
-            return;
-        }
-        if node.ports.get("hidden").and_then(Value::as_bool) == Some(true) {
-            return;
-        }
-        if node
-            .ports
-            .get("slot_only")
-            .and_then(Value::as_str)
-            .is_some_and(|name| !self.slots.contains_key(name))
-        {
+        if !self.node_visible(id, node) {
             return;
         }
         let allocated = ui.available_rect_before_wrap();
@@ -2041,9 +2031,8 @@ impl SceneView {
                             || node.ports.contains_key("on_leave");
                         // Match the shell's parent-first hit order when a child
                         // owns an action. Keep ordinary rows in their old order.
-                        let reserve = interactive && (route.is_some() || own_click)
-                            && needs_reservation(node, nodes, route.is_some(), 0);
-                        if reserve && route.is_some() {
+                        let reserve = interactive && self.needs_reservation(node, nodes, depth);
+                        if reserve {
                             // Selectable labels take clicks too. Text beside a
                             // child action must still hit the enclosing row.
                             ui.style_mut().interaction.selectable_labels = false;
@@ -2458,7 +2447,8 @@ impl SceneView {
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), sense)
                             };
-                            if (hit.hovered() || reserve && hit.contains_pointer())
+                            let over = hit.hovered() || reserve && hit.contains_pointer();
+                            if over
                                 && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
@@ -2480,13 +2470,13 @@ impl SceneView {
                             // hover pass must preserve its events or replay entry.
                             let was = ui.ctx().data_mut(|d| {
                                 let was = d.get_temp::<bool>(hover_id).unwrap_or(false);
-                                d.insert_temp(hover_id, hit.hovered());
+                                d.insert_temp(hover_id, over);
                                 was
                             });
-                            if was && !hit.hovered() && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
+                            if was && !over && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
                                 events.push(Event { command: command.into(), body: body("leave") });
                             }
-                            if hit.hovered() && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
+                            if over && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
                                 events.push(Event { command: command.into(), body: body("hover") });
                             }
                         }
@@ -2713,21 +2703,14 @@ impl SceneView {
     }
 
     fn column_grows(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> bool {
-        node.family == "column"
-            && column_children(node, nodes)
-                .any(|(id, child)| self.column_child_visible(id, child) && grows(child))
+        node.family == "column" && self.visible_children(node, nodes).any(|(_, n)| grows(n))
     }
 
     /// For each child that a row draws, whether it takes all the room it is
     /// given. In a row that is not measured, only these families fill, and a
     /// width of the child's own comes before its `fill`.
     fn greedy_children(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> Vec<bool> {
-        children(node)
-            .filter_map(|id| Some((id, nodes.get(id)?)))
-            .filter(|(id, child)| {
-                child.ports.get("hidden") != Some(&Value::Bool(true))
-                    && self.column_child_visible(id, child)
-            })
+        self.visible_children(node, nodes)
             .map(|(_, child)| {
                 matches!(child.family.as_str(), "text" | "row" | "column" | "control")
                     // A titled group draws its own frame, without a fill.
@@ -2740,13 +2723,36 @@ impl SceneView {
             .collect()
     }
 
-    fn column_child_visible(&self, id: &str, node: &Node) -> bool {
+    fn node_visible(&self, id: &str, node: &Node) -> bool {
         !self.overlays.contains(id)
+            && node.ports.get("hidden") != Some(&Value::Bool(true))
             && node
                 .ports
                 .get("slot_only")
                 .and_then(Value::as_str)
                 .is_none_or(|slot| self.slots.contains_key(slot))
+    }
+
+    fn visible_children<'a>(
+        &self,
+        node: &'a Node,
+        nodes: &'a BTreeMap<String, Node>,
+    ) -> impl Iterator<Item = (&'a str, &'a Node)> {
+        children(node)
+            .filter_map(move |id| Some((id, nodes.get(id)?)))
+            .filter(move |(id, child)| self.node_visible(id, child))
+    }
+
+    fn needs_reservation(&self, node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
+        // A child at the drawing limit still receives input.
+        if depth >= Self::MAX_NODE_DEPTH {
+            return false;
+        }
+        self.visible_children(node, nodes).any(|(_, child)| {
+            matches!(child.family.as_str(), "button" | "list")
+                || child.ports.contains_key("on_click")
+                || self.needs_reservation(child, nodes, depth + 1)
+        })
     }
 
     #[expect(
@@ -2765,8 +2771,8 @@ impl SceneView {
         height: f32,
     ) {
         let area = ui.available_rect_before_wrap();
-        let cells: Vec<_> = column_children(node, nodes)
-            .filter(|(id, child)| self.column_child_visible(id, child))
+        let cells: Vec<_> = self
+            .visible_children(node, nodes)
             .map(|(id, child)| {
                 let cache = layout_height_key(
                     ui,
@@ -4747,22 +4753,6 @@ mod scene_button_tests {
         assert_eq!(error.code, "port-max");
         assert!(error.message.contains("1024"));
     }
-}
-
-fn needs_reservation(
-    node: &Node,
-    nodes: &BTreeMap<String, Node>,
-    in_list: bool,
-    depth: usize,
-) -> bool {
-    depth < 128
-        && (node.family == "list"
-            || in_list
-                && depth > 0
-                && (node.family == "button" || node.ports.contains_key("on_click"))
-            || children(node)
-                .filter_map(|child| nodes.get(child))
-                .any(|child| needs_reservation(child, nodes, in_list, depth + 1)))
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
