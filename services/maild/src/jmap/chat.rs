@@ -101,8 +101,8 @@ impl Member {
         ) {
             Err(error) if error.is::<submission_guard::Refusal>() => {
                 let refused = anyhow::Error::new(Refusal::Recipient);
-                if let Some(missing) = error.downcast_ref::<MissingContacts>() {
-                    return Err(refused.context(MissingContacts(missing.0.clone())));
+                if let Ok(missing) = error.downcast::<MissingContacts>() {
+                    return Err(refused.context(missing));
                 }
                 Err(refused)
             }
@@ -269,6 +269,7 @@ fn invalid(description: &str) -> SetError {
     SetError {
         error_type: "invalidProperties".into(),
         description: Some(description.into()),
+        ..Default::default()
     }
 }
 
@@ -319,6 +320,7 @@ fn classify(err: anyhow::Error) -> SetError {
         return SetError {
             error_type: "serverUnavailable".into(),
             description: Some(err.to_string()),
+            ..Default::default()
         };
     }
     let file_error = match err.downcast_ref::<FileError>() {
@@ -330,6 +332,7 @@ fn classify(err: anyhow::Error) -> SetError {
         return SetError {
             error_type: kind.into(),
             description: Some(err.to_string()),
+            ..Default::default()
         };
     }
     let Some(refusal) = err.downcast_ref::<Refusal>() else {
@@ -337,6 +340,7 @@ fn classify(err: anyhow::Error) -> SetError {
         return SetError {
             error_type: "serverFail".into(),
             description: Some("Chat could not be sent.".into()),
+            ..Default::default()
         };
     };
     let kind = match refusal {
@@ -345,16 +349,17 @@ fn classify(err: anyhow::Error) -> SetError {
         Refusal::Rate => "tooManyRequests",
         _ => "invalidProperties",
     };
+    let mut description = refusal.to_string();
+    let mut missing_contacts = Vec::new();
+    if let Ok(missing) = err.downcast::<crate::submission_guard::MissingContacts>() {
+        description.push(' ');
+        description.push_str(&missing.hint());
+        missing_contacts = missing.0;
+    }
     SetError {
         error_type: kind.into(),
-        description: Some(
-            match err.downcast_ref::<crate::submission_guard::MissingContacts>() {
-                Some(missing) => {
-                    format!("{refusal} Ask a person to add {} in Contacts.", missing.0)
-                }
-                None => refusal.to_string(),
-            },
-        ),
+        description: Some(description),
+        missing_contacts,
     }
 }
 

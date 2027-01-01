@@ -108,6 +108,10 @@ pub async fn set(
                         SetError {
                             error_type: kind.into(),
                             description: Some(description),
+                            missing_contacts: e
+                                .downcast::<crate::submission_guard::MissingContacts>()
+                                .map(|missing| missing.0)
+                                .unwrap_or_default(),
                         },
                     );
                 }

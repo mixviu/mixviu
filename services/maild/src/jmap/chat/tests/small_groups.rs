@@ -13,6 +13,7 @@ const G: &str = "gus@example.com";
 async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
     let f = Fixture::new().await;
     create_account(&f.db, C);
+    create_account(&f.db, D);
     let sql = |query: &str| f.db.conn.lock().unwrap().execute_batch(query).unwrap();
     sql(
         r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE email='alice@example.com';
@@ -27,19 +28,41 @@ async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
         SELECT 'b',account_id,id,'b','{"emails":{"a":{"address":"BOB@example.com"}}}' FROM addressbooks WHERE id='a';"#,
     );
     let pair = f.send(f.alice, start(BOB, "hello")).await["chatId"].clone();
-    let denied = f.refuse(f.alice, first(&[BOB, C])).await;
-    assert_eq!(denied["type"], "forbiddenToSend");
-    assert!(denied["description"].as_str().unwrap().contains(C));
+    for address in [D, C] {
+        assert_eq!(
+            f.refuse(f.alice, start(address, "no")).await,
+            json!({
+                "type":"forbiddenToSend",
+                "description":format!("Chat is unavailable for this recipient. Write an email instead. Ask a person to add {address} in Contacts."),
+                "missingContacts":[address]
+            })
+        );
+    }
+    assert_eq!(
+        f.refuse(f.alice, first(&[D, BOB, C])).await,
+        json!({
+            "type":"forbiddenToSend",
+            "description":"Chat is unavailable for this recipient. Write an email instead. Ask a person to add dan@example.com, carol@example.com in Contacts.",
+            "missingContacts":[D,C]
+        })
+    );
     sql(
         r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
         SELECT 'c',account_id,id,'c','{"emails":{"a":{"address":"carol@example.com"}}}' FROM addressbooks WHERE id='a';"#,
     );
     let group = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
     f.send(f.alice, say(&group, "again")).await;
+    // Another member's contacts must never appear in the sender's refusal.
+    sql(r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE email='bob@example.com'"#);
+    let denied = f.refuse(f.alice, first(&[BOB, C])).await;
+    assert_eq!(denied["type"], "forbiddenToSend");
+    assert!(denied.get("missingContacts").is_none());
+    sql("UPDATE accounts SET allowed_recipients=NULL WHERE email='bob@example.com'");
     sql("DELETE FROM contacts WHERE id='b'");
     for id in [&pair, &group] {
         let error = f.refuse(f.alice, say(id, "removed")).await;
         assert_eq!(error["type"], "forbiddenToSend");
+        assert_eq!(error["missingContacts"], json!([BOB]));
         assert!(error["description"].as_str().unwrap().contains("Contacts"));
     }
     assert_eq!(f.history(f.carol(), &group).await.len(), 2);
