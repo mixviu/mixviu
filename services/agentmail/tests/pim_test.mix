@@ -94,6 +94,15 @@ check("verified stranger reply",not allowed("mail.reply",$R.reply_to(signed($eve
 check("no verified reply",not allowed("mail.reply",$R.reply_to($e)))
 $draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$good)
 check("ignore Reply-To",deep_eq($draft.to,[{email:$ann}]) and not contains(json_encode($draft),$eve) and deep_eq($draft.inReplyTo,$good.messageId))
+$odd = merge($good,{messageId:["new@example.test"],references:["a@example.test","x@[192.0.2.1]","no-at","b c@example.test",repeat("l",900) .. "@example.test"],subject:repeat("é",150)})
+$draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd)
+check("an id or subject the server refuses can't stop a reply",deep_eq($draft.references,["a@example.test","new@example.test"])
+  and deep_eq($draft.inReplyTo,["new@example.test"]) and byte_length($draft.subject) <= 200 and starts_with($draft.subject,"Re: é"))
+$odd.messageId = ["no-at"]
+check("no usable id: a reply without the links",not has_key($R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd),"inReplyTo"))
+$odd = merge($odd,{messageId:["new@example.test"],references:map(range(1,150),fn($i) = to_string($i) .. "@example.test")})
+$draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd)
+check("the newest 100 links stay, in order",len($draft.references) == 100 and $draft.references[0] == "52@example.test" and $draft.references[-1] == "new@example.test")
 check("new chat outside contacts",not allowed("chat.send",[$eve]))
 check("pair",not allowed("chat.send",$R.targets({peer:{email:$eve}})))
 $group = {kind:"group",members:[{me:true,email:$me},{email:$ann},{email:$bob}]}

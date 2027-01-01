@@ -602,15 +602,37 @@ fn dispatch_id($turn,$was,$b)
   return $b.line_id
 end
 
+-- The ids maild will write: plain dot-atom ids, its limits on count and size. The
+-- original's sender chose them, so one it refuses must not stop the reply. The
+-- newest are kept.
+fn reply_ids($ids)
+  $atom = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+  $part = $atom .. "(?:\\." .. $atom .. ")*"
+  $out = []
+  $size = 0
+  for $id in reverse($ids)
+    if type($id) == "string" and re_match($id, "^" .. $part .. "@" .. $part .. "$") then
+      $n = byte_length($id) + 2
+      if $n <= 900 and len($out) < 100 and $size + $n <= 16384 then
+        push($out, $id)
+        $size = $size + $n
+      end
+    end
+  end
+  return reverse($out)
+end
+
 fn compose($address, $drafts, $to, $b, $original)
   $e = {from: [{email: $address}], to: map($to, fn($p) = {email: $p}), subject: $b.subject,
     mailboxIds: {}, keywords: {"$seen": true}, textBody: [{partId: "p", type: "text/plain"}], bodyValues: {p: {value: $b.text}}}
   $e.mailboxIds[$drafts] = true
   if $original != nil then
-    $e.subject = "Re: " .. re_replace($original.subject ?? "", '[\r\n\x00]', " ")
-    if len($original.messageId ?? []) > 0 then
-      $e.inReplyTo = $original.messageId
-      $e.references = concat($original.references ?? [], $original.messageId)
+    -- maild takes 200 bytes of subject.
+    $e.subject = prefix_bytes("Re: " .. re_replace($original.subject ?? "", '[\r\n\x00]', " "), 200)
+    $ids = reply_ids($original.messageId ?? [])
+    if len($ids) > 0 then
+      $e.inReplyTo = $ids
+      $e.references = reply_ids(concat($original.references ?? [], $ids))
     end
   end
   return $e

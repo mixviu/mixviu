@@ -263,8 +263,9 @@ fn mark_read($box, $marks)
       $r = call($box, [$request])[0]
       for $id in keys($request[1].update)
         $key = if $request[0] == "Email/set" then "mail:" .. $id else $id end
-        -- Email/set omits a successful no-op when already seen.
-        if has_key($r.updated ?? {}, $id) or ($request[0] == "Email/set" and not has_key($r.notUpdated ?? {},$id) and $r.newState != nil) then
+        -- Email/set omits a successful no-op when already seen. What is gone needs no mark.
+        $gone = (($r.notUpdated ?? {})[$id] ?? {}).type == "notFound"
+        if $gone or has_key($r.updated ?? {}, $id) or ($request[0] == "Email/set" and not has_key($r.notUpdated ?? {},$id) and $r.newState != nil) then
           $done[$key] = $marks[$key]
         else
           push($errors, $request[0] .. ": " .. $R.error_type(((($r.notUpdated ?? {})[$id]) ?? {}).type))

@@ -108,6 +108,7 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
+    if $a.update != nil and $mode == "mark-gone" then return {updated:{},notUpdated:{b:{type:"notFound"}},newState:"n"} end
     if $a.update != nil and $mode == "mark-recovered" then return {updated:{b:nil}} end
     if $a.update != nil then return {updated:{a:nil},notUpdated:{b:{type:"forbidden",description:"private"}}} end
     if $a.destroy != nil then return {destroyed:$a.destroy} end
@@ -356,6 +357,9 @@ $a = $R.read_confirmed($a,$marks.confirmed)
 $restored = $R.restore_answers(json_parse(json_encode($a)))
 check("rebind still suppresses finished mail after partial read failure",
   deep_eq($restored.read_pending,{"mail:b":true}) and len($R.pending(["b"],$R.protect_reads($restored,{}))) == 0)
+$mode = "mark-gone"
+$gone = $M.mark_read($box,$restored.read_pending)
+check("a deleted mail needs no mark",deep_eq($gone.confirmed,{"mail:b":true}) and len($gone.errors) == 0)
 $mode = "mark-recovered"
 $retry = $M.mark_read($box,$restored.read_pending)
 $ready = $R.read_confirmed($restored,$retry.confirmed)
