@@ -842,8 +842,9 @@ for each $case in $panel_cases
     check(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix") == $doc, "exact old document: " .. $case.id)
     check(deep_eq(json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json")), $model), "model capture: " .. $case.id)
   end
-  -- Same mount, same page, and the same visible tree by shape.
-  check(header($panel_source, "window") != nil and deep_eq(json_parse(header($panel_source, "window")), json_parse(header($doc, "window"))), "panel mount unchanged: " .. $case.id)
+  -- Preserve the edge mount and check the design height for the two-line clock.
+  $mount = merge(json_parse(header($doc, "window")), {h: "design.panel_height"})
+  check(deep_eq(json_parse(header($panel_source, "window")), $mount), "panel edge mount and design height: " .. $case.id)
   check(header($panel_source, "name") == "panel" and header($panel_source, "citizen") == "scene-panel", "panel page id scene-panel and behaviour routing")
   -- The visible tree: pinned to its own capture. Until 2026-10-12 it was
   -- compared with the legacy builder's document by shape; the panel left that
