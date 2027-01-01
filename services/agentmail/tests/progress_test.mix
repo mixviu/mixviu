@@ -86,6 +86,9 @@ fn fixture($body,$timeout)
       $submissions = $submissions + 1
       if $mode == "after" then $receipt = true end
       if $mode == "offline" or $submissions == 1 then return {status:502} end
+      if $mode == "denied" then return {status:401} end
+      if $mode == "busy" then return {status:200,body:json_encode({methodResponses:[["error",{type:"limit"},"a"]]})} end
+      if $mode == "refused" then return {status:200,body:json_encode({methodResponses:[[$name,{notCreated:{a:{type:"forbiddenFrom"}}},"a"]]})} end
       if $mode == "conflict" then
         $r = {notCreated:{a:{type:"alreadyExists",existingId:"another"}}}
       else
@@ -259,6 +262,22 @@ for $case in ["after","before","offline","conflict"]
   $receipt = false
   check("acceptance visible before move to Sent",$M.settle_mail($box,$p,1003).key == "mail:draft-1")
 end
+-- The first create got no answer. What fails before maild looks at the key
+-- says nothing about it. A refusal of the create itself comes after that look.
+for $case in ["denied","busy","refused"]
+  $mode = $case
+  $submissions = 0
+  $p = {email:"draft-1",key:"k",at:100}
+  $first = $M.submit_mail($box,$p)
+  $later = $M.settle_mail($box,$p,200)
+  check("a repeat: " .. $case,$submissions == 3 and ($first.pending == true) == ($case != "refused") and ($later.pending == true) == ($case != "refused"))
+end
+$submissions = 1
+$mode = "denied"
+check("the same answer settles a first create",$M.submit_mail($box,{email:"draft-1",key:"k",at:100}).refused == "HTTP401" and $submissions == 2)
+$late = $M.settle_mail(merge($box,{deadline:$time}),{email:"draft-1",key:"k",at:100},200)
+check("no time left settles nothing",$late.pending == true)
+
 -- A second mail to the same person in one turn is refused: the first stays on record.
 $first = {who:"p",act:"mail.send",sent:true,request:"one",payload:"x"}
 $second = {who:"p",act:"mail.send",sent:false,request:"two",payload:"y",before:$first}

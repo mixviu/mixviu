@@ -793,7 +793,10 @@ fn draft_mail($box,$b,$dest)
   return {email:$id}
 end
 
-fn submit_once($box,$attempt,$minimum)
+-- maild looks at the key before it refuses a create, so a refusal settles a
+-- repeat too. An error of the whole call comes before that look: on a repeat
+-- it says nothing about the earlier create, whose answer was lost.
+fn submit_once($box,$attempt,$minimum,$repeat)
   $create = {emailId:$attempt.email}
   $create["https://mixviu.ai/jmap/mail:key"] = $attempt.key
   try
@@ -801,8 +804,8 @@ fn submit_once($box,$attempt,$minimum)
     if type((($s.created ?? {}).a ?? {}).id) == "string" then return {key:"mail:" .. $attempt.email} end
     $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
   catch $msg,$err
-    if $err.code == "NOT_DISPATCHED" then return {timeout:true} end
-    if $err.code != "MAILD_NO" then return {pending:true,why:$R.cause($msg)} end
+    if $err.code == "NOT_DISPATCHED" then return {timeout:true,pending:$repeat} end
+    if $repeat or $err.code != "MAILD_NO" then return {pending:true,why:$R.cause($msg)} end
     $no = {refused:split($msg,": ")[1],why:$R.cause($msg)}
   end
   if contains(["serverFail","invalidResponse","alreadyExists"],$no.refused) then
@@ -812,10 +815,10 @@ fn submit_once($box,$attempt,$minimum)
 end
 
 fn submit_mail($box,$attempt)
-  $r = submit_once($box,$attempt,8)
+  $r = submit_once($box,$attempt,8,false)
   if $r.timeout then return rejected("EmailSubmission/set",{type:"actionTimeout"}) end
   if not $r.pending or $r.fault then return $r end
-  $again = submit_once($box,$attempt,8)
+  $again = submit_once($box,$attempt,8,true)
   if $again.timeout then return merge($r,{timeout:true}) end
   return $again
 end
@@ -829,7 +832,7 @@ end
 fn settle_mail($box,$attempt,$now)
   if not $R.overdue_attempt($attempt,$now) then
     if $attempt.fault then return {pending:true,fault:true} end
-    return submit_once($box,$attempt,0)
+    return submit_once($box,$attempt,0,true)
   end
   if $R.settling($attempt,$now) then return {pending:true} end
   -- A move to Sent between the query and destroy invalidates the destroy.

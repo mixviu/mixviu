@@ -172,6 +172,11 @@ fn settle_submission($address,$box,$id,$force = false)
     later(max(1,$p.next - time()),"submission/" .. $id,$address)
     return nil
   end
+  if not $p.fault and not $R.overdue_attempt($p,time()) then
+    -- Saved before the create leaves, so that the quiet minute holds after a crash.
+    $S.a[$address].unconfirmed[$id].tried = time()
+    save()
+  end
   try
     $r = $M.settle_mail($box,$p,time())
   catch $msg
