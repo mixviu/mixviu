@@ -1888,11 +1888,19 @@ impl Videos {
                     }
 
                     let shown_ms = scrub_state.unwrap_or(position_ms);
+                    // One picture further is a few hundredths of a second, so a
+                    // film that stands shows them. While it plays the same room
+                    // stays free, or the bar would jump at every pause.
+                    let still = phase != Phase::Playing;
+                    let shown = if still {
+                        format_time_exact(shown_ms)
+                    } else {
+                        format_time(shown_ms)
+                    };
+                    let room = if still { "" } else { "   " };
                     let time_text = match duration_ms {
-                        Some(total) => {
-                            format!("{} / {}", format_time(shown_ms), format_time(total))
-                        }
-                        None => format_time(shown_ms),
+                        Some(total) => format!("{shown} / {}{room}", format_time(total)),
+                        None => format!("{shown}{room}"),
                     };
                     ui.label(egui::RichText::new(time_text).monospace());
 
@@ -2461,6 +2469,10 @@ fn format_time(ms: u64) -> String {
     }
 }
 
+fn format_time_exact(ms: u64) -> String {
+    format!("{}.{:02}", format_time(ms), ms % 1000 / 10)
+}
+
 /// Deterministic wire-speaking stub helper for unit and headless capture tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_stub {
@@ -2997,6 +3009,13 @@ mod line_tests {
         rx.try_recv().unwrap();
         assert!(!state.send_command("film", Command::Step { frames: 1 }));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_film_that_stands_shows_hundredths() {
+        assert_eq!(format_time_exact(57_766), "0:57.76");
+        assert_eq!(format_time_exact(57_800), "0:57.80");
+        assert_eq!(format_time_exact(3_600_009), "1:00:00.00");
     }
 
     #[test]
