@@ -1357,7 +1357,10 @@ mod queue_config_tests {
         for (setting, expected) in [
             (serde_json::json!({}), FromLineMode::Log),
             (serde_json::json!({"from_line":"log"}), FromLineMode::Log),
-            (serde_json::json!({"from_line":"refuse"}), FromLineMode::Refuse),
+            (
+                serde_json::json!({"from_line":"refuse"}),
+                FromLineMode::Refuse,
+            ),
         ] {
             let standalone: Config = serde_json::from_value(setting.clone()).unwrap();
             let node: MaildConfig = serde_json::from_value(setting).unwrap();

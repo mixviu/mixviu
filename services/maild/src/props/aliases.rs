@@ -404,7 +404,9 @@ async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<P
         Err(::props::store::StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("aliases store read failed: {e}")),
     };
-    Ok(is_enabled(&snap.value.value).unwrap_or(false).then_some(snap.value.value))
+    Ok(is_enabled(&snap.value.value)
+        .unwrap_or(false)
+        .then_some(snap.value.value))
 }
 
 pub(crate) fn is_enabled(value: &PropValue) -> Option<bool> {

@@ -39,8 +39,8 @@ async fn setup(
     Ok((built, tls, alice, bob))
 }
 
-fn counts(built: &BuiltMaild, bob: i32) -> Result<[usize; 4]> {
-    let inbox = inbox_count(built, bob)?;
+fn counts(built: &BuiltMaild, bob: i32) -> Result<[i64; 4]> {
+    let inbox = i64::try_from(inbox_count(built, bob)?)?;
     let conn = built.app_state.db.conn.lock().unwrap();
     Ok(conn.query_row(
         "SELECT (SELECT count(*) FROM smtp_queue),
@@ -51,12 +51,7 @@ fn counts(built: &BuiltMaild, bob: i32) -> Result<[usize; 4]> {
     )?)
 }
 
-async fn jmap_send(
-    built: &BuiltMaild,
-    alice: i32,
-    data: &str,
-    sender: &str,
-) -> Result<Value> {
+async fn jmap_send(built: &BuiltMaild, alice: i32, data: &str, sender: &str) -> Result<Value> {
     let state = &built.app_state;
     let ms = &state.mailstore;
     let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
@@ -155,7 +150,8 @@ async fn immediate_from_and_envelope() -> Result<()> {
             } else {
                 format!("From: {value}\r\n")
             };
-            let data = format!("{header}To: {BOB}\r\nSubject: private subject\r\n\r\nprivate body\r\n");
+            let data =
+                format!("{header}To: {BOB}\r\nSubject: private subject\r\n\r\nprivate body\r\n");
             let refused = mode == FromLineMode::Refuse && bad.is_some_and(|a| !a.is_empty());
             let warning = if refused { None } else { bad };
             let mut expected = counts(&built, bob)?;
@@ -209,7 +205,8 @@ async fn immediate_from_and_envelope() -> Result<()> {
         }
         for sender in ["other@outside.example", ""] {
             let before = counts(&built, bob)?;
-            let error = jmap_send(&built, alice, "From: alice@example.com\r\n\r\nbody", sender).await?;
+            let error =
+                jmap_send(&built, alice, "From: alice@example.com\r\n\r\nbody", sender).await?;
             assert_eq!(error["type"], "forbiddenMailFrom", "{error}");
             assert_eq!(counts(&built, bob)?, before);
         }

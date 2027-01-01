@@ -91,7 +91,10 @@ pub async fn set(
                         None if matches!(
                             e.downcast_ref::<crate::from_line::Error>(),
                             Some(crate::from_line::Error::Forbidden(_))
-                        ) => "forbiddenFrom",
+                        ) =>
+                        {
+                            "forbiddenFrom"
+                        }
                         None => "serverFail",
                     };
                     let description = if kind == "serverFail" {
