@@ -92,6 +92,7 @@ fn fixture($body,$timeout)
         $r = {created:{a:{id:"sent"}}}
       end
     elif $name == "EmailSubmission/query" then
+      if $mode == "unreachable" then return {status:502} end
       check("query the exact draft",$arg.limit == 1 and deep_eq($arg.filter.emailIds,["draft-1"]))
       $r = {accountId:"acct",queryState:"3",ids:if $receipt then ["sent"] else [] end,position:0,total:if $receipt then 1 else 0 end}
     else
@@ -191,16 +192,14 @@ $turn.by[$goal] = {sent:false,act:$msg.act,who:"first",request:"req",payload:"pa
 $initial = {sent:{w:$turn},answers:$R.record_answer([],$turn,$goal,$turn.by[$goal]),unconfirmed:{},mail_day:0,mailed:1}
 $key = uuid()
 $initial.unconfirmed[$id] = {goal:$goal,request:"req",key:$key,day:0}
-$a = restart($initial)
-$no = $M.settle_mail($box,$a.unconfirmed[$id],1)
-$free = restart($R.settled($a,$id,$no,true))
+$free = restart(restart($initial))
 check("restart before draft releases slot",$free.mailed == 0 and $submissions == 0 and not $R.mail_attempt_blocked($free,$msg))
 for $case in ["after","before","offline","conflict"]
   $mode = $case
   $receipt = false
   $submissions = 0
   $creates = []
-  $a = restart($initial)
+  $a = $initial
   $draft = $M.draft_mail($box,$msg,$dest)
   $a.unconfirmed[$id] = merge($a.unconfirmed[$id],{email:$draft.email,at:100})
   $a = restart($a)
@@ -228,6 +227,11 @@ for $case in ["after","before","offline","conflict"]
   $a = restart($a)
   $p = $a.unconfirmed[$id]
   check("growing pauses and identical create",$p.next == 131 and deep_eq($creates[2],$creates[0]))
+  $mode = "unreachable"
+  $why = ""
+  try $M.settle_mail($box,$p,1000) catch $msg_text $why = $msg_text end
+  check("no decision without maild",$why == "EmailSubmission/query: HTTP502" and not $removed and $R.mail_attempt_blocked($a,$msg))
+  $mode = "reachable"
   for $found in [true,false]
     $receipt = $found
     $ordered = []

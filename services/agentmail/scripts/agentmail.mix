@@ -180,6 +180,15 @@ fn settle_submission($address,$box,$id,$force = false)
   return finish_mail($address,$box,$id,$r,true)
 end
 
+-- Recovery must not depend on agentd answering a wait or a fresh Inbox event.
+fn schedule_submissions($address)
+  $a = $S.a[$address]
+  if $a.paused == "asked" then return nil end
+  for $id in keys($a.unconfirmed)
+    later(max(1,($a.unconfirmed[$id].next ?? 0) - time()),"submission/" .. $id,$address)
+  end
+end
+
 fn dispatch_mail($address,$box,$id,$b,$dest)
   $draft = $M.draft_mail($box,$b,$dest)
   if $draft.refused != nil then return finish_mail($address,$box,$id,$draft,false) end
@@ -706,6 +715,7 @@ fn open($address)
   try
     $S.box[$address] = $M.open($address, $CONF.mailboxes[$address], $R.handler_deadline("start",monotonic()))
     check_verification_notice($address,$S.box[$address].verification)
+    schedule_submissions($address)
     listen($address)
   catch $m
     diagnose($address,$m)
@@ -784,13 +794,16 @@ on timer.tick
 end
 if is_file($KEPT) then
   $was = json_parse(read_file($KEPT))
+  $changed = false
   for each $address in keys($was)
     if $CONF.mailboxes[$address] == nil then
       eprint("agentmail: " .. $address .. " is no longer in the settings; its state is dropped")
       continue
     end
     $S.a[$address] = $R.restore_answers($was[$address])
+    if not deep_eq($S.a[$address],$was[$address]) then $changed = true end
     if $S.a[$address].replacing then
+      $changed = true
       $S.a[$address].replacing = false
       $S.a[$address].replace_failed = true
       note("replacement interrupted",$address)
@@ -799,6 +812,7 @@ if is_file($KEPT) then
     open($address)
     tell_lost($address)
   end
+  if $changed then save() end
 end
 
 fn take_over($address, $session, $managed = false)
@@ -1062,6 +1076,7 @@ on agentmail.resume desc "{address}: offer what is unread again"
   if $S.box[$address] != nil then $S.box[$address].chat_walk = {} end
   save()
   note("resumed", $address)
+  schedule_submissions($address)
   reply(0, json_encode({ok: true}))
   check($address)
 end

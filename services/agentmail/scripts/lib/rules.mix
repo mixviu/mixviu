@@ -834,6 +834,10 @@ end
 
 fn restore_answers($a)
   $a.given = protect_reads($a,$a.given ?? {})
+  -- No submission could have left before the draft ID was durable.
+  for $id in keys($a.unconfirmed ?? {})
+    if $a.unconfirmed[$id].email == nil then $a = settled($a,$id,{refused:"noDraft"},true) end
+  end
   return $a
 end
 

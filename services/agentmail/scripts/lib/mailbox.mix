@@ -823,7 +823,6 @@ end
 -- Read the Email state before asking about the draft. A move to Sent
 -- between the query and destroy must invalidate the destroy.
 fn settle_mail($box,$attempt,$now)
-  if $attempt.email == nil then return rejected("Email/set",{type:"noDraft"}) end
   if not $R.overdue_attempt($attempt,$now) then
     if $attempt.fault then return {pending:true,fault:true} end
     return submit_once($box,$attempt,0)
