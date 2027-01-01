@@ -114,7 +114,7 @@ fn a_scene_button_paints_the_tuned_height_and_label() {
         .insert("tune.style.control".into(), json!(42));
     snapshot
         .values
-        .insert("tune.style.text_label".into(), json!(15));
+        .insert("tune.style.body_size".into(), json!(15));
     let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
     let source = "---\nscene: 1\nname: size\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [save]}\nsave: {widget: button, label: Save}\n```\n";
     let mut scene = SceneUi::with_look(content(source, None, false), look);
@@ -214,11 +214,7 @@ fn shell_button_labels_fit() {
             if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
                 failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
             }
-            let size = if port_text(node, "button_style") == "panel" {
-                scene.text_styles().ui.size
-            } else {
-                scene.theme().style().text_label as f32 * scale
-            };
+            let size = (scene.theme().style().body_size * f64::from(scale)) as f32;
             assert_eq!(
                 text.galley.job.sections[0].format.font_id.size, size,
                 "{case}"
