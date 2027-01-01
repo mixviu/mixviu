@@ -219,6 +219,7 @@ check("first refresh with no open cards restores the full list", status().open =
   status().offset == 0 and len(ids()) == 50 and $state.model.older)
 $refused = show_open(true)
 check("zero open refuses with a hint", not $refused.ok and len($refused.value.hint) > 0)
+check("the filter is already off with zero open", show_open(false).ok and $state.live)
 check("filtering never relists", lists() == 1)
 '
 $errors = []
