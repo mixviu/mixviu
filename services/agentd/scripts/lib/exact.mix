@@ -9,11 +9,11 @@ end
 
 -- The first number in a JSON line that comes out of decoding and encoding with
 -- other digits, or nil: 9007199254740993 becomes 9007199254740992, in any
--- notation. Digits inside strings don't count.
+-- notation, and 1e-400 becomes 0. Digits inside strings don't count.
 fn inexact_number($line)
   $bare = re_replace($line, "\"(?:[^\"\\\\]|\\\\.)*\"", " ")
   for $n in re_split($bare, "[^0-9.eE+-]+")
-    if len($n) > 15 and re_match($n, "^-?[0-9]") and _digits($n) != _digits(json_encode(json_parse($n))) then return $n end
+    if re_match($n, "^-?[0-9]") and _digits($n) != _digits(json_encode(json_parse($n))) then return $n end
   end
   return nil
 end
