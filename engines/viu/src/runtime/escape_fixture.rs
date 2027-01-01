@@ -777,7 +777,7 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
         incoming,
     ));
     let key = ("test".into(), "left".into());
-    for change in ["close", "replace", "press", "reopen"] {
+    for change in ["close", "replace", "reopen"] {
         activate_apps(&bar, "press");
         hold_launcher(&mut bar, "scene-topbar");
         bar.program.presentation(&bar.ctx, &bar.info);
@@ -812,8 +812,8 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
             bar.hold("o_test", "left", "scene-launcher", false);
         }
         bar.program.presentation(&bar.ctx, &bar.info);
-        if matches!(change, "reopen" | "press") {
-            activate_apps(&bar, if change == "press" { "press" } else { "hover" });
+        if change == "reopen" {
+            activate_apps(&bar, "hover");
             hold_launcher(&mut bar, "scene-topbar");
             bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
             bar.program.presentation(&bar.ctx, &bar.info);
@@ -854,24 +854,6 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
             false
         );
         acknowledge(retry, 0, r#"{"accepted":true}"#).await;
-
-        if change == "press" {
-            // A real reopening was already queued when the release got busy.
-            let next = idle_bus::ready("acquire after retry", focus_recv.recv())
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&next.body).unwrap()["acquire"],
-                true
-            );
-            acknowledge(next, 0, r#"{"accepted":true}"#).await;
-            bar.hold("o_test", "left", "scene-launcher", false);
-            bar.program.presentation(&bar.ctx, &bar.info);
-            let close = idle_bus::ready("second close", focus_recv.recv())
-                .await
-                .unwrap();
-            acknowledge(close, 0, r#"{"accepted":true}"#).await;
-        }
 
         bar.draw(vec![]);
         assert!(!bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));

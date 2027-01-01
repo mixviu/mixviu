@@ -469,7 +469,7 @@ fn input_event<I: InputBackend>(
             && let Some(surface) = keyboard.current_focus()
         {
             if key_state == KeyState::Pressed {
-                world::comp::panels::note_key_press(&mut _loop.inner.comp, &surface, serial);
+                world::comp::panels::note_press(&mut _loop.inner.comp, &surface, serial);
             } else {
                 world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
             }
