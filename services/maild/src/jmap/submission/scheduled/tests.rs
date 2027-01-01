@@ -153,7 +153,10 @@ async fn cancel_rejects_intervening_write() {
         .unwrap();
     assert_eq!(typed.error_type, "stateMismatch");
     let conn = state.db.conn.lock().unwrap();
-    assert_eq!(changelog::current_state_conn(&conn, 1, KIND).unwrap(), latest);
+    assert_eq!(
+        changelog::current_state_conn(&conn, 1, KIND).unwrap(),
+        latest
+    );
     for key in [id, other] {
         assert_eq!(
             cancel_status(&conn, 1, &key).unwrap().as_deref(),
