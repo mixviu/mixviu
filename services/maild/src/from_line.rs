@@ -121,7 +121,8 @@ pub(crate) async fn check(
     let mut domains = None;
     // A line that gives no address says nothing here, even beside a good one.
     let mut unreadable = message.as_ref().is_none_or(|m| {
-        m.header_values("From").any(|field| field.as_address().is_none())
+        m.header_values("From")
+            .any(|field| field.as_address().is_none())
     });
     for mailbox in message.as_ref().into_iter().flat_map(from_mailboxes) {
         let Some((local, domain)) = mailbox.address().and_then(|a| a.rsplit_once('@')) else {
