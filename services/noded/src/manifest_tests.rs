@@ -115,21 +115,34 @@ async fn local_discovery_describes_the_broker_and_counts_live_declarations() {
         .await
         .unwrap();
     assert_eq!(rc, 10);
-    assert_eq!(error.as_deref(), Some("Unknown noded command: 'example.unknown'"));
+    assert_eq!(
+        error.as_deref(),
+        Some("Unknown noded command: 'example.unknown'")
+    );
     let failure: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(failure["message"], error.unwrap());
     assert_eq!(failure["error_code"], "UNKNOWN_COMMAND");
     assert!(failure["hint"].as_str().unwrap().contains("HELP"));
 
-    let original = client.service_inventory().await.unwrap();
-    let mut expected = original.iter().find(|row| row.name == "example").unwrap().clone();
+    let mut expected = client
+        .service_inventory()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "example")
+        .unwrap();
     assert_eq!(expected.meta["noded.commands"], 0);
     for (manifest, count) in [
         (json!(["example.one", "example.two", "example.one"]), 2),
         (json!([]), 0),
     ] {
         let (rc, _, _) = client
-            .call_with_headers_raw("noded", "noded.commands.set", &Default::default(), &manifest.to_string())
+            .call_with_headers_raw(
+                "noded",
+                "noded.commands.set",
+                &Default::default(),
+                &manifest.to_string(),
+            )
             .await
             .unwrap();
         assert_eq!(rc, 0);

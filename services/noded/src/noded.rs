@@ -6968,7 +6968,8 @@ async fn handle_noded_command(
                         if service.is_object() {
                             let entry = reg.get(name);
                             if let Some(entry) = entry {
-                                service["meta"]["noded.commands"] = entry.commands.names.len().into();
+                                service["meta"]["noded.commands"] =
+                                    entry.commands.names.len().into();
                             }
                             if state.remote_identity_mode != AdmissionMode::Off {
                                 let version = entry.map_or(1, |entry| {

@@ -33,7 +33,10 @@ fn discovery_reply(command: &str, observer: bool) -> (u8, String) {
     match command {
         "HELP" | "app.describe" if observer => (0, "[]".into()),
         "HELP" | "app.describe" => (0, control::describe(Surface::Log)),
-        _ => (10, control::unknown(&format!("Unknown logger command: '{command}'"))),
+        _ => (
+            10,
+            control::unknown(&format!("Unknown logger command: '{command}'")),
+        ),
     }
 }
 
@@ -247,7 +250,10 @@ async fn run_in(
     let _reply_guard = AbortOnDrop(tokio::spawn(async move {
         while let Some((from, command, id)) = requests.recv().await {
             let (rc, body) = discovery_reply(&command, true);
-            if let Err(error) = writer.respond_parts(&from, &command, Some(&id), rc, &body).await {
+            if let Err(error) = writer
+                .respond_parts(&from, &command, Some(&id), rc, &body)
+                .await
+            {
                 tracing::warn!(%error, "Observer reply failed");
             }
         }
@@ -2001,7 +2007,12 @@ mod tests {
         let observer = format!("log-observe-{}", std::process::id());
         for service in ["log", &observer] {
             let mut help = None;
-            for command in ["HELP", "app.describe", "example.unknown", "log.props.unknown"] {
+            for command in [
+                "HELP",
+                "app.describe",
+                "example.unknown",
+                "log.props.unknown",
+            ] {
                 let (rc, body, _) = client
                     .call_with_headers_raw_within(
                         service,
@@ -2019,7 +2030,13 @@ mod tests {
                     if service == "log" {
                         assert_eq!(
                             rows.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
-                            ["HELP", "app.describe", "log.props.get", "log.props.list", "log.props.describe"]
+                            [
+                                "HELP",
+                                "app.describe",
+                                "log.props.get",
+                                "log.props.list",
+                                "log.props.describe"
+                            ]
                         );
                         assert!(rows.iter().all(|row| row.read_only));
                     } else {
@@ -2034,7 +2051,13 @@ mod tests {
                 }
             }
         }
-        assert!(client.call("log", "log.props.list", json!({})).await.unwrap().is_array());
+        assert!(
+            client
+                .call("log", "log.props.list", json!({}))
+                .await
+                .unwrap()
+                .is_array()
+        );
         // A caller can address the observer, but cannot impersonate noded.
         // Its real routing observation remains in history, while the supplied
         // event body cannot inject a second, unprojected history row.

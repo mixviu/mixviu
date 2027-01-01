@@ -336,7 +336,10 @@ mod tests {
             .unwrap()
             .0;
         let mut dispatched = HashSet::from(["noded.identity.challenge", "noded.admit.response"]);
-        for line in handler.lines().filter(|line| line.starts_with("        \"")) {
+        for line in handler
+            .lines()
+            .filter(|line| line.starts_with("        \""))
+        {
             for name in line.split('"').skip(1).step_by(2) {
                 dispatched.insert(name);
             }
