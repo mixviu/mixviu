@@ -263,6 +263,13 @@ for $case in [
   check(deep_eq($decision, {next: $case[3], code: $case[4], pass: $case[5]}), "remote settlement order")
 end
 $deleted = merge($intent, {replacement_deleted: true})
+for $case in [["publishing", $deleted, "needs_review"], ["publishing", $intent, "cancelled"],
+  ["deleting_source", $deleted, "cancelled"]]
+  $offline = {state: $case[0], intent: $case[1], error_code: "UNAVAILABLE"}
+  check($queue.control($offline, "cancel", false) == $case[2], "offline cancellation after replacement delete")
+end
+check($queue.settle_remote($deleted, $short, $absent, $first_check).next == "needs_review",
+  "do not discard a short temporary after replacement delete")
 for $case in [
   [{atomic_rename: true, no_clobber_rename: true}, true, "AtomicReplace"],
   [{atomic_rename: true, no_clobber_rename: true}, false, "NoClobber"],
@@ -334,6 +341,10 @@ for $case in [["running", nil, "paused"], ["pausing", nil, "paused"], ["cancelli
   check($queue.startup({state: $case[0], intent: $case[1]}).next == $case[2], "startup decision")
 end
 for $next in ["continue_publication", "discard_temporary"]
+  for $control in ["cancelling", "pausing"]
+    check($queue.interrupted_publication($control, {next: $next}, true).next == "needs_review",
+      "interrupted replacement needs review after delete")
+  end
   check($queue.interrupted_publication("pausing", {next: $next}).next == "paused", "pause fences settlement mutation")
   check($queue.interrupted_publication("cancelling", {next: $next}).next == "cancelled", "cancel fences settlement mutation")
 end

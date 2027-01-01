@@ -1879,6 +1879,219 @@ fn crash_points(root: &Path) {
     fs::write(script, text).unwrap();
 }
 
+async fn start_replacement(
+    fault: &'static str,
+) -> (Fixture, VerifiedConnection, Value, Value) {
+    let mut fixture = Fixture::new();
+    fixture.persistent = true;
+    fixture.plain = true;
+    fixture.fault = Some(fault);
+    let fake = fixture.dir.path().join("fake");
+    fs::create_dir(&fake).unwrap();
+    fs::write(
+        fake.join("files.json"),
+        json!([
+            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/target"},[1]]
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    if fault == "replacement_refused" {
+        fs::write(fake.join("refuse-after-delete"), "").unwrap();
+    }
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let source = fixture.dir.path().join("source");
+    fs::write(&source, b"replacement").unwrap();
+    let ticket = execute(
+        client,
+        "queue.add",
+        json!({"request_id":req(),"kind":"move","entries":[{
+            "source":local_operand(&source),
+            "destination":location(&site,json!({"utf8":"/video/target"}))
+        }]}),
+    )
+    .await;
+    let id = ticket["item_ids"][0].clone();
+    let waiting = wait_queue(client, &id, "waiting").await;
+    let approval = question(client, &waiting).await;
+    execute(client, "overwrite.answer", accept(&approval)).await;
+    wait_for_transfer_fault(&fixture.state_home(), fault).await;
+    (fixture, desktop, site, id)
+}
+
+fn server_file(fake: &Path) -> (Value, Vec<u8>) {
+    let files: Vec<(Value, Option<Vec<u8>>)> =
+        serde_json::from_slice(&fs::read(fake.join("files.json")).unwrap()).unwrap();
+    let mut files = files.into_iter().filter_map(|(p, b)| b.map(|b| (p, b)));
+    let only = files.next().unwrap();
+    assert!(files.next().is_none());
+    only
+}
+
+async fn resolve_replacement(client: &NodedClient, id: &Value, decision: &str) -> Value {
+    let ticket = execute(
+        client,
+        "queue.resolve",
+        json!({"request_id":req(),"item_id":id,"if_attempt":1,"decision":decision}),
+    )
+    .await;
+    wait_op(client, &ticket, false).await
+}
+
+#[tokio::test]
+async fn queue_replacement_offline_cancel_then_recheck() {
+    offline_replacement("recheck").await;
+}
+
+#[tokio::test]
+async fn queue_replacement_offline_cancel_then_keep() {
+    offline_replacement("keep").await;
+}
+
+async fn offline_replacement(decision: &str) {
+    let (fixture, desktop, site, id) = start_replacement("replacement_deleted").await;
+    let client = desktop.client();
+    let fake = fixture.dir.path().join("fake");
+    let (part, bytes) = server_file(&fake);
+    assert!(part["utf8"].as_str().unwrap().ends_with(".part"));
+    assert_eq!(bytes, b"replacement");
+    let params = || json!({"request_id":req(),"item_id":id,"if_attempt":1});
+    let busy = call(client, "queue.cancel", params()).await;
+    assert_eq!(busy.1["error_code"], "BUSY");
+    fs::write(fake.join("offline"), "").unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    let deadline = Instant::now() + WAIT;
+    let before = loop {
+        let row = queue_row(client, &id).await;
+        if row["error_code"] == "UNAVAILABLE" {
+            break row;
+        }
+        assert!(Instant::now() < deadline, "{row}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(before["state"], "publishing");
+    let calls = fs::read(fake.join("calls")).unwrap();
+    let cancel = execute(client, "queue.cancel", params()).await;
+    let op = wait_op(client, &cancel, false).await;
+    assert_eq!(op["state"], "done");
+    assert_eq!(op["result"]["state"], "needs_review");
+    assert_eq!(op["result"]["error_code"], "PUBLICATION_UNCERTAIN");
+    let hint = op["result"]["hint"].as_str().unwrap();
+    assert!(hint.contains("keep") && hint.contains("recheck"));
+    let row = queue_row(client, &id).await;
+    assert_eq!(row["state"], "needs_review");
+    assert_eq!(row["error_code"], "PUBLICATION_UNCERTAIN");
+    assert_eq!(row["partial"], true);
+    assert_eq!(row["leftovers"], before["leftovers"]);
+    assert_eq!(row["review"]["temporary"]["path"], part);
+    assert_eq!(row["review"]["final"]["path"]["utf8"], "/video/target");
+    for key in ["temporary", "final"] {
+        assert_eq!(row["review"][key].get("present"), Some(&Value::Null));
+    }
+    let busy = call(client, "queue.delete-partial", params()).await;
+    assert_eq!(busy.1["error_code"], "BUSY");
+    assert_eq!(calls, fs::read(fake.join("calls")).unwrap());
+    if decision == "recheck" {
+        fs::remove_file(fake.join("offline")).unwrap();
+    }
+    let op = resolve_replacement(client, &id, decision).await;
+    assert_eq!(op["state"], "done", "{op}");
+    if decision == "recheck" {
+        let row = wait_queue(client, &id, "done").await;
+        assert_eq!(row["source_deleted"], false);
+        assert_eq!(server_file(&fake), (json!({"utf8":"/video/target"}), bytes));
+    } else {
+        assert_eq!(queue_row(client, &id).await["state"], "removed");
+        let removed = execute(
+            client,
+            "sites.remove",
+            json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1}),
+        )
+        .await;
+        assert_eq!(removed["removed"], true);
+        assert_eq!(server_file(&fake), (part, bytes));
+        assert_eq!(calls, fs::read(fake.join("calls")).unwrap());
+    }
+    assert!(fixture.dir.path().join("source").is_file());
+}
+
+#[tokio::test]
+async fn queue_replacement_short_temporary_survives_recheck() {
+    let (mut fixture, desktop, _, id) = start_replacement("replacement_deleted").await;
+    let client = desktop.client();
+    fixture.stop();
+    let fake = fixture.dir.path().join("fake");
+    let (part, _) = server_file(&fake);
+    let path = fake.join("files.json");
+    let mut files: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for file in files.as_array_mut().unwrap() {
+        if file[0] == part {
+            file[1] = json!([42]);
+        }
+    }
+    fs::write(path, files.to_string()).unwrap();
+    fixture.fault = None;
+    fixture.reopen(client, false).await;
+    let row = wait_queue(client, &id, "needs_review").await;
+    assert_eq!(row["review"]["temporary"]["size"], "1");
+    let op = resolve_replacement(client, &id, "recheck").await;
+    assert_eq!(op["error_code"], "PUBLICATION_UNCERTAIN");
+    let row = queue_row(client, &id).await;
+    assert_eq!(row["state"], "needs_review");
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["leftovers"], json!([]));
+    assert_eq!(server_file(&fake), (part, vec![42]));
+    let calls = fs::read_to_string(fake.join("calls")).unwrap();
+    assert_eq!(calls.matches("delete ").count(), 1, "{calls}");
+    assert_eq!(calls.matches("upload ").count(), 1, "{calls}");
+}
+
+#[tokio::test]
+async fn queue_replacement_second_refusal_before_stop() {
+    second_refusal(true).await;
+}
+
+#[tokio::test]
+async fn queue_replacement_second_refusal_before_disconnect() {
+    second_refusal(false).await;
+}
+
+async fn second_refusal(stop: bool) {
+    let (mut fixture, desktop, _, id) = start_replacement("replacement_refused").await;
+    let client = desktop.client();
+    let fake = fixture.dir.path().join("fake");
+    let part = server_file(&fake);
+    if stop {
+        let pid = fixture.process.as_ref().unwrap().id() as libc::pid_t;
+        // SAFETY: the PID belongs to this fixture's still-owned child.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    if stop {
+        let child = fixture.process.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        fs::remove_file(fake.join("offline")).unwrap();
+        fs::remove_file(fake.join("refuse-after-delete")).unwrap();
+        fixture.fault = None;
+        fixture.reopen(client, false).await;
+    }
+    let row = wait_queue(client, &id, "needs_review").await;
+    assert_eq!(row["review"]["temporary"]["path"], part.0);
+    assert_eq!(server_file(&fake), part);
+    let calls = fs::read_to_string(fake.join("calls")).unwrap();
+    assert_eq!(calls.matches("rename ").count(), 2, "{calls}");
+    assert!(!calls.contains("offline"), "{calls}");
+}
+
 #[tokio::test]
 async fn queue_publication_crash_matrix() {
     for point in [

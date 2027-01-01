@@ -302,6 +302,7 @@ impl Provider for FakeProvider {
                 trust: request.trust.cloned(),
             },
         };
+        session.check(step)?;
         let (challenge, ssh_options) = match (&*peer, request.trust) {
             (FakePeer::Ftps(check), binding) => {
                 let pin = match binding {
@@ -443,6 +444,12 @@ impl FakeSession {
     }
 
     fn check(&self, step: &Step<'_>) -> Result<()> {
+        if let Some(root) = &self.fixture_root
+            && root.join("offline").exists()
+        {
+            self.record("offline", &path(b"/"))?;
+            return Err(ProviderError::Unavailable);
+        }
         if self.disconnected {
             return Err(ProviderError::Disconnected);
         }
@@ -659,6 +666,13 @@ impl Session for FakeSession {
         }
         self.record("rename", to)?;
         let mut files = self.files.lock().unwrap();
+        if let Some(root) = &self.fixture_root
+            && root.join("refuse-after-delete").exists()
+            && !files.contains_key(to)
+        {
+            std::fs::write(root.join("offline"), "").map_err(|_| ProviderError::Io)?;
+            return Ok(RenameOutcome::Refused);
+        }
         let reply =
             if self.refuse_plain_replacement && mode == RenameMode::Plain && files.contains_key(to)
             {

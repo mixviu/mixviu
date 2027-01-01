@@ -220,6 +220,9 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
                         _ => None,
                     };
                     #[cfg(test)]
+                    let target_absent = matches!(&operation, Operation::Rename { expected_target, .. }
+                        if expected_target["present"] == false);
+                    #[cfg(test)]
                     if matches!(operation, Operation::Rename { .. }) {
                         fixture_fault("before_rename");
                     }
@@ -229,6 +232,9 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
                     };
                     #[cfg(test)]
                     if let Some(point) = fault {
+                        if target_absent && record["result"]["outcome"] == "Refused" {
+                            fixture_fault("replacement_refused");
+                        }
                         if point == "rename_sent"
                             && (record["result"]["outcome"] == "Unknown"
                                 || (std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some()
