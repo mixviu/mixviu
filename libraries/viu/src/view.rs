@@ -1340,7 +1340,10 @@ impl SceneView {
                 if node.ports.get("motion") == Some(&Value::Bool(false)) { ui.style_mut().animation_time = 0.0; }
                 let _surface_policy=toolkit::scene_motion::policy(ui);
                 if node.ports.get("enabled") == Some(&Value::Bool(false)) { ui.disable(); if node.family == "dock" { paint_outline(ui,node,allocated); } }
-                if let Some(width) = num(node, "width").or(num(node, "min_width")) {
+                let grown_cell = route.is_some_and(|(_, list, _)| text(list,"row") == id && text(list,"flow") == "horizontal") && grows(node);
+                if grown_cell {
+                    ui.set_width(ui.available_width());
+                } else if let Some(width) = num(node, "width").or(num(node, "min_width")) {
                     ui.set_width(width);
                 }
                 let min_height = if matches!(assignment, Some(HeightAssignment::Measure)) {
@@ -1740,13 +1743,23 @@ impl SceneView {
                             scroll_request["id"].as_str().map(str::to_owned)
                         } else { None };
                         let mut draw = |ui: &mut egui::Ui| {
-                            for (item_id, item, instance) in plan.iter() {
+                            let widths = crate::flex::inline_widths(ui, &plan, |root, nodes| {
+                                intrinsic_text_width(ui, root, nodes, &self.tree.model, &mut self.numbers, false, 0)
+                            });
+                            for (index, (item_id, item, instance)) in plan.iter().enumerate() {
                                     let template = plan.template;
-                                    if plan.flow == Flow::Wrap {
-                                        let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
+                                    if plan.flow == Flow::Wrap || widths.is_some() {
+                                        let width = widths.as_ref().map_or_else(
+                                            || intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0),
+                                            |widths| widths[index],
+                                        );
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
                                         ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32)), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                            if widths.is_some() {
+                                                ui.set_width(width);
+                                                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                                            }
                                             self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
                                         });
                                     } else {
@@ -1836,7 +1849,8 @@ impl SceneView {
                         let list_row_hit = has_row_button.then(|| Cell::reserve(ui));
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
-                        let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
+                        let cell_width = grown_cell.then(|| ui.available_width());
+                        let frame_width = cell_width.or(num(node,"width")).or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
                         let frame = egui::Frame::new()
                             .fill(Color32::TRANSPARENT)

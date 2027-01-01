@@ -466,6 +466,76 @@ fn lpa(v: f32) -> LengthPercentageAuto {
     LengthPercentageAuto::length(v)
 }
 
+/// Only explicit growth on a horizontal template participates. The outer
+/// cell owns its basis and bounds, so flex redistributes space at each cap.
+fn horizontal_cell(root: &Node, wrap: bool) -> Style {
+    let floor = width_floor(root);
+    let mut style = Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::STRETCH,
+        flex_shrink: if wrap { 0. } else { 1. },
+        ..Default::default()
+    };
+    style.min_size.width = lpa(floor);
+    if !wrap && let Some(grow) = number(root, "grow").filter(|g| *g > 0.) {
+        style.flex_grow = grow;
+        style.flex_basis = len(number(root, "basis").unwrap_or(floor));
+        if let Some(max) = number(root, "max_width") {
+            style.max_size.width = lpa(max);
+        }
+    }
+    style
+}
+
+/// Inline children keep their native heights. Solve only the horizontal
+/// cells, using the same styles and rounding as a full flex scene.
+pub(crate) fn inline_widths(
+    ui: &egui::Ui,
+    plan: &Cells<'_>,
+    mut natural: impl FnMut(&Node, &BTreeMap<String, Node>) -> f32,
+) -> Option<Vec<f32>> {
+    if plan.flow != Flow::Horizontal || !plan.iter().any(|(_, _, nodes)| {
+        number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.)
+    }) {
+        return None;
+    }
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let mut key = egui::Id::unique(("horizontal-cells", width.to_bits(), gap.to_bits()));
+    let mut styles = Vec::new();
+    for (_, _, nodes) in plan.iter() {
+        let root = &nodes[plan.template];
+        let mut style = horizontal_cell(root, false);
+        let fixed = if style.flex_grow == 0. { natural(root, nodes) } else { 0. };
+        if style.flex_grow == 0. {
+            style.size.width = len(fixed);
+            style.flex_shrink = 0.;
+        }
+        key = key.with((
+            fixed.to_bits(), width_floor(root).to_bits(),
+            ["grow", "basis", "max_width"].map(|p| number(root, p).map(f32::to_bits)),
+        ));
+        styles.push(style);
+    }
+    let slot = ui.make_persistent_id("cell-widths");
+    if let Some((_, widths)) = ui.ctx().data(|d| d.get_temp::<(egui::Id, Vec<f32>)>(slot))
+        .filter(|(old, _)| *old == key)
+    {
+        return Some(widths);
+    }
+    let mut tree = TaffyTree::<()>::new();
+    let cells = styles.into_iter().map(|style| tree.new_leaf(style)).collect::<Result<Vec<_>, _>>().ok()?;
+    let mut row = Style::default();
+    row.size.width = len(width);
+    row.gap.width = length(gap);
+    let parent = tree.new_with_children(row, &cells).ok()?;
+    tree.compute_layout(parent, Size {width: AvailableSpace::Definite(width), height: AvailableSpace::MaxContent}).ok()?;
+    let widths = cells.into_iter().map(|id| tree.layout(id).map(|r| r.size.width)).collect::<Result<Vec<_>, _>>().ok()?;
+    ui.ctx().data_mut(|d| d.insert_temp(slot, (key, widths.clone())));
+    Some(widths)
+}
+
 fn bounded_text(nodes: Nodes<'_>, node: &Node, depth: usize) -> bool {
     if depth > 64 || flag(node, "hidden") {
         return false;
@@ -1065,12 +1135,16 @@ impl<'a> Builder<'a> {
                 // instance's floor (an explicit minimum or a fixed width):
                 // an `elide` text inside gives up its width, a fixed cell
                 // keeps it.
-                let floor = instance.get(template).map_or(0.0, width_floor);
+                let root = &instance[template];
+                let floor = width_floor(root);
                 floors += floor;
-                cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
-                cell_style.min_size.width = lpa(floor);
+                cell_style = horizontal_cell(root, wrap);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
+                if cell_style.flex_grow > 0. {
+                    inner_style.flex_grow = 1.;
+                    inner_style.flex_basis = len(0.);
+                }
                 self.tree.set_style(content, inner_style).ok()?;
             } else if row_fit {
                 if let Some(row_height) = row_height {

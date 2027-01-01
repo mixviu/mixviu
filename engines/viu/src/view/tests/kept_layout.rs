@@ -1,6 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+#[test]
+fn horizontal_cells_share_gaps_caps_and_rounding_in_both_hosts() {
+    for count in [3, 20, 30] {
+        let items = (0..count).map(|i| {
+            let cap = if i == 0 { 8 } else { 400 };
+            format!(r#"{{id:"r{i}",cap:{cap}}}"#)
+        }).collect::<Vec<_>>().join(",");
+        let source = format!(r#"---
+scene: 1
+name: segments
+citizen: test
+---
+```mix
+root: {{widget:list, flow:horizontal, gap:2, row_height:18, row:tile, rows:[{items}], on_click:pick}}
+tile: {{widget:row, children:[], min_width:4, max_width:"= $item.cap", grow:1, basis:4, min_height:18, max_height:18, motion:false}}
+```
+"#);
+        let (panel, _) = settle(&source);
+        let mut inline = viu::view::SceneView::new(&source).unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.,240.))),
+                ..Default::default()
+            }, |ui| { inline.show(ui); }).drop_without_applying_deltas();
+        }
+        let mut edge = 0.;
+        for i in 0..count {
+            let cell = panel.layout.instances["root"][&format!("r{i}")];
+            let app = inline.geometry[&format!("r{i}#tile")];
+            assert_eq!((cell.left(),cell.width()),(app.left(),app.width()));
+            assert_eq!(cell.left(), edge);
+            if i == 0 { assert_eq!(cell.width(), 8.); }
+            edge = cell.right() + 2.;
+        }
+        assert_eq!(edge - 2., 400.);
+    }
+}
+
 const LABEL: &str = r#"---
 scene: 1
 name: label
