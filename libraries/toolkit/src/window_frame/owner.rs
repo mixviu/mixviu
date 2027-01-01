@@ -548,11 +548,12 @@ impl Run {
 }
 
 // An overflow marker precedes retained records. Discard stale deltas before
-// replacing the baseline, but keep correlated requests for a reply.
-fn drain_stale(incoming: &mut BoundedIncomingReceiver) -> Vec<IncomingCommand> {
+// replacing the baseline, but keep this connection's requests for a reply.
+fn drain_stale(incoming: &mut BoundedIncomingReceiver, generation: u64) -> Vec<IncomingCommand> {
     let mut requests = Vec::new();
     while let Some(event) = incoming.try_recv() {
         if let BoundedIncomingEvent::Command(command) = event
+            && command.generation == generation
             && !command.is_topic_delivery()
             && command.id.is_some()
         {
@@ -694,7 +695,8 @@ async fn track(
                 {
                     continue;
                 }
-                // A full queue drops the request; its caller has a deadline.
+                // With 32 replies waiting, a request goes unanswered: the
+                // window comes first, and the caller has a deadline.
                 let event = match event {
                     BoundedIncomingEvent::Command(command)
                         if !command.is_topic_delivery() && command.id.is_some() =>
@@ -705,7 +707,7 @@ async fn track(
                     event => event,
                 };
                 if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
-                    for request in drain_stale(incoming) {
+                    for request in drain_stale(incoming, generation) {
                         let _ = requests.try_send(request);
                     }
                     run = Run::default();
@@ -1103,13 +1105,33 @@ mod tests {
         drop(tx);
         while let Some(event) = rx.recv().await {
             if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
-                assert!(drain_stale(&mut rx).is_empty());
+                assert!(drain_stale(&mut rx, 1).is_empty());
             }
             send(&mut window, &mut props, event).await;
         }
         assert_eq!(rx.overflow_count(), 3);
         assert_eq!(props.requests, ["windows"]);
         assert!(!window.decision().clipped);
+    }
+
+    #[test]
+    fn overflow_keeps_only_requests_of_the_live_connection() {
+        let (tx, mut rx) = bus::native_client::bounded_incoming_injector(32);
+        for (generation, id) in [(1, Some("old")), (2, None), (2, Some("live"))] {
+            let BoundedIncomingEvent::Command(mut command) = numbered(1, json!({})) else {
+                unreachable!()
+            };
+            command.generation = generation;
+            if id.is_some() {
+                command.command = "HELP".into();
+                command.id = id.map(Into::into);
+                command.headers.clear();
+            }
+            assert!(tx.try_send(command));
+        }
+        let kept = drain_stale(&mut rx, 2);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id.as_deref(), Some("live"));
     }
 
     #[tokio::test]
