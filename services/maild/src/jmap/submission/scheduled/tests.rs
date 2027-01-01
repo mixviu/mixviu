@@ -65,9 +65,7 @@ fn draft_of(state: &AppState, data: &[u8]) -> ItemId {
         .mailbox_by_role(1, MailboxRole::Drafts)
         .unwrap()
         .unwrap();
-    let message = mail_parser::MessageParser::default()
-        .parse(data)
-        .unwrap();
+    let message = mail_parser::MessageParser::default().parse(data).unwrap();
     store
         .create_email(
             1,
