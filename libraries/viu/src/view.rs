@@ -88,6 +88,9 @@ pub struct SceneView {
     painted: PaintedGalleys,
     frame_palette: u64,
     context_claimed: bool,
+    pending_context: Option<egui::Pos2>,
+    // Instance keys are unique within a list. The empty scope is the scene.
+    reservations: BTreeMap<String, BTreeSet<String>>,
     collect_widget_rects: bool,
     collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
@@ -255,6 +258,8 @@ impl SceneView {
             painted: PaintedGalleys::default(),
             frame_palette: 0,
             context_claimed: false,
+            pending_context: None,
+            reservations: BTreeMap::new(),
             frame: None,
             regions: BTreeMap::new(),
             stretch_heights: BTreeMap::new(),
@@ -438,7 +443,10 @@ impl SceneView {
         {
             return Err("only menu/command controls support native hosted overlays".into());
         }
-        self.overlays = ids;
+        if self.overlays != ids {
+            self.overlays = ids;
+            self.prepare_hits();
+        }
         Ok(())
     }
     pub fn control_kind(&self, id: &str) -> Option<&str> {
@@ -496,7 +504,11 @@ impl SceneView {
             slots
         };
         if self.slots != slots {
+            let remounted = self.slots.keys().ne(slots.keys());
             self.slots = slots;
+            if remounted {
+                self.prepare_hits();
+            }
             self.shown_revision = None;
         }
         Ok(())
@@ -864,6 +876,7 @@ impl SceneView {
         }
         let mut events = Vec::new();
         self.context_claimed = false;
+        self.pending_context = None;
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
@@ -1323,6 +1336,8 @@ impl SceneView {
             .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        // Only ancestors may handle a child's unclaimed secondary click.
+        let sibling_context = self.pending_context.take();
         // Only a passive row root borrows the list's primary action.
         // Descendants still carry the item when they send their own command.
         let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
@@ -1720,24 +1735,7 @@ impl SceneView {
                                 for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
                             }
                         }
-                        let own = node.ports.contains_key("on_context") || crate::native_menu::has_context_menu(node);
-                        let (owner, source, item) = match route {
-                            Some((list_id, list, item)) if !own => (list_id, list, Some(item)),
-                            route => (id, &**node, route.map(|(_, _, item)| item)),
-                        };
-                        let at = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
-                        let entries = context_entries(source);
-                        let body = || context_body(&self.tree.name, owner, item);
-                        self.context_claimed |= response.secondary_clicked();
-                        if response.enabled() && !entries.is_empty() {
-                            if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
-                                events.push(Event { command: command.into_owned(), body: body() });
-                            }
-                        } else if at.is_some()
-                            && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
-                        {
-                            events.push(Event { command: command.into(), body: body() });
-                        }
+                        row_hit = Some(response);
                     }
                     "field" | "toggle" => {
                         let mut properties = json!({"text":text(node,"label"),"placeholder":text(node,"placeholder"),"password":node.ports.get("password")});
@@ -1920,8 +1918,10 @@ impl SceneView {
                             || node.ports.contains_key("on_leave");
                         // Match the shell's parent-first hit order when a child
                         // owns an action. Keep ordinary rows in their old order.
-                        let reserve = interactive && self.needs_reservation(node, nodes, depth);
-                        if reserve {
+                        let scope = route.map_or("", |(list, _, _)| list);
+                        let reserve = interactive && self.reservations.get(scope)
+                            .is_some_and(|hits| hits.contains(&key));
+                        if reserve && sense.is_focusable() {
                             // Selectable labels take clicks too. Text beside a
                             // child action must still hit the enclosing row.
                             ui.style_mut().interaction.selectable_labels = false;
@@ -2311,7 +2311,7 @@ impl SceneView {
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), sense)
                             };
-                            let over = hit.hovered() || reserve && hit.contains_pointer();
+                            let over = hit.hovered() || (reserve || !own_click && !is_list_row) && hit.contains_pointer();
                             if over
                                 && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
@@ -2391,28 +2391,27 @@ impl SceneView {
             activate(ui, &self.tree.name, &hit, response.rect, events);
             row_hit = Some(hit);
         }
-        // A child can own the primary hit while the row or list owns its menu.
-        let has_menu = |n: &Node| {
-            crate::native_menu::has_context_menu(n) || n.ports.contains_key("on_context")
-        };
-        let (owner, source) = if let Some((list_id, list, _)) = route
-            && row_hit.is_some()
-            && !has_menu(node)
+        // Unwind through the actual parents, keeping each row's own item.
+        // Only a completed hit can open a menu on behalf of a child.
+        if let Some(hit) = &row_hit
+            && hit.secondary_clicked()
         {
-            let root = text(list, "row");
-            match nodes.get(root) {
-                Some(row) if has_menu(row) => (root, row),
-                _ => (list_id, list),
-            }
+            self.pending_context = hit.interact_pointer_pos();
+        }
+        let (owner, source) = if let Some((list_id, list, _)) = row_context
+            && row_hit.is_some()
+            && !crate::native_menu::owns_context(node)
+        {
+            (list_id, list)
         } else {
             (id, &**node)
         };
-        if response.enabled() && node.family != "button" && has_menu(source) {
+        if row_hit.as_ref().unwrap_or(&response).enabled()
+            && crate::native_menu::owns_context(source)
+        {
             let entries = context_entries(source);
-            let at = if let Some(hit) = &row_hit {
-                hit.secondary_clicked()
-                    .then(|| hit.interact_pointer_pos())
-                    .flatten()
+            let at = if row_hit.is_some() || self.pending_context.is_some() {
+                self.pending_context.take()
             } else {
                 ui.input(|i| {
                     i.pointer
@@ -2459,13 +2458,15 @@ impl SceneView {
             ) {
                 events.push(Event {
                     command: command.into_owned(),
-                    body: item.map_or_else(
-                        || json!({}),
-                        |item| context_body(&self.tree.name, owner, Some(item)),
-                    ),
+                    body: if item.is_some() || node.family == "button" && owner == id {
+                        context_body(&self.tree.name, owner, item)
+                    } else {
+                        json!({})
+                    },
                 });
             }
         }
+        self.pending_context = self.pending_context.or(sibling_context);
         if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
         }
@@ -2605,20 +2606,6 @@ impl SceneView {
         children(node)
             .filter_map(move |id| Some((id, nodes.get(id)?)))
             .filter(move |(id, child)| self.node_visible(id, child))
-    }
-
-    fn needs_reservation(&self, node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
-        #[cfg(test)]
-        RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
-        // A child at the drawing limit still receives input.
-        if depth >= Self::MAX_NODE_DEPTH {
-            return false;
-        }
-        self.visible_children(node, nodes).any(|(_, child)| {
-            matches!(child.family.as_str(), "button" | "list")
-                || child.ports.contains_key("on_click")
-                || self.needs_reservation(child, nodes, depth + 1)
-        })
     }
 
     #[expect(

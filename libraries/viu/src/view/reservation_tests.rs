@@ -60,8 +60,14 @@ fn reservation_visits_stop_after_preparation() {
     let limit = limit_scene();
     // Use inline icons for the shell's two external SVGs in the app host.
     let calendar = include_str!("../../../../share/scenes/calendar/scene.mix")
-        .replace("mix:prefix/share/icons/mix/scalable/actions/chevron-left-symbolic.svg", "icon:palette")
-        .replace("mix:prefix/share/icons/mix/scalable/actions/chevron-right-symbolic.svg", "icon:palette");
+        .replace(
+            "mix:prefix/share/icons/mix/scalable/actions/chevron-left-symbolic.svg",
+            "icon:palette",
+        )
+        .replace(
+            "mix:prefix/share/icons/mix/scalable/actions/chevron-right-symbolic.svg",
+            "icon:palette",
+        );
     let mut settled = Vec::new();
     for (source, model) in [
         (
@@ -89,6 +95,9 @@ fn reservation_visits_stop_after_preparation() {
             view.tree.name,
             view.tree.nodes.len()
         );
+        if view.tree.name == "limit" {
+            assert_eq!(prepared, scene::MAX_NODES);
+        }
         settled.extend_from_slice(&frames[2..]);
     }
     assert!(settled.iter().all(|&count| count == 0), "{settled:?}");

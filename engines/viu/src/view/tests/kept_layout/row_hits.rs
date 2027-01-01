@@ -89,6 +89,38 @@ fn shell_button_uses_nearest_menu() {
     check_button_menu(false);
 }
 
+fn check_outer_menu(app: bool) {
+    let source = r#"---
+scene: 1
+name: button-menu
+citizen: test
+---
+```mix
+root: {widget:list, rows:[{id:one, entries:[{id:open}]}], row:group, row_height:48, scroll:false, on_context:listmenu}
+group: {widget:row, children:[actions], on_context:menu, motion:false}
+actions: {widget:list, rows:"= $item.entries", row:tile, row_height:36, scroll:false}
+tile: {widget:row, children:[button], height:36, motion:false}
+button: {widget:button, label:More, on_click:more}
+```
+"#;
+    let events = secondary_on_more(source, app);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, "menu");
+    assert_eq!(events[0].1["node"], "group");
+    assert_eq!(events[0].1["item"]["id"], "one");
+    assert!(events[0].1.get("ancestors").is_none());
+}
+
+#[test]
+fn app_button_reaches_outer_item_menu() {
+    check_outer_menu(true);
+}
+
+#[test]
+fn shell_button_reaches_outer_item_menu() {
+    check_outer_menu(false);
+}
+
 fn hover_child(app: bool) {
     let source = CARD
         .replace(

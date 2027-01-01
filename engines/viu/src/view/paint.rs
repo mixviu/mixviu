@@ -166,20 +166,17 @@ fn secondary(
     if !response.secondary_clicked() {
         return None;
     }
-    let own = node.ports.contains_key("on_context") || viu::native_menu::has_context_menu(node);
-    let route = row_route(scene, item, node, own);
-    let ports = if own {
-        &node.ports
-    } else {
-        &scene
-            .content
-            .tree
-            .nodes
-            .get(&route.node)
-            .unwrap_or(node)
-            .ports
-    };
-    if let Some(rows) = ports.get("context_menu") {
+    // Placement is parent first. Follow just the clicked branch back to
+    // its nearest menu, retaining the cell's item for a list menu.
+    let mut ancestors = scene.layout.placed.iter().rev();
+    let (mut owner, mut source) = (item, node);
+    while !viu::native_menu::owns_context(source) {
+        let parent = owner.parent.as_deref()?;
+        owner = ancestors.find(|p| p.key == parent)?;
+        source = node_of(scene, owner)?;
+    }
+    let route = row_route(scene, owner, source, !owner.cell);
+    if let Some(rows) = source.ports.get("context_menu") {
         let point = response.interact_pointer_pos()?;
         let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
         if !entries.is_empty() {
