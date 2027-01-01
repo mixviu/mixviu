@@ -82,12 +82,17 @@ lacks `verifiedFrom`, status explains why mail wakes and replies are disabled.
 One wake holds up to 20 items and 16 KiB of text across both kinds, including
 subjects, topics and attachment names. `left` counts waiting items and
 `shortened` flags a cut. Mail includes attachment names and sizes only.
+A group topic comes with a wake only if all other members are contacts.
+`left_out` counts earlier lines from strangers that the chat read mark will
+pass when the turn succeeds.
 
 Chat and mail share `wakes` consecutive wakes and `day` per day. At the
 limit items wait unread and the operator hears once. A qualifying wake from
 `persons` bypasses the limits and restores the consecutive allowance. A chat
 line qualifies, as does mail verified by local submission or DKIM. SPF alone
-spends the ordinary allowance.
+and a repeated Message-ID spend the ordinary allowance. The mailbox remembers
+the last 200 distinct Message-IDs as fingerprints. Only qualifying items
+carry `person: true`.
 
 ## The agent's tools
 
@@ -105,11 +110,20 @@ spends the ordinary allowance.
   `2027-01-05T01:00:00Z`. Remove a private event with
   `do {act: "event.remove", key}`.
 
-Every recipient and every other chat member must still be a contact. Lists
-show only key, address and time for strangers' and unverified mail. Opening
-such mail or reading a stranger's chat line restricts that turn to writing to
-`persons` and prevents event creation. The restriction survives retries and
-restarts. When several open waits could own a read, all are restricted.
+Every recipient and every other chat member must still be a contact.
+Before writing, agentmail checks the address book state and refreshes changed
+contacts. Lists show only key, time and a plain address if available for
+strangers' mail, unverified mail and mail addressed elsewhere. The agent's
+own mail filed solely in Sent or Drafts is exempt.
+
+Opening hidden mail or reading a stranger's chat line limits the whole
+session. Reading a group topic with a stranger in the group or an event with
+a stranger as organiser or guest has the same effect, including in lists.
+From then on the agent may write only to `persons` and cannot add or remove
+events. `agentmail.status` reports `stranger: true`. The operator hears once.
+The limit survives retries, resume, binding the same session and restarts.
+An older session with no record of its reads starts limited. Only starting
+a new session or binding a different session lifts it.
 
 The service knows the agent by the Bus name of its tool server
 (`mcp-s-SESSION-…`), which the broker stamps on each call. An agent with only these
@@ -134,6 +148,13 @@ The listener follows Chat and EmailDelivery. Mail changes resume from disk,
 falling back to unread Inbox mail. A successful turn marks its items read.
 Failed items and unanswered items during an operator pause stay unread for
 `resume`. A chat's read mark never advances past a failed turn.
+
+Agentmail checks metadata first, then fetches eligible bodies one at a time.
+It reports a skipped mail by ID and keeps scanning. Three consecutive failed
+scans, a missing person in Contacts, a paging limit (200 pages) and the first
+daily mail refusal at the cap also notify the operator. Status gives the last
+error's method and type. A definite submission refusal releases the slot and
+agentmail asks maild to remove the draft. A lost answer keeps both.
 
 ## Bus actions
 

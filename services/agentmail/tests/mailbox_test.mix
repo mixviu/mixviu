@@ -12,8 +12,8 @@ fn check($ok,$name)
 end
 fn answer($name,$a)
   check($a.accountId == "acct",$name)
-  if $name == "ContactCard/query" then return {ids:["p"],total:1} end
-  if $name == "ContactCard/get" then return {list:[{emails:{second:{address:$ann}}}]} end
+  if $name == "ContactCard/query" then return {ids:["p"],total:1,queryState:"s"} end
+  if $name == "ContactCard/get" then return {state:"s",list:[{emails:{second:{address:$ann}}}]} end
   if $name == "Identity/get" then return {list:[{email:$me}]} end
   if $name == "Email/changes" then
     if $a.sinceState == "old" then return {error:"cannotCalculateChanges"} end
@@ -46,7 +46,7 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then
     check($a.update.c.readTo == 3,"mark chat")
-    return {}
+    return {updated:{c:{}}}
   end
   if $name == "EmailSubmission/set" then
     check($a.create.a.emailId == "sent","submit created draft")
@@ -76,21 +76,21 @@ $box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:f
 check($M.supports_verification($box),"probe")
 $old = merge($box,{post:fn($body) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
 check(not $M.supports_verification($old),"old maild")
-$contacts = $M.contacts($box)
+$contacts = $M.contact_book($box).addresses
 $first = $M.fresh_mail($box,{email_state:"old",given:{}},$contacts)
 check($first.state == "4" and $first.items[0].text == "hi","fallback")
 $state = {email_state:$first.state,pending:$first.pending,given:$R.include_marks({},$R.marks($first.items))}
 $again = $M.fresh_mail($box,json_parse(json_encode($state)),$contacts)
 check($again.state == "5" and len($again.items) == 0,"restart after taken")
 $M.mark_read($box,{"mail:1":true,c:3})
-$page = $M.read_item($box,{}).value
+$page = $M.read_item($box,{},$contacts).value
 check($page.cursor == "next" and $page.rows[0].title == "hello" and $page.rows[1].preview == nil,"list")
-$mail = $M.read_item($box,{key:"mail:1"})
+$mail = $M.read_item($box,{key:"mail:1"},$contacts)
 check(not $mail.stranger and deep_eq($mail.value.thread,["mail:1","mail:2"]),"thread keys")
-check($M.read_item($box,{key:"chat:c"}).stranger,"pair sender")
+check($M.read_item($box,{key:"chat:c"},$contacts).stranger,"pair sender")
 $b = {act:"mail.reply",key:"mail:1",text:"ok"}
 check($M.perform($box,$b,$M.destination($box,$b)).key == "mail:sent","submit reply")
-check($M.read_item($box,{key:"event:ev"}).value.title == "tea","read event")
+check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read event")
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 check($M.event_write($box,{act:"event.remove",key:"event:ev"}).removed,"remove")
 print("JMAP fixtures passed")

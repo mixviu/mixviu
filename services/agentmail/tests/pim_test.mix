@@ -103,19 +103,20 @@ check("one stranger blocks group",not allowed("chat.send",$R.targets($group)))
 check("removal takes effect", $R.permission("mail.send",[$bob],$persons,[$ann],false) == "CONTACTS")
 check("clean contact may see another contact's mail",allowed("mail.send",[$bob]))
 $row = {kind:"mail",id:"1",who:[{email:$ann,name:"secret"}],title:"secret",preview:"secret",at:10}
-for $verified in [{},{"1":$eve}]
-  check("list does not expose stranger",deep_eq($R.list_row($row,$verified,$book),{key:"mail:1",address:$ann,at:10}))
+for $verified in [{},{"1":false}]
+  check("list does not expose stranger",deep_eq($R.list_row($row,$verified),{key:"mail:1",address:$ann,at:10}))
 end
-check("verified contact preview",$R.list_row($row,{"1":$ann},$book).preview == "secret")
-check("chat summary hides text",not contains(json_encode($R.list_row(merge($row,{kind:"chat"}),{},$book)),"secret"))
+check("verified contact preview",$R.list_row($row,{"1":true}).preview == "secret")
+check("chat summary hides text",not contains(json_encode($R.list_row(merge($row,{kind:"chat"}),{})),"secret"))
 check("read stranger chat",$R.stranger_chat([{from:$eve}],$book) and not $R.stranger_chat([$line,{mine:true}],$book))
-check("clean",$R.exposed($a,true) == false and allowed("event.add",[]))
-$a.sent = json_parse(json_encode($R.restrict_turns($a.sent)))
-$dirty = $R.exposed($a,true)
+$a.stranger = false
+check("clean",$R.exposed($a) == false and allowed("event.add",[]))
+$a.stranger = $R.after_read($a,true)
+$dirty = $R.exposed(json_parse(json_encode($a)))
 check("stranger read persists through restart and retry",$dirty and not allowed("mail.send",[$bob],$dirty) and not allowed("chat.send",[$bob],$dirty))
 check("persons only",allowed("mail.reply",[$ann],$dirty))
 check("no event to replay later",not allowed("event.add",[],$dirty))
-check("in doubt",$R.exposed({sent:{w:{}}},true) and $R.exposed({sent:{}},true))
+check("in doubt",$R.exposed({sent:{w:{}}}) and $R.exposed({sent:{}}))
 $send = {act:"mail.send",to:[$ann],subject:"hi",text:"test"}
 $event = {act:"event.add",title:"meeting",start:"2027-01-05T01:00:00Z",end:"2027-01-05T02:00:00Z"}
 for $b in [$send,$event,{act:"mail.reply",key:"mail:1",text:"ok"},{act:"event.remove",key:"event:1"},{act:"chat.send",chat:"c",text:"ok"}]

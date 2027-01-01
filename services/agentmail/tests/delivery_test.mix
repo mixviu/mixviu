@@ -1,0 +1,166 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Faults and state changes at the JMAP boundary. No network calls.
+$M = require("../scripts/lib/mailbox.mix")
+$R = require("../scripts/lib/rules.mix")
+$me = "agent@example.test"
+$ann = "ann@example.test"
+$eve = "eve@example.test"
+$mode = ""
+$calls = []
+$bodies = []
+$ids = ["a","b","c","d","e"]
+fn check($name,$ok)
+  if not $ok then raise("FAIL",$name) end
+end
+fn decision($id)
+  $e = {id:$id,from:[{email:$ann}],to:[{email:$me}],mailboxIds:{i:true},headers:[]}
+  $e[$R.VERIFIED] = {address:$ann,how:"dkim"}
+  if $mode == "missing" and $id == "c" then return delete($e,$R.VERIFIED) end
+  if $mode == "replay" then $e.to = [{email:$eve}] end
+  if $mode == "stranger" then $e[$R.VERIFIED] = nil end
+  if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
+  return $e
+end
+fn answer($name,$a)
+  global $bodies
+  if $name == "Identity/get" then return {list:[{email:$me}]} end
+  if $name == "Email/changes" then
+    if $mode == "forever" then return {hasMoreChanges:true,newState:"x"} end
+    return {created:$ids,newState:"next"}
+  end
+  if $name == "Email/get" then
+    if $a.fetchTextBodyValues then
+      push($bodies,$a.ids)
+      if $mode == "bad" and $a.ids[0] == "c" then return {error:"serverFail"} end
+    elif $mode == "large" and len($a.ids) > 1 then
+      return {error:"requestTooLarge"}
+    elif contains($a.properties,"bodyValues") then
+      return {error:"invalidProperties"}
+    end
+    return {list:map($a.ids,fn($id) = decision($id))}
+  end
+  if $name == "Item/query" then
+    if $mode == "topic" then return {past:{rows:[{id:"g",kind:"chat",chatKind:"group",topic:"x",who:[{email:$eve}]}]}} end
+    if $mode == "event" then return {past:{rows:[{id:"ev",kind:"event",who:[{email:$eve}]}]}} end
+    return {past:{rows:[{id:"a",kind:"mail",title:"subject"}]}}
+  end
+  if $name == "Chat/get" then return {list:[{id:"g",kind:"group",topic:"x",members:[{email:$me,me:true},{email:$eve}]}]} end
+  if $name == "Chat/lines" then
+    if $mode == "gaps" then
+      return {lines:[{seq:$a.after + 1,from:{email:$ann},text:"hi",mine:false}],more:$a.after == 1}
+    end
+    return {lines:[{from:{email:$ann},text:"hi"}]}
+  end
+  if $name == "Email/query" then
+    $r = {ids:["g"]}
+    $r[$M.CHAT] = {chats:{g:{id:"g",lastSeq:2,unread:2}}}
+    if $mode == "gaps" then $r[$M.CHAT].chats.g = {id:"g",lastSeq:103,unread:103} end
+    return $r
+  end
+  if $name == "CalendarEvent/get" then return {list:[{id:"ev",item:{organiser:{address:"mailto:" .. $eve}}}]} end
+  if $name == "ContactCard/query" then return {queryState:$mode,total:1,ids:["p"]} end
+  if $name == "ContactCard/get" then
+    if len($a.ids) == 0 then return {state:$mode,list:[]} end
+    return {state:$mode,list:[{emails:{a:{address:if $mode == "v1" then $ann else $eve end}}}]}
+  end
+  if $name == "Chat/set" then return {updated:{g:{}}} end
+  if $name == "Email/set" then
+    if $a.update != nil then return {updated:{a:nil},notUpdated:{b:{type:"forbidden",description:"private"}}} end
+    if $a.destroy != nil then return {destroyed:$a.destroy} end
+    return {created:{a:{id:"draft"}}}
+  end
+  if $name == "EmailSubmission/set" then
+    if $mode == "method" then return {error:"invalidArguments"} end
+    return {notCreated:{a:{type:$mode,description:"never pass this on"}}}
+  end
+  return {error:"unexpected"}
+end
+fn fixture($body)
+  global $calls
+  $out = []
+  for $m in json_parse($body).methodCalls
+    push($calls,$m)
+    if $m[0] == "EmailSubmission/set" and $mode == "offline" then return {status:0} end
+    $v = answer($m[0],$m[1])
+    if $v.error != nil then
+      push($out,["error",{type:$v.error,description:"private sentence"},$m[2]])
+    else
+      push($out,[$m[0],$v,$m[2]])
+    end
+  end
+  return {status:200,body:json_encode({methodResponses:$out})}
+end
+$box = {account:"acct",address:$me,inbox:"i",drafts:"d",sent:"s",verification:true,post:fn($body) = fixture($body)}
+for $case in ["bad","large","missing","stranger"]
+  $mode = $case
+  $bodies = []
+  $r = $M.fresh_mail($box,{given:{},email_state:"old"},[$ann])
+  check("cursor advances " .. $case,$r.state == "next")
+  check("one body per call",all($bodies,fn($ids) = len($ids) == 1))
+  if $case == "large" then
+    check("oversized metadata page",deep_eq($r.pending,$ids) and len($bodies) == 5)
+  elif $case == "stranger" then
+    check("no body for stranger",len($bodies) == 0 and len($r.items) == 0)
+  else
+    check("four survive " .. $case,deep_eq($r.pending,["a","b","d","e"]))
+    $why = if $case == "bad" then "Email/get: serverFail" else "Email/get: missingVerifiedFrom" end
+    check("specific safe notice " .. $case, deep_eq($r.errors,[{id:"c",why:$why}]))
+  end
+end
+for $case in ["topic","event","replay","own"]
+  $mode = $case
+  $key = if $case == "topic" then "chat:g" elif $case == "event" then "event:ev" else "mail:a" end
+  $list = $M.read_item($box,{},[$ann])
+  $item = $M.read_item($box,{key:$key},[$ann])
+  check("open " .. $case, $item.stranger == ($case != "own"))
+  check("list " .. $case, $list.stranger == contains(["topic","event"],$case))
+  if $case == "replay" then check("replay hidden", $list.value.rows[0].title == nil) end
+  if $case == "own" then check("own visible", $list.value.rows[0].title == "subject") end
+end
+$mode = "v1"
+$cache = $M.contact_book($box)
+$calls = []
+$again = $M.contact_book($box,$cache)
+check("cached cards",deep_eq($M.read_item(merge($box,{book:$again}),{contacts:""},$again.addresses).value,$cache.cards))
+check("only state",len($calls) == 1 and $calls[0][0] == "ContactCard/get" and len($calls[0][1].ids) == 0 and deep_eq($again,$cache))
+$mode = "v2"
+$changed = $M.contact_book($box,$again)
+check("removed person noticed",deep_eq($R.missing([$ann],$changed.addresses),[$ann]))
+check("fresh write check",$R.permission("mail.send",[$ann],[$ann],$changed.addresses,false) == "CONTACTS")
+$calls = []
+$lines = $M.unread($box,$R.judged({},{g:{through:2,count:2}}))
+check("no repeated Chat/lines",len($lines) == 0 and len($calls) == 1 and $calls[0][0] == "Email/query")
+$mode = "gaps"
+$calls = []
+$skips = {g:{through:1,count:1,gaps:[{after:2,through:102,count:100}]}}
+$lines = $M.unread($box,{g:1},$skips)
+$q = filter($calls,fn($c) = $c[0] == "Chat/lines")
+check("jump over judged gap",len($q) == 2 and $q[0][1].after == 1 and $q[0][1].limit == 1 and $q[1][1].after == 102)
+$judged = $R.judge_lines($lines,[$ann],$skips)
+check("gap counted once",deep_eq($judged.skipped,$skips) and $judged.items[1].left_out == 100)
+$mode = "forever"
+$why = ""
+try $M.arrivals($box,"old") catch $msg $why = $msg end
+check("page limit visible",$why == "Email/changes: pageLimit" and $R.page_limit($why))
+for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","forbiddenToSend","method","offline"]
+  $mode = $case
+  $calls = []
+  $why = ""
+  try
+    $result = $M.submit_mail($box,{subject:"hi",text:"hi"},{to:[$ann]})
+  catch $msg
+    $why = $msg
+  end
+  if $case == "offline" then
+    check("silence retains draft",$why == "EmailSubmission/set: noResponse" and len($calls) == 2)
+  else
+    check("draft removed " .. $case, $why == "" and len($calls) == 3 and deep_eq($calls[2][1].destroy,["draft"]))
+    check("slot returned " .. $case,$R.charged_mails(20,$result) == 19)
+    $kind = if $case == "method" then "invalidArguments" else $case end
+    check("refusal cause " .. $case,$result.why == "EmailSubmission/set: " .. $kind)
+  end
+end
+$given = {g:2,"mail:a":true,"mail:b":true}
+$marks = $M.mark_read($box,$given)
+check("partial mark success",deep_eq($R.retire_given($given,$marks.confirmed),{"mail:b":true}) and deep_eq($marks.errors,["Email/set: forbidden"]))
+print("delivery and fault fixtures passed")
