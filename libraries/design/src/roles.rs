@@ -597,8 +597,49 @@ pub struct Roles {
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
+    pub control_selection: ControlSelection,
     /// Status projections whose shared-hue ramp could not clear all surfaces.
     pub status_fallbacks: Vec<&'static str>,
+}
+
+/// A persistent control highlight with ink at least as strong as page ink.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlSelection {
+    pub fill: LinearRgba,
+    pub hover: LinearRgba,
+    pub ink: LinearRgba,
+}
+
+impl ControlSelection {
+    fn new(seed: LinearRgba, surface: LinearRgba, ink: LinearRgba) -> Self {
+        let floor = ratio(ink, surface).max(7.0);
+        let score = |fill, ink| (ratio(fill, surface) / 1.2).min(ratio(fill, ink) / floor);
+        let (fill, ink, pole) = [
+            (LinearRgba::BLACK, LinearRgba::WHITE),
+            (LinearRgba::WHITE, LinearRgba::BLACK),
+        ]
+        .map(|(ink, pole)| {
+            let fill = repair_lightness(seed, |fill| score(fill, ink));
+            (fill, ink, pole)
+        })
+        .into_iter()
+        .filter(|(fill, ink, _)| score(*fill, *ink) >= 1.0)
+        .min_by(|(a, ..), (b, ..)| {
+            ratio(seed, *a).total_cmp(&ratio(seed, *b))
+        })
+        .unwrap_or_else(|| {
+            if ratio(surface, LinearRgba::WHITE) > ratio(surface, LinearRgba::BLACK) {
+                (LinearRgba::WHITE, LinearRgba::BLACK, LinearRgba::WHITE)
+            } else {
+                (LinearRgba::BLACK, LinearRgba::WHITE, LinearRgba::BLACK)
+            }
+        });
+        Self {
+            fill,
+            hover: gamma(fill, pole, 0.04),
+            ink,
+        }
+    }
 }
 
 impl Roles {
@@ -964,12 +1005,15 @@ impl Roles {
             None => Default::default(),
         };
         repair_pairs(&mut values, contrast)?;
+        let control_selection =
+            ControlSelection::new(values["selected"].colour, surface, values["ink"].colour);
         Ok(Self {
             tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
             tint_held,
             scale,
             values,
             selection: selected,
+            control_selection,
             status_fallbacks,
         })
     }
@@ -991,6 +1035,13 @@ impl Roles {
 
     /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
     pub fn panel(&self, name: &str) -> Option<LinearRgba> {
+        let selected = self.control_selection;
+        match name {
+            "selected" => return Some(selected.fill),
+            "selected-hover" => return Some(selected.hover),
+            "selected-foreground" => return Some(selected.ink),
+            _ => {}
+        }
         self.colour(match name {
             "background" => "surface",
             "foreground" => "ink",
@@ -1000,8 +1051,6 @@ impl Roles {
             "accent-fill" => "accent",
             "accent-hover" => "accent.hover",
             "accent-soft" => "accent.soft",
-            "selected-hover" => "selected.hover",
-            "selected-foreground" => "selected.ink",
             "highlight-foreground" => "highlight.ink",
             "selected-border" => "selected.border",
             "selected-hover-border" => "selected.hover.border",
