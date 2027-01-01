@@ -162,13 +162,13 @@ fn shell_button_default_geometry() {
             // The toast and Notes cards share the 8 px inset.
             "toast" => "3b668e1f6dd8f252a1da70de41773c8856ee6af117ab89f4e5bf48ec2677f0ce",
             "notes" => "1144790f3201525f3cda6af58a4465b857ad764a2c208f9992c99b6e00bf7e7a",
-            "volume" => "42a35741775bd3085b74ff1ffe1853958b44b740a04f719ec84d52890b48a1eb",
-            "calendar" => "f13e501e6cc9cb6a31f792aaa9106a4d81252cedd8406a923353077fe8250516",
+            "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
+            "calendar" => "027bc9dbf7d9f70efa530acf45f880fca15b748bf2f65afc76b8ebb8b85dca77",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
             // Network's empty message now uses the wrapped-text layout.
-            "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
+            "network" => "51712eb94455f1d059440fa1f14c212d9c16b0a7d8fe54be7b8966f1ec187729",
             "editor" => "9b990b9ef08af61d80dc30bf9674093e2886cda00c4345d7c10530aa4bfd013d",
             "installed" => "c2eda3d44484aae142a0df3e794c78e4325c4143c17fc491623b0c240aef1348",
             "fork" => "d9f6bbe05bb43f403a8c08a09a7c4428b46d741db1d0c49b5a3b30366bb0980a",
