@@ -72,12 +72,12 @@ fn recalibrated_house_panel_colours() {
             .into_iter()
             .enumerate()
             {
-                let actual = linear(
-                    roles(&theme, design::scale::DEFAULT_STRENGTH)
-                        .unwrap()
-                        .colour(name)
-                        .unwrap(),
-                );
+                let actual = if name == "selected" {
+                    let roles = roles(&theme, design::scale::DEFAULT_STRENGTH).unwrap();
+                    linear(roles.colour(name).unwrap())
+                } else {
+                    scene_colour(&theme, &format!("panel.{name}")).unwrap()
+                };
                 let mut expected =
                     design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
                         .unwrap();

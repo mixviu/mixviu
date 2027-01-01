@@ -624,9 +624,7 @@ impl ControlSelection {
         })
         .into_iter()
         .filter(|(fill, ink, _)| score(*fill, *ink) >= 1.0)
-        .min_by(|(a, ..), (b, ..)| {
-            ratio(seed, *a).total_cmp(&ratio(seed, *b))
-        })
+        .min_by(|(a, ..), (b, ..)| ratio(seed, *a).total_cmp(&ratio(seed, *b)))
         .unwrap_or_else(|| {
             if ratio(surface, LinearRgba::WHITE) > ratio(surface, LinearRgba::BLACK) {
                 (LinearRgba::WHITE, LinearRgba::BLACK, LinearRgba::WHITE)

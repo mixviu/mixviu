@@ -561,7 +561,9 @@ pub(crate) fn paint(
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
-                        let border = if selected && scene.panel.theme.contrast() == design::Contrast::High {
+                        let border = if selected
+                            && scene.panel.theme.contrast() == design::Contrast::High
+                        {
                             panel_colour(
                                 &scene.panel,
                                 if hovered {

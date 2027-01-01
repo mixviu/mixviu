@@ -272,7 +272,11 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
         "control.outline" if !toolkit::chrome::Chrome::of(ctx).high_contrast => return None,
         _ => {}
     }
-    let name = if name == "control.outline" { "control.border" } else { name };
+    let name = if name == "control.outline" {
+        "control.border"
+    } else {
+        name
+    };
     let colours = ctx.data(|d| {
         d.get_temp::<std::sync::Arc<std::collections::BTreeMap<String, Color32>>>(egui::Id::unique(
             "viu-design-colours",
