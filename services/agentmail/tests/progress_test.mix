@@ -1,0 +1,351 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Simulated JMAP requests with the wall-clock cost of a mailbox walk.
+$M = require("../scripts/lib/mailbox.mix")
+$R = require("../scripts/lib/rules.mix")
+$me = "agent@example.test"
+$ann = "ann@example.test"
+$book = {state:"contacts",addresses:[$ann]}
+$ids = map(range(1,300),fn($i) = "m" .. to_string($i))
+$time = 0
+$mode = "inbox"
+$body_calls = []
+$before = []
+$receipt = false
+$creates = []
+$removed = false
+$ordered = []
+$submissions = 0
+$unread = 300
+fn check($name,$ok)
+  if not $ok then raise("FAIL",$name) end
+end
+fn advance_clock($seconds,$timeout)
+  global $time
+  $time = $time + min($seconds,$timeout)
+  return $seconds <= $timeout
+end
+fn row($id)
+  $e = {id:$id,mailboxIds:{i:true},headers:[],from:[{email:$ann}],to:[{email:$me}]}
+  $e[$R.VERIFIED] = {address:$ann,how:"dkim"}
+  return $e
+end
+fn fixture($body,$timeout)
+  global $body_calls,$before,$submissions,$unread,$creates,$receipt,$removed,$ordered
+  $out = []
+  for $m in json_parse($body).methodCalls
+    $name = $m[0]
+    push($ordered,$name)
+    $arg = $m[1]
+    if $name == "Identity/get" then
+      $r = {list:[{email:$me}]}
+    elif $name == "Email/query" then
+      if contains(["chat","growing"],$mode) then
+        $r = {ids:["g"],queryState:"chat"}
+        $r[$M.CHAT] = {chats:{g:{id:"g",unread:300,lastSeq:300,kind:"pair"}}}
+      else
+        $cost = if $mode == "slow-inbox" then 7 else 2 end
+        if not advance_clock($cost,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        $r = {ids:slice($ids,$arg.position,$arg.position + $arg.limit),queryState:"8"}
+      end
+    elif $name == "Email/changes" then
+      if $mode == "changes" then
+        if not advance_clock(7,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        $seq = to_number($arg.sinceState) + 1
+        $r = {newState:to_string($seq),created:["m" .. to_string($seq)],hasMoreChanges:$seq < 4}
+      else
+        $r = {newState:"8",created:[],updated:[],destroyed:[]}
+      end
+    elif $name == "Email/get" then
+      if $arg.fetchTextBodyValues then
+        if not advance_clock(0.5,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        push($body_calls,$arg.ids[0])
+      end
+      $r = {list:map($arg.ids,fn($id) = row($id)),state:"8"}
+    elif $name == "Chat/lines" then
+      if not advance_clock(7,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+      $cursor = $arg.before ?? 301
+      push($before,$cursor)
+      $r = {chatId:"g",lastSeq:300,more:$cursor > 101,
+        lines:map(range($cursor - 100,$cursor - 1),fn($seq) = {seq:$seq,mine:false,text:"hello"})}
+      if $mode == "growing" then $unread = $unread + 5 end
+    elif $name == "Chat/get" then
+      $r = {list:[{id:"g",kind:"pair",lastSeq:300,unread:$unread,peer:{email:$ann}}]}
+    elif $name == "Email/set" and $arg.destroy != nil then
+      check("conditional removal",$arg.ifInState == "8" and deep_eq($arg.destroy,["draft-1"]))
+      if $mode == "race" then
+        $receipt = true
+        return {status:200,body:json_encode({methodResponses:[["error",{type:"stateMismatch"},"a"]]})}
+      end
+      $removed = true
+      if $mode == "filing" then $receipt = true end
+      $r = {destroyed:$arg.destroy}
+    elif $name == "Email/set" then
+      $r = {created:{a:{id:"draft-" .. to_string($submissions + 1)}}}
+    elif $name == "EmailSubmission/set" then
+      push($creates,$arg.create.a)
+      $submissions = $submissions + 1
+      if $mode == "after" then $receipt = true end
+      if $mode == "offline" or $submissions == 1 then return {status:502} end
+      if $mode == "expired" then
+        check("maild refuses a late hold",date_parse($arg.create.a.envelope.mailFrom.parameters.HOLDUNTIL) <= $time)
+        $r = {notCreated:{a:{type:"invalidProperties"}}}
+        push($out,[$name,$r,$m[2]])
+        continue
+      end
+      if $mode == "denied" then return {status:401} end
+      if $mode == "busy" then return {status:200,body:json_encode({methodResponses:[["error",{type:"limit"},"a"]]})} end
+      if $mode == "refused" then return {status:200,body:json_encode({methodResponses:[[$name,{notCreated:{a:{type:"forbiddenFrom"}}},"a"]]})} end
+      if $mode == "conflict" then
+        $r = {notCreated:{a:{type:"alreadyExists",existingId:"another"}}}
+      else
+        $receipt = true
+        $r = {created:{a:{id:"sent"}}}
+      end
+    elif $name == "EmailSubmission/query" then
+      if $mode == "unreachable" then return {status:502} end
+      check("query the exact draft",$arg.limit == 1 and deep_eq($arg.filter.emailIds,["draft-1"]))
+      $r = {accountId:"acct",queryState:"3",ids:if $receipt then ["sent"] else [] end,position:0,total:if $receipt then 1 else 0 end}
+    else
+      raise("FAIL","unexpected method " .. $name)
+    end
+    push($out,[$name,$r,$m[2]])
+  end
+  return {status:200,body:json_encode({methodResponses:$out})}
+end
+$box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body,$timeout),clock:fn() = $time}
+$a = {given:{}}
+$ready = []
+$metadata = {}
+$offered = []
+$first = nil
+$catch_up = false
+$wake = {persons:[$ann],left:{today:1,wakes:1}}
+for $look in range(1,30)
+  $start = $time
+  $count = len($body_calls)
+  $look_box = merge($box,{deadline:$start + 20})
+  $mail = $M.fresh_mail($look_box,$a,$book,$catch_up,$ready,$metadata,$wake)
+  check("20 seconds and at most 20 bodies",$time <= $look_box.deadline and len($body_calls) - $count <= 20)
+  $a = $R.mail_checkpoint($a,$mail)
+  $ready = $mail.items
+  $metadata = $mail.meta
+  $catch_up = $mail.catch_up
+  if len($mail.items) == 0 then continue end
+  $w = $R.next_wake([$ann],$me,$mail.items,{today:1,wakes:1},[$ann])
+  if $first == nil then
+    $first = $look
+    check("first wake retains the full backlog",len($mail.pending) == 300 and $w.left + len($mail.pending) - len($mail.items) == 300 - len($w.lines))
+  end
+  $offered = concat($offered,map($w.lines,fn($m) = $m.mail))
+  $a.given = $R.include_marks($a.given,$R.marks($w.lines))
+  $a.pending = $R.pending($a.pending,$a.given)
+  if len($offered) >= 300 then break end
+end
+check("first wake within two looks",$first != nil and $first <= 2)
+check("300 offered exactly once",deep_eq(sort($offered),sort($ids)))
+check("300 bodies fetched exactly once",deep_eq(sort($body_calls),sort($ids)))
+
+$mode = "slow-inbox"
+$cut = $M.fresh_mail(merge($box,{deadline:$time + 20}),{given:{}},$book,false)
+check("partial Inbox saves the fence and offset",$cut.progress and $cut.cut and $cut.state == "8" and $cut.sweep.position == 100 and len($cut.pending) == 100)
+$mode = "inbox"
+$rest = $M.fresh_mail(merge($box,{deadline:$time + 20}),$R.mail_checkpoint({given:{}},$cut),$book,false)
+check("pending IDs survive across Inbox pages",len($rest.pending) == 300 and $rest.sweep == nil and $rest.items[0].mail == "m1")
+$mode = "changes"
+$a = {given:{},email_state:"0",mail_contacts:$book.state}
+$cut = $M.fresh_mail(merge($box,{deadline:$time + 20}),$a,$book,true)
+check("partial changes advance the cursor",$cut.cut and $cut.state == "2" and deep_eq($cut.pending,["m1","m2"]))
+$rest = $M.fresh_mail(merge($box,{deadline:$time + 20}),$R.mail_checkpoint($a,$cut),$book,$cut.catch_up)
+check("next changes page resumes where it stopped",$rest.state == "4" and deep_eq($rest.pending,["m1","m2","m3","m4"]))
+$mode = "inbox"
+$chat = map(range(1,20),fn($i) = {chat:"c",seq:$i,text:"hello",from:$ann,group:false})
+$a = {given:{},email_state:"8",mail_contacts:$book.state,pending:["m1","m2"]}
+$before_bodies = len($body_calls)
+$mail = $M.fresh_mail($box,$a,$book,false,[],{},merge($wake,{chat:$chat}))
+check("a full chat wake fetches no mail bodies",len($body_calls) == $before_bodies and deep_eq($mail.pending,$a.pending))
+
+-- The hold of a mail whose text was not fetched
+$a = {given:{},email_state:"8",mail_contacts:$book.state,pending:["m1","m2"]}
+for $case in [[{wakes:0,today:5},"wakes"],[{wakes:5,today:0},"day"]]
+  $before_bodies = len($body_calls)
+  $mail = $M.fresh_mail($box,$a,$book,false,[],{},{persons:[],left:$case[0]})
+  $w = $R.next_wake([],$me,$mail.items,$case[0],[$ann])
+  check("waiting mail says why it waits: " .. $case[1],len($body_calls) == $before_bodies and $w == nil and $R.or_hold($w,$mail).hold == $case[1])
+end
+check("no mail, no hold",$R.or_hold(nil,$M.fresh_mail($box,merge($a,{pending:[]}),$book,false,[],{},{persons:[],left:{wakes:0,today:0}})) == nil)
+check("a wake stays a wake",$R.or_hold({lines:[1]},{hold:"day"}).lines[0] == 1)
+
+-- 150 unread of 300, and five new lines with each page
+$mode = "growing"
+$unread = 145
+$grown = $M.unread_walk($box,{})
+check("lines that arrive during the walk shift nothing",len($grown.items) == 150 and $grown.items[0].seq == 151 and $grown.items[149].seq == 300)
+$unread = 145
+$cut = $M.unread_walk(merge($box,{deadline:$time + 8}),{})
+$rest = $M.unread_walk($box,{},{},$cut.state)
+check("nor between two looks",$cut.cut and len($rest.items) == 150 and $rest.items[0].seq == 151)
+$unread = 300
+$before = []
+$mode = "chat"
+$cut = $M.unread_walk(merge($box,{deadline:$time + 20}),{})
+check("keep partial backwards walk", $cut.cut and $cut.progress and $cut.state.walk.before == 101 and len($cut.items) == 0)
+$rest = $M.unread_walk(merge($box,{deadline:$time + 20}),{},{},$cut.state)
+check("read oldest line before offering newest",deep_eq($before,[301,201,101]) and len($rest.items) == 300 and $rest.items[0].seq == 1 and $rest.items[299].seq == 300)
+
+$msg = {act:"mail.send",to:$ann,subject:"Hi",text:"Hello"}
+$dest = {to:[$ann]}
+$goal = $R.goal($msg)
+$id = hash_sha256($goal)
+fn restart($a) = $R.restore_answers(json_parse(json_encode($a)))
+$turn = {items:[{key:"mail:original"}],by:{},marks:{"mail:original":true}}
+$turn.by[$goal] = {sent:false,act:$msg.act,who:"first",request:"req",payload:"payload"}
+$initial = {sent:{w:$turn},answers:$R.record_answer([],$turn,$goal,$turn.by[$goal]),unconfirmed:{},mail_day:0,mailed:1}
+$key = uuid()
+$initial.unconfirmed[$id] = {goal:$goal,request:"req",key:$key,day:0}
+$free = restart(restart($initial))
+check("restart before draft releases slot",$free.mailed == 0 and $submissions == 0 and not $R.mail_attempt_blocked($free,$msg))
+$later = merge($msg,{at:"2027-01-01T00:01:00Z",to:[$ann,"bob@example.test"]})
+$now = date_parse("2027-01-01T00:00:00Z")
+for $at in ["2027-01-01T00:00:59Z","2028-01-01T00:00:01Z","2027-02-30T12:00:00Z","later","2027-01-01T01:00:00+00:00"]
+  $bad = false
+  try $R.validate_tool("do",merge($later,{at:$at}),$now) catch $msg_text,$err
+    $bad = $err.code == "USAGE" and $msg_text == $R.WHEN
+  end
+  check("invalid at " .. $at,$bad)
+end
+$year = merge($later,{at:"2028-01-01T00:00:00Z"})
+check("both boundaries",$R.validate_tool("do",$later,$now) and $R.validate_tool("do",$year,$now))
+check("another time is another mail",$R.goal($later) == $R.goal($year) and $R.action_payload($later) != $R.action_payload($year))
+for $case in ["held","expired"]
+  $mode = "offline"
+  $submissions = 0
+  $creates = []
+  $removed = false
+  $receipt = false
+  $draft = $M.draft_mail($box,$later,$M.destination($box,$later))
+  $a = $initial
+  $p = merge($a.unconfirmed[$id],merge($draft,{at:$now,tried:$now}))
+  $r = $M.submit_mail($box,$p)
+  check("lost both answers",$r.pending and len($creates) == 2)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,$now)
+  $p = restart($a).unconfirmed[$id]
+  $mode = $case
+  $time = $now + 61
+  $r = $M.settle_mail($box,$p,$time)
+  $expected = {emailId:"draft-1",envelope:{mailFrom:{email:$me,parameters:{HOLDUNTIL:$later.at}},rcptTo:[{email:$ann},{email:"bob@example.test"}]}}
+  $expected["https://mixviu.ai/jmap/mail:key"] = $key
+  check("same create after restart",deep_eq($creates,[$expected,$expected,$expected]))
+  if $case == "held" then
+    check("receipt keeps draft and slot",deep_eq($r,{key:"mail:draft-1",at:$later.at}) and not $removed and $R.settled($a,$id,$r,true).mailed == 1)
+  else
+    $p = $R.deferred(merge($p,{tried:$time}),$r,$time)
+    check("expired repeat waits",$M.settle_mail($box,$p,$time + 59).pending)
+    $r = $M.settle_mail($box,$p,$time + 60)
+    check("expired without acceptance",$removed and $r.refused == "invalidProperties" and $R.settled($a,$id,$r,true).mailed == 0)
+  end
+end
+$removed = false
+for $case in ["after","before","offline","conflict"]
+  $mode = $case
+  $receipt = false
+  $submissions = 0
+  $creates = []
+  $a = $initial
+  $draft = $M.draft_mail($box,$msg,$dest)
+  $a.unconfirmed[$id] = merge($a.unconfirmed[$id],{email:$draft.email,at:100})
+  $a = restart($a)
+  $p = $a.unconfirmed[$id]
+  $r = $M.submit_mail($box,$p)
+  check("repeat after loss " .. $case,len($creates) == 2 and deep_eq($creates[0],$creates[1]) and $creates[0].emailId == "draft-1" and $creates[0]["https://mixviu.ai/jmap/mail:key"] == $key)
+  if $case == "before" or $case == "after" then
+    check("confirmed " .. $case,$receipt and $r.key == "mail:draft-1")
+    continue
+  end
+  check("still pending",$r.pending)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,101)
+  $a.paused = "asked"
+  $a = restart($a)
+  check("pause holds even overdue",not $R.submission_due($a,$a.unconfirmed[$id],1001))
+  $a = restart($R.resumed($a,12))
+  $p = $a.unconfirmed[$id]
+  if $case == "conflict" then
+    check("collision waits for query",$p.fault and $p.next == 1000 and $M.settle_mail($box,$p,900).pending and $submissions == 2)
+    continue
+  end
+  check("pause until due",not $R.submission_due($a,$p,110) and $R.submission_due($a,$p,111))
+  $r = $M.settle_mail($box,$p,111)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,111)
+  $a = restart($a)
+  $p = $a.unconfirmed[$id]
+  check("growing pauses and identical create",$p.next == 131 and deep_eq($creates[2],$creates[0]))
+  $mode = "unreachable"
+  $why = ""
+  $last = $R.deferred(merge($p,{tried:995}),{},995)
+  check("a quiet minute before the last question",$last.next == 1055 and $R.deferred($p,{},850).next == 890 and $R.deferred(merge($p,{tried:910}),{},910).next == 1000)
+  $before = $submissions
+  check("nothing is decided or sent in that minute",$M.settle_mail($box,$last,1001).pending and $submissions == $before)
+  try $M.settle_mail($box,$p,1000) catch $msg_text $why = $msg_text end
+  check("no decision without maild",$why == "EmailSubmission/query: HTTP502" and not $removed and $R.mail_attempt_blocked($a,$msg))
+  $mode = "reachable"
+  for $found in [true,false]
+    $receipt = $found
+    $ordered = []
+    $r = $M.settle_mail($box,$p,1000)
+    $done = restart($R.settled($a,$id,$r,true))
+    check("settled after fifteen minutes",not $R.mail_attempt_blocked($done,$msg) and $submissions == 3)
+    if $found then
+      check("receipt confirms without destroy",not $removed and $done.mailed == 1 and $done.sent.w.by[$goal].sent and $done.answers[0].by[$goal].sent)
+      check("late answer warns",$R.answer_warning($done.sent.w.by[$goal],"first","again"))
+    else
+      check("check on both sides of removal",$removed and deep_eq($ordered,["Email/get","EmailSubmission/query","Email/set","EmailSubmission/query"]))
+      check("refund and one notice",$done.mailed == 0 and len($done.unsent) == 1 and $R.prior_answer($done,$done.sent.w,$goal) == nil)
+    end
+  end
+  $mode = "race"
+  $why = ""
+  try $M.settle_mail($box,$p,1001) catch $msg_text $why = $msg_text end
+  check("late submission wins",$why == "Email/set: stateMismatch" and $M.settle_mail($box,$p,1002).key == "mail:draft-1")
+  $mode = "filing"
+  $receipt = false
+  check("acceptance visible before move to Sent",$M.settle_mail($box,$p,1003).key == "mail:draft-1")
+end
+-- The first create got no answer. What fails before maild looks at the key
+-- says nothing about it. A refusal of the create itself comes after that look.
+for $case in ["denied","busy","refused"]
+  $mode = $case
+  $submissions = 0
+  $p = {email:"draft-1",key:"k",at:100}
+  $first = $M.submit_mail($box,$p)
+  $later = $M.settle_mail($box,$p,200)
+  check("a repeat: " .. $case,$submissions == 3 and $first.pending == true and $later.pending == true and ($first.refusal != nil) == ($case == "refused"))
+end
+-- The refusal stops the repeats. A minute later the question decides.
+for $found in [true,false]
+  $receipt = $found
+  $removed = false
+  $p = $R.deferred({email:"draft-1",key:"k",at:100,tried:110},$first,110)
+  check("a refused repeat asks after a minute",$p.next == 170 and not $R.repeats($p,120))
+  check("and sends nothing before",$M.settle_mail($box,$p,150).pending and $R.deferred($p,{pending:true},150).next == 170 and $submissions == 3)
+  $r = $M.settle_mail($box,$p,170)
+  check("the first create counts if it came through",$submissions == 3 and ($r.key == "mail:draft-1") == $found and $removed != $found)
+  if not $found then check("else the refusal stands",$r.refused == "forbiddenFrom" and $r.removed) end
+end
+$submissions = 1
+$mode = "denied"
+check("the same answer settles a first create",$M.submit_mail($box,{email:"draft-1",key:"k",at:100}).refused == "HTTP401" and $submissions == 2)
+$late = $M.settle_mail(merge($box,{deadline:$time}),{email:"draft-1",key:"k",at:100},200)
+check("no time left settles nothing",$late.pending == true)
+
+-- A second mail to the same person in one turn is refused: the first stays on record.
+$first = {who:"p",act:"mail.send",sent:true,request:"one",payload:"x"}
+$second = {who:"p",act:"mail.send",sent:false,request:"two",payload:"y",before:$first}
+$a = {mail_day:1,mailed:2,answers:[{id:"i",by:{g:$second}}],sent:{w:{by:{g:$second},mail_sent:{x:true}}},unconfirmed:{u:{key:"k",goal:"g",day:1,request:"two",email:"d"}}}
+$done = $R.settled($a,"u",{refused:"CONTACTS"},false)
+check("a refusal keeps the earlier answer",deep_eq($done.sent.w.by.g,$first) and deep_eq($done.answers[0].by.g,$first) and $done.mailed == 1)
+$done = $R.settled($a,"u",{key:"mail:d"},false)
+check("a second mail that went out counts",$done.sent.w.by.g.request == "two" and $done.sent.w.by.g.sent)
+
+-- What the first version saved.
+$old = $R.restore_answers({sent:{},given:{},recent:[{message:"m",mail:"1"}],unconfirmed:{u:{at:1,email:"d",request:"r"}}})
+check("state of the first version",deep_eq($old.recent,{}) and deep_eq($old.unconfirmed,{}) and deep_eq($old.answers,[]))
+print("look continuation and submission recovery passed")

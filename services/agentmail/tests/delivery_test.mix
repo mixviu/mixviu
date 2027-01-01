@@ -1,0 +1,516 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Faults and state changes at the JMAP boundary. No network calls.
+$M = require("../scripts/lib/mailbox.mix")
+$R = require("../scripts/lib/rules.mix")
+$me = "agent@example.test"
+$alias = "alias@example.test"
+$ann = "ann@example.test"
+$eve = "eve@example.test"
+$mode = ""
+$calls = []
+$bodies = []
+$ids = ["a","b","c","d","e"]
+fn check($name,$ok)
+  if not $ok then raise("FAIL",$name) end
+end
+fn decision($id)
+  $e = {id:$id,from:[{email:$ann}],to:[{email:$me}],mailboxIds:{i:true},headers:[]}
+  $e[$R.VERIFIED] = {address:$ann,how:"dkim"}
+  if $mode == "missing" and $id == "c" then return delete($e,$R.VERIFIED) end
+  if $mode == "replay" then $e.to = [{email:$eve}] end
+  if $mode == "stranger" then $e[$R.VERIFIED] = nil end
+  if $mode == "all" then
+    $e.to = [{email:$me},{name:"Bob",email:"Bob@example.test"}]
+    $e.cc = [{email:$alias},{email:upper($ann)},{email:$me},{email:"bob@example.test"},{email:$eve}]
+    $e.replyTo = [{email:"other@example.test"}]
+    $e.bcc = $e.replyTo
+  end
+  if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
+  if $mode == "quoted" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}],keywords:$keywords} end
+  if $mode == "junk" then $e.mailboxIds = {j:true} end
+  if $mode == "contact-added" and $id == "b" then $e.keywords = {"mixviu-agentmail-given":true} end
+  if $mode == "copies" then
+    $e.messageId = [$id .. "@example.test"]
+    $e.subject = if $id == "new" then "new mail" else "copied mail" end
+  end
+  return $e
+end
+$moved = 0
+$new_time = false
+fn answer($name,$a)
+  global $moved
+  global $bodies
+  if $name == "Identity/get" then return {list:[{email:$me},{email:$alias}]} end
+  if $name == "Email/changes" then
+    if $mode == "forever" then return {hasMoreChanges:true,newState:"x"} end
+    if $mode == "moved" then return {updated:["a"],newState:"moved"} end
+    if $a.sinceState == "next" then return {newState:"next"} end
+    return {created:$ids,newState:"next"}
+  end
+  if $name == "Email/get" then
+    if $mode == "pending" then return {list:[{id:"draft",mailboxIds:{d:true}}],state:"fence"} end
+    if $mode == "canceled" then return {list:[],notFound:["draft"]} end
+    if $mode == "held" then
+      check("look up keywords by email id",contains($a.properties,"keywords") and deep_eq($a.ids,["draft","limited"]))
+      return {list:[{id:"draft",keywords:{}},{id:"limited",keywords:{"mixviu-agentmail-limited":true}}]}
+    end
+    if len($a.ids) == 0 then return {list:[],state:"fence"} end
+    if $a.fetchTextBodyValues then
+      push($bodies,$a.ids)
+      if $mode == "bad" and $a.ids[0] == "c" then return {error:"serverFail"} end
+      if $mode == "notFound" and $a.ids[0] == "b" then return {list:[],notFound:["b"]} end
+      if $mode == "moved-during-fetch" then
+        $row = decision($a.ids[0])
+        $row.mailboxIds = {j:true}
+        return {list:[$row]}
+      end
+    elif $mode == "large" and len($a.ids) > 1 then
+      return {error:"requestTooLarge"}
+    elif contains($a.properties,"bodyValues") then
+      return {error:"invalidProperties"}
+    end
+    return {list:map($a.ids,fn($id) = decision($id))}
+  end
+  if $name == "Item/query" then
+    if $mode == "held" then
+      $row = {kind:"mail",id:"draft",held:{id:"sub"},title:"hello",who:[{email:$ann}],at:123,preview:"private"}
+      return {ahead:{rows:[$row,merge($row,{id:"limited",held:{id:"other"}})]}}
+    end
+    -- Item/query rewrites kind and retains chatKind, with peer/members and
+    -- who from page.rs. Time is the row's integer sort timestamp.
+    $row = {id:"a",kind:"mail",at:1735689600000,title:"subject",who:[{email:$ann}],unread:true,preview:"hi",attachments:[]}
+    if contains(["topic","former","pair"],$mode) then
+      $row = {id:"g",kind:"chat",chatKind:"group",at:1735689600000,topic:"private topic",title:"private topic",unread:1,lastSeq:51}
+      if $mode == "pair" then
+        $row.chatKind = "pair"
+        $row.peer = {email:$eve,name:"Eve"}
+        $row.who = [$row.peer]
+      else
+        $row.peer = {email:nil,name:nil,available:true}
+        $row.members = [{email:$me,me:true},{email:if $mode == "former" then $ann else $eve end,me:false}]
+        $row.who = $row.members
+      end
+    elif contains(["event","own-event"],$mode) then
+      $row = {id:"ev",kind:"event",at:1735689600000,title:"meeting",who:[{email:if $mode == "own-event" then $alias else $eve end}],unread:false,
+        start:{local:"2025-01-01T00:00:00",zone:"UTC"},duration:"PT1H",repeats:false,place:nil,calendarId:"cal"}
+    end
+    return {accountId:"acct",now:1735689600000,past:{rows:[$row],cursor:nil,total:1}}
+  end
+  if $name == "Chat/get" then
+    if $mode == "gaps" then return {list:[{id:"g",kind:"group",unread:103}]} end
+    if $mode == "pair" then return {list:[{id:"g",kind:"pair",topic:"private topic",peer:{email:$eve}}]} end
+    return {list:[{id:"g",kind:"group",topic:"private topic",members:[{email:$me,me:true},{email:if $mode == "former" then $ann else $eve end}]}]}
+  end
+  if $name == "Chat/lines" then
+    if $mode == "quoted-chat" then return {lines:[{seq:51,mine:true,text:"quoted"}]} end
+    if $mode == "gaps" then
+      return {lines:[{seq:$a.after + 1,from:{email:$ann},text:"hi",mine:false}],more:$a.after == 1}
+    end
+    if $a.after == 0 and $a.limit == 1 then
+      return {chatId:"g",lastSeq:51,more:true,lines:[{seq:1,mine:$mode == "started-by-me",from:{email:$eve},text:"first"}]}
+    end
+    return {chatId:"g",lastSeq:51,more:true,lines:[{seq:51,mine:false,from:{email:$ann},text:"hi"}]}
+  end
+  if $name == "Email/query" then
+    if $a.filter.notKeyword == "$seen" then return {ids:$ids} end
+    $r = {ids:["g"]}
+    $r[$M.CHAT] = {chats:{g:{id:"g",lastSeq:2,unread:2}}}
+    if $mode == "gaps" then $r[$M.CHAT].chats.g = {id:"g",lastSeq:103,unread:103} end
+    return $r
+  end
+  if $name == "CalendarEvent/get" then
+    $organiser = if $mode == "own-event" then $alias else $eve end
+    return {list:[{id:"ev",kind:"event",item:{organiser:{address:"mailto:" .. $organiser}}}]}
+  end
+  if $name == "ContactCard/query" then return {queryState:$mode,total:if $mode == "slow-start" then 20 else 1 end,ids:["p"]} end
+  if $name == "ContactCard/get" then
+    if len($a.ids) == 0 then return {state:$mode,list:[]} end
+    return {state:$mode,list:[{emails:{a:{address:if $mode == "v1" then $ann else $eve end}}}]}
+  end
+  if $name == "Chat/set" then return {updated:{g:{}}} end
+  if $name == "Email/set" then
+    if $mode == "contacts" and ($a.create ?? {}).l != nil then
+      return {notCreated:{l:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+    end
+    if $a.update != nil and $mode == "mark-gone" then return {updated:{},notUpdated:{b:{type:"notFound"}},newState:"n"} end
+    if $a.update != nil and $mode == "mark-recovered" then return {updated:{b:nil}} end
+    if $a.update != nil then return {updated:{a:nil},notUpdated:{b:{type:"forbidden",description:"private"}}} end
+    if $a.destroy != nil then return {destroyed:$a.destroy} end
+    return {created:{a:{id:"draft"}}}
+  end
+  if $name == "EmailSubmission/query" then
+    check("query by email",deep_eq($a.filter.emailIds,["draft"]))
+    if $mode == "pending" or $mode == "final" then
+      if $a.filter.undoStatus == nil then return {ids:["old-stop"]} end
+      if $a.filter.undoStatus != $mode then return {ids:[]} end
+      if $mode == "pending" then return {ids:if $new_time and len($calls) > 2 then ["sub3"] else ["sub","sub2"] end,queryState:"s" .. to_string(len($calls))} end
+    elif $a.filter.undoStatus != nil then
+      return {ids:[]}
+    end
+    return {ids:if $mode == "never" then [] else ["sub"] end}
+  end
+  if $name == "EmailSubmission/set" then
+    if $a.update != nil then
+      $want = {}
+      for $id in if $mode == "pending" then ["sub","sub2"] else ["sub"] end $want[$id] = {undoStatus:"canceled"} end
+      check("cancel all that is held",deep_eq($a.update,$want))
+      check("in the state that was read",$a.ifInState == "s" .. to_string(len($calls) - 1))
+      if $moved > 0 then
+        $moved = $moved - 1
+        return {error:"stateMismatch"}
+      end
+      if $mode == "final" then return {notUpdated:{sub:{type:"cannotUnsend",undoStatus:"final"}}} end
+      return {updated:$want}
+    end
+    if $mode == "contacts" then
+      return {notCreated:{a:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+    end
+    if $mode == "confirmed" then return {created:{a:{id:"sent"}}} end
+    if $mode == "method" then return {error:"invalidArguments"} end
+    if $mode == "method-serverFail" then return {error:"serverFail"} end
+    return {notCreated:{a:{type:$mode,description:"never pass this on"}}}
+  end
+  return {error:"unexpected"}
+end
+fn fixture($body,$timeout)
+  global $calls, $tick
+  $out = []
+  for $m in json_parse($body).methodCalls
+    push($calls,$m)
+    if $mode == "slow" then $tick = $tick + $timeout end
+    if contains(["slow-read","slow-start"],$mode) then $tick = $tick + min(3,$timeout) end
+    if $mode == "late-draft" and $m[0] == "Email/set" and $m[1].create != nil then $tick = $tick + 2 end
+    if $m[0] == "EmailSubmission/set" and $mode == "offline" then return {status:0} end
+    if $m[0] == "EmailSubmission/set" and $mode == "proxy" then return {status:502} end
+    if $m[0] == "EmailSubmission/set" and $mode == "redirect" then return {status:307} end
+    if $m[0] == "EmailSubmission/set" and $mode == "http-refusal" then return {status:403} end
+    if $m[0] == "Email/get" then
+      if $mode == "page-cut" or ($mode == "body-cut" and $m[1].fetchTextBodyValues and $m[1].ids[0] == "b") then
+        return {status:0,error_code:"HTTP_BODY"}
+      end
+      if $mode == "size" and $m[1].fetchTextBodyValues and $m[1].ids[0] == "b" then
+        return {status:0,error_code:"HTTP_BODY_LIMIT"}
+      end
+      if $mode == "size-batch" and len($m[1].ids) > 1 then return {status:0,error_code:"HTTP_BODY_LIMIT"} end
+    end
+    $v = answer($m[0],$m[1])
+    if $v.error != nil then
+      push($out,["error",{type:$v.error,description:"private sentence"},$m[2]])
+    else
+      push($out,[$m[0],$v,$m[2]])
+    end
+  end
+  return {status:200,body:json_encode({methodResponses:$out})}
+end
+$tick = 0
+$box = {account:"acct",address:$me,inbox:"i",junk:"j",drafts:"d",sent:"s",verification:true,post:fn($body,$timeout) = fixture($body,$timeout)}
+$book = {state:"v1",addresses:[$ann]}
+fn scan_state($r,$given = {})
+  return json_parse(json_encode({email_state:$r.state,mail_contacts:$r.contact_state,pending:$r.pending,mail_retry:$r.retry,given:$given}))
+end
+for $case in ["bad","large","size-batch","missing","stranger"]
+  $mode = $case
+  $bodies = []
+  $r = $M.fresh_mail($box,{given:{},email_state:"old",mail_contacts:"v1"},$book,true)
+  check("cursor advances " .. $case,$r.state == "next")
+  check("one body per call",all($bodies,fn($ids) = len($ids) == 1))
+  if contains(["large","size-batch"],$case) then
+    check("oversized metadata page",deep_eq($r.pending,$ids) and len($bodies) == 5)
+  elif $case == "stranger" then
+    check("no body for stranger",len($bodies) == 0 and len($r.items) == 0)
+  else
+    check("four survive " .. $case,deep_eq(map($r.items,fn($e) = $e.mail),["a","b","d","e"]))
+    check("failed mail stays pending " .. $case,deep_eq($r.pending,$ids) and deep_eq($r.retry,{c:1}) and len($r.errors) == 0)
+  end
+end
+$ids = ["a","b","c"]
+$initial = {given:{},email_state:"old",mail_contacts:"v1"}
+$mode = "body-cut"
+$cut = $M.fresh_mail($box,$initial,$book,true)
+check("broken second mail keeps its place",deep_eq(map($cut.items,fn($e) = $e.mail),["a","c"]) and deep_eq($cut.pending,$ids) and $cut.retry.b == 1 and $cut.state == "next")
+$given = $R.marks($cut.items)
+$mode = "back"
+$calls = []
+$back = $M.fresh_mail($box,scan_state($cut,$given),$book,false)
+check("next look gets the recovered mail",deep_eq($back.pending,["b"]) and $back.items[0].mail == "b" and len(keys($back.retry)) == 0)
+check("retry needs no changes scan",not any($calls,fn($c) = $c[0] == "Email/changes"))
+$mode = "body-cut"
+$retry = $cut
+for $attempt in [2,3]
+  $retry = $M.fresh_mail($box,scan_state($retry,$given),$book,false)
+  if $attempt == 2 then
+    check("second failure keeps mail pending",deep_eq($retry.retry,{b:2}) and len($retry.errors) == 0)
+  else
+    check("third failure names the mail",len($retry.pending) == 0 and deep_eq($retry.errors,[{id:"b",why:"Email/get: HTTP_BODY"}]))
+    $saved = json_parse(json_encode($R.mail_checkpoint({given:{}},$retry)))
+    check("the save that drops the mail holds its notice",len($saved.pending) == 0 and deep_eq($saved.lost,{b:"Email/get: HTTP_BODY"}))
+    check("only its own accepted notice clears it",deep_eq($R.lost_told($saved,"fetch/c").lost,$saved.lost) and deep_eq($R.lost_told($saved,"fetch/b").lost,{}))
+  end
+end
+for $case in ["size","notFound"]
+  $mode = $case
+  $r = $M.fresh_mail($box,$initial,$book,true)
+  $why = if $case == "size" then "HTTP_BODY_LIMIT" else "notFound" end
+  check("certain omission " .. $case,deep_eq($r.pending,["a","c"]) and deep_eq($r.errors,[{id:"b",why:"Email/get: " .. $why}]))
+end
+$mode = "page-cut"
+$why = ""
+try $M.fresh_mail($box,$initial,$book,true) catch $msg $why = $msg end
+check("whole page connection failure aborts look",$why == "Email/get: HTTP_BODY" and $initial.email_state == "old")
+$mode = "back"
+$r = $M.fresh_mail($box,$initial,$book,true)
+check("catches up after whole page failure",deep_eq($r.pending,$ids) and $r.state == "next")
+
+$ids = ["a","b"]
+$mode = "before-contact"
+$unknown = $M.fresh_mail($box,$initial,{state:"v1",addresses:[]},true)
+check("stranger does not wake",len($unknown.items) == 0)
+$calls = []
+$idle = $M.fresh_mail($box,scan_state($unknown),{state:"v1",addresses:[]},false)
+check("unchanged look needs no mail call",len($calls) == 0 and len($idle.items) == 0)
+$mode = "contact-added"
+$added = $M.fresh_mail($box,scan_state($unknown),{state:"v2",addresses:[$ann]},false)
+check("contact addition rechecks unread Inbox",deep_eq($added.pending,["a"]) and $added.items[0].mail == "a" and $added.contact_state == "v2")
+check("rescan ignores previously given mail",not contains($added.pending,"b"))
+$calls = []
+$again = $M.fresh_mail($box,scan_state($added),{state:"v2",addresses:[$ann]},false,$added.items)
+check("unchanged look reuses ready mail",len($calls) == 0 and deep_eq($again.items,$added.items))
+$ids = ["a"]
+$mode = "junk"
+$junk = $M.fresh_mail($box,$initial,$book,true)
+check("Junk does not wake",len($junk.items) == 0)
+$mode = "moved"
+$moved = $M.fresh_mail($box,scan_state($junk),$book,true)
+check("updated mail in Inbox wakes",deep_eq($moved.pending,["a"]) and $moved.state == "moved")
+-- JMAP eventsource data from the state-stream tests in jmap.rs.
+for $push in [{"@type":"StateChange",changed:{"1":{EmailDelivery:"42"}}},{"@type":"StateChange",changed:{"1":{Email:"42",Mailbox:"9"}}}]
+  check("mail push state",$R.mail_notice($push.changed) == "mail 42")
+end
+$push = {"@type":"StateChange",changed:{"1":{ContactCard:"9"}}}
+check("contact push state",$R.mail_notice($push.changed) == "look")
+for $case in ["topic","pair","former","event","replay","own"]
+  $mode = $case
+  $calls = []
+  $chat_topic = contains(["topic","pair","former"],$case)
+  $key = if $chat_topic then "chat:g" elif $case == "event" then "event:ev" else "mail:a" end
+  $list = $M.read_item($box,{},[$ann])
+  $item = $M.read_item(merge($box,{topic_authors:$list.authors}),{key:$key},[$ann])
+  check("open " .. $case, $item.stranger == contains(["event","replay"],$case))
+  check("list " .. $case, $list.stranger == ($case == "event"))
+  if $chat_topic then
+    check("unsafe topic hidden from list and read " .. $case,not contains(json_encode([$list.value,$item.value]),"private topic"))
+    $first = filter($calls,fn($m) = $m[0] == "Chat/lines" and $m[1].after == 0 and $m[1].limit == 1)
+    check("first line only for known membership and cache reused", len($first) == (if $case == "former" then 1 else 0 end))
+  end
+  if $case == "replay" then check("replay hidden", $list.value.rows[0].title == nil) end
+  if $case == "own" then check("own visible", $list.value.rows[0].title == "subject") end
+end
+$calls = []
+$M.draft_mail($box,{subject:"quoted",text:"quoted",limited:true},{to:[$ann]})
+$keywords = $calls[0][1].create.a.keywords
+check("limited keyword in draft",$keywords[$R.LIMITED_MAIL] and $keywords["$seen"])
+$mode = "quoted"
+$list = $M.read_item($box,{},[$ann])
+check("limited own subject hidden",not $list.stranger and $list.value.rows[0].title == nil)
+check("opening limited own mail limits again",$M.read_item($box,{key:"mail:a"},[$ann]).stranger)
+$mode = "quoted-chat"
+$ranges = $R.limited_range({}, "g", 53)
+$ranges = $R.limited_range($ranges,"g",49)
+$ranges = $R.limited_range($ranges,"g",51)
+$fresh = merge($box,{ranges:json_parse(json_encode($ranges))})
+check("own line in range limits again",$M.read_item($fresh,{key:"chat:g"},[$ann]).stranger)
+check("two bounds only",deep_eq($ranges.g,{low:49,high:53}) and not $R.stranger_chat([{mine:true,seq:54}],[$ann],$ranges.g))
+check("lost chat reply still protected",$R.stranger_chat([{mine:true,seq:54,lineId:$R.limited_id(uuid())}],[$ann]))
+$mode = "own-event"
+check("own event identity does not limit the list or read",
+  not $M.read_item($box,{},[$ann]).stranger and not $M.read_item($box,{key:"event:ev"},[$ann]).stranger)
+$mode = "former"
+$line = {chat:"g",group:true,members:[$me,$ann],seq:51,from:$ann,text:"agent",topic:"private topic"}
+$earlier = $M.wake_topics($box,[$line],[$ann])
+$no_topic = $R.next_wake([$ann],$me,$earlier.items,{wakes:1,today:1},[$ann])
+check("former member's topic hidden from wake",not has_key($no_topic.lines[0],"topic"))
+$mode = "started-by-me"
+$first = $M.wake_topics($box,[$line],[$ann])
+check("first line from agent allows topic",$R.next_wake([$ann],$me,$first.items,{wakes:1,today:1},[$ann]).lines[0].topic == "private topic")
+$calls = []
+$unknown = merge($line,{members:[$me,$eve]})
+$again = $M.wake_topics(merge($box,{topic_authors:$first.authors}),[$line,$unknown],[$ann])
+check("cached author still needs current members",len($calls) == 0 and $R.stranger_topic($again.items[1],$me,[$ann]))
+$mode = "v1"
+$cache = $M.contact_book($box)
+$calls = []
+$again = $M.contact_book($box,$cache)
+check("cached cards",deep_eq($M.read_item(merge($box,{book:$again}),{contacts:""},$again.addresses).value,$cache.cards))
+check("only state",len($calls) == 1 and $calls[0][0] == "ContactCard/get" and len($calls[0][1].ids) == 0 and deep_eq($again,$cache))
+$mode = "v2"
+$changed = $M.contact_book($box,$again)
+check("removed person noticed",deep_eq($R.missing([$ann],$changed.addresses),[$ann]))
+check("fresh write check",$R.permission("mail.send",[$ann],[$ann],$changed.addresses,false) == "CONTACTS")
+$calls = []
+$lines = $M.unread($box,$R.judged({},{g:{through:2,count:2}}))
+check("no repeated Chat/lines",len($lines) == 0 and len($calls) == 1 and $calls[0][0] == "Email/query")
+$mode = "gaps"
+$calls = []
+$skips = {g:{through:1,count:1,gaps:[{after:2,through:102,count:100}]}}
+$lines = $M.unread($box,{g:1},$skips)
+$q = filter($calls,fn($c) = $c[0] == "Chat/lines")
+check("jump over judged gap",len($q) == 2 and $q[0][1].after == 1 and $q[0][1].limit == 1 and $q[1][1].after == 102)
+$judged = $R.judge_lines($lines,[$ann],$skips)
+check("gap counted once",deep_eq($judged.skipped,$skips) and $judged.items[1].left_out == 100)
+$mode = "forever"
+$why = ""
+try $M.arrivals($box,"old") catch $msg $why = $msg end
+check("page limit visible",$why == "Email/changes: pageLimit" and $R.page_limit($why))
+for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","forbiddenToSend","method","http-refusal","offline","proxy","redirect","serverFail","method-serverFail"]
+  $mode = $case
+  $calls = []
+  $why = ""
+  try
+    $result = deliver($box)
+  catch $msg
+    $why = $msg
+  end
+  if contains(["offline","proxy","redirect","serverFail","method-serverFail"],$case) then
+    $reason = if $case == "proxy" then "HTTP502" elif $case == "redirect" then "HTTP307" elif $case == "offline" then "noResponse" else "serverFail" end
+    check("uncertain result retains draft and reservation " .. $case,$result.pending and $result.why == "EmailSubmission/set: " .. $reason and len($calls) == 3)
+  else
+    check("draft removed " .. $case, $why == "" and len($calls) == 3 and deep_eq($calls[2][1].destroy,["draft"]))
+    $kind = if $case == "method" then "invalidArguments" elif $case == "http-refusal" then "HTTP403" else $case end
+    check("refusal cause " .. $case,$result.why == "EmailSubmission/set: " .. $kind)
+  end
+end
+fn deliver($connection)
+  $key = uuid()
+  $draft = $M.draft_mail($connection,{subject:"hi",text:"hi"},{to:[$ann]})
+  $r = $M.submit_mail($connection,merge($draft,{key:$key}))
+  if $r.refused != nil then $M.discard_draft($connection,$draft.email) end
+  return $r
+end
+$mode = "contacts"
+for $r in [$M.say($box,{id:"g",text:"hi"}),deliver($box)]
+  check("server contacts check",$r.refused == "CONTACTS" and not contains(json_encode($r),$eve))
+end
+$mode = "late-draft"
+$calls = []
+$tick = 22
+$late = deliver(merge($box,{deadline:30,clock:fn() = $tick}))
+check("never begin a submission with less than eight seconds left",
+  $late.refused == "actionTimeout" and not any($calls,fn($m) = $m[0] == "EmailSubmission/set") and deep_eq($calls[1][1].destroy,["draft"]))
+$mode = "confirmed"
+$tick = 22
+$ok = deliver(merge($box,{deadline:30,clock:fn() = $tick}))
+check("eight seconds is enough to begin submission",$ok.key == "mail:draft")
+$mode = "moved-during-fetch"
+$r = $M.fresh_mail($box,$initial,$book,true)
+check("body row in Junk cannot wake",len($r.items) == 0 and len($r.pending) == 0)
+$mode = "slow"
+$calls = []
+$tick = 0
+$cut = $M.fresh_mail(merge($box,{deadline:20,clock:fn() = $tick}),$initial,$book,true)
+check("one deadline covers every call",$cut.cut and $cut.progress and $cut.state == "next" and len($cut.pending) == len($ids) and $tick == 20 and len($calls) == 3)
+
+$mode = "slow-read"
+$tick = 0
+$calls = []
+$bounded = merge($box,{deadline:$R.handler_deadline("read",$tick),clock:fn() = $tick})
+$contacts = $M.contact_book($bounded)
+$why = nil
+try $M.read_item($bounded,{},$contacts.addresses) catch $msg $why = $msg end
+check("read shares 12 seconds with contacts and the item page",
+  $why == "Item/query: lookTimeout" and $tick == 12 and len($calls) == 4)
+
+$mode = "slow-start"
+$tick = 0
+$calls = []
+$bounded = merge($box,{deadline:$R.handler_deadline("start",$tick),clock:fn() = $tick})
+$why = nil
+try $M.contact_book($bounded) catch $msg $why = $msg end
+check("start caps the whole contact walk at 20 seconds",
+  $why == "ContactCard/get: lookTimeout" and $tick == 20 and len($calls) == 7)
+$given = {g:2,"mail:a":true,"mail:b":true}
+$marks = $M.mark_read($box,$given)
+check("partial mark success",deep_eq($R.retire_given($given,$marks.confirmed),{"mail:b":true}) and deep_eq($marks.errors,["Email/set: forbidden"]))
+$a = {given:$given,sent:{},failed:{},answers:[]}
+$a.read_pending = $R.queue_read($a,{marks:$given,by:{}})
+$a = $R.read_confirmed($a,$marks.confirmed)
+$restored = $R.restore_answers(json_parse(json_encode($a)))
+check("rebind still suppresses finished mail after partial read failure",
+  deep_eq($restored.read_pending,{"mail:b":true}) and len($R.pending(["b"],$R.protect_reads($restored,{}))) == 0)
+$mode = "mark-gone"
+$gone = $M.mark_read($box,$restored.read_pending)
+check("a deleted mail needs no mark",deep_eq($gone.confirmed,{"mail:b":true}) and len($gone.errors) == 0)
+$mode = "mark-recovered"
+$retry = $M.mark_read($box,$restored.read_pending)
+$ready = $R.read_confirmed($restored,$retry.confirmed)
+check("confirmed retry retires the obligation",deep_eq($ready.given,{}) and deep_eq($ready.read_pending,{}))
+$later = $R.read_confirmed({given:{g:11},read_pending:{g:11}},{g:7})
+check("an earlier confirmation cannot retire a later chat mark",$later.given.g == 11 and $later.read_pending.g == 11)
+
+$mode = "copies"
+$ids = concat(map(range(1,20),fn($i) = "copy-" .. to_string($i)),["new"])
+$limits = {wakes:0,today:0}
+$plan = {persons:[$ann],left:$limits,recent:$R.remember({},[merge($R.wake_mail(decision("original")),{person:true})],time())}
+$bodies = []
+$copies = $M.fresh_mail($box,$initial,$book,true,[],{},$plan)
+check("copied bodies cannot restore the allowance",
+  len($bodies) == 20 and $R.next_wake([$ann],$me,$copies.items,$limits,[$ann],$plan.recent).hold == "wakes")
+$bodies = []
+$next = $M.fresh_mail($box,scan_state($copies),$book,false,$copies.items,$copies.meta,$plan)
+$wake = $R.next_wake([$ann],$me,$next.items,$limits,[$ann],$plan.recent)
+check("the next batch finds a genuine person mail after copies",
+  deep_eq($bodies,[["new"]]) and $wake.lines[0].mail == "new" and $wake.lines[0].person)
+$mode = "all"
+$reply = {act:"mail.reply",key:"mail:a",text:"yes",all:true}
+$bob = "bob@example.test"
+$calls = []
+$dest = $M.destination($box,$reply)
+check("request both recipient lists",contains($calls[0][1].properties,"to") and contains($calls[0][1].properties,"cc"))
+check("one permission check covers everyone",$R.validate_tool("do",$reply) and deep_eq($dest.to,[$ann,$bob,$eve]))
+check("stranger in Cc",$R.permission($reply.act,$dest.to,[$ann],[$ann,$bob],false) == "CONTACTS")
+check("contact outside persons",$R.permission($reply.act,$dest.to,[$ann,$bob],$dest.to,true) == "STRANGER")
+$calls = []
+$M.draft_mail($box,$reply,$dest)
+$message = $calls[0][1].create.a
+check("sender only in To, distinct others in Cc",deep_eq($message.to,[{email:$ann}]) and deep_eq($message.cc,[{email:$bob},{email:$eve}]) and $message.bcc == nil)
+$plain = delete($reply,"all")
+check("one reply goal",deep_eq($M.destination($box,$plain).to,[$ann]) and $R.goal($plain) == $R.goal($reply) and $R.action_payload($plain) != $R.action_payload($reply))
+$read = $M.read_item($box,{key:"mail:a"},[$ann])
+$ids = ["a"]
+$wake = $M.fresh_mail($box,$initial,$book,true)
+check("names and aliases absent from wake and read",deep_eq($read.value.others,[$bob,$eve]) and deep_eq($wake.items[0].others,$read.value.others))
+$mode = "held"
+$rows = $M.read_item($box,{side:"ahead"},[]).value.rows
+check("ahead shows only safe fields",deep_eq($rows,[{key:"mail:draft",at:123,title:"hello",who:[{email:$ann}]},{key:"mail:limited",at:123}]))
+$stop = {act:"mail.stop",key:"mail:draft"}
+check("stop without contacts",$R.validate_tool("do",$stop) and $R.permission($stop.act,[],[],[],false) == nil)
+check("limited cannot stop",$R.permission($stop.act,[],[],[],true) == "STRANGER")
+check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$stop.key) and not $R.confirming({unconfirmed:{g:{email:"other"}}},$stop.key))
+$mode = "pending"
+$moved = 1
+$calls = []
+check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 6 and $calls[2][0] == "EmailSubmission/query")
+$moved = 1
+$calls = []
+$new_time = true
+check("a person's new time in between stays",$M.perform($box,$stop,{}).refused == "changedMeanwhile" and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1 and not any($calls,fn($c) = $c[0] == "Email/set"))
+$new_time = false
+$moved = 3
+$calls = []
+$why = ""
+try $M.perform($box,$stop,{}) catch $msg $why = $msg end
+check("give up without touching the draft",$why == "EmailSubmission/set: stateMismatch" and len($calls) == 6 and not any($calls,fn($c) = $c[0] == "Email/set"))
+for $mode_name in ["pending","canceled","final","never"]
+  $mode = $mode_name
+  $calls = []
+  $result = $M.perform($box,$stop,{})
+  if $mode == "pending" then
+    check("stop active hold before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
+  elif $mode == "canceled" then
+    check("stop again, and leave the draft",$result.stopped and len($calls) == 3)
+  elif $mode == "final" then
+    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 2)
+  else
+    check("never held",$result.refused == "notHeld" and len($calls) == 3)
+  end
+end
+print("delivery and fault fixtures passed")

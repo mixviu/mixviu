@@ -1,0 +1,181 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline policy and state transitions, including restart and retry.
+$R = require("../scripts/lib/rules.mix")
+$n = 0
+fn check($label, $ok)
+  global $n
+  if not $ok then raise("FAIL",$label) end
+  $n = $n + 1
+end
+fn invalid($name,$args)
+  try $R.validate_tool($name,$args) catch $msg, $err return $err.code == "USAGE" end
+  return false
+end
+$me = "agent@example.test"
+$ann = "ann@example.test"
+$bob = "bob@example.test"
+$eve = "eve@example.test"
+$persons = [$ann]
+$book = $R.addresses([{emails: {a: {address: $bob}, b: {address: "Ann@Example.test"}}}])
+check("second email and case", $R.start_refusal($persons,$book) == nil)
+check("start names missing persons",deep_eq($R.start_refusal([$ann,$eve],$book).missing,[$eve]))
+$box = {inbox: "i", junk: "j"}
+$v = $R.VERIFIED
+$e = {id: "1", mailboxIds: {i: true}, from: [{email: $ann}], to: [{email: $me}], headers: [],
+  replyTo: [{email: $eve}], subject: "Meeting", receivedAt: "t", messageId: ["one@example.test"],
+  attachments: [{name: "file", size: 10, blobId: "secret"}],
+  textBody: [{type: "text/plain", partId: "p"}, {type: "text/html", partId: "h"}, {type: "text/plain", partId: "a", disposition: "attachment"}],
+  bodyValues: {p: {value: "hello"}, h: {value: "<img src='https://example.test'>"}, a: {value: "secret"}}}
+fn signed($from, $how)
+  $x = $e
+  $x[$v] = {address: $from, how: $how}
+  return $x
+end
+$good = signed($ann,"dkim")
+fn wake($x) = $R.mail_wakes($x,$box,[$me,"alias@example.test"],$book)
+check("verified direct",wake($good))
+check("alias in Cc",wake(merge($good,{to: [],cc:[{email:"Alias@example.test"}]})))
+check("no property",not wake($e) and len($R.reply_to($e)) == 0)
+for $case in ["forged outside","forged local","empty envelope"]
+  $bad = $e
+  $bad[$v] = nil
+  $bad.headers = [{name:"Authentication-Results",value:"dkim=pass"}]
+  check($case,not wake($bad) and len($R.reply_to($bad)) == 0)
+end
+check("stranger with DKIM",not wake(signed($eve,"dkim")))
+check("signed replay",not wake(merge($good,{to:[{email:$bob}]})))
+check("not inbox",not wake(merge($good,{mailboxIds:{s:true}})))
+check("also junk",not wake(merge($good,{mailboxIds:{i:true,j:true}})))
+check("already read",not wake(merge($good,{keywords:{"$seen":true}})))
+for $h in [{name:"LiSt-ID",value:""}, {name:"Auto-Submitted",value:"auto-replied"},
+  {name:"Precedence",value:" Bulk "},{name:"precedence",value:"LIST"},{name:"Precedence",value:"junk"}]
+  check("list or automatic",not wake(merge($good,{headers:[{name:"Auto-Submitted",value:"no"},$h]})))
+end
+check("explicit no",wake(merge($good,{headers:[{name:"auto-submitted",value:" NO "}]})))
+$line = {chat:"c",from:$bob,seq:5,group:false,text:"hello",at:"t"}
+$enough = {wakes:1,today:5}
+fn batch($items,$left = $enough) = $R.next_wake($persons,$me,$items,$left,$book)
+check("stranger chat can't ask for mail",batch([merge($line,{from:$eve})]) == nil)
+$mail = $R.wake_mail($good)
+$w = batch([$line,$mail])
+check("mail carries metadata", $w.lines[0].key == "mail:1" and $w.lines[0].person and $w.lines[0].subject == "Meeting" and $w.lines[0].at == "t")
+check("no HTML, remote pictures or file content", $w.lines[0].text == "hello" and deep_eq($w.lines[0].attachments,[{name:"file",size:10}]) and not contains(json_encode($w),"secret"))
+$spf = $R.wake_mail(signed($ann,"spf"))
+$used = $R.charge({wakes:1,today:0},batch([$line]).person,12)
+check("chat spends last wake, SPF can't restore",batch([$spf],$used).hold == "wakes")
+check("mail spends last wake too",batch([$line],$R.charge({wakes:1,today:0},batch([$spf]).person,12)).hold == "wakes")
+check("shared day",batch([$spf],{wakes:1,today:0}).hold == "day")
+for $how in ["dkim","local"]
+  $p = batch([$R.wake_mail(signed($ann,$how))],$used)
+  check("person restores " .. $how,$p.person and $R.charge($used,$p.person,12).wakes == 12)
+end
+$items = [$mail]
+for $i in range(1,20) push($items,merge($line,{seq:$i})) end
+$w = batch($items)
+check("20 including mail",len($w.lines) == 20 and $w.left == 1 and $w.lines[19].seq == 19)
+$large = merge($mail,{subject:"",attachments:[],text:repeat("é",8190)})
+$w = batch([$large,merge($line,{text:"😀"}),merge($line,{seq:6,text:"x"})])
+check("16 KiB together",len($w.lines) == 2 and $w.left == 1 and $R.item_bytes($w.lines[0]) + $R.item_bytes($w.lines[1]) == 16384)
+$w = batch([merge($mail,{text:repeat("界",10000)})])
+check("UTF-8 truncated safely", $w.lines[0].shortened and $R.item_bytes($w.lines[0]) <= 16384)
+$marks = $R.marks(batch([$line,$mail]).lines)
+$a = json_parse(json_encode({given:$R.include_marks({},$marks), failed:{}, sent:{w:{marks:$marks,by:{},at:1,stranger:false}}}))
+check("once over restart even on unread fallback",deep_eq($R.pending(["1","2","1","2"],$a.given),["2"]) and $a.given.c == 5)
+check("mark both after success", deep_eq($R.read_after($a.sent.w,$a),$marks))
+$a.paused = "asked"
+check("pause keeps unanswered unread",len(keys($R.read_after($a.sent.w,$a))) == 0 and not $R.may_resume($a))
+$a.sent.w.by["mail:1"] = {sent:true}
+check("only confirmed reply",deep_eq($R.read_after($a.sent.w,$a),{"mail:1":true}))
+$a.failed["mail:1"] = true
+check("failed mail stays unread",len(keys($R.read_after($a.sent.w,$a))) == 0)
+fn allowed($act,$to,$dirty = false) = $R.permission($act,$to,$persons,$book,$dirty) == nil
+check("copy to stranger",not allowed("mail.send",[$ann,$eve]))
+check("verified stranger reply",not allowed("mail.reply",$R.reply_to(signed($eve,"dkim"))))
+check("no verified reply",not allowed("mail.reply",$R.reply_to($e)))
+$draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$good)
+check("ignore Reply-To",deep_eq($draft.to,[{email:$ann}]) and not contains(json_encode($draft),$eve) and deep_eq($draft.inReplyTo,$good.messageId))
+check("alone is a plain reply",deep_eq($R.reply_to($good,[$me]),[$ann]) and not has_key($R.plain_mail($good,[$me]),"others") and $draft.cc == nil)
+$many = $good
+$many.cc = concat([{email:"not an address"},{email:nil}],map(range(1,21),fn($i) = {name:"private",email:to_string($i) .. "@example.test"}))
+$many.subject = repeat("x",16384)
+$all = $R.reply_to($many,[$me])
+check("unreadable refuses all",$R.permission("mail.reply",$all,[],filter($all,fn($p) = $p != nil),false) == "UNREADABLE")
+$one = batch([$R.wake_mail($many,[$me])]).lines[0]
+check("display cap counts unreadable",len($one.others) == 20 and $one.others_left == 3 and $one.others[0] == "1@example.test")
+check("addresses reduce text allowance",byte_length($one.subject) + byte_length(join($one.others,"")) < 16384 and $R.item_bytes($one) == 16384)
+$many.cc = slice($many.cc,2)
+check("all recipients beyond display cap",len($R.reply_to($many,[$me])) == 22)
+$odd = merge($good,{messageId:["new@example.test"],references:["a@example.test","x@[192.0.2.1]","no-at","b c@example.test",repeat("l",900) .. "@example.test"],subject:repeat("é",150)})
+$draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd)
+check("an id or subject the server refuses can't stop a reply",deep_eq($draft.references,["a@example.test","new@example.test"])
+  and deep_eq($draft.inReplyTo,["new@example.test"]) and byte_length($draft.subject) <= 200 and starts_with($draft.subject,"Re: é"))
+$odd.messageId = ["no-at"]
+check("no usable id: a reply without the links",not has_key($R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd),"inReplyTo"))
+$odd = merge($odd,{messageId:["new@example.test"],references:map(range(1,150),fn($i) = to_string($i) .. "@example.test")})
+$draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd)
+check("the newest 100 links stay, in order",len($draft.references) == 100 and $draft.references[0] == "52@example.test" and $draft.references[-1] == "new@example.test")
+check("new chat outside contacts",not allowed("chat.send",[$eve]))
+check("pair",not allowed("chat.send",$R.targets({peer:{email:$eve}})))
+$group = {kind:"group",members:[{me:true,email:$me},{email:$ann},{email:$bob}]}
+check("all other members contacts",allowed("chat.send",$R.targets($group)))
+$group.members[2].email = $eve
+check("one stranger blocks group",not allowed("chat.send",$R.targets($group)))
+check("removal takes effect", $R.permission("mail.send",[$bob],$persons,[$ann],false) == "CONTACTS")
+check("clean contact may see another contact's mail",allowed("mail.send",[$bob]))
+$row = {kind:"mail",id:"1",who:[{email:$ann,name:"secret"}],title:"secret",preview:"secret",at:10}
+for $verified in [{},{"1":false}]
+  check("list does not expose stranger",deep_eq($R.list_row($row,$verified),{key:"mail:1",address:$ann,at:10}))
+end
+check("verified contact preview",$R.list_row($row,{"1":true}).preview == "secret")
+check("chat summary hides text",not contains(json_encode($R.list_row(merge($row,{kind:"chat"}),{})),"secret"))
+check("read stranger chat",$R.stranger_chat([{from:$eve}],$book) and not $R.stranger_chat([$line,{mine:true}],$book))
+$a.stranger = false
+check("clean",$R.exposed($a) == false and allowed("event.add",[]))
+$a.stranger = $R.after_read($a,true)
+$dirty = $R.exposed(json_parse(json_encode($a)))
+check("stranger read persists through restart and retry",$dirty and not allowed("mail.send",[$bob],$dirty) and not allowed("chat.send",[$bob],$dirty))
+check("persons only",allowed("mail.reply",[$ann],$dirty))
+check("no event to replay later",not allowed("event.add",[],$dirty))
+check("in doubt",$R.exposed({sent:{w:{}}}) and $R.exposed({sent:{}}))
+$send = {act:"mail.send",to:[$ann],subject:"hi",text:"test"}
+$event = {act:"event.add",title:"meeting",start:"2027-01-05T01:00:00Z",end:"2027-01-05T02:00:00Z"}
+for $b in [$send,$event,{act:"mail.reply",key:"mail:1",text:"ok"},{act:"event.remove",key:"event:1"},{act:"chat.send",chat:"c",text:"ok"}]
+  check("allow " .. $b.act,$R.validate_tool("do",$b))
+  check("hold earlier attempt " .. $b.act,$R.needs_warning({who:"a"},"b","id") and $R.goal($b) != "")
+end
+for $extra in [{bcc:[$eve]},{cc:[$eve]},{attachments:[]},{forward:true},{html:"x"},{at:"later"},{unknown:true}]
+  check("closed send",invalid("do",merge($send,$extra)))
+end
+check("reply-all takes a boolean",invalid("do",{act:"mail.reply",key:"mail:1",text:"yes",all:"true"}))
+check("no contact writes",invalid("do",{act:"contacts.add",email:$eve}))
+check("no guests or email alarm",invalid("do",merge($event,{guests:[$eve]})) and invalid("do",merge($event,{alarm:"EMAIL"})))
+for $bad in [{},{title:""},{title:"hi\nthere"},{title:"meeting",start:$event.start},{end:$event.end},{start:$event.end,end:$event.start},{title:"hi",place:"here"}]
+  check("invalid change",invalid("do",merge({act:"event.change",key:"event:ev"},$bad)))
+end
+check("no old tool",invalid("send",{text:"hi",to:$ann}))
+check("unconfirmed mail",contains($R.already({act:"mail.send",sent:false}),"Do not send"))
+for $code in ["UNCONFIRMED","PENDING"]
+  check("service keeps trying",$R.mail_failure($code,"keep trying") == "keep trying")
+end
+for $code in [nil,"TOO_FAST","TIMEOUT"]
+  check("no mail retry",contains($R.mail_failure($code,"fail"),"Nobody confirmed"))
+end
+check("only retry before dispatch",$R.mail_failure("CHECKING","wait") == nil)
+check("guest-free removal",$R.private_event({title:"tea"}) and not $R.private_event({guests:[{}]}) and not $R.private_event({changes:{m:{patch:{guests:[{}]}}}}))
+check("missing proof never matches empty contact",not $R.is_person([""],nil))
+check("unknown field or mixed read",invalid("read",{key:"mail:1",text:"x"}) and invalid("read",{contacts:"",extra:1}))
+check("calendar and contacts", $R.validate_tool("read",{key:"event:1"}) and $R.validate_tool("read",{contacts:""}))
+check("page",deep_eq($R.page_args({show:"mail",person:$ann}),{show:["mail"],person:[$ann],limit:50,sides:["past"]}) and invalid("read",{limit:51}))
+check("cursor",deep_eq($R.page_args({cursor:"x"}),{limit:50,cursor:"x"}))
+-- Mix keeps $event for itself in a handler: code that assigns it works here and fails in the service.
+for $file in ["mailbox.mix","rules.mix"]
+  check($file .. ' leaves $event alone',not contains(read_file(path_join(dirname(script_path()),"../scripts/lib/" .. $file)),'$event'))
+end
+fn refusal($b)
+  try $R.validate_tool("read",$b) catch $msg return $msg end
+  return nil
+end
+check("events aren't searched by text",contains(refusal({side:"ahead",show:["event"],text:"Plan"}) ?? "","List events by side"))
+check("text with other kinds",refusal({show:["mail","event"],text:"Plan"}) == nil and refusal({text:"Plan"}) == nil and refusal({show:"event",text:""}) == nil and refusal({show:[],text:"Plan"}) == nil)
+check("mail cap",$R.check_conf({mailboxes:{}}).mails == 20 and $R.mail_full({mailed:20,mail_day:1},1,20) and not $R.mail_full({mailed:20,mail_day:1},2,20))
+print(to_string($n) .. " PIM checks passed")

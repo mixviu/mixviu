@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- No registered Bus connection. All calls must stop at the schema boundary.
+$tools = dirname(realpath(script_path())) .. "/../scripts/tools.mix"
+$input = [{id:1,method:"initialize"}, {id:2,method:"tools/list"},
+  {id:3,method:"tools/call",params:{name:"do",arguments:{act:"mail.send",to:"a@example.test",subject:"hi",text:"hello",bcc:["b@example.test"]}}},
+  {id:4,method:"tools/call",params:{name:"send",arguments:{text:"hi",to:["a@example.test"]}}},
+  {id:5,method:"tools/call",params:{name:"read",arguments:{key:"mail:1",extra:true}}},
+  {id:6,method:"tools/call",params:{name:"do",arguments:{act:"chat.send",text:"hi",chat:"c",line_id:"fake"}}}]
+for $control in ["\r","\n","\u{0000}"]
+  push($input,{id:len($input) + 1,method:"tools/call",params:{name:"do",
+    arguments:{act:"chat.send",text:"hi",to:"a@example.test",topic:"first" .. $control .. "second"}}})
+end
+$r = run_argv([realpath("/proc/self/exe"),$tools,"--stdio"],{stdin: join(map($input,fn($x) = json_encode($x)),"\n") .. "\n", timeout: 3})
+if not $r.ok then raise("FAIL","stdio: " .. ($r.error ?? $r.stderr)) end
+$out = map(split(trim($r.stdout),"\n"),fn($line) = json_parse($line).result)
+if len($out) != len($input) or not deep_eq(map($out[1].tools,fn($t) = $t.name),["do","read"]) then raise("FAIL","tools/list") end
+$props = $out[1].tools[0].inputSchema.properties
+if $props.at.type != "string" or $props.all.type != "boolean" or not contains($props.act.enum,"mail.stop") or not contains($props.act.enum,"event.change") then raise("FAIL","do schema") end
+for $i in range(2,8)
+  if $out[$i].isError != true then raise("FAIL","invalid call accepted") end
+end
+if not contains($out[2].content[0].text,"unknown argument bcc") then raise("FAIL","unknown field") end
+for $i in range(6,8)
+  if not contains($out[$i].content[0].text,"single-line topic") then raise("FAIL","topic control byte") end
+end
+print("stdio passed")
