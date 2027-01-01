@@ -16,6 +16,12 @@ use crate::db::{Db, changelog};
 use crate::jmap::StateChange;
 
 pub(crate) const RETRY: i64 = 60_000;
+/// How long one batch may keep the database from everybody else.
+pub(crate) const LOCK_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(10)
+} else {
+    Duration::from_millis(250)
+};
 
 pub(super) struct Times {
     first: i64,
@@ -246,10 +252,15 @@ pub(crate) struct Batch {
 }
 
 pub(crate) async fn batch(db: &Db, now: i64) -> Result<Batch> {
-    batch_with_budget(db, now, Duration::from_millis(100)).await
+    batch_with_budget(db, now, Duration::from_millis(100), LOCK_TIME).await
 }
 
-pub(crate) async fn batch_with_budget(db: &Db, now: i64, budget: Duration) -> Result<Batch> {
+pub(crate) async fn batch_with_budget(
+    db: &Db,
+    now: i64,
+    budget: Duration,
+    total: Duration,
+) -> Result<Batch> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<Batch> {
         let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -268,9 +279,25 @@ pub(crate) async fn batch_with_budget(db: &Db, now: i64, budget: Duration) -> Re
             .query_map(params![now, 64 - expired as i64], Document::read)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         result.full = expired + docs.len() == 64;
-        for doc in docs {
+        let clock = Instant::now();
+        for (n, doc) in docs.into_iter().enumerate() {
+            if n > 0 && clock.elapsed() >= total {
+                result.full = true;
+                break;
+            }
             let deadline = Instant::now() + budget;
-            let found = alarms(&doc.raw()?, doc.zone.as_deref(), now, deadline)?;
+            let found = doc
+                .raw()
+                .and_then(|raw| alarms(&raw, doc.zone.as_deref(), now, deadline));
+            let found = match found {
+                Ok(found) => found,
+                // As when it is written: no row, and the others still ring.
+                Err(error) => {
+                    tracing::warn!(%error, item = %doc.id, "cannot read calendar alarms");
+                    store(&tx, doc.account, &doc.id, None)?;
+                    continue;
+                }
+            };
             if found.timed_out {
                 tx.execute(
                     "UPDATE calendar_alarm SET next=?2,until=NULL WHERE event_id=?1",

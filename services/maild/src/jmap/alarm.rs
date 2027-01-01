@@ -18,6 +18,7 @@ use crate::calendar_alarm::{Ringing, acknowledge, alarms};
 use crate::db::{Db, calendar, calendar::alarm, changelog};
 
 const PAGE: usize = 200;
+const READ_TIME: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,10 @@ fn value(
 }
 
 pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
+    get_within(db, account, args, READ_TIME).await
+}
+
+async fn get_within(db: &Db, account: i32, args: Value, total: Duration) -> Result<Value> {
     let mut wanted = if args["ids"].is_null() {
         None
     } else {
@@ -141,10 +146,25 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
         let mut rows = Vec::new();
         let mut pending = false;
         let mut more = false;
+        let clock = Instant::now();
         for doc in docs {
-            let raw = doc.raw()?;
+            if clock.elapsed() >= total {
+                pending = true;
+                break;
+            }
             let zone = doc.zone.as_deref();
-            let found = alarms(&raw, zone, now, Instant::now() + Duration::from_millis(100))?;
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let read = doc
+                .raw()
+                .and_then(|raw| alarms(&raw, zone, now, deadline).map(|found| (raw, found)));
+            let (raw, found) = match read {
+                Ok(read) => read,
+                // One broken item must not hide the others.
+                Err(error) => {
+                    tracing::warn!(%error, item = %doc.id, "cannot read calendar alarms");
+                    continue;
+                }
+            };
             if found.timed_out {
                 pending = true;
                 continue;
@@ -179,6 +199,10 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
             }
         }
         let list: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
+        // What was not looked at is not missing.
+        if pending {
+            wanted = None;
+        }
         Ok(
             json!({"accountId":account.to_string(),"state":state,"list":list,
             "notFound":wanted.unwrap_or_default(),"more":more,"pending":pending}),

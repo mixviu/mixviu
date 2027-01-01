@@ -39,7 +39,7 @@ async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
     );
     f.put("VEVENT", "daily", &body).await;
     let now = Utc::now().timestamp_millis();
-    let batch = alarm::batch_with_budget(&f.db, now, Duration::ZERO)
+    let batch = alarm::batch_with_budget(&f.db, now, Duration::ZERO, alarm::LOCK_TIME)
         .await
         .unwrap();
     assert!(batch.states.is_empty());
@@ -47,6 +47,59 @@ async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
     let retry = alarm::batch(&f.db, now + 60_000).await.unwrap();
     assert!(retry.states.contains_key(&1));
     assert!(alarm::next(&f.db).await.unwrap().unwrap() > now + 60_000);
+}
+
+#[tokio::test]
+async fn a_broken_item_does_not_silence_the_others() {
+    let f = Fixture::new().await;
+    f.put("VTODO", "broken", &TODO.replace("2001", "2000")).await;
+    let (good, _) = f.put("VTODO", "good", TODO).await;
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE calendar_events SET data='bad' WHERE uid='broken'",
+            [],
+        )
+        .unwrap();
+    let page = f.page().await;
+    assert_eq!(page["list"].as_array().unwrap().len(), 1);
+    assert_eq!(page["list"][0]["itemId"], good.to_string());
+    let now = Utc::now().timestamp_millis();
+    let batch = alarm::batch(&f.db, now).await.unwrap();
+    assert!(batch.states.contains_key(&1));
+    assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), 1);
+    assert_eq!(alarm::next(&f.db).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_slow_batch_gives_the_database_back_and_goes_on() {
+    let f = Fixture::new().await;
+    for uid in ["a", "b", "c"] {
+        f.put("VTODO", uid, TODO).await;
+    }
+    let now = Utc::now().timestamp_millis();
+    let each = Duration::from_secs(5);
+    for left in [2, 1, 0] {
+        let batch = alarm::batch_with_budget(&f.db, now, each, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(batch.full, left > 0);
+        let waiting = f.count("SELECT COUNT(*) FROM calendar_alarm WHERE next IS NOT NULL");
+        assert_eq!(waiting, left);
+    }
+}
+
+#[tokio::test]
+async fn an_alarm_not_looked_at_is_not_called_missing() {
+    let f = Fixture::new().await;
+    f.put("VTODO", "task", TODO).await;
+    let key = f.page().await["list"][0]["id"].clone();
+    let page = get_within(&f.db, 1, json!({"ids":[key]}), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(page["pending"], true);
+    assert_eq!(page["notFound"], json!([]));
 }
 
 #[tokio::test]

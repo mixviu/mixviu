@@ -45,8 +45,10 @@ Subscribe to `Alarm` and call `Alarm/get` with `accountId` and `ids: null`
 on connection and after a push. The reply lists up to 200 ringing alarms,
 latest due first. `more` means there are others. Pass an array of IDs to
 check particular alarms. While the index rebuilds, `pending` is true and
-maild pushes again when it is ready. The state only tracks pushes. An
-alarm can expire quietly between reads.
+maild pushes again when it is ready. `pending` beside a list means that
+maild ran out of time: keep the alarms you know and ask again after a
+minute. The state only tracks pushes. An alarm can expire quietly between
+reads.
 
 Visible calendars ring for display and sound alarms, even on declined
 invitations. Maild keeps email alarms without sending them. An event alarm
