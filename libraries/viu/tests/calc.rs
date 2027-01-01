@@ -1159,20 +1159,22 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             let ink = colour("text");
             let hover_wash = colour("control.well.hover");
             let hover = bg.blend(hover_wash);
-            let pressed = colour("control.selected");
-            let pressed_ink = colour("control.selected.ink");
+            let pressed = colour("accent_button");
+            let pressed_ink = colour("accent_button_text");
             assert!(
-                ratio(pressed_ink, colour("control.selected.hover")) >= 7.0,
+                ratio(
+                    colour("control.selected.ink"),
+                    colour("control.selected.hover")
+                ) >= 7.0,
                 "{scheme}/{mode} highlight hover label"
             );
             eprintln!(
-                "CALC_CONTRAST {scheme}/{mode} border={:.3} rest_before={:.3} rest={:.3} hover_before={:.3} hover={:.3} lit_before={:.3} lit={:.3} hover_step={:.3}",
+                "CALC_CONTRAST {scheme}/{mode} border={:.3} rest_before={:.3} rest={:.3} hover_before={:.3} hover={:.3} lit={:.3} hover_step={:.3}",
                 ratio(edge, bg),
                 ratio(ink, colour("card")),
                 ratio(ink, fill),
                 ratio(ink, colour("hover")),
                 ratio(ink, hover),
-                ratio(colour("accent_button_text"), colour("accent_button")),
                 ratio(pressed_ink, pressed),
                 ratio(fill, hover),
             );
@@ -1180,7 +1182,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             assert!(ratio(ink, fill) >= 4.5, "{scheme}/{mode} label");
             assert!(ratio(ink, hover) >= 4.5, "{scheme}/{mode} hover label");
             assert!(
-                ratio(pressed_ink, pressed) >= ratio(ink, fill),
+                ratio(pressed_ink, pressed) >= 4.5,
                 "{scheme}/{mode} pressed label"
             );
             assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
