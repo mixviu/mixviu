@@ -1752,7 +1752,11 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                         }
                 },
             );
-        widths.push(width.ceil().max(number(column, "min_width", 40.0) * text_scale));
+        widths.push(
+            width
+                .ceil()
+                .max(number(column, "min_width", 40.0) * text_scale),
+        );
     }
     widths
 }
@@ -2488,20 +2492,19 @@ pub(crate) fn gold_rows(
             let saved = (flexible || has_samples)
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
-            let measured = if saved.is_none()
-                && (has_samples || fraction && column["align"] == "right")
-            {
-                gold_sample_width(
-                    ui,
-                    &widget.id,
-                    column,
-                    table_rows(value),
-                    index,
-                    state.density,
-                )
-            } else {
-                0.0
-            };
+            let measured =
+                if saved.is_none() && (has_samples || fraction && column["align"] == "right") {
+                    gold_sample_width(
+                        ui,
+                        &widget.id,
+                        column,
+                        table_rows(value),
+                        index,
+                        state.density,
+                    )
+                } else {
+                    0.0
+                };
             let sampled = (has_samples && saved.is_none()).then_some(measured);
             let minimum = saved.map_or(minimum, |width| minimum.min(width));
             let floor = if let Some(saved) = saved {

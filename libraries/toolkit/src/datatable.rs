@@ -1336,14 +1336,12 @@ pub fn share_widths(columns: &[Column], state: &TableState, available: f32, gap:
             .iter()
             .enumerate()
             .filter_map(|(i, column)| match column.width {
-                Width::Share { min, .. } => {
-                    Some((
-                        i,
-                        min,
-                        dragged(column).is_some(),
-                        column.align == Align::End,
-                    ))
-                }
+                Width::Share { min, .. } => Some((
+                    i,
+                    min,
+                    dragged(column).is_some(),
+                    column.align == Align::End,
+                )),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1396,10 +1394,19 @@ mod width_tests {
     #[test]
     fn table_uses_the_remainder_then_the_widest_text_column_before_numbers() {
         let columns = [
-            Column::new("wide", "Wide").width(Width::Share { share: 0.5, min: 60. }),
-            Column::new("short", "Short").width(Width::Share { share: 0.25, min: 60. }),
+            Column::new("wide", "Wide").width(Width::Share {
+                share: 0.5,
+                min: 60.,
+            }),
+            Column::new("short", "Short").width(Width::Share {
+                share: 0.25,
+                min: 60.,
+            }),
             Column::new("pid", "PID")
-                .width(Width::Share { share: 0.25, min: 50. })
+                .width(Width::Share {
+                    share: 0.25,
+                    min: 50.,
+                })
                 .align(Align::End),
             Column::new("rest", "Rest").width(Width::Remainder { min: 60. }),
         ];
