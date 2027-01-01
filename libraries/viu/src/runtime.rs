@@ -35,6 +35,8 @@ pub struct Services {
     pub test_cpu_probe: bool,
     #[cfg(test)]
     pub(crate) registry_observer: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) handler_faults: Arc<AtomicUsize>,
     /// A caller-owned applications parent, chiefly for isolated embedded runs.
     /// None uses the native environment contract; it never mutates the process.
     pub application_roots: Option<std::path::PathBuf>,
@@ -309,7 +311,10 @@ impl Runtime {
                     Request::Load(generation, program) => {
                         if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
                         // A fresh evaluator never retains old closures or module state.
-                        let local = Rc::new(Local { #[cfg(feature = "test-support")] publications:RefCell::new(Vec::new()), incremental_models:services.incremental_models, model_revision:RefCell::new(None), model_patch:RefCell::new(None), generation, model: RefCell::new(None), error: RefCell::new(None), reply: RefCell::new(None), backend: backend.clone(), requests: RefCell::new(BTreeMap::new()), active: RefCell::new(None), deferred: Cell::new(false), answers: RefCell::new(Vec::new()), identity: NEXT_RUNTIME.fetch_add(1,Ordering::Relaxed), prefs_deferred: RefCell::new(None), prefs_answers: RefCell::new(Vec::new()), is_request: Cell::new(false) });
+                        let local = Rc::new(Local {
+                            stop: worker_stop.clone(),
+                            #[cfg(test)] handler_faults: services.handler_faults.clone(),
+                            #[cfg(feature = "test-support")] publications:RefCell::new(Vec::new()), incremental_models:services.incremental_models, model_revision:RefCell::new(None), model_patch:RefCell::new(None), generation, model: RefCell::new(None), error: RefCell::new(None), reply: RefCell::new(None), backend: backend.clone(), requests: RefCell::new(BTreeMap::new()), active: RefCell::new(None), deferred: Cell::new(false), answers: RefCell::new(Vec::new()), identity: NEXT_RUNTIME.fetch_add(1,Ordering::Relaxed), prefs_deferred: RefCell::new(None), prefs_answers: RefCell::new(Vec::new()), is_request: Cell::new(false) });
                         let stdout = SharedBuf::new();
                         let stderr = SharedBuf::new();
                         let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
@@ -751,6 +756,9 @@ pub fn to_json(value: &Value) -> MixResult<Json> {
 }
 
 struct Local {
+    stop: Arc<AtomicBool>,
+    #[cfg(test)]
+    handler_faults: Arc<AtomicUsize>,
     #[cfg(feature = "test-support")]
     publications: RefCell<Vec<(String, Json)>>,
     incremental_models: bool,
@@ -836,6 +844,10 @@ impl Local {
 }
 
 impl ServeRuntime for Local {
+    fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     fn handle_reserved(
         &self,
         _: &str,
@@ -847,6 +859,8 @@ impl ServeRuntime for Local {
         None
     }
     fn record_handler_fault(&self, summary: &str) {
+        #[cfg(test)]
+        self.handler_faults.fetch_add(1, Ordering::Relaxed);
         *self.error.borrow_mut() = Some(summary.into());
     }
 }
@@ -1213,6 +1227,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn handler_interrupt_on_runtime_drop_records_no_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("running");
+        let services = Services {
+            options: json!({"marker": marker}),
+            ..Default::default()
+        };
+        let faults = services.handler_faults.clone();
+        let (tx, wakes) = mpsc::channel();
+        let mut runtime =
+            Runtime::with_services(2, Arc::new(move || tx.send(()).unwrap()), None, services);
+        runtime
+            .load(Program {
+                path: dir.path().join("test.mix"),
+                source: r#"
+fn spin()
+  $n = 0
+  while true
+    if $n == 0 then write_file(viu_context().options.marker, "running") end
+    $n = $n + 1
+  end
+end
+on refresh
+  spin()
+end
+"#
+                .into(),
+                scene: "test".into(),
+                citizen: "scene-test".into(),
+            })
+            .unwrap();
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let loaded = runtime.try_completion().unwrap();
+        assert!(loaded.error.is_none(), "{:?}", loaded.error);
+        runtime.event("refresh".into(), json!({})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "handler never entered its loop");
+            std::thread::yield_now();
+        }
+        drop(runtime);
+        assert_eq!(faults.load(Ordering::Relaxed), 0);
     }
 
     #[test]
