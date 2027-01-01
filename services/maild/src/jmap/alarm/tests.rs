@@ -52,7 +52,8 @@ async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
 #[tokio::test]
 async fn a_broken_item_does_not_silence_the_others() {
     let f = Fixture::new().await;
-    f.put("VTODO", "broken", &TODO.replace("2001", "2000")).await;
+    f.put("VTODO", "broken", &TODO.replace("2001", "2000"))
+        .await;
     let (good, _) = f.put("VTODO", "good", TODO).await;
     f.db.conn
         .lock()
@@ -148,11 +149,15 @@ async fn guessed_dates_are_marked_and_unrelated_documents_are_never_read() {
     assert_eq!(crate::jmap::push_filter(Some("Alarm")).unwrap(), ["Alarm"]);
     let body = "DUE;TZID=Nowhere/Lost:20010105T000000\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n";
     f.put("VTODO", "lost", body).await;
-    f.put("VTODO", "future", &TODO.replace("2001", "2150")).await;
+    f.put("VTODO", "future", &TODO.replace("2001", "2150"))
+        .await;
     f.db.conn
         .lock()
         .unwrap()
-        .execute("UPDATE calendar_events SET data='bad' WHERE uid='future'", [])
+        .execute(
+            "UPDATE calendar_events SET data='bad' WHERE uid='future'",
+            [],
+        )
         .unwrap();
     let page = f.page().await;
     assert_eq!(page["list"].as_array().unwrap().len(), 1);

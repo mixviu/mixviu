@@ -196,9 +196,11 @@ async fn get_within(db: &Db, account: i32, args: Value, total: Duration) -> Resu
                 pending = true;
                 break;
             }
-            let Some(doc) = alarm::Document::read(&lock()?, account, &item)? else {
-                continue;
+            let doc = {
+                let db = lock()?;
+                alarm::Document::read(&db, account, &item)?
             };
+            let Some(doc) = doc else { continue };
             let deadline = Instant::now() + Duration::from_millis(100);
             let found = match read(&doc, now, deadline, wanted.as_ref()) {
                 Ok(Some(found)) => found,
@@ -399,7 +401,10 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
     for (item, ids) in items {
         let result = mark_item(db, account, item, &ids).await;
         for key in ids {
-            match result.as_ref().map(|r| r.as_ref().and_then(|m| m.get(&key))) {
+            match result
+                .as_ref()
+                .map(|r| r.as_ref().and_then(|m| m.get(&key)))
+            {
                 Ok(Some(Mark::Updated)) => reply["updated"][&key] = Value::Null,
                 Ok(Some(Mark::Silent)) => {
                     failures.insert(
