@@ -63,6 +63,7 @@ loop
       if not has_key($m[1], "ids") or $m[1].ids != nil then raise("GET", "expected ids null") end
       $stats.gets = $stats.gets + 1
       $v = {list: $page}
+      if $mode == "broken" then $code = "500 Internal Server Error" end
     elif $m[0] == "Alarm/set" then
       $stats.marks = concat($stats.marks, [$m[1].update])
       $id = keys($m[1].update)[0]

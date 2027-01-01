@@ -241,11 +241,14 @@ on alarms.request
     elif $S.live[$id].shown[$j.pair] != nil then
       $S.live[$id].shown[$j.pair] = "failed"
     end
-  elif $r.page != nil then
+  elif $r.stop == nil then
+    -- No answer, or none that can be read: the cards stay, and it asks again.
     $next = {delay: if $j.followup then 900 else 60 end}
     try
-      $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
-      $S.live[$id] = $next
+      if $r.page != nil then
+        $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
+        $S.live[$id] = $next
+      end
     catch $ignored
       eprint("alarms: an answer of the server could not be read; the cards stay")
     end
