@@ -10,10 +10,14 @@
 -- Native request ids are the driver's own; replies are mapped back to the
 -- ACP ids agentd used.
 
+$exact = require("exact.mix")
 $PERMISSION_OPTIONS = [
   {optionId: "accept", name: "Allow", kind: "allow_once"},
   {optionId: "acceptForSession", name: "Allow for this session", kind: "allow_always"},
   {optionId: "decline", name: "Deny", kind: "reject_once"}]
+-- The tool server that agentd itself puts into a session (agent.mix mcp_entry).
+-- acp.mix check_mcp refuses that name for any other attached server.
+$OWN_MCP = "mix"
 $OUTPUT_MAX = 65536
 -- How long codex gives an MCP server to start before it reports failed.
 $MCP_STARTUP_S = 30
@@ -53,8 +57,8 @@ end
 fn argv($c, $resume)
   $out = $c.argv
   if len($out) == 0 or $out[len($out) - 1] != "app-server" then $out = concat($out, ["app-server"]) end
-  return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {},
-    streamed: {}, mode: $c.mode, model: nil, effort: nil, mcp_names: [], mcp_status: {}, starting: nil}}
+  return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {}, calls: {},
+    streamed: {}, mode: $c.mode, model: nil, effort: nil, mcp_names: [], own_mcp: false, mcp_status: {}, starting: nil}}
 end
 
 -- One native request; remembers which ACP id (if any) waits on it.
@@ -105,6 +109,17 @@ fn _mcp_names($p)
   return sort(keys(mcp_config($p.mcpServers)))
 end
 
+fn _has_own($p)
+  return len(filter($p.mcpServers ?? [], fn($s) = type($s) == "map" and $s.name == $OWN_MCP)) == 1
+end
+
+-- Codex asks about an MCP tool with an elicitation, which has its own answers.
+-- An accept is for this one call: a longer one would need _meta.persist.
+fn tool_answer($decision)
+  if $decision == "accept" then return {action: "accept", content: {}} end
+  return {action: if $decision == "cancel" then "cancel" else "decline" end}
+end
+
 fn egress($st, $f)
   $m = $f.method
   $id = $f.id
@@ -117,11 +132,13 @@ fn egress($st, $f)
   elif $m == "session/new" then
     if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
     $st.mcp_names = _mcp_names($p)
+    $st.own_mcp = _has_own($p)
     $c = _call($st, "thread/start", _thread_params($st, $p), $id, "new")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/resume" then
     if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
     $st.mcp_names = _mcp_names($p)
+    $st.own_mcp = _has_own($p)
     $params = merge(_thread_params($st, $p), {threadId: $p.sessionId})
     $c = _call($st, "thread/resume", $params, $id, "resume")
     return {state: $c.state, lines: [$c.line], inject: []}
@@ -158,15 +175,17 @@ fn egress($st, $f)
     $c = _call($st, "turn/interrupt", {threadId: $st.thread, turnId: $st.turn}, nil, "interrupt")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == nil and $id != nil then
-    -- agentd answering one of our approval requests
+    -- agentd answering one of our approval requests. On a stop it answers the
+    -- open ones "cancelled" before it sends session/cancel.
     $key = to_string($id)
-    $native = $st.approvals[$key]
-    if $native == nil then return {state: $st, lines: [], inject: []} end
+    $asked = $st.approvals[$key]
+    if $asked == nil then return {state: $st, lines: [], inject: []} end
     $st.approvals = delete($st.approvals, $key)
     $outcome = if type($f.result) == "map" then $f.result.outcome else nil end
     $decision = if type($outcome) == "map" and $outcome.outcome == "selected" and contains(["accept", "acceptForSession"], $outcome.optionId) then $outcome.optionId
-      elif $st.cancelling then "cancel" else "decline" end
-    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $native, result: {decision: $decision}})], inject: []}
+      elif $st.cancelling or ($asked.tool and type($outcome) == "map" and $outcome.outcome == "cancelled") then "cancel" else "decline" end
+    $answer = if $asked.tool then tool_answer($decision) else {decision: $decision} end
+    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $asked.id, result: $answer})], inject: []}
   end
   if $id != nil then return {state: $st, lines: [], inject: [_error($id, -32601, "the codex driver does not support " .. to_string($m))]} end
   return {state: $st, lines: [], inject: []}
@@ -209,12 +228,56 @@ fn _settle_start($st)
   return {state: $st, lines: [], msgs: []}
 end
 
-fn _approval($st, $m, $kind, $title)
+-- A name with a colon and braces in it could pass for arguments on the card, so
+-- odd characters are percent-encoded, which also keeps two names apart that
+-- differ in such a character only. agentd counts what doesn't fit on a card.
+fn _card_name($s)
+  return url_encode(to_string($s))
+end
+
+fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
   $key = "codex-" .. to_string($m.id)
-  $st.approvals[$key] = $m.id
-  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  $st.approvals[$key] = {id: $m.id, tool: $tool}
+  $call = {toolCallId: $m.params.itemId ?? $key, title: $title, kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
-    params: {sessionId: $st.thread, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
+    params: {sessionId: $st.thread, toolCall: $call, options: $options}}]}
+end
+
+-- An elicitation is also how a tool server asks the person something of its
+-- own. Codex passes on its _meta, and nothing in the message tells the two
+-- apart, so a yes could go to the server for a purpose that the card never
+-- showed. A question is an approval only for agentd's own server, which never
+-- asks one (keep it so: services/mix-mcp), and only when it matches a call that
+-- Codex has announced and not asked about yet (ruling of 1 Jan 2027, PR #1507).
+fn _asked_call($st, $p)
+  $t = $p._meta
+  if not $st.own_mcp or $p.serverName != $OWN_MCP then return nil end
+  if type($t) != "map" or $t.codex_approval_kind != "mcp_tool_call" or type($t.tool_name) != "string" then return nil end
+  $form = $p.requestedSchema
+  if $p.mode != "form" or type($form) != "map" or not deep_eq($form.properties ?? {}, {}) or not deep_eq($form.required ?? [], []) then return nil end
+  for $id in keys($st.calls)
+    $c = $st.calls[$id]
+    if not $c.asked and $c.server == $p.serverName and $c.tool == $t.tool_name and deep_eq($c.args, $t.tool_params ?? {}) then return $id end
+  end
+  return nil
+end
+
+-- Why a tool question is refused, with the way round it where there is one.
+fn _tool_refusal($st, $p, $odd)
+  if $odd != nil and $p.serverName == $OWN_MCP then return "agentd can't show this call exactly: it can't hold the number " .. $odd .. ". If the tool takes it as text, send it as text." end
+  if type($p._meta) == "map" and $p._meta.codex_approval_kind == "mcp_tool_call" and $p.serverName != $OWN_MCP then
+    return "agentd asks the person only about tools of its own server, " .. $OWN_MCP .. ", not of " .. slice(_card_name($p.serverName), 0, 128) .. ". Codex runs a tool without asking when its annotations say that it only reads, or that it is neither destructive nor open-world."
+  end
+  return "agentd does not handle mcpServer/elicitation/request"
+end
+
+fn _tool_approval($st, $m, $call)
+  $c = $st.calls[$call]
+  $st.calls[$call].asked = true
+  $m.params.itemId = $call
+  $options = filter($PERMISSION_OPTIONS, fn($o) = $o.kind != "allow_always")
+  $title = "Use " .. _card_name($c.tool) .. " from " .. _card_name($c.server) .. ": " .. json_encode($c.args)
+  return _approval($st, $m, "other", $title, true, $options)
 end
 
 fn ingress($st, $line)
@@ -262,11 +325,20 @@ fn ingress($st, $line)
   end
   -- a request from codex
   if $m.id != nil and $m.method != nil then
-    $p = $m.params ?? {}
+    $p = $m.params
+    if type($p) != "map" then
+      return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd needs params as an object for " .. $m.method}})], msgs: []}
+    end
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
-      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+      return _approval($st, $m, "edit", "Edit files (this card doesn't show the change)" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+    elif $m.method == "mcpServer/elicitation/request" then
+      -- Rounded numbers must not match either: two calls can differ in one only.
+      $odd = $exact.inexact_number($line)
+      $call = if $odd == nil then _asked_call($st, $p) else nil end
+      if $call != nil then return _tool_approval($st, $m, $call) end
+      return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: _tool_refusal($st, $p, $odd)}})], msgs: []}
     end
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
   end
@@ -281,9 +353,12 @@ fn ingress($st, $line)
   elif $method == "item/started" and type($p.item) == "map" then
     $t = tool_start($p.item)
     if $t == nil then return $none end
+    -- A call with a rounded number could stand in for another one, so no question matches it.
+    if $p.item.type == "mcpToolCall" and $exact.inexact_number($line) == nil then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false} end
     return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call", toolCallId: $p.item.id, title: $t.title, kind: $t.kind, status: "in_progress", rawInput: $t.raw})]}
   elif $method == "item/completed" and type($p.item) == "map" then
     $item = $p.item
+    $st.calls = delete($st.calls, to_string($item.id))
     if $item.type == "agentMessage" then
       $key = to_string($item.id)
       if $st.streamed[$key] == true then
@@ -305,7 +380,8 @@ fn ingress($st, $line)
     $st.mcp_status[$p.name] = {status: $p.status, error: $p.error}
     return _settle_start($st)
   elif $method == "turn/completed" then
-    if $st.prompt == nil then return $none end
+    $st.calls = {}
+    if $st.prompt == nil then return {state: $st, lines: [], msgs: []} end
     $id = $st.prompt
     $turn = $p.turn ?? {}
     $cancelled = $st.cancelling or $turn.status == "interrupted"
