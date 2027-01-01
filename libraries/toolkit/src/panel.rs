@@ -119,6 +119,13 @@ fn tab_input(response: &Response, index: usize, state: &mut GroupState) {
     }
 }
 
+fn name_width(ui: &Ui, name: &str, font: &FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(name.to_owned(), font.clone(), Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
 /// Lay out `tabs` (natural widths from `font` and `pad`) in `room`.
 fn widths(
     ui: &Ui,
@@ -131,13 +138,7 @@ fn widths(
 ) -> tabs::Fit {
     let naturals: Vec<f32> = tabs
         .iter()
-        .map(|t| {
-            ui.painter()
-                .layout_no_wrap((*t).to_owned(), font.clone(), Color32::PLACEHOLDER)
-                .size()
-                .x
-                + pad
-        })
+        .map(|t| name_width(ui, t, font) + pad)
         .collect();
     let fit = tabs::fit(&naturals, minimum, room, Some(selected));
     // The shared fitter reserves the default chevron on overflow. Account
@@ -265,8 +266,15 @@ fn section<R>(
         let room = (room - leading).max(0.0);
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+        // In a tight row the margins give way before the names do.
         let inset = if tabbed {
-            2.0 * tokens.space_md as f32
+            let wide = 2.0 * tokens.space_md as f32;
+            let names: f32 = tabs.iter().map(|t| name_width(ui, t, &font)).sum();
+            if names + (2 * tabs.len() - 1) as f32 * wide <= room {
+                wide
+            } else {
+                wide / 2.0
+            }
         } else {
             0.0
         };
@@ -508,8 +516,9 @@ mod tests {
         );
         let names = ["Inbox", "Sent mail", "Drafts"];
         let accent = Chrome::of(&ctx).palette.accent;
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 200.0));
-        for selected in 0..names.len() {
+        // The second row has no room for the full margins, only for the names.
+        for (width, selected) in [(480.0, 0), (480.0, 1), (480.0, 2), (215.0, 0), (215.0, 1)] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
             let mut left = 0.0;
             let input = egui::RawInput {
                 screen_rect: Some(screen),
@@ -530,6 +539,7 @@ mod tests {
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(t) if t.galley.text() == name => {
+                            assert!(!t.galley.elided, "{name} is cut at {width}");
                             Some(Rect::from_min_size(t.pos, t.galley.size()))
                         }
                         _ => None,
