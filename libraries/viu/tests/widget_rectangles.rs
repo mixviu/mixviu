@@ -654,7 +654,9 @@ fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard
             h.run_steps(3);
             let rects = h.state().0.widget_rectangles(&json!({"ids":[id]})).unwrap();
             assert_eq!(rects[0]["kind"], "button", "{label}");
-            let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+            let at = h
+                .get_by_role_and_label(egui::accesskit::Role::Button, label)
+                .rect();
             h.hover_at(at.center());
             h.get_by_role_and_label(egui::accesskit::Role::Button, label)
                 .focus();
