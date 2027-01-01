@@ -2272,3 +2272,42 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
     };
     assert!(spec.keep_above && spec.all_workspaces);
 }
+#[test]
+fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
+    use crate::catalogue::{CommandClass, command_class};
+
+    let verb = "comp.launch.token";
+    assert_eq!(command_class(verb), Some(CommandClass::Window));
+    let args = json!({"output":"DP-1","edge":"left","surface":"viu-panel-left","generation":2});
+    let Ok(Request::Panel(panel)) = classify(verb, &args, false) else {
+        panic!("launch token request did not route");
+    };
+    assert!(panel.launch && !panel.keyboard);
+    assert_eq!(panel.generation, Some(2));
+    assert!(panel.sender.is_empty() && panel.sender_connection.is_none());
+    for (field, value) in [
+        ("output", Value::Null),
+        ("edge", json!("centre")),
+        ("surface", json!("")),
+        ("generation", Value::Null),
+        ("seat", json!("human")),
+        ("sender", json!("shell")),
+        ("acquire", json!(false)),
+        ("release_serial", json!(-1)),
+        ("release_serial", json!(1_u64 << 32)),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        let reply = refused_body(classify(verb, &bad, false).unwrap_err());
+        assert_eq!(reply["field"], field, "{bad}: {reply}");
+    }
+    let mut release = args.clone();
+    release["release_serial"] = json!(u32::MAX);
+    let Ok(Request::Panel(panel)) = classify(verb, &release, false) else {
+        panic!("a launch that names its press did not route");
+    };
+    assert_eq!(panel.release_serial, Some(u32::MAX));
+    // No other panel command takes it.
+    release["mode"] = json!("docked");
+    assert!(classify("comp.panel.mode", &release, false).is_err());
+}

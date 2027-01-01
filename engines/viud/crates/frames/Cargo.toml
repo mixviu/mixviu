@@ -27,6 +27,7 @@ dispatcher = { workspace = true }
 effects = { workspace = true }
 graphics = { workspace = true }
 model = { workspace = true }
+policy.workspace = true
 render-gles = { workspace = true }
 scenegraph = { workspace = true }
 seat = { workspace = true }

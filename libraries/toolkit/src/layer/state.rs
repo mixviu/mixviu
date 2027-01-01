@@ -2059,6 +2059,13 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 let id = s.id;
                 self.arm_timer(id);
             }
+            if let Some(s) = self.by_wl(&wl) {
+                match event.kind {
+                    PointerEventKind::Press { serial, .. } => s.origin.pressed(serial),
+                    PointerEventKind::Release { .. } => s.origin.released(),
+                    _ => {}
+                }
+            }
             self.push_to(&wl, input);
         }
     }

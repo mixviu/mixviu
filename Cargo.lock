@@ -3470,6 +3470,7 @@ dependencies = [
  "effects",
  "graphics",
  "model",
+ "policy",
  "protocols",
  "render-gles",
  "scenegraph",
