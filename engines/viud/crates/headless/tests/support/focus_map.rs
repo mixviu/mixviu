@@ -248,6 +248,40 @@ map_test!(placement_focus_25_lock, {
     f.check_map(child, "example.locked", true);
 });
 
+map_test!(placement_focus_41_unlock_after_the_window_went, {
+    for gone in ["unmapped", "destroyed"] {
+        let mut f = Fixture::new("map-unlock", false, 0, "titlebar");
+        // Still there: the keyboard goes back to it, though b is above it.
+        f.focus("b", true);
+        f.focus("a", false);
+        f.assert_focus("a");
+        let lock = f.b.lock_session();
+        f.pump_for(60);
+        lock.unlock_and_destroy();
+        f.b.roundtrip();
+        f.pump_for(100);
+        f.assert_focus("a");
+
+        let lock = f.b.lock_session();
+        f.pump_for(60);
+        if gone == "unmapped" {
+            f.a.unmap();
+        } else {
+            f.a.destroy_window();
+        }
+        f.pump_for(60);
+        lock.unlock_and_destroy();
+        f.b.roundtrip();
+        f.pump_for(100);
+        assert_eq!(f.keyboard("human"), target(&f.row("b")), "{gone}");
+        assert_eq!(f.b.state.keyboard_focus.as_ref(), Some(&f.b.surface));
+        let (a, b) = (f.a.state.keys, f.b.state.keys);
+        f.type_key();
+        assert_eq!(f.a.state.keys, a, "{gone}: a key for a window nobody sees");
+        assert!(f.b.state.keys > b, "{gone}: no typing after the unlock");
+    }
+});
+
 map_test!(placement_focus_26_other_workspace, {
     let mut f = Fixture::new("map-away", true, 30, "titlebar");
     f.bus.call(
