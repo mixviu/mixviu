@@ -422,17 +422,44 @@ where
                     },
                     _ => super::inbound::IngressAuth::ExternalUnverified,
                 };
+                // Check before even the token-only fast path can send its 250.
+                if let super::inbound::IngressAuth::LocalAuth { email, .. } = &ingress
+                    && let Err(error) = crate::from_line::check(
+                        &session.state.db,
+                        &session.state.aliases_runtime,
+                        email,
+                        "smtp",
+                        &data_buf,
+                    )
+                    .await
+                {
+                    let code = match error {
+                        crate::from_line::Error::Forbidden(_) => "550 5.7.1",
+                        crate::from_line::Error::Unavailable => "451 4.3.0",
+                    };
+                    write_line(writer, &format!("{code} {error}")).await?;
+                    session.reset_transaction();
+                    data_buf.clear();
+                    continue;
+                }
                 if let Some(account) = session.authenticated_account
                     && let Err(error) =
                         crate::submission_guard::admit(&session.state.db, account, &session.rcpt_to)
                             .await
                 {
+                    let detail;
                     let reply = match error.downcast_ref::<crate::submission_guard::Refusal>() {
                         Some(crate::submission_guard::Refusal::Locked) => {
                             "550 5.7.1 Account is locked"
                         }
                         Some(crate::submission_guard::Refusal::Recipient) => {
-                            "550 5.7.1 recipientNotAllowed"
+                            // Keep a single SMTP reply within 512 octets.
+                            detail = format!("550 5.7.1 {error}");
+                            if detail.len() > 510 || detail.contains(['\r', '\n']) {
+                                "550 5.7.1 recipientNotAllowed. Ask a person to add missing addresses in Contacts."
+                            } else {
+                                &detail
+                            }
                         }
                         Some(crate::submission_guard::Refusal::Rate) => {
                             "451 4.7.0 sendRateExceeded"

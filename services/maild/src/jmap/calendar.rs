@@ -205,6 +205,7 @@ fn validate_calendar_zone(object: &serde_json::Value) -> std::result::Result<(),
         return Err(SetError {
             error_type: "invalidProperties".into(),
             description: Some("timezone must be a known calendar zone or null".into()),
+            ..Default::default()
         });
     }
     Ok(())
@@ -567,6 +568,7 @@ pub async fn event_set(
                         SetError {
                             error_type: "notFound".to_owned(),
                             description: None,
+                            ..Default::default()
                         },
                     );
                 }
@@ -629,6 +631,7 @@ fn event_set_error(error: &anyhow::Error) -> SetError {
         return SetError {
             error_type: "serverFail".into(),
             description: None,
+            ..Default::default()
         };
     }
     SetError {
@@ -639,6 +642,7 @@ fn event_set_error(error: &anyhow::Error) -> SetError {
         }
         .into(),
         description: Some(error.to_string()),
+        ..Default::default()
     }
 }
 

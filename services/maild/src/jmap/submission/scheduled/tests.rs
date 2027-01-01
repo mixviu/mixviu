@@ -584,6 +584,98 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
     assert_eq!(moved["created"]["a"]["undoStatus"], "pending");
 }
 
+fn allow_only_bob_as_contact(state: &AppState) {
+    execute(
+        state,
+        r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
+        INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+        INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        VALUES('b',1,'a','b','{"emails":{"a":{"address":"bob@example.com"}}}');"#,
+    );
+}
+
+#[tokio::test]
+async fn missing_contacts_in_immediate_held_and_replacement_submissions() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let email = draft(state);
+    allow_only_bob_as_contact(state);
+    let mut args = request(
+        email,
+        "600",
+        &["Zoe@example.net", "bob@example.com", "amy@example.org"],
+    );
+    let expected = json!({
+        "type":"forbiddenToSend",
+        "description":"recipientNotAllowed. Ask a person to add Zoe@example.net, amy@example.org in Contacts.",
+        "missingContacts":["Zoe@example.net","amy@example.org"]
+    });
+    let mut immediate = args.clone();
+    immediate["create"]["a"]["envelope"]["mailFrom"] = json!({"email":"alice@example.com"});
+    let result = crate::jmap::submission::set(
+        &state.db,
+        &state.mailstore,
+        &state.aliases_runtime,
+        1,
+        immediate,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["notCreated"]["a"], expected);
+    assert_eq!(
+        apply(state, args.clone()).await["notCreated"]["a"],
+        expected
+    );
+
+    let (id, _) = hold(state, request(email, "300", &["bob@example.com"])).await;
+    args["update"] = json!({&id:{"undoStatus":"canceled"}});
+    let result = apply(state, args).await;
+    assert_eq!(result["notCreated"]["a"], expected);
+    assert_eq!(
+        result["notUpdated"][&id],
+        json!({
+            "type":"forbiddenToSend",
+            "description":"Replacement submission was refused",
+            "missingContacts":expected["missingContacts"]
+        })
+    );
+}
+
+#[tokio::test]
+async fn contacts_only_held_mail_checks_again_at_release() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let email = draft(state);
+    allow_only_bob_as_contact(state);
+    let bad = apply(
+        state,
+        request(email, "300", &["bob@example.com", "outside@example.net"]),
+    )
+    .await;
+    assert_eq!(bad["notCreated"]["a"]["type"], "forbiddenToSend");
+    let (_, first) = hold(state, request(email, "300", &["bob@example.com"])).await;
+    let (id, second) = hold(state, request(email, "600", &["bob@example.com"])).await;
+    execute(state, "ALTER TABLE contact_emails RENAME TO unavailable");
+    assert!(release_due(state, move || first).await.is_err());
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
+    execute(state, "ALTER TABLE unavailable RENAME TO contact_emails");
+    assert_eq!(
+        release_due(state, move || first).await.unwrap(),
+        Outcome::Released
+    );
+    execute(state, "DELETE FROM contacts");
+    assert_eq!(
+        release_due(state, move || second).await.unwrap(),
+        Outcome::Refused
+    );
+    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
+        .await
+        .unwrap();
+    let reason = fetched["list"][0]["holdReason"].as_str().unwrap();
+    assert!(reason.contains("bob@example.com") && reason.contains("Contacts"));
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 1);
+}
+
 #[tokio::test]
 async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts() {
     let (_dir, built) = fixture().await;
@@ -595,6 +687,7 @@ async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts
     );
     let bad = apply(state, request(email, "300", &["outside@example.net"])).await;
     assert_eq!(bad["notCreated"]["a"]["type"], "forbiddenToSend");
+    assert!(bad["notCreated"]["a"].get("missingContacts").is_none());
     let (_, first) = hold(state, request(email, "300", &["bob@example.com"])).await;
     let (limited, second) = hold(state, request(email, "600", &["bob@example.com"])).await;
     assert_eq!(count(state, "SELECT count(*) FROM submission_rate"), 0);
@@ -724,12 +817,9 @@ async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
         SELECT id,1,4102444800000,x'00','\"None\"','{}','' FROM email_submissions WHERE id LIKE 'fixture-%'");
     hold(state, request(email, "600", &["bob@example.com"])).await;
     let limit = apply(state, request(email, "900", &["bob@example.com"])).await;
-    assert_eq!(limit["notCreated"]["a"]["type"], "forbiddenToSend");
-    assert!(
-        limit["notCreated"]["a"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("200")
+    assert_eq!(
+        limit["notCreated"]["a"],
+        json!({"type":"overQuota","description":"An account may hold at most 200 emails"})
     );
     apply(state, json!({"update":{first:{"undoStatus":"canceled"}}})).await;
     hold(state, request(email, "900", &["bob@example.com"])).await;

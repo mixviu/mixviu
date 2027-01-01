@@ -19,6 +19,9 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "smtp_utf8_alias_status/from_line.rs"]
+mod from_line;
+
 async fn fixture(
     tmp: &tempfile::TempDir,
     mx: Option<std::net::SocketAddr>,
@@ -35,13 +38,21 @@ async fn fixture_with_overrides(
     tmp: &tempfile::TempDir,
     mx: std::collections::HashMap<String, std::net::SocketAddr>,
 ) -> Result<(BuiltMaild, tokio_rustls::TlsConnector)> {
+    configured_fixture(tmp, mx, |_| {}).await
+}
+
+async fn configured_fixture(
+    tmp: &tempfile::TempDir,
+    mx: std::collections::HashMap<String, std::net::SocketAddr>,
+    configure: impl FnOnce(&mut Config),
+) -> Result<(BuiltMaild, tokio_rustls::TlsConnector)> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let cert_path = tmp.path().join("cert.pem");
     let key_path = tmp.path().join("key.pem");
     std::fs::write(&cert_path, cert.cert.pem())?;
     std::fs::write(&key_path, cert.key_pair.serialize_pem())?;
-    let cfg = Config {
+    let mut cfg = Config {
         listen: "127.0.0.1:0".into(),
         base_url: "http://127.0.0.1".into(),
         jmap_origins: Vec::new(),
@@ -64,6 +75,7 @@ async fn fixture_with_overrides(
             .then(|| tmp.path().join("guard.mix").display().to_string()),
         ..Config::default()
     };
+    configure(&mut cfg);
     let opts = RuntimeOpts {
         enable_bus: false,
         disable_outbound_delivery: mx.is_empty(),
@@ -78,11 +90,18 @@ async fn fixture_with_overrides(
     Ok((built, tokio_rustls::TlsConnector::from(Arc::new(client))))
 }
 
+#[path = "support/contacts_only.rs"]
+mod contacts_only;
+
 async fn guard_props(
     built: &BuiltMaild,
     allowed: Option<Vec<&str>>,
     rate: Option<i64>,
 ) -> Result<()> {
+    set_guard(built, json!(allowed), rate).await
+}
+
+async fn set_guard(built: &BuiltMaild, allowed: Value, rate: Option<i64>) -> Result<()> {
     let value = json!({"email":"alice@example.com","allowed_recipients":allowed,"send_rate":rate});
     let version = built
         .accounts_runtime()
@@ -891,6 +910,16 @@ async fn alias(
     targets: &[&str],
     version: Version,
 ) -> Result<Version> {
+    set_alias(built, address, targets, version, true).await
+}
+
+async fn set_alias(
+    built: &BuiltMaild,
+    address: &str,
+    targets: &[&str],
+    version: Version,
+    enabled: bool,
+) -> Result<Version> {
     let value = PropValue::Object(BTreeMap::from([
         ("address".into(), PropValue::String(address.into())),
         ("target".into(), PropValue::String(targets[0].into())),
@@ -903,7 +932,7 @@ async fn alias(
                     .collect(),
             ),
         ),
-        ("enabled".into(), PropValue::Bool(true)),
+        ("enabled".into(), PropValue::Bool(enabled)),
     ]));
     let rt = &built.app_state.aliases_runtime;
     rt.set(
@@ -1137,7 +1166,10 @@ struct RejectLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for RejectLog {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event() && metadata.target() == "maild::maillog"
+        metadata.is_event()
+            && (metadata.target() == "maild::maillog"
+                || (metadata.target() == "maild::from_line"
+                    && *metadata.level() == tracing::Level::WARN))
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1150,9 +1182,7 @@ impl tracing::Subscriber for RejectLog {
         struct Message(String);
         impl tracing::field::Visit for Message {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
+                self.0.push_str(&format!(" {}={value:?}", field.name()));
             }
         }
         let mut message = Message(String::new());

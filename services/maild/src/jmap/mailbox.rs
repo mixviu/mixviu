@@ -399,6 +399,7 @@ pub async fn set(
                         SetError {
                             error_type: "serverFail".into(),
                             description: Some(format!("create task failed: {join_err}")),
+                            ..Default::default()
                         },
                     );
                     continue;
@@ -455,6 +456,7 @@ pub async fn set(
                     SetError {
                         error_type: "notFound".into(),
                         description: Some("malformed id".into()),
+                        ..Default::default()
                     },
                 );
                 continue;
@@ -466,6 +468,7 @@ pub async fn set(
                     SetError {
                         error_type: "notFound".into(),
                         description: None,
+                        ..Default::default()
                     },
                 );
                 continue;
@@ -658,6 +661,7 @@ pub async fn set(
                         SetError {
                             error_type: "serverFail".into(),
                             description: Some(format!("update task failed: {join_err}")),
+                            ..Default::default()
                         },
                     );
                     continue;
@@ -749,6 +753,7 @@ pub async fn set(
                         SetError {
                             error_type: "notFound".into(),
                             description: Some("id must be a string".into()),
+                            ..Default::default()
                         },
                     );
                     continue;
@@ -760,6 +765,7 @@ pub async fn set(
                     SetError {
                         error_type: "notFound".into(),
                         description: Some("malformed id".into()),
+                        ..Default::default()
                     },
                 );
                 continue;
@@ -779,6 +785,7 @@ pub async fn set(
                         SetError {
                             error_type: "serverFail".into(),
                             description: Some(format!("destroy task failed: {join_err}")),
+                            ..Default::default()
                         },
                     );
                     continue;
@@ -850,6 +857,7 @@ fn set_error_invalid_properties(prop: &str, why: &str) -> SetError {
     SetError {
         error_type: "invalidProperties".into(),
         description: Some(format!("{prop}: {why}")),
+        ..Default::default()
     }
 }
 
@@ -882,6 +890,7 @@ fn set_error_for_create(err: &anyhow::Error) -> SetError {
         SetError {
             error_type: "serverFail".into(),
             description: Some(s),
+            ..Default::default()
         }
     }
 }
@@ -909,6 +918,7 @@ fn set_error_for_update(err: &anyhow::Error) -> SetError {
         SetError {
             error_type: "notFound".into(),
             description: None,
+            ..Default::default()
         }
     } else if s.starts_with("mailbox parent not found") {
         set_error_invalid_properties("parentId", "parent mailbox not found")
@@ -920,6 +930,7 @@ fn set_error_for_update(err: &anyhow::Error) -> SetError {
         SetError {
             error_type: "serverFail".into(),
             description: Some(s),
+            ..Default::default()
         }
     }
 }
@@ -946,16 +957,19 @@ fn set_error_for_destroy(err: &anyhow::Error) -> SetError {
         SetError {
             error_type: "notFound".into(),
             description: None,
+            ..Default::default()
         }
     } else if s.starts_with("mailbox not empty") {
         SetError {
             error_type: "mailboxHasEmail".into(),
             description: None,
+            ..Default::default()
         }
     } else if s.starts_with("mailbox has children") {
         SetError {
             error_type: "mailboxHasChild".into(),
             description: None,
+            ..Default::default()
         }
     } else if s.starts_with("mailbox has role") {
         // RFC 8621 §2.5 lets implementations refuse to destroy
@@ -965,16 +979,19 @@ fn set_error_for_destroy(err: &anyhow::Error) -> SetError {
         SetError {
             error_type: "forbidden".into(),
             description: Some(s),
+            ..Default::default()
         }
     } else if s.starts_with("reserved container") {
         SetError {
             error_type: "forbidden".into(),
             description: Some("reserved container".into()),
+            ..Default::default()
         }
     } else {
         SetError {
             error_type: "serverFail".into(),
             description: Some(s),
+            ..Default::default()
         }
     }
 }

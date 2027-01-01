@@ -653,6 +653,7 @@ impl Home {
             return Ok(Outcome::Dropped);
         }
         match tokio::runtime::Handle::current().block_on(mailbox_pair_access(
+            &self.db,
             &self.domains,
             &sender,
             &receiver.address,

@@ -87,6 +87,14 @@ pub async fn set(
                         ) => "forbiddenToSend",
                         Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
                         None if e.is::<ChatSubmission>() => "forbiddenToSend",
+                        None if e.is::<ForbiddenMailFrom>() => "forbiddenMailFrom",
+                        None if matches!(
+                            e.downcast_ref::<crate::from_line::Error>(),
+                            Some(crate::from_line::Error::Forbidden(_))
+                        ) =>
+                        {
+                            "forbiddenFrom"
+                        }
                         None => "serverFail",
                     };
                     let description = if kind == "serverFail" {
@@ -100,6 +108,10 @@ pub async fn set(
                         SetError {
                             error_type: kind.into(),
                             description: Some(description),
+                            missing_contacts: e
+                                .downcast::<crate::submission_guard::MissingContacts>()
+                                .map(|missing| missing.0)
+                                .unwrap_or_default(),
                         },
                     );
                 }
@@ -154,6 +166,17 @@ impl std::fmt::Display for ChatSubmission {
 }
 
 impl std::error::Error for ChatSubmission {}
+
+#[derive(Debug)]
+struct ForbiddenMailFrom;
+
+impl std::fmt::Display for ForbiddenMailFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Use your account address or an enabled alias as the envelope sender.")
+    }
+}
+
+impl std::error::Error for ForbiddenMailFrom {}
 
 async fn create_submission(
     db: &Db,
@@ -258,7 +281,7 @@ async fn create_submission(
         || !crate::props::aliases::sender_authorized(aliases_runtime, &from_addr, &authed_email)
             .await
     {
-        anyhow::bail!("envelope sender {from_addr:?} is not authorized for this account");
+        return Err(ForbiddenMailFrom.into());
     }
     // Reject control chars in any address before they reach the outbound
     // SMTP `MAIL FROM` / `RCPT TO` command line (command injection).
@@ -268,11 +291,16 @@ async fn create_submission(
         }
     }
 
-    crate::submission_guard::admit(db, account_id, &to_addrs).await?;
     let ms = mailstore.clone();
     let hash = record.blob_hash;
+    let bytes = tokio::task::spawn_blocking(move || ms.read_blob(hash)).await??;
+    // Bus checked the rendered message before reserving the operation.
+    if authenticated {
+        crate::from_line::check(db, aliases_runtime, &authed_email, "jmap", &bytes).await?;
+    }
+    crate::submission_guard::admit(db, account_id, &to_addrs).await?;
+    let ms = mailstore.clone();
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
-        let bytes = ms.read_blob(hash)?;
         let (clean, _) = crate::smtp::headers::strip_own_results(&bytes, ms.authserv_id());
         let stripped = crate::sieve::delivery::strip_headers(&clean, |n| {
             n.eq_ignore_ascii_case("Bcc") || n.eq_ignore_ascii_case("Resent-Bcc")
@@ -1205,6 +1233,61 @@ mod identity_get_tests {
                 )
                 .await
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn from_line_domain_read_failure_is_temporary() {
+        let faulty = FaultyStore::new(Arc::new(MemoryStore::new("maild")));
+        let aliases = Arc::new(Runtime::new(
+            "maild",
+            crate::props::aliases::spec(Hooks::noop()),
+            faulty.clone() as Arc<dyn PropertyStore>,
+        ));
+        let mut fx = make_db_fixture().await;
+        let data = b"From: user@other.example\r\n\r\n";
+        faulty.fail_list.store(true, Ordering::SeqCst);
+        for via in ["jmap", "smtp", "bus"] {
+            fx.db.from_line.mode = crate::config::FromLineMode::Log;
+            crate::from_line::check(&fx.db, &aliases, "user@example.com", via, data)
+                .await
+                .unwrap();
+            fx.db.from_line.mode = crate::config::FromLineMode::Refuse;
+            assert!(matches!(
+                crate::from_line::check(&fx.db, &aliases, "user@example.com", via, data).await,
+                Err(crate::from_line::Error::Unavailable)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn from_line_compares_domains_that_are_no_dns_names() {
+        let aliases = Arc::new(Runtime::new(
+            "maild",
+            crate::props::aliases::spec(Hooks::noop()),
+            Arc::new(MemoryStore::new("maild")) as Arc<dyn PropertyStore>,
+        ));
+        let mut fx = make_db_fixture().await;
+        seed_account(&fx.db, "root@[192.0.2.1]");
+        seed_account(&fx.db, "user@example.com");
+        fx.db.from_line.mode = crate::config::FromLineMode::Refuse;
+        let check = |data: &'static [u8]| {
+            crate::from_line::check(&fx.db, &aliases, "user@example.com", "jmap", data)
+        };
+        for foreign in [
+            &b"From: user@other.example\r\n\r\n"[..],
+            b"From: user@[192.0.2.2]\r\n\r\n",
+        ] {
+            check(foreign).await.unwrap();
+        }
+        for ours in [
+            &b"From: boss@example.com\r\n\r\n"[..],
+            b"From: root@[192.0.2.1]\r\n\r\n",
+        ] {
+            assert!(matches!(
+                check(ours).await,
+                Err(crate::from_line::Error::Forbidden(_))
+            ));
         }
     }
 

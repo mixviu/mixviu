@@ -1,7 +1,33 @@
 //! Shared, durable submission admission. Reservations are deliberately not
 //! refunded: failures and retries consume quota, so crashes cannot reopen it.
 use crate::{bus::accounts::LOCK_PREFIX, db::Db};
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+pub(crate) const CONTACTS: &str = r#""contacts""#;
+
+#[derive(Debug)]
+pub(crate) struct ContactsUnavailable;
+
+impl std::fmt::Display for ContactsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Contact lookup temporarily unavailable")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct MissingContacts(pub Vec<String>);
+
+impl MissingContacts {
+    pub(crate) fn hint(&self) -> String {
+        format!("Ask a person to add {} in Contacts.", self.0.join(", "))
+    }
+}
+
+impl std::fmt::Display for MissingContacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "recipientNotAllowed. {}", self.hint())
+    }
+}
 
 #[derive(Debug)]
 pub enum Refusal {
@@ -111,9 +137,7 @@ pub(crate) fn check_on(
         [account],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !recipients_allowed(allowed.as_deref(), recipients)? {
-        return Err(Refusal::Recipient.into());
-    }
+    check_recipients(tx, account, allowed.as_deref(), recipients)?;
     // Keep future timestamps counted too (clock rollback fails closed).
     if let Some(rate) = rate {
         let used: i64 = tx.query_row(
@@ -128,14 +152,78 @@ pub(crate) fn check_on(
     Ok(())
 }
 
-pub(crate) fn recipients_allowed(allowed: Option<&str>, recipients: &[String]) -> Result<bool> {
+pub(crate) fn check_recipients(
+    conn: &rusqlite::Connection,
+    account: i32,
+    allowed: Option<&str>,
+    recipients: &[String],
+) -> Result<()> {
     let Some(allowed) = allowed else {
-        return Ok(true);
+        return Ok(());
     };
-    let patterns: Vec<String> = serde_json::from_str(allowed)?;
-    Ok(recipients
-        .iter()
-        .all(|address| patterns.iter().any(|pattern| matches(pattern, address))))
+    if allowed == CONTACTS {
+        let missing = missing_contacts(conn, account, recipients).context(ContactsUnavailable)?;
+        if !missing.is_empty() {
+            return Err(anyhow::Error::new(Refusal::Recipient).context(MissingContacts(missing)));
+        }
+    } else {
+        let patterns: Vec<String> = serde_json::from_str(allowed)?;
+        if !recipients
+            .iter()
+            .all(|address| patterns.iter().any(|pattern| matches(pattern, address)))
+        {
+            return Err(Refusal::Recipient.into());
+        }
+    }
+    Ok(())
+}
+
+fn missing_contacts(
+    conn: &rusqlite::Connection,
+    account: i32,
+    recipients: &[String],
+) -> Result<Vec<String>> {
+    use crate::db::contact::mailbox_key;
+    use rusqlite::OptionalExtension;
+    let owner: String =
+        conn.query_row("SELECT email FROM accounts WHERE id=?1", [account], |r| {
+            r.get(0)
+        })?;
+    let own = mailbox_key(&owner);
+    let mut lookup = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM contact_emails e
+         JOIN contacts c ON c.id=e.card AND c.account_id=e.account_id
+         JOIN addressbooks b ON b.id=c.addressbook_id AND b.account_id=c.account_id
+         WHERE e.account_id=?1 AND e.address=?2)",
+    )?;
+    let mut contains =
+        |key: &str| lookup.query_row(rusqlite::params![account, key], |r| r.get::<_, bool>(0));
+    let mut missing = Vec::new();
+    for address in recipients {
+        if let Some(key) = mailbox_key(address)
+            && (Some(&key) == own.as_ref()
+                || contains(&key)?
+                || crate::props::aliases::own_alias(conn, address, &owner)?)
+        {
+            continue;
+        }
+        missing.push(address.clone());
+    }
+    // A card that can't be read may hold one of them, so this is no refusal yet.
+    if !missing.is_empty() {
+        let damaged: Option<String> = conn
+            .query_row(
+                "SELECT card FROM contact_emails WHERE account_id=?1 AND address='' LIMIT 1",
+                [account],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(card) = damaged {
+            tracing::warn!(account, %card, "Contact card can't be read; mail to addresses outside the other cards waits");
+            anyhow::bail!("Contact card {card} can't be read");
+        }
+    }
+    Ok(missing)
 }
 
 pub async fn admit(db: &Db, account: i32, recipients: &[String]) -> Result<()> {
@@ -178,7 +266,11 @@ pub(crate) async fn is_guarded(db: &Db, account: i32) -> Result<bool> {
     .await?
 }
 
-pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(String, bool)>) -> bool {
+pub(crate) async fn redirects_allowed(
+    db: &Db,
+    account: i32,
+    targets: Vec<(String, bool)>,
+) -> Result<bool> {
     let conn = db.conn.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         let mut conn = conn
@@ -202,14 +294,15 @@ pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(Strin
     })
     .await;
     match result {
-        Ok(Ok(())) => true,
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(error)) if error.is::<ContactsUnavailable>() => Err(error),
         error => {
             tracing::warn!(
                 account,
                 ?error,
                 "Account redirect batch suppressed by submission guard"
             );
-            false
+            Ok(false)
         }
     }
 }
@@ -237,6 +330,70 @@ async fn admit_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn contacts_only_ten_thousand_cards() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Db::connect(
+            root.path().join("mail.db").to_str().unwrap(),
+            root.path().to_str().unwrap(),
+        )
+        .await?;
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'me@example.com','x');
+             INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+             INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+             SELECT n,1,'a',n,json_object('emails',json_object('a',json_object('address',n||'@example.com'))) FROM seq;",
+        )?;
+        let recipients = ["10000@example.com".to_owned()];
+        let mut times = Vec::new();
+        for mode in [None, Some(CONTACTS)] {
+            conn.execute("UPDATE accounts SET allowed_recipients=?1", [mode])?;
+            check_on(&conn, 1, &recipients, 0, 1)?;
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                check_on(&conn, 1, &recipients, 0, 1)?;
+            }
+            times.push(start.elapsed() / 200);
+        }
+        let added = times[1].saturating_sub(times[0]);
+        eprintln!(
+            "10k cards: unrestricted {:?}, contacts {:?}, added {added:?}",
+            times[0], times[1]
+        );
+        assert!(added <= std::time::Duration::from_millis(5));
+        Ok(())
+    }
+
+    /// The property store deletes accounts on its own connection, which has
+    /// no `card_emails`.
+    #[tokio::test]
+    async fn contacts_only_account_deletion_on_another_connection() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("mail.db");
+        let db = Db::connect(path.to_str().unwrap(), root.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let addresses = |conn: &rusqlite::Connection| {
+            conn.query_row("SELECT count(*) FROM contact_emails", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        db.conn.lock().unwrap().execute_batch(
+            r#"INSERT INTO accounts(id,email,password) VALUES(1,'me@example.com','x');
+               INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+               INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+               VALUES('b',1,'a','b','{"emails":{"a":{"address":"you@example.org"}}}');"#,
+        )?;
+        let other = rusqlite::Connection::open(&path)?;
+        other.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        assert_eq!(addresses(&other)?, 1);
+        other.execute("DELETE FROM accounts WHERE id=1", [])?;
+        assert_eq!(addresses(&other)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn whole_envelope_and_durable_window() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
