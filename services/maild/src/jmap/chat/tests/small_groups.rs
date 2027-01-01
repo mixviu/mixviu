@@ -11,12 +11,9 @@ const G: &str = "gus@example.com";
 
 #[tokio::test]
 async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
-    use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
     let f = Fixture::new().await;
     create_account(&f.db, C);
     let sql = |query: &str| f.db.conn.lock().unwrap().execute_batch(query).unwrap();
-    JsonValuesMapping::new(crate::props::aliases::namespace_name())
-        .bootstrap(&f.db.conn.lock().unwrap()).unwrap();
     sql(r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE email='alice@example.com';
         INSERT INTO addressbooks(id,account_id,name) SELECT 'a',id,'Work' FROM accounts WHERE email='alice@example.com';"#);
     assert_eq!(f.refuse(f.alice, start(BOB, "no")).await["type"], "forbiddenToSend");

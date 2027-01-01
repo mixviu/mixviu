@@ -413,10 +413,7 @@ async fn a_locked_mailbox_still_forwards_and_replies() -> Result<()> {
 
 #[tokio::test]
 async fn contacts_only_redirects_and_vacation_use_live_cards() -> Result<()> {
-    use props::sqlite::{JsonValuesMapping, SqliteTableMapping};
     let f = Fixture::new().await?;
-    JsonValuesMapping::new(maild::props::aliases::namespace_name())
-        .bootstrap(&f.db.conn.lock().unwrap())?;
     let sql = |query: &str| f.db.conn.lock().unwrap().execute_batch(query);
     sql(r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
         INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');

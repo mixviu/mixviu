@@ -174,6 +174,10 @@ impl Db {
             calendar::migrate_item_index(&mut conn)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            // Admission reads exact aliases on this connection, including
+            // before the property runtime starts.
+            use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
+            JsonValuesMapping::new(crate::props::aliases::namespace_name()).bootstrap(&conn)?;
             {
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let has_authenticated: bool = tx.query_row(

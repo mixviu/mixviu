@@ -210,10 +210,10 @@ async fn mailbox_pair_access(
         group(runtime, domain(address)),
     );
     let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
-    Ok(sender
-        .allows(&conn, address)?
-        .then_some(pair_access(sender, peer, &own_group?, &peer_group?))
-        .flatten())
+    if !sender.allows(&conn, address)? {
+        return Ok(None);
+    }
+    Ok(pair_access(sender, peer, &own_group?, &peer_group?))
 }
 
 fn admitted_for_groups(

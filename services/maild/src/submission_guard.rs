@@ -6,6 +6,15 @@ use anyhow::{Context, Result};
 pub(crate) const CONTACTS: &str = r#""contacts""#;
 
 #[derive(Debug)]
+pub(crate) struct ContactsUnavailable;
+
+impl std::fmt::Display for ContactsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Contact lookup temporarily unavailable")
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct MissingContacts(pub String);
 
 impl std::fmt::Display for MissingContacts {
@@ -151,8 +160,7 @@ pub(crate) fn check_recipients(
         return Ok(());
     };
     if allowed == CONTACTS {
-        let missing = missing_contacts(conn, account, recipients)
-            .context("Contact lookup temporarily unavailable")?;
+        let missing = missing_contacts(conn, account, recipients).context(ContactsUnavailable)?;
         if !missing.is_empty() {
             return Err(
                 anyhow::Error::new(Refusal::Recipient).context(MissingContacts(missing.join(", ")))
@@ -270,14 +278,18 @@ pub(crate) async fn redirects_allowed(
         tx.commit()?;
         Ok(())
     })
-    .await?;
+    .await;
     match result {
-        Ok(()) => Ok(true),
-        Err(error) if error.is::<Refusal>() => {
-            tracing::warn!(account, %error, "Account redirect batch suppressed by submission guard");
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(error)) if error.is::<ContactsUnavailable>() => Err(error),
+        error => {
+            tracing::warn!(
+                account,
+                ?error,
+                "Account redirect batch suppressed by submission guard"
+            );
             Ok(false)
         }
-        Err(error) => Err(error),
     }
 }
 
