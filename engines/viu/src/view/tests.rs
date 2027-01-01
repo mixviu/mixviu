@@ -1912,20 +1912,17 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
         assert_eq!(*size, wanted);
         assert!(view.layout.nodes["d_0_0"].expand(0.5).contains_rect(*ink));
         let weekday_cell = view.layout.nodes["wh_0"];
-        let weekday = text
+        let mut weekday: Vec<_> = text
             .iter()
-            .find(|(label, ..)| {
-                label == "Mon"
-                    || label
-                        .strip_suffix('…')
-                        .is_some_and(|prefix| !prefix.is_empty() && "Mon".starts_with(prefix))
-            })
-            .unwrap();
-        assert!(
-            weekday_cell.expand(0.5).contains_rect(weekday.2),
-            "{scale}×: {weekday:?} outside {weekday_cell:?}"
-        );
-        assert!(!weekday.2.intersect(*ink).is_positive());
+            .filter(|(_, _, ink)| weekday_cell.contains(ink.center()))
+            .collect();
+        weekday.sort_by(|a, b| a.2.top().total_cmp(&b.2.top()));
+        let label: String = weekday.iter().map(|line| line.0.as_str()).collect();
+        assert_eq!(label, "Mon", "{scale}×: {weekday:?} in {weekday_cell:?}");
+        for line in weekday {
+            assert!(weekday_cell.expand(0.5).contains_rect(line.2));
+            assert!(!line.2.intersect(*ink).is_positive());
+        }
         let date = text
             .iter()
             .find(|(label, ..)| label.starts_with("Wednesday"))
