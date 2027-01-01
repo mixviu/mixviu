@@ -6,7 +6,7 @@ $mail = "example.mail.arrived"
 
 fn events($ctx)
   $t.define([$t.scout("control", ["example.control"]), $t.scout("free", [$mail])], 4)
-  $t.until(fn() = $t.sent("topic.subscribe") >= 3, "the subscriptions")
+  $t.flush()
   $t.check($t.sent("topic.subscribe") == 3, "one subscription for the settings and one for each topic")
 
   $before = $t.traffic()
@@ -52,10 +52,11 @@ fn events($ctx)
 
   $t.change({"scouts.free.enabled": false})
   $t.until(fn() = $t.summary("free").state == "paused", "pause lands")
+  $t.flush()
   $t.check($t.sent("topic.unsubscribe") == 0, "a topic that another Scout watches stays")
   $t.change({"scouts.mail.enabled": false, "scouts.old.enabled": false})
   $t.until(fn() = $t.summary("mail").state == "paused", "the others pause")
-  $t.until(fn() = $t.sent("topic.unsubscribe") >= 1, "the last unsubscribe")
+  $t.flush()
   $t.check($t.sent("topic.unsubscribe") == 1, "the last one takes the subscription with it")
   $t.event($mail, {folder: "inbox"}, {retain: true})
   $t.flush()
