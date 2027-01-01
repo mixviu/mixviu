@@ -324,6 +324,10 @@ impl Fixture {
     }
 
     fn check_receiver(&mut self, name: &str, before: Survivors) {
+        self.check_receiver_window(name, None, before);
+    }
+
+    fn check_receiver_window(&mut self, name: &str, window: Option<Value>, before: Survivors) {
         self.pump_for(70);
         let keys = (self.a.state.keys, self.b.state.keys);
         let reply = self
@@ -345,7 +349,7 @@ impl Fixture {
             assert!(reply.to_string().contains("no_keyboard_target"), "{reply}");
             Value::Null
         } else {
-            target(&self.row(name))
+            target(&window.unwrap_or_else(|| self.row(name)))
         };
         assert_eq!(self.keyboard("human"), wanted);
         for row in self.rows().as_array().unwrap() {
@@ -457,6 +461,51 @@ map_test!(placement_focus_54_lock_refuses_visibility_changes, {
     lock.unlock_and_destroy();
     f.b.roundtrip();
     f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_55_dialog_loses_inherited_stickiness, {
+    let mut f = Fixture::new("close-locked-parent", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    let (parent_surface, _xdg, parent) = f.a.dialog("example.parent", 0xff223344);
+    parent.set_parent(None);
+    parent_surface.commit();
+    f.a.roundtrip();
+    f.pump_for(70);
+    let parent_row = f.app_row("example.parent").unwrap();
+    f.bus.call(
+        COMP,
+        "comp.window.all_workspaces",
+        json!({"id":f.row("a")["id"]}),
+    );
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let (surface, _dialog_xdg, dialog) = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    let mut send = target(&row);
+    send["index"] = json!(2);
+    send["follow"] = json!(false);
+    f.bus.call(COMP, "comp.window.send_to_workspace", send);
+    f.pump_for(70);
+    assert_eq!(f.app_row("example.dialog").unwrap()["workspace"], 2);
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    let lock = f.b.lock_session();
+    // A client can change its transient parent even under lock. The new
+    // parent is on workspace one and does not confer all-workspaces.
+    dialog.set_parent(Some(&parent));
+    surface.commit();
+    f.a.roundtrip();
+    f.pump_for(70);
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+    f.check_receiver_window("a", Some(parent_row), order);
 });
 
 map_test!(placement_focus_42_destroy_unmap_and_withdraw, {
