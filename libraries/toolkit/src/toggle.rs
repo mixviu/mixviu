@@ -566,7 +566,10 @@ mod tests {
                     }
                     if !layout.is_horizontal() || layout.main_wrap {
                         let checkbox = ui.add(Checkbox::new(&mut checked, label)).rect;
-                        assert!(checkbox.right() <= area.right() + 0.5, "{layout:?} {checkbox}");
+                        assert!(
+                            checkbox.right() <= area.right() + 0.5,
+                            "{layout:?} {checkbox}"
+                        );
                     }
                 });
             }
