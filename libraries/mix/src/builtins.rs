@@ -33890,67 +33890,6 @@ mod ssh_helpers_tests {
         assert!(matches!(i.get("ok"), Some(Value::Bool(false))), "{idle:?}");
     }
 
-    /// Worker 1 refused: the calling thread does every job. A later one refused:
-    /// the workers before it do.
-    #[cfg(unix)]
-    #[test]
-    fn run_parallel_finishes_every_job_when_a_worker_thread_is_refused() {
-        for refused in 1..=3 {
-            let jobs = (0..5)
-                .map(|i| {
-                    Value::list(vec![
-                        Value::String("echo".into()),
-                        Value::String(format!("job {i}").into()),
-                    ])
-                })
-                .collect();
-            let mut opts = IndexMap::new();
-            opts.insert("max".into(), Value::Number(3.0));
-            let _fail = FailProcessThreadGuard::fail_nth(refused);
-            let results = builtin_run_parallel(vec![Value::list(jobs), Value::map(opts)])
-                .expect("a refused thread is no error")
-                .expect("value");
-            assert!(
-                FAIL_PROCESS_THREAD.with(|slot| slot.borrow().is_none()),
-                "worker {refused} was never refused"
-            );
-            let Value::List(results) = &results else {
-                panic!("list expected: {results:?}");
-            };
-            assert_eq!(results.len(), 5);
-            for (i, result) in results.iter().enumerate() {
-                let Value::Map(result) = result else {
-                    panic!("map expected: {result:?}");
-                };
-                let want = format!("job {i}\n");
-                assert!(
-                    matches!(result.get("stdout"), Some(Value::String(s)) if s.as_str() == want),
-                    "worker {refused} refused, job {i}: {result:?}"
-                );
-            }
-        }
-    }
-
-    /// The pool ssh_mix_many uses too, without an ssh.
-    #[test]
-    fn a_worker_pool_empties_its_queue_with_any_number_of_threads() {
-        for refused in 1..=4 {
-            let _fail = FailProcessThreadGuard::fail_nth(refused);
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let done = std::sync::atomic::AtomicUsize::new(0);
-            run_worker_pool(4, || {
-                while next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 50 {
-                    done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
-            assert!(
-                FAIL_PROCESS_THREAD.with(|slot| slot.borrow().is_none()),
-                "worker {refused} was never refused"
-            );
-            assert_eq!(done.into_inner(), 50, "worker {refused} refused");
-        }
-    }
-
     #[test]
     fn ssh_mix_many_of_no_hosts_is_an_empty_map() {
         let r = builtin_ssh_mix_many(vec![Value::list(vec![]), Value::String("print(1)".into())])
@@ -44164,7 +44103,8 @@ mod spawn_journal_tests {
 #[cfg(all(test, unix))]
 mod run_argv_thread_start_tests {
     use super::{
-        FailProcessThreadGuard, builtin_run_argv, builtin_run_pipeline, take_spawned_pids,
+        FAIL_PROCESS_THREAD, FailProcessThreadGuard, builtin_run_argv, builtin_run_parallel,
+        builtin_run_pipeline, run_worker_pool, take_spawned_pids,
     };
     use crate::evaluator::{Evaluator, SharedBuf};
     use crate::lexer::Lexer;
@@ -45055,6 +44995,63 @@ mod run_argv_thread_start_tests {
             for pid in pids {
                 assert_pid_gone_and_reaped(pid);
             }
+        }
+    }
+
+    fn refusal_fired() -> bool {
+        FAIL_PROCESS_THREAD.with(|slot| slot.borrow().is_none())
+    }
+
+    /// Worker 1 refused: the calling thread does every job. A later one refused:
+    /// the workers before it do.
+    #[test]
+    fn run_parallel_finishes_every_job_when_a_worker_thread_is_refused() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+        for refused in 1..=3 {
+            let jobs = (0..5)
+                .map(|i| str_list(&["echo", &format!("job {i}")]))
+                .collect();
+            let mut opts = indexmap::IndexMap::new();
+            opts.insert("max".into(), Value::Number(3.0));
+            let _fail = FailProcessThreadGuard::fail_nth(refused);
+            let results = builtin_run_parallel(vec![Value::list(jobs), Value::map(opts)])
+                .expect("a refused thread is no error")
+                .expect("value");
+            assert!(refusal_fired(), "worker {refused} was never refused");
+            let Value::List(results) = &results else {
+                panic!("list expected: {results:?}");
+            };
+            assert_eq!(results.len(), 5);
+            for (i, result) in results.iter().enumerate() {
+                let Value::Map(result) = result else {
+                    panic!("map expected: {result:?}");
+                };
+                assert_eq!(
+                    result.get("stdout"),
+                    Some(&Value::String(format!("job {i}\n"))),
+                    "worker {refused} refused: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// The pool ssh_mix_many uses too, without an ssh.
+    #[test]
+    fn a_worker_pool_empties_its_queue_with_any_number_of_threads() {
+        for refused in 1..=4 {
+            let _fail = FailProcessThreadGuard::fail_nth(refused);
+            let next = AtomicU64::new(0);
+            let done = AtomicU64::new(0);
+            run_worker_pool(4, || {
+                while next.fetch_add(1, Ordering::Relaxed) < 50 {
+                    done.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            assert!(refusal_fired(), "worker {refused} was never refused");
+            assert_eq!(done.into_inner(), 50, "worker {refused} refused");
         }
     }
 }
