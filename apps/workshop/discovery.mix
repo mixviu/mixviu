@@ -81,7 +81,7 @@ fn received($s,$task,$d)
     $value=if $task.op=="describe" then $d.body else decoded($d) end
     if $task.op=="describe" and $d.rc!=0 then raise("DESCRIPTION",$d.body.transport_error ?? json_encode($d.body)) end
   catch $message $error=$message end
-  if $error!=nil and contains(["info","list"],$task.op) and $d.rc==0 and $d.body.rc>=10 then $s.discovery.nodes[$task.node].node.refused=true end
+  if $error!=nil and contains(["info","list"],$task.op) and $d.rc==0 and $d.body.rc>=10 and contains($error,"remote_not_allowed") then $s.discovery.nodes[$task.node].node.refused=true end
   if $task.op=="peers" then
     $s.discovery.peers_done=true
     if $error!=nil then $s.discovery.data.peer_error=$error

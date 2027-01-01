@@ -108,7 +108,7 @@ fn tally($totals,$rows,$broker_ms)
     else
       $flow.messages=$flow.messages+1;$flow.bytes=$flow.bytes+$size
       if $refused then $flow.rejected=$flow.rejected+1 end
-      if $row.reason=="no-manifest" then $flow.undeclared=$flow.undeclared+1 end
+      if $row.reason=="no-manifest" and not $answer then $flow.undeclared=$flow.undeclared+1 end
       if $answer then
         $flow.replies=$flow.replies+1
         if $bad then $flow.failed=$flow.failed+1 end
