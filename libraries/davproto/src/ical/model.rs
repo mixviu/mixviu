@@ -612,8 +612,14 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
             "ORGANIZER" | "ATTENDEE" => &["CN", "ROLE", "PARTSTAT"],
             _ => &[],
         };
+        // `links` shows a URI whole; its VALUE=URI, which we write, says nothing more.
+        let extra = if name == "LINK" {
+            !p.uri_link() || p.parameters().any(|(key, _)| !key.eq_ignore_ascii_case("VALUE"))
+        } else {
+            extra_parameters(p, allowed)
+        };
         !known.contains(&name)
-            || extra_parameters(p, allowed)
+            || extra
             || !matches!(
                 name,
                 "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO"
@@ -782,7 +788,8 @@ fn edit_fields(
                         ensure!(!entry.contains('\0'), "invalid calendar property");
                         if key == "contacts" {
                             ensure!(
-                                contact_address(entry).is_some() || saved_contacts.contains(entry),
+                                contact_address(entry) == Some(entry)
+                                    || saved_contacts.contains(entry),
                                 "expected a contact address"
                             );
                         }
@@ -1158,6 +1165,16 @@ mod tests {
             item_model(&patched).unwrap()["links"],
             json!(["mid:old@example.org", "mid:new@example.org"])
         );
+        assert_eq!(item_model(&patched).unwrap()["more"], true);
+        assert!(patch_item(&raw, &json!({"contacts":[" new@example.org"]})).is_err());
+        let ours = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:todo\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let ours = patch_item(
+            ours,
+            &json!({"links":["mid:new@example.org"],"contacts":["new@example.org"]}),
+        )
+        .unwrap();
+        assert!(ours.contains("LINK;VALUE=URI:"));
+        assert_eq!(item_model(&ours).unwrap()["more"], false);
         let cleared = patch_item(&patched, &json!({"links":null})).unwrap();
         assert!(cleared.contains("LINK;VALUE=UID:calendar-uid\r\n"));
         assert!(cleared.contains("LINK;VALUE=XML-REFERENCE:"));
