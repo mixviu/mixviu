@@ -33,12 +33,21 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
         )?;
     }
     for (table, column, sql) in [
-        ("calendar_item_index", "retry_at", "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER"),
-        ("calendar_item_pim", "written_due", "ALTER TABLE calendar_item_pim ADD COLUMN written_due TEXT"),
+        (
+            "calendar_item_index",
+            "retry_at",
+            "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
+        ),
+        (
+            "calendar_item_pim",
+            "written_due",
+            "ALTER TABLE calendar_item_pim ADD COLUMN written_due TEXT",
+        ),
     ] {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-            params![table, column], |row| row.get(0),
+            params![table, column],
+            |row| row.get(0),
         )?;
         if !exists {
             tx.execute(sql, [])?;
@@ -58,8 +67,16 @@ const DAY: i64 = 86_400;
 const MAX_WINDOW: i64 = davproto::ical::MAX_DURATION_SECONDS;
 const INDEX_BATCH: i64 = 64;
 const FOREGROUND_TIME: Duration = Duration::from_millis(20);
-const BATCH_TIME: Duration = if cfg!(test) { Duration::from_secs(60) } else { FOREGROUND_TIME };
-const RETRY_TIME: Duration = if cfg!(test) { BATCH_TIME } else { Duration::from_secs(2) };
+const BATCH_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    FOREGROUND_TIME
+};
+const RETRY_TIME: Duration = if cfg!(test) {
+    BATCH_TIME
+} else {
+    Duration::from_secs(2)
+};
 const RETRY_DELAY_MS: i64 = 60_000;
 
 #[derive(Debug)]
@@ -251,7 +268,9 @@ struct Prepared {
 
 impl Prepared {
     fn timed_out(&self) -> bool {
-        self.expanded.as_ref().is_some_and(|(_, expanded)| expanded.status == ExpansionStatus::TimedOut)
+        self.expanded
+            .as_ref()
+            .is_some_and(|(_, expanded)| expanded.status == ExpansionStatus::TimedOut)
     }
 }
 
@@ -472,7 +491,9 @@ fn schedule_retry(conn: &Arc<Mutex<Connection>>, account: i32, at: Option<i64>) 
         return;
     }
     let conn = Arc::downgrade(conn);
-    let delay = at.saturating_sub(datetime::Utc::now().timestamp_millis()).max(0) as u64;
+    let delay = at
+        .saturating_sub(datetime::Utc::now().timestamp_millis())
+        .max(0) as u64;
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(delay)).await;
         if let Ok(mut wakes) = RETRY_WAKES.lock() {
@@ -504,7 +525,9 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                         schedule_retry(&conn, account, range.retry_at);
                         return Ok(());
                     }
-                    let source = rebuild::read(&db, account, &range, retry_before, || Instant::now() >= deadline)?;
+                    let source = rebuild::read(&db, account, &range, retry_before, || {
+                        Instant::now() >= deadline
+                    })?;
                     if range.ready && source.is_empty() {
                         refresh.finish();
                         schedule_retry(&conn, account, range.retry_at);
@@ -581,8 +604,9 @@ pub async fn query_index(
             (position, limit),
             deadline,
         )?;
-        let rebuild = range.retry_due || !range.ready
-            && (page.pending || page.after < range.after || page.before > range.before);
+        let rebuild = range.retry_due
+            || !range.ready
+                && (page.pending || page.after < range.after || page.before > range.before);
         tx.commit()?;
         Ok::<_, anyhow::Error>((page, rebuild))
     })

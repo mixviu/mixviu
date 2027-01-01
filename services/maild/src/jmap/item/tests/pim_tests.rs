@@ -87,16 +87,30 @@ fn raw_document(components: &str) -> Value {
 #[tokio::test]
 async fn default_lists_reuse_compatible_names_and_skip_conflicts() {
     let (_dir, db, _store, _) = event_fixture().await;
-    let todos = calendar::create_calendar(&db.conn, 1, "To-dos", None, None, None, &["todo", "event"]).await.unwrap();
+    let todos =
+        calendar::create_calendar(&db.conn, 1, "To-dos", None, None, None, &["todo", "event"])
+            .await
+            .unwrap();
     for name in ["Notes", "Notes 2"] {
-        calendar::create_calendar(&db.conn, 1, name, None, None, None, &["event"]).await.unwrap();
+        calendar::create_calendar(&db.conn, 1, name, None, None, None, &["event"])
+            .await
+            .unwrap();
     }
-    let made = event_set(&db, 1, json!({"create":{
-        "todo":{"item":{"kind":"todo"}}, "note":{"item":{"kind":"note"}}
-    }})).await.unwrap();
+    let made = event_set(
+        &db,
+        1,
+        json!({"create":{
+            "todo":{"item":{"kind":"todo"}}, "note":{"item":{"kind":"note"}}
+        }}),
+    )
+    .await
+    .unwrap();
     assert_eq!(made["created"]["todo"]["calendarId"], todos.to_string());
     let list = calendar::get_all(&db.conn, 1).await.unwrap();
-    let notes = list.iter().find(|calendar| calendar.name == "Notes 3").unwrap();
+    let notes = list
+        .iter()
+        .find(|calendar| calendar.name == "Notes 3")
+        .unwrap();
     assert_eq!(made["created"]["note"]["calendarId"], notes.id);
     assert_eq!(notes.allowed_kinds, ["note"]);
 }
@@ -104,53 +118,103 @@ async fn default_lists_reuse_compatible_names_and_skip_conflicts() {
 #[tokio::test]
 async fn calendar_create_reports_missing_or_invalid_calendar_ids() {
     let (_dir, db, _store, _) = event_fixture().await;
-    let reply = event_set(&db, 1, json!({"create":{
-        "missing":{"item":{"kind":"event"}},
-        "bad":{"calendarId":"not-a-uuid","item":{"kind":"todo"}},
-        "wrongType":{"calendarId":5,"item":{"kind":"note"}}
-    }})).await.unwrap();
+    let reply = event_set(
+        &db,
+        1,
+        json!({"create":{
+            "missing":{"item":{"kind":"event"}},
+            "bad":{"calendarId":"not-a-uuid","item":{"kind":"todo"}},
+            "wrongType":{"calendarId":5,"item":{"kind":"note"}}
+        }}),
+    )
+    .await
+    .unwrap();
     assert!(reply["created"].is_null());
     for key in ["missing", "bad", "wrongType"] {
         assert_eq!(reply["notCreated"][key]["type"], "invalidProperties");
-        assert!(reply["notCreated"][key]["description"].as_str().unwrap().contains("calendarId"));
+        assert!(
+            reply["notCreated"][key]["description"]
+                .as_str()
+                .unwrap()
+                .contains("calendarId")
+        );
     }
 }
 
 #[tokio::test]
 async fn plain_text_contacts_are_names_and_are_not_indexed() {
     let (_dir, db, store, _) = event_fixture().await;
-    let cal = calendar::create_calendar(&db.conn, 1, "Journal", None, None, None, &["note"]).await.unwrap();
-    let raw = raw_document("BEGIN:VJOURNAL\r\nUID:note\r\nCONTACT:Jim Dolittle\\, +1-919-555-1234\r\nCONTACT:friend@example.org\r\nEND:VJOURNAL\r\n");
-    let EventPutOutcome::Stored { id, .. } = phone_put(&db, cal, "note", &raw).await.unwrap() else { panic!("note rejected") };
-    let result = query(&db, &store, 1, json!({"person":["friend@example.org"]})).await.unwrap();
-    assert_eq!(result["past"]["rows"][0]["who"], json!([
-        {"email":null,"name":"Jim Dolittle, +1-919-555-1234"}, {"email":"friend@example.org"}
-    ]));
-    let indexed: i64 = db.conn.lock().unwrap().query_row(
-        "SELECT count(*) FROM calendar_item_person WHERE event_id=?1", [id.to_string()], |row| row.get(0),
-    ).unwrap();
+    let cal = calendar::create_calendar(&db.conn, 1, "Journal", None, None, None, &["note"])
+        .await
+        .unwrap();
+    let raw = raw_document(
+        "BEGIN:VJOURNAL\r\nUID:note\r\nCONTACT:Jim Dolittle\\, +1-919-555-1234\r\nCONTACT:friend@example.org\r\nEND:VJOURNAL\r\n",
+    );
+    let EventPutOutcome::Stored { id, .. } = phone_put(&db, cal, "note", &raw).await.unwrap()
+    else {
+        panic!("note rejected")
+    };
+    let result = query(&db, &store, 1, json!({"person":["friend@example.org"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        result["past"]["rows"][0]["who"],
+        json!([
+            {"email":null,"name":"Jim Dolittle, +1-919-555-1234"}, {"email":"friend@example.org"}
+        ])
+    );
+    let indexed: i64 = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM calendar_item_person WHERE event_id=?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(indexed, 1);
 }
 
 #[tokio::test]
 async fn recurring_all_day_todo_reports_the_occurrence_due_date() {
     let (_dir, db, store, _) = event_fixture().await;
-    let cal = calendar::create_calendar(&db.conn, 1, "Tasks", None, None, None, &["todo"]).await.unwrap();
-    let raw = raw_document("BEGIN:VTODO\r\nUID:daily\r\nDTSTART;VALUE=DATE:20240101\r\nDUE;VALUE=DATE:20240102\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE;VALUE=DATE:20240101\r\nEND:VTODO\r\n");
+    let cal = calendar::create_calendar(&db.conn, 1, "Tasks", None, None, None, &["todo"])
+        .await
+        .unwrap();
+    let raw = raw_document(
+        "BEGIN:VTODO\r\nUID:daily\r\nDTSTART;VALUE=DATE:20240101\r\nDUE;VALUE=DATE:20240102\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE;VALUE=DATE:20240101\r\nEND:VTODO\r\n",
+    );
     phone_put(&db, cal, "daily", &raw).await.unwrap();
-    let page = query(&db, &store, 1, json!({"show":["todo"]})).await.unwrap();
-    assert_eq!(page["ahead"]["rows"][0]["due"], json!({"date":"2024-01-03"}));
-    assert_eq!(page["ahead"]["rows"][0]["at"], instant("2024-01-02T14:00:00Z"));
+    let page = query(&db, &store, 1, json!({"show":["todo"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        page["ahead"]["rows"][0]["due"],
+        json!({"date":"2024-01-03"})
+    );
+    assert_eq!(
+        page["ahead"]["rows"][0]["at"],
+        instant("2024-01-02T14:00:00Z")
+    );
 }
 
 #[tokio::test]
 async fn past_calendar_kinds_include_events_without_a_person() {
     let (_dir, db, store, cal) = event_fixture().await;
-    let yesterday = (datetime::Utc::now() - datetime::Duration::days(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let yesterday = (datetime::Utc::now() - datetime::Duration::days(1))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
     create_item_event(&db, cal, json!({"local":yesterday,"zone":"UTC"})).await;
-    for (kinds, expected) in [(json!(["event","todo","note"]), 1), (json!(["event","note","mail"]), 0), (json!(["event","todo","chat"]), 0)] {
-        let page = query(&db, &store, 1, json!({"sides":["past"],"show":kinds})).await.unwrap();
-        assert_eq!(rows(&page,"past").len(), expected);
+    for (kinds, expected) in [
+        (json!(["event", "todo", "note"]), 1),
+        (json!(["event", "note", "mail"]), 0),
+        (json!(["event", "todo", "chat"]), 0),
+    ] {
+        let page = query(&db, &store, 1, json!({"sides":["past"],"show":kinds}))
+            .await
+            .unwrap();
+        assert_eq!(rows(&page, "past").len(), expected);
     }
 }
 
@@ -311,7 +375,9 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     let (older, _) = mail(&[other], "shared@example.org", 1);
     let (visible, _) = mail(&[inbox, other], "<shared@example.org>", 2);
     mail(&[trash], "shared@example.org", 3);
-    let matching = store.find_items_by_message_id(1, "<shared@example.org>").unwrap();
+    let matching = store
+        .find_items_by_message_id(1, "<shared@example.org>")
+        .unwrap();
     assert_eq!(matching.len(), 3);
     assert!(matching.contains(&older) && matching.contains(&visible));
     let (gone, _) = mail(&[other], "gone@example.org", 4);

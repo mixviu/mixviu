@@ -13,7 +13,11 @@ mod rule;
 
 pub const MAX_OCCURRENCES: usize = 1024;
 const MAX_DAYS: usize = 100_000;
-const EXPANSION_TIME: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(20) };
+const EXPANSION_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    Duration::from_millis(20)
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

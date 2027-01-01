@@ -363,9 +363,12 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
 pub fn contact_address(text: &str) -> Option<&str> {
     let text = text.trim();
     let (local, domain) = text.split_once('@')?;
-    (!local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    (!local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
         && !text.contains([':', '<', '>', ',', ';'])
-        && !text.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(text)
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(text)
 }
 
 pub(super) fn kind(component: &Component) -> &'static str {
@@ -764,10 +767,12 @@ fn edit_fields(
                     }
                 }
                 "contacts" | "links" | "relatedTo" => {
-                    let saved_contacts: HashSet<_> = component.into_iter()
+                    let saved_contacts: HashSet<_> = component
+                        .into_iter()
                         .flat_map(|component| &component.properties)
                         .filter(|p| key == "contacts" && p.name == "CONTACT")
-                        .map(|p| unescape_text(&p.value)).collect();
+                        .map(|p| unescape_text(&p.value))
+                        .collect();
                     for entry in value
                         .as_array()
                         .context("expected calendar property list")?
@@ -1134,16 +1139,25 @@ mod tests {
             "LINK;VALUE=UID:calendar-uid\r\n",
             "LINK;VALUE=XML-REFERENCE:https://example.org/doc#ref\r\n",
         );
-        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:note\r\n{kept}LINK:mid:removed@example.org\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n");
-        let patched = patch_item(&raw, &json!({
-            "contacts":["friend@example.org","new@example.org"],
-            "relatedTo":["child","another"],
-            "links":["mid:old@example.org","mid:new@example.org"]
-        })).unwrap();
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:note\r\n{kept}LINK:mid:removed@example.org\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n"
+        );
+        let patched = patch_item(
+            &raw,
+            &json!({
+                "contacts":["friend@example.org","new@example.org"],
+                "relatedTo":["child","another"],
+                "links":["mid:old@example.org","mid:new@example.org"]
+            }),
+        )
+        .unwrap();
         assert!(patched.contains(kept), "{patched}");
         assert!(!patched.contains("removed@example.org"));
         assert!(patched.contains("LINK;VALUE=URI:mid:new@example.org\r\n"));
-        assert_eq!(item_model(&patched).unwrap()["links"], json!(["mid:old@example.org","mid:new@example.org"]));
+        assert_eq!(
+            item_model(&patched).unwrap()["links"],
+            json!(["mid:old@example.org", "mid:new@example.org"])
+        );
         let cleared = patch_item(&patched, &json!({"links":null})).unwrap();
         assert!(cleared.contains("LINK;VALUE=UID:calendar-uid\r\n"));
         assert!(cleared.contains("LINK;VALUE=XML-REFERENCE:"));

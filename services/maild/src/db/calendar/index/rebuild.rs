@@ -53,13 +53,22 @@ pub(super) fn read(
     let mut records = if retrying {
         stmt.query(params![account, retry_before, range.generation, 1])?
     } else {
-        stmt.query(params![account, range.scanned, range.generation, INDEX_BATCH])?
+        stmt.query(params![
+            account,
+            range.scanned,
+            range.generation,
+            INDEX_BATCH
+        ])?
     };
     let mut rows = Vec::new();
     while rows.is_empty() || !expired() {
         let Some(row) = records.next()? else {
             let exhausted = rows.len() < INDEX_BATCH as usize;
-            return Ok(Source { rows, exhausted, retrying });
+            return Ok(Source {
+                rows,
+                exhausted,
+                retrying,
+            });
         };
         rows.push(SourceRow {
             id: row.get(0)?,
@@ -110,7 +119,12 @@ pub(super) fn build(
             let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
             let raw = event.document()?;
             let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
-            let built = prepare(&raw, zone.as_deref(), range, (source.retrying || !first).then_some(deadline));
+            let built = prepare(
+                &raw,
+                zone.as_deref(),
+                range,
+                (source.retrying || !first).then_some(deadline),
+            );
             Ok(RebuildRow {
                 event,
                 parsed,
@@ -152,7 +166,9 @@ pub(super) fn apply(
         return Ok(false);
     }
     if built.retrying {
-        let Some(row) = built.rows.into_iter().next() else { return Ok(false) };
+        let Some(row) = built.rows.into_iter().next() else {
+            return Ok(false);
+        };
         let current: bool = tx.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM calendar_events e JOIN calendar_item_index i ON i.event_id=e.id
              WHERE e.account_id=?1 AND e.id=?2 AND i.generation=?3 AND e.data=?4 AND i.expansion='timedOut')",
@@ -162,11 +178,23 @@ pub(super) fn apply(
         }
         if row.rebuilt.as_ref().is_ok_and(|row| row.built.timed_out()) {
             // Keep the partial index and leave this row for a later request.
-            tx.execute("UPDATE calendar_item_index SET retry_at=?2 WHERE event_id=?1",
-                params![row.id, datetime::Utc::now().timestamp_millis() + RETRY_DELAY_MS])?;
+            tx.execute(
+                "UPDATE calendar_item_index SET retry_at=?2 WHERE event_id=?1",
+                params![
+                    row.id,
+                    datetime::Utc::now().timestamp_millis() + RETRY_DELAY_MS
+                ],
+            )?;
             return Ok(false);
         }
-        write_row(tx, account, range, &row.id, row.rebuilt, row.was_unsupported)?;
+        write_row(
+            tx,
+            account,
+            range,
+            &row.id,
+            row.rebuilt,
+            row.was_unsupported,
+        )?;
         return Ok(true);
     }
     let mut last = range.scanned.clone();
@@ -296,10 +324,13 @@ fn timed_out_series_retry_without_blocking_other_rows() {
          INSERT INTO calendars(id,account_id,name) VALUES('cal',1,'Test');
          INSERT INTO calendar_item_window(account_id,generation,zone_data,begin_at,end_at,ready)
          VALUES (1,1,'test',1704067200,1706745600,1);",
-    ).unwrap();
+    )
+    .unwrap();
     let range = read_window(&db, 1).unwrap();
     for (kind, id) in [("VEVENT", "event"), ("VTODO", "todo")] {
-        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{kind}\r\nUID:{id}\r\nDTSTART:20240101T080000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:{kind}\r\nEND:VCALENDAR\r\n");
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{kind}\r\nUID:{id}\r\nDTSTART:20240101T080000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:{kind}\r\nEND:VCALENDAR\r\n"
+        );
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw});
         db.execute("INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,'cal',1,?1,?2)",
             params![id,data.to_string()]).unwrap();
@@ -311,16 +342,39 @@ fn timed_out_series_retry_without_blocking_other_rows() {
     let apply_retry = |deadline| {
         let source = read(&db, 1, &range, 0, || false).unwrap();
         assert_eq!(source.rows.len(), 1);
-        apply(&db, 1, &range, build(source, &range, deadline, || false), deadline).unwrap()
+        apply(
+            &db,
+            1,
+            &range,
+            build(source, &range, deadline, || false),
+            deadline,
+        )
+        .unwrap()
     };
     assert!(!apply_retry(Instant::now()));
     assert!(apply_retry(Instant::now() + BATCH_TIME));
-    let todo: i64 = db.query_row("SELECT count(*) FROM calendar_item_pim WHERE event_id='todo' AND ahead", [], |row| row.get(0)).unwrap();
+    let todo: i64 = db
+        .query_row(
+            "SELECT count(*) FROM calendar_item_pim WHERE event_id='todo' AND ahead",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(todo, 1);
     assert!(!read_window(&db, 1).unwrap().retry_due);
-    db.execute("UPDATE calendar_item_index SET retry_at=0 WHERE event_id='event'", []).unwrap();
+    db.execute(
+        "UPDATE calendar_item_index SET retry_at=0 WHERE event_id='event'",
+        [],
+    )
+    .unwrap();
     assert!(apply_retry(Instant::now() + BATCH_TIME));
-    let dates: i64 = db.query_row("SELECT count(*) FROM calendar_item_occurrence WHERE event_id='event'", [], |row| row.get(0)).unwrap();
+    let dates: i64 = db
+        .query_row(
+            "SELECT count(*) FROM calendar_item_occurrence WHERE event_id='event'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(dates, 3);
 }
 

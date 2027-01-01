@@ -346,9 +346,17 @@ async fn combined_list_release_proof() {
             assert!(!found.is_empty() && found.len() < ids.len());
         }
         timings.sort_unstable();
-        println!("ITEM_LINKS kind={kind} ids={} median_ms={:.3} p95_ms={:.3}",
-            ids.len(), timings[12].as_secs_f64() * 1000.0, timings[23].as_secs_f64() * 1000.0);
-        assert!(timings[23] < Duration::from_millis(5), "{kind} link lookup took {:?} at p95", timings[23]);
+        println!(
+            "ITEM_LINKS kind={kind} ids={} median_ms={:.3} p95_ms={:.3}",
+            ids.len(),
+            timings[12].as_secs_f64() * 1000.0,
+            timings[23].as_secs_f64() * 1000.0
+        );
+        assert!(
+            timings[23] < Duration::from_millis(5),
+            "{kind} link lookup took {:?} at p95",
+            timings[23]
+        );
     }
     common_inbox(&db, &store).await;
     let mut scenarios = Vec::new();

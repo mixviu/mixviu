@@ -60,12 +60,22 @@ pub(super) fn project(
             if let Some(occurrence) = expanded.occurrences.into_iter().next() {
                 let change = schedule.start.as_ref().and_then(|start| {
                     schedule.changes.iter().find(|change| {
-                        schedule.zones.original_key(&change.original, start).as_ref()
+                        schedule
+                            .zones
+                            .original_key(&change.original, start)
+                            .as_ref()
                             == Some(&occurrence.original_local_start)
                     })
                 });
-                let due = written_due(schedule, change, &occurrence.start, occurrence.duration.as_deref());
-                let at = due.as_ref().and_then(|time| schedule.zones.instant(time, false));
+                let due = written_due(
+                    schedule,
+                    change,
+                    &occurrence.start,
+                    occurrence.duration.as_deref(),
+                );
+                let at = due
+                    .as_ref()
+                    .and_then(|time| schedule.zones.instant(time, false));
                 result.ahead = Some(Entry {
                     at: Some(at.unwrap_or(occurrence.end) * 1000),
                     original: repeated.then_some(occurrence.original_local_start),
@@ -93,8 +103,12 @@ pub(super) fn project(
                         Some(Entry {
                             at,
                             original: Some(original),
-                            due: written_due(schedule, Some(change), change.start.as_ref().unwrap_or(&change.original),
-                                change.duration.as_deref().or(schedule.duration.as_deref())),
+                            due: written_due(
+                                schedule,
+                                Some(change),
+                                change.start.as_ref().unwrap_or(&change.original),
+                                change.duration.as_deref().or(schedule.duration.as_deref()),
+                            ),
                         })
                     })
                     .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)));
@@ -105,7 +119,12 @@ pub(super) fn project(
     (Some(result), status)
 }
 
-fn written_due(schedule: &Schedule, change: Option<&Change>, start: &WrittenTime, duration: Option<&str>) -> Option<WrittenTime> {
+fn written_due(
+    schedule: &Schedule,
+    change: Option<&Change>,
+    start: &WrittenTime,
+    duration: Option<&str>,
+) -> Option<WrittenTime> {
     let zones = &schedule.zones;
     if let Some(due) = change.and_then(|change| change.due.clone()) {
         return Some(due);
@@ -113,7 +132,11 @@ fn written_due(schedule: &Schedule, change: Option<&Change>, start: &WrittenTime
     if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
         // Carry the written offset so DATE and local DUE keep their wall time across DST.
         let offset = due.local().duration_since(anchor.local());
-        return start.local().checked_add(offset).ok().map(|local| due.at(local));
+        return start
+            .local()
+            .checked_add(offset)
+            .ok()
+            .map(|local| due.at(local));
     }
     zones.local_at(zones.end_after(start, duration?, false)?, start)
 }

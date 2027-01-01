@@ -1089,17 +1089,32 @@ mod tests {
              INSERT INTO mail_envelopes (item_id,from_addr,message_id)
                  VALUES ('a','author@example.org','message@example.org'),
                         ('b','author@example.org','<message@example.org>');",
-        ).unwrap();
+        )
+        .unwrap();
         apply_data_migrations(&mut conn).unwrap();
-        let query = "SELECT item_id FROM mail_envelopes WHERE message_id IN (?1,?2) ORDER BY item_id";
+        let query =
+            "SELECT item_id FROM mail_envelopes WHERE message_id IN (?1,?2) ORDER BY item_id";
         let ids = ["message@example.org", "<message@example.org>"];
-        let rows = conn.prepare(query).unwrap().query_map(ids, |row| row.get::<_, String>(0))
-            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        let rows = conn
+            .prepare(query)
+            .unwrap()
+            .query_map(ids, |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(rows, ["a", "b"]);
-        let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap()
-            .query_map(ids, |row| row.get::<_, String>(3)).unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>().unwrap();
-        assert!(plan.iter().any(|line| line.contains("mail_envelopes_by_message_id")), "{plan:?}");
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map(ids, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("mail_envelopes_by_message_id")),
+            "{plan:?}"
+        );
     }
 
     /// v9→v10 adds a nullable `created_us`; rows queued before the

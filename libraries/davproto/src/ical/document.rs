@@ -27,7 +27,8 @@ pub(super) struct Property {
 
 impl Property {
     pub fn uri_link(&self) -> bool {
-        self.parameter("VALUE").is_none_or(|value| value.eq_ignore_ascii_case("URI"))
+        self.parameter("VALUE")
+            .is_none_or(|value| value.eq_ignore_ascii_case("URI"))
     }
 
     pub fn parameter(&self, name: &str) -> Option<&str> {
@@ -269,11 +270,17 @@ impl<'a> Document<'a> {
     }
 
     fn patch_list(component: &Component, name: &str, lines: &[String], spans: &mut Vec<Splice>) {
-        let listed = |value: &str| if name == "LINK" { value.to_owned() } else { super::unescape_text(value) };
-        let mut wanted = std::collections::HashMap::new();
+        let listed = |value: &str| {
+            if name == "LINK" {
+                value.to_owned()
+            } else {
+                super::unescape_text(value)
+            }
+        };
+        let mut wanted = std::collections::HashMap::<String, Vec<usize>>::new();
         for (index, line) in lines.iter().enumerate().rev() {
             if let Some((_, value)) = line.split_once(':') {
-                wanted.entry(listed(value)).or_insert_with(Vec::new).push(index);
+                wanted.entry(listed(value)).or_default().push(index);
             }
         }
         let mut added = vec![true; lines.len()];
@@ -287,8 +294,12 @@ impl<'a> Document<'a> {
                 spans.push((property.span.clone(), Vec::new()));
             }
         }
-        let lines: Vec<_> = lines.iter().zip(added).filter(|(_, added)| *added)
-            .map(|(line, _)| line.clone()).collect();
+        let lines: Vec<_> = lines
+            .iter()
+            .zip(added)
+            .filter(|(_, added)| *added)
+            .map(|(line, _)| line.clone())
+            .collect();
         if !lines.is_empty() {
             Self::append_lines(component, lines, spans);
         }

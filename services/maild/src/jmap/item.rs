@@ -88,7 +88,9 @@ impl Filter {
             && (!self.person.is_empty()
                 || self.show.as_ref().is_some_and(|show| {
                     show.contains(&Kind::Event)
-                        && !show.iter().any(|kind| matches!(kind, Kind::Mail | Kind::Chat))
+                        && !show
+                            .iter()
+                            .any(|kind| matches!(kind, Kind::Mail | Kind::Chat))
                 }))
     }
 
@@ -290,11 +292,21 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     let past_events = query.past && filter.past_events();
     let ahead_todos = query.ahead && calendar_data && filter.shows(Kind::Todo);
     let past_kind = |kind| {
-        calendar_data && query.past && filter.shows(kind)
+        calendar_data
+            && query.past
+            && filter.shows(kind)
             && (!filter.person.is_empty() || filter.names(kind))
     };
-    let window = calendar::event_window(conn, account, &person,
-        ahead_events || past_events || ahead_todos || past_kind(Kind::Todo) || past_kind(Kind::Note))?;
+    let window = calendar::event_window(
+        conn,
+        account,
+        &person,
+        ahead_events
+            || past_events
+            || ahead_todos
+            || past_kind(Kind::Todo)
+            || past_kind(Kind::Note),
+    )?;
     let cursor = query.last.as_ref().map(SortKey::parts);
     let take = query.limit + 1;
     let (held, held_total) = if query.ahead && query.filter.shows(Kind::Mail) {
@@ -385,7 +397,8 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
 }
 
 fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
-    if time.get("local").is_some() && time.get("zone").is_none()
+    if time.get("local").is_some()
+        && time.get("zone").is_none()
         && let Some(zone) = zone.or_else(|| davproto::ical::system_zone_name())
     {
         time["zone"] = json!(zone);

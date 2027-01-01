@@ -886,23 +886,31 @@ fn default_item_list(tx: &Connection, account: i32, kind: &str) -> Result<String
         return Ok(id);
     }
     let mask = kind_mask(&[kind])?;
-    let calendar = tx.query_row(
-        "SELECT c.id FROM calendars c LEFT JOIN calendar_item_kind_set k ON k.calendar_id=c.id
+    let calendar = tx
+        .query_row(
+            "SELECT c.id FROM calendars c LEFT JOIN calendar_item_kind_set k ON k.calendar_id=c.id
          WHERE c.account_id=?1 AND c.name=?2 AND (COALESCE(k.kinds,1) & ?3)<>0",
-        params![account, name, mask], |row| row.get::<_, String>(0),
-    ).optional()?;
+            params![account, name, mask],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
     let calendar = if let Some(calendar) = calendar {
         calendar
     } else {
         let id = Uuid::new_v4();
         let calendar = id.to_string();
         for number in 1.. {
-            let candidate = if number == 1 { name.to_owned() } else { format!("{name} {number}") };
+            let candidate = if number == 1 {
+                name.to_owned()
+            } else {
+                format!("{name} {number}")
+            };
             if tx.execute(
                 "INSERT INTO calendars(id,account_id,name) VALUES (?1,?2,?3)
                  ON CONFLICT(account_id,name) DO NOTHING",
                 params![calendar, account, candidate],
-            )? != 0 {
+            )? != 0
+            {
                 break;
             }
         }

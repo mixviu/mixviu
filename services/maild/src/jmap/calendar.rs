@@ -473,9 +473,13 @@ pub async fn event_set(
                     } else {
                         "calendarId must be a valid calendar ID"
                     };
-                    not_created.insert(client_id.clone(), SetError {
-                        error_type: "invalidProperties".into(), description: Some(reason.into()),
-                    });
+                    not_created.insert(
+                        client_id.clone(),
+                        SetError {
+                            error_type: "invalidProperties".into(),
+                            description: Some(reason.into()),
+                        },
+                    );
                     continue;
                 }
             }
