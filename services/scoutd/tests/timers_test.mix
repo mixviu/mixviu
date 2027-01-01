@@ -14,7 +14,8 @@ fn test_copy($ctx, $driven)
     $src = replace_must($src, "timer_once(", "clock_once(")
     -- A refusal creates nothing. A timeout can follow a successful start or stop.
     $observe = filter(lines($src), fn($line) = contains($line, "send noded noded.observe.start"))[0]
-    $src = replace_must($src, $observe, "    if lose_answer(\"refusal\") then $rc = 10 else\n" .. $observe ..
+    $src = replace_must($src, $observe, "    if lose_answer(\"refusal\") then $rc = 10; $reply = {error: \"observe_filter_invalid\"}\n" ..
+      "    elif lose_answer(\"full\") then $rc = 10; $reply = {error: \"observe_limit_exceeded\"} else\n" .. $observe ..
       "\n      if lose_answer(\"observe\") then lost_start($reply.subscription_id); $rc = -2; $reply = nil end\n    end")
     $stop = filter(lines($src), fn($line) = contains($line, "send noded noded.observe.stop"))[0]
     $src = replace_must($src, $stop, $stop .. "\n    if lose_answer(\"stop\") then $rc = -2; $reply = nil end")
@@ -80,6 +81,12 @@ fn observation()
   $t.change({"scouts.mail.title": "Refused"})
   $t.until(fn() = $t.summary("mail").title == "Refused", "edit after refusal")
   $t.check(len(advance().active) == 0 and $t.summary("mail").state == "invalid", "no retry after observation refusal")
+  $t.call("scout", "fixture.lose", {replies: ["full"]})
+  $t.call("scout", "fixture.reobserve")
+  $full = advance()
+  $t.check($t.summary("mail").state == "invalid" and len($full.active) == 1 and values($full.active)[0].delay == 2,
+    "a broker with too many observers is asked again")
+  $t.check(len(advance(2).active) == 0 and $t.summary("mail").state == "watching", "and then the Scout runs")
   $t.change({"scouts.mail.actions.read": [], "scouts.old.actions.read": []})
   $t.until(fn() = $t.summary("mail").state == "watching", "no more reads")
 end

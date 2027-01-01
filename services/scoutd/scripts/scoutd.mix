@@ -137,14 +137,17 @@ fn watch_manifests($needed)
     if $rc >= 0 and $rc < 10 then
       $manifests = $reply.subscription_id
     else
-      $manifest_failure = if $rc < 0 then "retry" else "refused" end
+      -- Nothing on the Bus says that a full broker has room again.
+      $full = $rc >= 0 and contains(["observe_limit_exceeded", "observe_unavailable"], $reply?.error)
+      $manifest_failure = if $rc < 0 or $full then "retry" else "refused" end
       eprint("scoutd cannot watch command registrations")
     end
   end
 end
 
--- One backoff timer for unanswered discovery requests. A broker event
--- can settle them before the next attempt. Negative answers never poll.
+-- One backoff timer for unanswered discovery requests and for a broker
+-- with too many observers. A broker event can settle them before the next
+-- attempt. Any other negative answer never polls.
 fn discovery_backoff()
   global $rediscover, $rediscover_s
   if $manifest_failure != "retry" and not any(values($routes), fn($route) = $route.retry != nil) then
