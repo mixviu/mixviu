@@ -122,8 +122,8 @@ elif $verb=="render" then
 elif $verb=="frame" then write_new($argv[3],"png",0o600)
 else exit(1) end
 '
-  write_new($tmp.."/av","#!"..which("mix").."\n"..$av,0o700)
-  $r=run_argv([which("mix"),$main,$tmp],{timeout:15,env:{PATH:$tmp..":"..env("PATH")}})
+  write_new($tmp.."/av","#!"..env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix").."\n"..$av,0o700)
+  $r=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),$main,$tmp],{timeout:15,env:{PATH:$tmp..":"..env("PATH")}})
   if not $r.ok then raise("TEST",$r.stderr) end
   print($r.stdout)
 
@@ -320,7 +320,7 @@ print("PASS Screenshot recording state, retry, close, recovery and lost answers"
 '
   $case=$tmp.."/state-case.mix"
   write_new($case,$state_case,0o600)
-  $r=run_argv([which("mix"),$case,$tmp,$dir],{timeout:15})
+  $r=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),$case,$tmp,$dir],{timeout:15})
   if not $r.ok then raise("TEST",$r.stderr) end
   print($r.stdout)
 finally
