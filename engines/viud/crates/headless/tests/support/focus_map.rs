@@ -252,8 +252,7 @@ map_test!(placement_focus_41_unlock_after_the_window_went, {
     for gone in ["unmapped", "destroyed"] {
         let mut f = Fixture::new("map-unlock", false, 0, "titlebar");
         // Still there: the keyboard goes back to it, though b is above it.
-        f.focus("b", true);
-        f.focus("a", false);
+        f.bus.call(COMP, "comp.window.raise", target(&f.row("b")));
         f.assert_focus("a");
         // lock_session waits for ext_session_lock_v1.locked on each request.
         let lock = f.b.lock_session();
@@ -298,10 +297,10 @@ map_test!(placement_focus_26_other_workspace, {
     f.reply(true);
 });
 
-// Compare both engine and published stacks, ignoring only the departing
-// window (an unmapped window can retain its placement).
+// Compare surviving windows in both stacks. The published stack also
+// contains layers, and an unmapped window can retain its placement.
 struct Survivors {
-    gone: Value,
+    windows: Vec<Value>,
     stacks: [Value; 2],
 }
 
@@ -312,7 +311,14 @@ impl Fixture {
 
     fn without(&self, row: &Value) -> Survivors {
         Survivors {
-            gone: row["id"].clone(),
+            windows: self
+                .rows()
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["id"] != row["id"])
+                .map(|r| r["id"].clone())
+                .collect(),
             stacks: self.stack_orders(),
         }
     }
@@ -320,11 +326,9 @@ impl Fixture {
     fn check_receiver(&mut self, name: &str, before: Survivors) {
         self.pump_for(70);
         let keys = (self.a.state.keys, self.b.state.keys);
-        let reply = self.bus.request(
-            COMP,
-            "comp.input.key",
-            json!({"seat":"human","key":"r"}),
-        );
+        let reply = self
+            .bus
+            .request(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
         self.pump_for(40);
         let expected = match name {
             "a" => (2, 0),
@@ -351,7 +355,7 @@ impl Fixture {
         }
         let remaining = |stack: Value| {
             let mut ids = stack.as_array().unwrap().clone();
-            ids.retain(|id| id != &before.gone);
+            ids.retain(|id| before.windows.contains(id));
             ids
         };
         assert_eq!(
@@ -394,12 +398,24 @@ map_test!(placement_focus_43_unfocused_and_empty, {
     let order = f.survivors("b");
     f.b.destroy_window();
     f.check_receiver("a", order);
-    f.bus.call(COMP, "comp.window.minimize", target(&f.row("a")));
+    // Reveal a survivor without activating it. Closing the minimised
+    // window must leave this visible window without the keyboard.
+    let mut c = f.b.another_window("dev.mix.focusc");
+    f.pump_for(70);
+    let mut args = target(&f.row("c"));
+    args["visible"] = json!(false);
+    f.bus.call(COMP, "comp.window.place", args.clone());
+    f.bus
+        .call(COMP, "comp.window.minimize", target(&f.row("a")));
+    args["visible"] = json!(true);
+    f.bus.call(COMP, "comp.window.place", args);
     f.pump_for(50);
     assert!(f.keyboard("human").is_null());
     let order = f.survivors("a");
     f.a.destroy_window();
     f.check_receiver("none", order);
+    c.roundtrip();
+    assert_eq!(c.state.keys, 0);
 });
 
 map_test!(placement_focus_44_dialog_parent_below_another, {
@@ -439,7 +455,8 @@ map_test!(placement_focus_45_only_shown_windows, {
     let mut args = target(&f.app_row("example.hidden").unwrap());
     args["visible"] = json!(false);
     f.bus.call(COMP, "comp.window.place", args);
-    f.bus.call(COMP, "comp.window.minimize", target(&f.row("b")));
+    f.bus
+        .call(COMP, "comp.window.minimize", target(&f.row("b")));
     f.focus("a", true);
     f.pump_for(50);
     let order = f.survivors("a");
@@ -1289,7 +1306,8 @@ map_test!(placement_focus_28_x11_transient, {
     let (mut f, conn, screen) = xwayland_fixture("map-x11");
     Fixture::write(&f.bus, true, 30, "titlebar");
     f.wait_policy(true, 30, "titlebar");
-    let map = |f: &mut Fixture, conn: &_, name: &str, parent| map_x11(f, conn, screen, name, parent);
+    let map =
+        |f: &mut Fixture, conn: &_, name: &str, parent| map_x11(f, conn, screen, name, parent);
     let parent = map(&mut f, &conn, "MapParent", None);
     f.bus.call(
         COMP,
