@@ -571,7 +571,11 @@ fn check_row_keys(source: &str, command: &str, owner: &str, menu: bool) {
                 },
                 |ui| {
                     if app {
-                        commands.extend(view.show(ui).into_iter().map(|event| (event.command, event.body)));
+                        commands.extend(
+                            view.show(ui)
+                                .into_iter()
+                                .map(|event| (event.command, event.body)),
+                        );
                     } else {
                         let mut emit = Vec::new();
                         scene.show(ui, &mut emit);
@@ -591,7 +595,10 @@ fn check_row_keys(source: &str, command: &str, owner: &str, menu: bool) {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers { shift, ..Default::default() },
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
         };
         pass(vec![]);
         pass(vec![]);
@@ -694,10 +701,16 @@ tile: {widget:image, src:"icon:bell", w:20, h:20}
     let (mut scene, ctx) = settle(&source);
     assert_eq!(scene.images.len(), 5);
     let ids = |scene: &SceneUi| {
-        scene.images.iter().map(|(key, asset)| {
-            let crate::images::Asset::Svg(svg) = asset else { panic!("expected bell") };
-            (key.clone(), svg.id)
-        }).collect::<Vec<_>>()
+        scene
+            .images
+            .iter()
+            .map(|(key, asset)| {
+                let crate::images::Asset::Svg(svg) = asset else {
+                    panic!("expected bell")
+                };
+                (key.clone(), svg.id)
+            })
+            .collect::<Vec<_>>()
     };
     let first = ids(&scene);
     crate::images::REQUESTS.set(0);

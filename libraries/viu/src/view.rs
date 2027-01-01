@@ -1332,7 +1332,10 @@ impl SceneView {
             .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        let sense = Cell::sense(route.map_or(&**node, |(_, list, _)| list));
+        // Only a passive row root borrows the list's primary action.
+        // Descendants still carry the item when they send their own command.
+        let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
+        let sense = Cell::sense(inherited.map_or(&**node, |(_, list, _)| list));
         let row_target = row_context.map(|(list, _, item)| {
             Cell::id(
                 ui,
@@ -1348,11 +1351,11 @@ impl SceneView {
                         hit: &egui::Response,
                         rect: egui::Rect,
                         events: &mut Vec<Event>| {
-            if let Some((_, list, _)) = row_context {
+            if let Some((_, list, _)) = inherited {
                 if list.ports.contains_key("on_click") {
                     crate::list_cells::label(hit, node, nodes);
                 }
-            } else if route.is_none() && node.ports.contains_key("on_click") {
+            } else if node.ports.contains_key("on_click") {
                 hit.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -1376,7 +1379,8 @@ impl SceneView {
                         || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))))
             {
                 let start = events.len();
-                route_event(scene, id, node, route, events);
+                let target = inherited.or_else(|| route.map(|(_, _, item)| (id, &**node, item)));
+                route_event(scene, id, node, target, events);
                 if pointer_press {
                     for event in &mut events[start..] {
                         event.body["activation"] = json!("pointer");
