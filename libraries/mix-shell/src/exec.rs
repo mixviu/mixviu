@@ -730,6 +730,13 @@ pub fn refuse_bash_keywords_in(
             let argv = items[..index]
                 .last()
                 .and_then(|(_, previous)| plain_words(previous))
+                // `run_argv` starts programs, not `cd` or a Mix statement.
+                .filter(|words| {
+                    let head = words[0].as_str();
+                    head == "mix"
+                        || !(crate::shell::SHELL_BUILTINS.contains(&head)
+                            || crate::shell::MIX_KEYWORDS.contains(&head))
+                })
                 .map_or_else(|| "$argv".to_string(), |words| format!("{words:?}"));
             return Err(format!(
                 "{}`$?` at byte {pos} is bash syntax. `$rc` is empty in this shell list unless \

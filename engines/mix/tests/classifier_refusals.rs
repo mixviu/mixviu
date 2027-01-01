@@ -518,6 +518,7 @@ fn bash_status_uses_the_previous_simple_command() {
         ),
         ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
+        ("cd /; echo $?", "$argv", "0\n"),
     ] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 2, "{err}");
