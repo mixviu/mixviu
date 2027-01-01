@@ -57,12 +57,13 @@ impl Lengths {
             ),
             ("panel_button", panel_button),
             ("panel_height", (panel_button + 2.0 * style.space_md).ceil()),
-            // The toast starts at a whole logical surface coordinate. Use
-            // that same rounding for the header above the Notes card so its
-            // fractional height cannot shift the card's descendant rounding.
+            // Match the shared button's even height so that the Notes card
+            // starts at the same whole logical coordinate as its toast.
             (
                 "notes_header_height",
-                style.row.round().max(bar_line + 2.0 * style.space_xs),
+                f64::from(design::geometry::even_min(
+                    style.row.round().max(bar_line + 2.0 * style.space_xs) as f32,
+                )),
             ),
         ] {
             values.insert(name.into(), value);

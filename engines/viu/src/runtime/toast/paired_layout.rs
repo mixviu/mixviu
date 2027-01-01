@@ -449,6 +449,14 @@ fn toast_and_notes_layout_match_at_2_5x() {
 fn toast_and_notes_layout_match_with_large_text() {
     check_pairs(2.5, 1.5);
     check_pairs(2.5, 2.0);
+
+    let mut fixture = PairFixture::new(3.0);
+    fixture.show_notification(&SUMMARY_ONLY);
+    for width in [380, 512] {
+        let (toast, notes) = fixture.paired_layout(width, 2.5);
+        let case = format!("summary only, panel width {width}, scale 2.5, text 3");
+        check_geometry(&SUMMARY_ONLY, &case, &toast, &notes);
+    }
 }
 
 const TEXTS: [&str; 3] = ["app line", "summary", "body"];
