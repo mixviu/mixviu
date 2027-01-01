@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn markers_of_the_two_lines_never_overlap_or_get_cut() {
         for height in [20.0, 24.0, 32.0, 44.0, 60.0] {
-            for text in [7.0, 9.0, 18.0, 28.0] {
+            for text in [7.0_f32, 9.0, 18.0, 28.0] {
                 let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, height));
                 let icon = 16.0_f32.min(height / 2.0);
                 let (upper, lower) = lines(row, text.max(icon));
