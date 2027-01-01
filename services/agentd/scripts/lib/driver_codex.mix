@@ -57,7 +57,7 @@ end
 fn argv($c, $resume)
   $out = $c.argv
   if len($out) == 0 or $out[len($out) - 1] != "app-server" then $out = concat($out, ["app-server"]) end
-  return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {}, calls: {},
+  return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {}, calls: {}, edits: {},
     streamed: {}, mode: $c.mode, model: nil, effort: nil, mcp_names: [], own_mcp: false, mcp_status: {}, starting: nil}}
 end
 
@@ -191,11 +191,14 @@ fn egress($st, $f)
   return {state: $st, lines: [], inject: []}
 end
 
+-- The changes of a fileChange item that are maps; anything else is left out.
+fn _changes($item) = filter(if type($item.changes) == "list" then $item.changes else [] end, fn($c) = type($c) == "map")
+
 fn tool_start($item)
   $t = $item.type
   if $t == "commandExecution" then return {kind: "execute", title: slice("Run: " .. to_string($item.command), 0, 200), raw: {command: $item.command, cwd: $item.cwd}}
   elif $t == "fileChange" then
-    $paths = map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.path))
+    $paths = map(_changes($item), fn($c) = to_string($c.path))
     return {kind: "edit", title: slice("Edit: " .. join($paths, ", "), 0, 200), raw: {changes: $paths}}
   elif $t == "mcpToolCall" then return {kind: "other", title: slice(to_string($item.server) .. "." .. to_string($item.tool), 0, 200), raw: $item.arguments}
   elif $t == "webSearch" then return {kind: "fetch", title: slice("Search: " .. to_string($item.query), 0, 200), raw: {query: $item.query}}
@@ -205,7 +208,7 @@ end
 
 fn tool_output($item)
   if $item.type == "commandExecution" then return to_string($item.aggregatedOutput ?? "") end
-  if $item.type == "fileChange" then return join(map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.diff ?? "")), "\n") end
+  if $item.type == "fileChange" then return join(map(_changes($item), fn($c) = to_string($c.diff ?? "")), "\n") end
   if $item.type == "mcpToolCall" then return if $item.error != nil then json_encode($item.error) else json_encode($item.result) end end
   return ""
 end
@@ -233,6 +236,35 @@ end
 -- differ in such a character only. agentd counts what doesn't fit on a card.
 fn _card_name($s)
   return url_encode(to_string($s))
+end
+
+-- Text of several lines for the card, marked, so that no line of it passes for
+-- one that agentd wrote.
+fn _marked($s) = replace($s, "\n", "\n|")
+
+-- What a file change does, for the card: every file first, so that a long change
+-- can't push one out of sight, then the change of each. Codex announces it with
+-- the item, before it asks. nil when any part of it can't be read.
+fn _edit_text($changes)
+  if type($changes) != "list" or len($changes) == 0 then return nil end
+  for $c in $changes
+    if type($c) != "map" or type($c.path) != "string" or type($c.diff) != "string" or type($c.kind) != "map" then return nil end
+    if not contains(["add", "delete", "update"], $c.kind.type) then return nil end
+    if $c.kind.move_path != nil and ($c.kind.type != "update" or type($c.kind.move_path) != "string") then return nil end
+  end
+  $files = map($changes, fn($c) = $c.kind.type .. " " .. json_encode($c.path) .. (if $c.kind.move_path != nil then ", move to " .. json_encode($c.kind.move_path) else "" end))
+  -- An added file comes as its content, not as a diff that says how it ends.
+  $diffs = map($changes, fn($c) = json_encode($c.path) .. (if $c.diff == "" then ": (empty)" else ":\n|" .. _marked(re_replace($c.diff, "\n$", "")) end)
+    .. (if $c.kind.type == "add" and $c.diff != "" and not ends_with($c.diff, "\n") then "\n(no newline at the end)" else "" end))
+  return join($files, "\n") .. "\n\n" .. join($diffs, "\n\n")
+end
+
+fn _edit_title($st, $p)
+  $text = if type($p.itemId) == "string" then _edit_text($st.edits[$p.itemId]) else nil end
+  $title = if $p.grantRoot != nil then "Write anywhere under " .. json_encode($p.grantRoot) .. " until the session ends, and edit files" else "Edit files" end
+  $title = $title .. (if $text == nil then " (this card doesn't show the change)" else ":\n" .. $text end)
+  if type($p.reason) != "string" then return $title end
+  return $title .. (if $text == nil then ": " else "\n\nReason: " end) .. _marked($p.reason)
 end
 
 fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
@@ -332,7 +364,7 @@ fn ingress($st, $line)
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
-      return _approval($st, $m, "edit", "Edit files (this card doesn't show the change)" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+      return _approval($st, $m, "edit", _edit_title($st, $p))
     elif $m.method == "mcpServer/elicitation/request" then
       -- Rounded numbers must not match either: two calls can differ in one only.
       $odd = $exact.inexact_number($line)
@@ -343,7 +375,7 @@ fn ingress($st, $line)
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
   end
   -- notifications
-  $p = $m.params ?? {}
+  $p = if type($m.params) == "map" then $m.params else {} end
   $method = $m.method
   if $method == "item/agentMessage/delta" then
     $st.streamed[to_string($p.itemId)] = true
@@ -355,10 +387,15 @@ fn ingress($st, $line)
     if $t == nil then return $none end
     -- A call with a rounded number could stand in for another one, so no question matches it.
     if $p.item.type == "mcpToolCall" and $exact.inexact_number($line) == nil then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false} end
+    if $p.item.type == "fileChange" and type($p.item.id) == "string" then $st.edits[$p.item.id] = $p.item.changes end
     return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call", toolCallId: $p.item.id, title: $t.title, kind: $t.kind, status: "in_progress", rawInput: $t.raw})]}
+  elif $method == "item/fileChange/patchUpdated" and type($p.itemId) == "string" then
+    $st.edits[$p.itemId] = $p.changes
+    return {state: $st, lines: [], msgs: []}
   elif $method == "item/completed" and type($p.item) == "map" then
     $item = $p.item
     $st.calls = delete($st.calls, to_string($item.id))
+    if type($item.id) == "string" then $st.edits = delete($st.edits, $item.id) end
     if $item.type == "agentMessage" then
       $key = to_string($item.id)
       if $st.streamed[$key] == true then
@@ -381,6 +418,7 @@ fn ingress($st, $line)
     return _settle_start($st)
   elif $method == "turn/completed" then
     $st.calls = {}
+    $st.edits = {}
     if $st.prompt == nil then return {state: $st, lines: [], msgs: []} end
     $id = $st.prompt
     $turn = $p.turn ?? {}
