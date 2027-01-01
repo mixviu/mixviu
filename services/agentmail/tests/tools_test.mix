@@ -10,8 +10,8 @@ for $control in ["\r","\n","\u{0000}"]
   push($input,{id:len($input) + 1,method:"tools/call",params:{name:"do",
     arguments:{act:"chat.send",text:"hi",to:"a@example.test",topic:"first" .. $control .. "second"}}})
 end
-$r = run_argv(["mix",$tools,"--stdio"],{stdin: join(map($input,fn($x) = json_encode($x)),"\n") .. "\n", timeout: 3})
-if not $r.ok then raise("FAIL","stdio: " .. $r.stderr) end
+$r = run_argv([realpath("/proc/self/exe"),$tools,"--stdio"],{stdin: join(map($input,fn($x) = json_encode($x)),"\n") .. "\n", timeout: 3})
+if not $r.ok then raise("FAIL","stdio: " .. ($r.error ?? $r.stderr)) end
 $out = map(split(trim($r.stdout),"\n"),fn($line) = json_parse($line).result)
 if len($out) != len($input) or not deep_eq(map($out[1].tools,fn($t) = $t.name),["do","read"]) then raise("FAIL","tools/list") end
 for $i in range(2,8)
