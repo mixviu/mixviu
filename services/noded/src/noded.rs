@@ -6940,14 +6940,15 @@ async fn handle_noded_command(
             // or citizen restart, e.g. statecache under systemd): our
             // teardown removes only OUR subs; the new owner's are untouched.
             // The registry removal is independently same-channel guarded
-            // (SPEC 12 §15.5). `service_name.take()` clears our broker
-            // identity so the eventual WS-close is a clean no-op under the
+            // (SPEC 12 §15.5). Clearing `service_name` last leaves the
+            // name to the connection's clean-up if anything here panics.
+            // The eventual WS-close is then a clean no-op under the
             // anon id — and even if it weren't cleared, the channel-scoped
             // remove_peer at WS-close could not collaterally tear down a
             // newer owner. remove_peer-before-registry-removal ordering is
             // retained as defence-in-depth, not as the load-bearing
             // mechanism (channel scoping is).
-            match service_name.take() {
+            match service_name.clone() {
                 Some(name) => {
                     state.observe.remove_owner(tx);
                     // Authoritative channel-scoped teardown of OUR subs,
@@ -6964,6 +6965,7 @@ async fn handle_noded_command(
                             reg.remove(&name);
                         }
                     }
+                    *service_name = None;
                     tracing::info!("Service '{}' deregistered", name);
                     let mut resp = respond("0");
                     resp.set("command", "noded.deregister");
