@@ -29,7 +29,7 @@ n_sum: {"bold":true,"color":"panel.foreground","elide":true,"height":"design.not
 n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $item.cells[2] == ''","line_height":"design.notification_line_height","size":"design.collection_text","text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
 n_head: {widget:"row",align:"center",gap:8,min_height:"design.interact",max_height:"design.interact",shrink:0,children:["n_dot","n_open","n_app","n_head_fill","n_dismiss"]}
-n_dot: {widget:"image",color:"panel.accent",h:16,w:16,src:"icon:dot",hidden:"= not $item.open"}
+n_dot: {widget:"row",background:"panel.accent",children:[],height:"design.space_md",min_width:"design.space_md",radius:"design.radius_pill",hidden:"= not $item.open"}
 n_open: {widget:"text",color:"panel.accent",size:"design.collection_caption",text:"Open",hidden:"= not $item.open"}
 n_head_fill: {widget:"spacer"}
 n_dismiss: {widget:"button",label:"Dismiss",icon:"x",icon_size:16,width:24,height:24,on_click:"note_close"}
