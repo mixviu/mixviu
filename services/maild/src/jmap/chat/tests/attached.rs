@@ -458,6 +458,38 @@ async fn a_wrong_accounts_database_costs_nobody_a_file() {
     assert!(s.needed(f.bob).is_empty());
 }
 
+#[tokio::test]
+async fn a_retry_leaves_the_first_pin_held_until_its_call_expires() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let bob = s.owner(f.bob);
+    let file = s.upload(f.alice, "a", b"same").await;
+    s.upload(f.bob, "b", b"same").await;
+    let hash = &file["blob"].as_str().unwrap()[3..];
+
+    // Both lane checks and the sender's pin succeed. Bob's pin gets no answer.
+    let args = with_files(BOB, "", &[&file, &file]);
+    s.stand.state.lock().unwrap().calls_left = Some(3);
+    assert_eq!(f.send(f.alice, args.clone()).await["state"], "failed");
+    s.stand.state.lock().unwrap().down = false;
+    let line = f.send(f.alice, args).await;
+    assert_eq!(line["state"], "delivered");
+    s.files.tidy().await;
+    s.assert_pins(f.bob, &[&file]);
+
+    remove_account(&f.db.conn, f.bob);
+    s.files.tidy().await;
+    assert!(s.needed(f.bob).is_empty());
+    assert_eq!(s.stand.pins(&bob), [hash]);
+    s.assert_pins(f.alice, &[&file]);
+
+    // One distinct hash allows two 10-second calls and 60 seconds for a late call.
+    s.files.testing.pass(Duration::from_secs(80));
+    s.files.tidy().await;
+    assert!(s.stand.pins(&bob).is_empty());
+    s.assert_pins(f.alice, &[&file]);
+}
+
 /// xorshift64*, so that a printed seed repeats a run.
 struct Random(u64);
 
@@ -523,6 +555,7 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         };
         let stop = (random.below(2) == 0).then(|| *random.of(stops).unwrap());
         s.files.testing.stop_at(stop);
+        let mut cut = false;
         if random.below(10) == 0 {
             s.stand.state.lock().unwrap().calls_left = Some(random.below(8));
         }
@@ -574,6 +607,8 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
                 seen[2] += usize::from(!theirs);
                 if theirs && random.below(2) == 0 {
                     let mut state = s.stand.state.lock().unwrap();
+                    // The retry gets an answer. The call before it may still run.
+                    cut |= state.down;
                     (state.down, state.calls_left) = (false, None);
                     drop(state);
                     s.files.testing.stop_at(None);
@@ -604,11 +639,11 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         for point in s.files.testing.stopped.lock().unwrap().drain(..) {
             *reached.entry(point).or_insert(0) += 1;
         }
-        let cut = {
+        {
             let mut state = s.stand.state.lock().unwrap();
             state.calls_left = None;
-            std::mem::replace(&mut state.down, false)
-        };
+            cut |= std::mem::replace(&mut state.down, false);
+        }
         if stop.is_some() || cut {
             seen[6] += 1;
             s.restart();
