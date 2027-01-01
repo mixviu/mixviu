@@ -1335,6 +1335,23 @@ pub(crate) enum ReplyState {
 /// the supervised client's shutdown gate. Other failures retain their errors.
 pub const REPLY_SHUTTING_DOWN_CODE: &str = "BUS_REPLY_SHUTTING_DOWN";
 
+/// A host that closes while a `finally` runs displaces the error already on
+/// its way out, and `finally` keeps that one as the cause. It is the outcome:
+/// the close must not hide it.
+fn displaced_by_shutdown(error: MixError) -> MixError {
+    match error {
+        MixError::Structured(mut info) => {
+            while info.shutdown_interrupt
+                && let Some(cause) = info.cause.take()
+            {
+                info = cause;
+            }
+            MixError::Structured(info)
+        }
+        other => other,
+    }
+}
+
 fn is_reply_shutting_down(error: &MixError) -> bool {
     error
         .info()
@@ -2516,6 +2533,11 @@ pub trait ServeRuntime {
         handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome>;
+
+    /// Whether the host is stopping and interrupting active handlers.
+    fn is_stopping(&self) -> bool {
+        false
+    }
 
     /// Record an isolated handler fault (error or panic) so the citizen's
     /// health surface can report it (`lifecycle.health` → `degraded`,
@@ -8068,7 +8090,7 @@ impl Evaluator {
                 .await;
 
             let mut requested_exit = false;
-            match outcome {
+            match outcome.map(|done| done.map_err(displaced_by_shutdown)) {
                 Ok(Ok(_)) => {
                     self.scope.leave_handler_frame();
                 }
@@ -8090,14 +8112,29 @@ impl Evaluator {
                         "Handler reply deferred to shutdown drain"
                     );
                 }
+                Ok(Err(e)) if e.info().is_some_and(|info| info.shutdown_interrupt) => {
+                    self.scope.leave_handler_frame();
+                    // Nothing to record, but the body did not complete: a
+                    // waiting caller gets HANDLER_FAULT, not NO_REPLY.
+                    faulted = true;
+                    tracing::debug!(
+                        command = %event.command,
+                        handler_index = idx,
+                        error = %e,
+                        "Handler interrupted by host shutdown"
+                    );
+                }
                 Ok(Err(e)) => {
                     self.scope.leave_handler_frame();
                     faulted = true;
+                    let detail = e.to_string();
                     tracing::error!(
                         command = %event.command,
                         handler_index = idx,
                         error = %e,
-                        "Handler body errored; handler remains registered"
+                        "Handler {}[{idx}] errored: {} (handler remains registered)",
+                        builtins::sanitize_for_diag(&event.command),
+                        builtins::sanitize_for_diag(&detail)
                     );
                     // 0.63.0 — a swallowed fault must still be OBSERVABLE:
                     // tracing alone can be routed nowhere in a plain
@@ -8106,7 +8143,7 @@ impl Evaluator {
                     // delivered=1 while the handler's side effects never
                     // happen). One line to the evaluator's stderr sink +
                     // the serve runtime's health surface.
-                    self.record_handler_fault(&event.command, idx, &e.to_string());
+                    self.record_handler_fault(&event.command, idx, &detail);
                     // Continue with subsequent handlers. Do not propagate.
                 }
                 Err(panic_payload) => {
@@ -8116,19 +8153,16 @@ impl Evaluator {
                         .map(|s| (*s).to_string())
                         .or_else(|| panic_payload.downcast_ref::<String>().cloned())
                         .unwrap_or_else(|| "<non-string panic payload>".to_string());
+                    let msg = builtins::sanitize_for_diag(&msg);
                     tracing::error!(
                         command = %event.command,
                         handler_index = idx,
-                        panic = %builtins::sanitize_for_diag(&msg),
-                        "Handler body PANICKED; isolated, handler remains \
-                         registered (SPEC 18 §3.4)"
+                        panic = %msg,
+                        "Handler {}[{idx}] PANICKED: {msg} (handler remains registered)",
+                        builtins::sanitize_for_diag(&event.command)
                     );
                     // Same observability rule as the error arm (0.63.0).
-                    self.record_handler_fault(
-                        &event.command,
-                        idx,
-                        &format!("panic: {}", builtins::sanitize_for_diag(&msg)),
-                    );
+                    self.record_handler_fault(&event.command, idx, &format!("panic: {msg}"));
                     // The unwound `execute` left scope frames, function
                     // floors, the function-depth counter, the var-slot
                     // caches, the `address` target stack and the
@@ -8798,6 +8832,25 @@ impl Evaluator {
                 ))
             }
         }
+    }
+
+    /// Tag only an actual interrupt at delivery. The tag follows the error
+    /// through function calls, and disappears if a handler catches it.
+    fn interrupt_error(&self) -> MixError {
+        if self.current_reply.is_some()
+            && self
+                .globals
+                .borrow()
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|rt| rt.is_stopping())
+        {
+            let mut info = crate::error::ErrorInfo::new("RUNTIME_ERROR", "interrupted");
+            info.span = self.current_span();
+            info.shutdown_interrupt = true;
+            return MixError::Structured(Box::new(info));
+        }
+        self.runtime_err("interrupted")
     }
 
     /// Create a RuntimeError with the current source location.
@@ -9510,7 +9563,7 @@ impl Evaluator {
                         // cannot resume it.
                         crate::cancel::note_delivery();
                         crate::cancel::reassert();
-                        return Err(self.runtime_err("interrupted"));
+                        return Err(self.interrupt_error());
                     }
                 }
                 // Knob C: wall-clock deadline. Armed lazily on the first
@@ -16988,7 +17041,7 @@ impl Evaluator {
         if interrupted {
             crate::cancel::note_delivery();
             crate::cancel::reassert();
-            return Err(self.runtime_err("interrupted"));
+            return Err(self.interrupt_error());
         }
         if let Some(lim) = self.ctx.time_limit {
             let dl = *self
