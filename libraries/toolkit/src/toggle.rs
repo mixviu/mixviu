@@ -92,20 +92,20 @@ fn row(
     } else {
         ui.available_width()
     };
+    let room = (width - control.x - gap).max(0.0);
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
         let mut job = egui::text::LayoutJob::single_section(
             label.to_owned(),
             egui::TextFormat::simple(font, Color32::PLACEHOLDER),
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         ui.painter().layout_job(job)
     });
     let elided = galley.as_ref().is_some_and(|g| g.elided);
-    let width = control.x
-        + galley.as_ref().map_or(0.0, |g| {
-            (gap + g.size().x).min((width - control.x).max(0.0))
-        });
+    // Not even the ellipsis fits: the label is left to the tooltip.
+    let galley = galley.filter(|g| !g.elided || g.size().x <= room);
+    let width = control.x + galley.as_ref().map_or(0.0, |g| gap + g.size().x);
     let height = (chrome.style.control_small as f32)
         .max(control.y)
         .max(galley.as_ref().map_or(0.0, |g| g.size().y));
@@ -547,34 +547,45 @@ mod tests {
     fn a_long_label_ends_where_its_row_ends() {
         let ctx = egui::Context::default();
         chrome::install(&ctx, &Chrome::for_theme(&crate::Theme::embedded()));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let label = "Show the traffic of every service on this desk";
-            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0));
-            for layout in [
-                egui::Layout::left_to_right(egui::Align::Center),
-                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                egui::Layout::top_down(egui::Align::Min),
-            ] {
-                let builder = egui::UiBuilder::new().max_rect(area).layout(layout);
-                ui.scope_builder(builder, |ui| {
-                    ui.allocate_exact_size(vec2(120.0, 20.0), Sense::hover());
-                    let (mut on, mut checked) = (true, true);
-                    let switch = ui.add(Switch::new(&mut on, label)).rect;
-                    assert!(switch.right() <= area.right() + 0.5, "{layout:?} {switch}");
-                    if layout.main_wrap {
-                        assert!(switch.top() >= 20.0 && switch.width() > 200.0);
-                    }
-                    if !layout.is_horizontal() || layout.main_wrap {
-                        let checkbox = ui.add(Checkbox::new(&mut checked, label)).rect;
-                        assert!(
-                            checkbox.right() <= area.right() + 0.5,
-                            "{layout:?} {checkbox}"
-                        );
-                    }
+        let label = "Show the traffic of every service on this desk";
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0));
+        let row = egui::Layout::left_to_right(egui::Align::Center);
+        for layout in [
+            row,
+            row.with_main_wrap(true),
+            egui::Layout::top_down(egui::Align::Min),
+        ] {
+            // Down to a row with no room for anything but the control.
+            for (taken, switch) in (120..=224)
+                .step_by(4)
+                .flat_map(|taken| [(taken, true), (taken, false)])
+            {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let builder = egui::UiBuilder::new().max_rect(area).layout(layout);
+                    ui.scope_builder(builder, |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.allocate_exact_size(vec2(taken as f32, 20.0), Sense::hover());
+                        let mut on = true;
+                        let rect = if switch {
+                            ui.add(Switch::new(&mut on, label)).rect
+                        } else {
+                            ui.add(Checkbox::new(&mut on, label)).rect
+                        };
+                        assert!(rect.right() <= area.right() + 0.5, "{layout:?} {rect}");
+                        if layout.main_wrap {
+                            assert!(rect.top() >= 20.0 && rect.width() > 200.0);
+                        }
+                    });
                 });
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        let right = text.pos.x + text.galley.size().x;
+                        assert!(right <= area.right() + 1.0, "{layout:?} {taken} {right}");
+                    }
+                }
+                output.drop_without_applying_deltas();
             }
-        });
-        output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

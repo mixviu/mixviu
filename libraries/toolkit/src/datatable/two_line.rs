@@ -38,7 +38,9 @@ impl TwoLine {
         // The two lines belong together: they keep the distance of two lines
         // of text, and the rest of the row is the space to its neighbours.
         let body = collection::body_font(ui);
-        let pitch = ui.fonts_mut(|fonts| fonts.row_height(&body));
+        let pitch = ui
+            .fonts_mut(|fonts| fonts.row_height(&body))
+            .max(metrics.icon);
         let band = (rect.height() - pitch).max(rect.height() / 2.0);
         let mut upper = rect;
         upper.max.y = rect.top() + band;
@@ -56,19 +58,24 @@ impl TwoLine {
         trailing.min.x = (upper.right() - width).max(upper.left());
         upper.max.x = trailing.left();
         let main = rows.cell(index, self.left);
-        let name = line(
-            ui,
-            &main.text,
-            cell_font(ui, metrics, false, style.strong),
-            collection::row_ink(ui, selected, style.weak || main.weak),
-            upper.width() - cell_insets(metrics, main.icons.len()),
-            true,
-        );
+        let below = rows.cell(index, self.below);
+        let body_line = |cell: &Cell, width: f32| {
+            line(
+                ui,
+                &cell.text,
+                cell_font(ui, metrics, false, style.strong),
+                collection::row_ink(ui, selected, style.weak || cell.weak),
+                width - cell_insets(metrics, cell.icons.len()),
+                true,
+            )
+        };
+        let name = body_line(&main, upper.width());
+        let subject = body_line(&below, lower.width());
         let mut elided = false;
         for (id, rect, cell, galley) in [
-            (self.left, upper, main, Some(name)),
-            (self.right, trailing, right, Some(natural)),
-            (self.below, lower, rows.cell(index, self.below), None),
+            (self.left, upper, main, name),
+            (self.right, trailing, right, natural),
+            (self.below, lower, below, subject),
         ] {
             if rect.is_positive() {
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
@@ -80,8 +87,15 @@ impl TwoLine {
                         Align::Start
                     };
                     let column = Column::new(id, id).align(align);
-                    elided |=
-                        paint_cell(&mut child, &cell, &column, style, selected, metrics, galley);
+                    elided |= paint_cell(
+                        &mut child,
+                        &cell,
+                        &column,
+                        style,
+                        selected,
+                        metrics,
+                        Some(galley),
+                    );
                 }
             } else {
                 elided = true;
