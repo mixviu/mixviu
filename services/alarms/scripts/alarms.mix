@@ -361,7 +361,6 @@ fn settled($key)
   end
 end
 fn changed($number = nil, $closed = nil)
-  if not $S.ready then return end
   for $key in keys($S.open)
     -- The answer to a sending can get lost; then only the request is known.
     $mine = $S.open[$key].id == $number or ($S.open[$key].id == nil and $closed != nil and $S.open[$key].request == $closed)

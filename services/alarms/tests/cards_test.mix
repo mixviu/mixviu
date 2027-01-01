@@ -89,4 +89,6 @@ assert($hidden.want.rest.post == nil and not contains($hidden.close, "rest"))
 $closed.rest.members[0] = "a/another"
 $back = $c.plan({a: $two, b: $two, c: $two}, merge(delete($full.want, "rest"), $closed))
 assert($back.want.rest.post.summary == "3 more alarms" and contains($back.close, "rest"))
+$open = merge($full.want, {rest: {post: $full.want.rest.post, members: $closed.rest.members}})
+assert(contains($c.plan({a: $two, b: $two, c: $two}, $open).close, "rest"))
 print("PASS alarm snapshots, local text, pending reads and desk slots")
