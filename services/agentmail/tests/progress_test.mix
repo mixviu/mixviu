@@ -259,4 +259,16 @@ for $case in ["after","before","offline","conflict"]
   $receipt = false
   check("acceptance visible before move to Sent",$M.settle_mail($box,$p,1003).key == "mail:draft-1")
 end
+-- A second mail to the same person in one turn is refused: the first stays on record.
+$first = {who:"p",act:"mail.send",sent:true,request:"one",payload:"x"}
+$second = {who:"p",act:"mail.send",sent:false,request:"two",payload:"y",before:$first}
+$a = {mail_day:1,mailed:2,answers:[{id:"i",by:{g:$second}}],sent:{w:{by:{g:$second},mail_sent:{x:true}}},unconfirmed:{u:{key:"k",goal:"g",day:1,request:"two",email:"d"}}}
+$done = $R.settled($a,"u",{refused:"CONTACTS"},false)
+check("a refusal keeps the earlier answer",deep_eq($done.sent.w.by.g,$first) and deep_eq($done.answers[0].by.g,$first) and $done.mailed == 1)
+$done = $R.settled($a,"u",{key:"mail:d"},false)
+check("a second mail that went out counts",$done.sent.w.by.g.request == "two" and $done.sent.w.by.g.sent)
+
+-- What the first version saved.
+$old = $R.restore_answers({sent:{},given:{},recent:[{message:"m",mail:"1"}],unconfirmed:{u:{at:1,email:"d",request:"r"}}})
+check("state of the first version",deep_eq($old.recent,{}) and deep_eq($old.unconfirmed,{}) and deep_eq($old.answers,[]))
 print("look continuation and submission recovery passed")

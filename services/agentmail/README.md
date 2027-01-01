@@ -139,7 +139,10 @@ open turn ends the conversation. Agentmail stops offering items, cancels
 the pending wait and starts a fresh session. If the wait fired first,
 that turn finishes in the old session. All counts, pauses, notices, pending
 work and answers stay with the mailbox. History records the change.
-An operator's start, bind or pause takes precedence.
+An operator's start, bind or pause takes precedence. After a turn that
+failed, the mailbox is paused and the fresh session waits for `resume`.
+`agentmail.status` shows `managed: true` for a session that is replaced
+this way; `bind`, also of the same session, ends that.
 
 If replacement fails, the old session stays limited and agentmail tries
 again after its next turn. A session given by `bind` stays in place.

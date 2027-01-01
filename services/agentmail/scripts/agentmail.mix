@@ -1027,11 +1027,7 @@ on agentmail.starting
     end
   end
   if $got.drop != nil and $S.session[$got.drop] == nil then
-    if $S.a[$address] != nil then
-      $S.a[$address].limited_sessions = delete($S.a[$address].limited_sessions ?? {},$got.drop)
-      save()
-    end
-    task_start("agentmail.close", json_encode({session: $got.drop}))
+    task_start("agentmail.close", json_encode({address: $address, session: $got.drop}))
   end
 end
 on agentmail.close async
@@ -1041,9 +1037,19 @@ on agentmail.close async
   end
   $close = json_encode({session: body().session})
   send agent agent.session.close body=$close timeout=20
+  $S.out["close " .. body().session] = $rc == 0
   if $rc != 0 then eprint("agentmail: session " .. body().session .. " was not closed; it may have ended") end
 end
 on agentmail.close
+  if not is_task() then return end
+  $b = body()
+  $closed = $S.out["close " .. $b.session]
+  $S.out = delete($S.out,"close " .. $b.session)
+  -- One that may still live could be bound again, so its limit is kept.
+  if $closed and $S.a[$b.address] != nil then
+    $S.a[$b.address].limited_sessions = delete($S.a[$b.address].limited_sessions ?? {},$b.session)
+    save()
+  end
 end
 
 on agentmail.pause desc "{address?}: its lines wait; without an address, all"
@@ -1102,6 +1108,7 @@ on agentmail.status desc "each mailbox: whether it is paused, the wakes it has l
       $out[$address].mails_left = $CONF.mails - $R.mail_count($a, today())
       $out[$address].unconfirmed = len(keys($a.unconfirmed ?? {}))
       $out[$address].stranger = $R.exposed($a)
+      $out[$address].managed = $R.managed($a,$CONF.mailboxes[$address])
       $out[$address].last_error = $a.last_error
       if ($S.box[$address] ?? {}).verification != true then
         $out[$address].mail = "No verifiedFrom from maild. Mail wakes and replies disabled."
@@ -1247,6 +1254,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   end
   $b.line_id = $dispatch
   $attempt = {who:$me.who,text:slice($b.text ?? $b.title ?? $b.act,0,1000),sent:false,act:$b.act,request:$dispatch,payload:$payload,limited:$R.exposed($a)}
+  if $mail and $was != nil then $attempt.before = delete($was,"before") end
   $S.a[$address].sent[$turn].by[$goal] = $attempt
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   save()

@@ -48,6 +48,7 @@ check("cancel only current wait",$R.wait_to_cancel([merge($wait,{op:"other",id:"
 check("fired before cancellation",$R.wait_to_cancel([merge($wait,{state:"fired"})],$job.op).fired)
 $busy = merge($idle,{sent:{wait:{marks:{g:5}}},op:"mail#two"})
 check("wait fires while starting",not $R.replace_after_turn($busy,$conf,nil) and $R.replacement($busy,$job.ticket,$job,"new1") == nil)
+check("a pause before the turn ends wins",$R.replace_after_turn($idle,$conf,nil) and not $R.replace_after_turn(merge($idle,{paused:"asked"}),$conf,nil))
 check("operator start wins",$R.replacement($idle,"operator",$job,"new1") == nil)
 check("operator pause wins",$R.replacement(merge($idle,{paused:"asked"}),nil,$job,"new1") == nil)
 check("operator bind wins",$R.replacement(merge($idle,{session:"bind"}),$job.ticket,$job,"new1") == nil)

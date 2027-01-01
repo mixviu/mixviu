@@ -411,7 +411,7 @@ fn session_limit($a, $session) = ($a.session == $session and exposed($a)) or ($a
 
 fn managed($a,$conf) = $a.managed == true and $conf.agent != nil
 fn replace_after_turn($a,$conf,$starting)
-  return managed($a,$conf) and exposed($a) and len($a.sent) == 0 and $starting == nil
+  return managed($a,$conf) and exposed($a) and $a.paused != "asked" and len($a.sent) == 0 and $starting == nil
 end
 
 fn replacement($a,$ticket,$job,$session)
@@ -800,7 +800,13 @@ end
 
 fn settle_answer($by,$p,$sent,$late)
   if ($by[$p.goal] ?? {}).request != $p.request then return $by end
-  if not $sent then return delete($by,$p.goal) end
+  if not $sent then
+    -- A refused second mail must not wipe out the answer that went before.
+    $before = $by[$p.goal].before
+    if $before == nil then return delete($by,$p.goal) end
+    $by[$p.goal] = $before
+    return $by
+  end
   $by[$p.goal] = merge($by[$p.goal],{sent:true,reconciled:$late})
   return $by
 end
@@ -839,8 +845,16 @@ end
 
 fn restore_answers($a)
   $a.given = protect_reads($a,$a.given ?? {})
+  -- Saved by the first version: a list of fingerprints without dates, and
+  -- attempts without a key, which can't be repeated.
+  if type($a.recent) != "map" then $a.recent = {} end
+  $a.answers = $a.answers ?? []
+  $a.unconfirmed = $a.unconfirmed ?? {}
+  for $id in keys($a.unconfirmed)
+    if ($a.unconfirmed[$id] ?? {}).key == nil then $a.unconfirmed = delete($a.unconfirmed,$id) end
+  end
   -- No submission could have left before the draft ID was durable.
-  for $id in keys($a.unconfirmed ?? {})
+  for $id in keys($a.unconfirmed)
     if $a.unconfirmed[$id].email == nil then $a = settled($a,$id,{refused:"noDraft"},true) end
   end
   return $a
