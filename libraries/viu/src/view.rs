@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
+pub mod label;
 mod preparation;
-use crate::templates::{PreparedLists, children, rows, text};
+pub mod row;
+use crate::list_cells::{Cell, Cells, Flow, Viewport};
+use crate::templates::{PreparedLists, children, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
+use label::{rendered_number, text_baseline};
 use scene::{Node, ResolvedScene};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,7 +81,7 @@ type MeasurementNodes = (
 
 /// A part of a row, grid or column that clips its content at its own edges.
 #[derive(Clone, Copy)]
-struct Cell {
+struct LayoutCell {
     ui: egui::Id,
     clip: egui::Rect,
     /// The clip around this cell and the cells it is in: the window's, a scroll
@@ -92,10 +96,14 @@ pub struct SceneView {
     scene_images: crate::image_view::Images,
     motion_parent: Option<String>,
     /// The layout cell being drawn.
-    cell: Option<Cell>,
+    cell: Option<LayoutCell>,
     painted: PaintedGalleys,
     frame_palette: u64,
-    context_claimed: bool,
+    presses: crate::press::Presses<PressTarget>,
+    press_parent: Option<usize>,
+    open_context: Option<(egui::Id, PressTarget)>,
+    // Instance keys are unique within a list. The empty scope is the scene.
+    reservations: BTreeMap<String, BTreeSet<String>>,
     collect_widget_rects: bool,
     collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
@@ -111,6 +119,7 @@ pub struct SceneView {
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
     lists: PreparedLists,
+    cell_scope: u64,
     pub revision: u64,
     pub geometry: BTreeMap<String, egui::Rect>,
     widgets: Widgets,
@@ -146,6 +155,8 @@ impl SceneView {
             .get(key)
             .or_else(|| self.widgets.geometry.get(key))
     }
+
+    const MAX_NODE_DEPTH: usize = 128;
 
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
@@ -271,7 +282,10 @@ impl SceneView {
             cell: None,
             painted: PaintedGalleys::default(),
             frame_palette: 0,
-            context_claimed: false,
+            presses: Default::default(),
+            press_parent: None,
+            open_context: None,
+            reservations: BTreeMap::new(),
             frame: None,
             regions: BTreeMap::new(),
             stretch_heights: BTreeMap::new(),
@@ -285,6 +299,10 @@ impl SceneView {
             lists,
             revision: 0,
             geometry: BTreeMap::new(),
+            cell_scope: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             widget_rects: Vec::new(),
             collect_widget_rects: false,
             collect_widget_parts: false,
@@ -451,7 +469,10 @@ impl SceneView {
         {
             return Err("only menu/command controls support native hosted overlays".into());
         }
-        self.overlays = ids;
+        if self.overlays != ids {
+            self.overlays = ids;
+            self.prepare_hits();
+        }
         Ok(())
     }
     pub fn control_kind(&self, id: &str) -> Option<&str> {
@@ -509,7 +530,11 @@ impl SceneView {
             slots
         };
         if self.slots != slots {
+            let remounted = self.slots.keys().ne(slots.keys());
             self.slots = slots;
+            if remounted {
+                self.prepare_hits();
+            }
             self.shown_revision = None;
         }
         Ok(())
@@ -857,7 +882,7 @@ impl SceneView {
                 family.hash(&mut hash);
                 names.hash(&mut hash);
             }
-            // Scene text sizes take the text scale (spans::job), so a scale
+            // Scene text sizes take the text scale (label::Label), so a scale
             // change must miss every cached galley and measurement.
             text_scale.to_bits().hash(&mut hash);
             hash.finish()
@@ -876,12 +901,15 @@ impl SceneView {
                 .data_mut(|d| d.remove::<String>(crate::widgets::focus_key()));
         }
         let mut events = Vec::new();
-        self.context_claimed = false;
+        self.presses.begin(ui);
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
         let nodes = self.measurement_nodes.as_ref().unwrap().1.clone();
         self.node(ui, "root", &nodes, None, 0, &mut events);
+        if self.presses.active() || self.open_context.is_some() {
+            self.dispatch_presses(ui, &mut events);
+        }
         self.painted.end();
         self.motion.end(ui);
         self.numbers.end();
@@ -1083,7 +1111,7 @@ impl SceneView {
         ui: &mut egui::Ui,
         draw: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
-        let cell = Cell {
+        let cell = LayoutCell {
             ui: ui.unique_id(),
             clip: ui.clip_rect(),
             outer: self.paint_limit(parent),
@@ -1145,10 +1173,7 @@ impl SceneView {
         if node.ports.get("hidden") == Some(&Value::Bool(true)) {
             return;
         }
-        let key = route.map_or_else(
-            || id.to_owned(),
-            |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
-        );
+        let key = instance_key(route, id);
         let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
         let enabled = node.ports.get("motion") != Some(&Value::Bool(false))
             && ui.style().animation_time != 0.0;
@@ -1358,7 +1383,7 @@ impl SceneView {
         depth: usize,
         events: &mut Vec<Event>,
     ) {
-        if depth > 128 {
+        if depth > Self::MAX_NODE_DEPTH {
             return;
         }
         let Some(node) = nodes.get(id) else {
@@ -1385,28 +1410,14 @@ impl SceneView {
             }
         }
         let node = &painted_node;
-        if self.overlays.contains(id) {
-            return;
-        }
-        if node.ports.get("hidden").and_then(Value::as_bool) == Some(true) {
-            return;
-        }
-        if node
-            .ports
-            .get("slot_only")
-            .and_then(Value::as_str)
-            .is_some_and(|name| !self.slots.contains_key(name))
-        {
+        if !self.node_visible(id, node) {
             return;
         }
         let allocated = ui.available_rect_before_wrap();
         if node.family == "dock" && node.ports.get("enabled") != Some(&Value::Bool(false)) {
             paint_outline(ui, node, allocated);
         }
-        let key = route.map_or_else(
-            || id.to_owned(),
-            |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
-        );
+        let key = instance_key(route, id);
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
@@ -1425,6 +1436,85 @@ impl SceneView {
             }
         }
         let mut accessibility_id = None;
+        let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        let branch = self.presses.active().then(|| {
+            let parent = self.press_parent;
+            let row = route.map(|(list, _, item)| {
+                (
+                    list.to_owned(),
+                    item["id"].as_str().unwrap_or_default().to_owned(),
+                )
+            });
+            let identity = egui::Id::unique((&self.tree.name, self.cell_scope, &row, id));
+            let cell = row_context.map(|(list, source, _)| {
+                self.presses.push(
+                    parent,
+                    identity.with("cell"),
+                    PressTarget {
+                        node: list.to_owned(),
+                        row: row.clone(),
+                        cell: true,
+                    },
+                    source,
+                    true,
+                )
+            });
+            let index = self.presses.push(
+                cell.or(parent),
+                identity,
+                PressTarget {
+                    node: id.to_owned(),
+                    row,
+                    cell: false,
+                },
+                node,
+                false,
+            );
+            self.press_parent = Some(index);
+            (parent, cell, index)
+        });
+        // Only a passive row root borrows the list's primary action.
+        // Descendants still carry the item when they send their own command.
+        let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
+        let sense = Cell::sense(inherited.map_or(&**node, |(_, list, _)| list));
+        let row_target = row_context.map(|(list, _, item)| {
+            Cell::id(
+                ui,
+                &self.tree.name,
+                list,
+                item["id"].as_str().unwrap_or_default(),
+            )
+            .with(self.cell_scope)
+        });
+        let mut hit_rect = None;
+        let activate = |ui: &egui::Ui,
+                        scene: &str,
+                        hit: &egui::Response,
+                        rect: egui::Rect,
+                        events: &mut Vec<Event>| {
+            if let Some((_, list, _)) = inherited {
+                if list.ports.contains_key("on_click") {
+                    crate::list_cells::label(hit, node, nodes);
+                }
+            } else if node.ports.contains_key("on_click") {
+                hit.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        hit.enabled(),
+                        clickable_name(node, nodes, false),
+                    )
+                });
+            }
+            if hit.has_focus() && hit.enabled() {
+                let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
+                toolkit::chrome::control_focus_ring(ui, rect, radius, &chrome);
+            }
+            if crate::press::non_pointer_click(hit) {
+                let target = inherited.or_else(|| route.map(|(_, _, item)| (id, &**node, item)));
+                route_event(scene, id, node, target, events);
+            }
+        };
         let mut response = ui
             .push_id(&key, |ui| {
                 // The scene scope is the stable automation address; its
@@ -1433,7 +1523,10 @@ impl SceneView {
                 if node.ports.get("motion") == Some(&Value::Bool(false)) { ui.style_mut().animation_time = 0.0; }
                 let _surface_policy=toolkit::scene_motion::policy(ui);
                 if node.ports.get("enabled") == Some(&Value::Bool(false)) { ui.disable(); if node.family == "dock" { paint_outline(ui,node,allocated); } }
-                if let Some(width) = num(node, "width").or(num(node, "min_width")) {
+                let grown_cell = route.is_some_and(|(_, list, _)| text(list,"row") == id && text(list,"flow") == "horizontal") && grows(node);
+                if grown_cell {
+                    ui.set_width(ui.available_width());
+                } else if let Some(width) = num(node, "width").or(num(node, "min_width")) {
                     ui.set_width(width);
                 }
                 let min_height = if matches!(assignment, Some(HeightAssignment::Measure)) {
@@ -1738,29 +1831,8 @@ impl SceneView {
                         }
                     }
                     "text" => {
-
-                        let colour=node_colour(ui.ctx(),node).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
-                        let number = rendered_number(ui, node, &mut self.numbers);
-                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
-                        let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
-                        let elided=node.ports.get("elide")==Some(&Value::Bool(true)) && !wrapped;
-                            let cache=natural_size_key(node).with(("paint",if wrapped || elided {width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
-                        let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
-                            record_measurement_work();
-                            let plain=json!([{"text":number.as_deref().unwrap_or_else(||text(node,"text"))}]);
-                            let spans=node.ports.get("spans").unwrap_or(&plain);
-                            let family=(node.ports.get("font").and_then(Value::as_str),num(node,"weight").unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){700.}else{400.}),node.ports.get("mono_font").and_then(Value::as_str));
-                            let mut job=crate::spans::job(ui,spans,num(node,"size").unwrap_or(13.),node.ports.get("mono")==Some(&Value::Bool(true)),node.ports.get("bold")==Some(&Value::Bool(true)),colour,family);
-                            job.halign=match text(node,"align"){ "center"=>egui::Align::Center,"right"=>egui::Align::Max,_=>egui::Align::Min};
-                            for section in &mut job.sections{section.format.extra_letter_spacing=num(node,"letter_spacing").unwrap_or(0.);section.format.line_height=num(node,"line_height").map(|v|v.clamp(0.1,4096.));}
-                            job.justify=false;job.wrap.max_width=if wrapped || elided {width}else{f32::INFINITY};
-                            if elided {job.wrap.max_rows=1;job.wrap.break_anywhere=true;job.wrap.overflow_character=Some('…');}
-                            let galley=ui.fonts_mut(|f|f.layout_job(job));self.painted.put(paint_id,cache,galley.clone());galley
-                        });
-                        let label=egui::Label::new(galley);
-                        let label=if node.ports.get("wrap")==Some(&Value::Bool(true)){label.wrap()}else{label.extend()};
-                        if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
+                        label::inline(ui, node, paint_id, self.frame_palette, &mut self.numbers, &mut self.painted);
                     }
                     "button" => {
                         use toolkit::tooltip::TooltipResponse;
@@ -1786,31 +1858,10 @@ impl SceneView {
                                 (list_id, list, item)
                             }
                         });
-                        for activation in button.activations(&response) {
-                            let start = events.len();
+                        if button.enabled && crate::press::non_pointer_click(&response) {
                             route_event(&self.tree.name,id,node,target,events);
-                            if activation == toolkit::button::Activation::PointerPress {
-                                for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
-                            }
                         }
-                        let own = node.ports.contains_key("on_context") || crate::native_menu::has_context_menu(node);
-                        let (owner, source, item) = match route {
-                            Some((list_id, list, item)) if !own => (list_id, list, Some(item)),
-                            route => (id, &**node, route.map(|(_, _, item)| item)),
-                        };
-                        let at = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
-                        let entries = context_entries(source);
-                        let body = || context_body(&self.tree.name, owner, item);
-                        self.context_claimed |= response.secondary_clicked();
-                        if response.enabled() && !entries.is_empty() {
-                            if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
-                                events.push(Event { command: command.into_owned(), body: body() });
-                            }
-                        } else if at.is_some()
-                            && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
-                        {
-                            events.push(Event { command: command.into(), body: body() });
-                        }
+                        hit_rect = Some(response.interact_rect);
                     }
                     "field" | "toggle" => {
                         let mut properties = json!({"text":text(node,"label"),"placeholder":text(node,"placeholder"),"password":node.ports.get("password")});
@@ -1833,17 +1884,17 @@ impl SceneView {
                         crate::drawing::show(ui, &key, node);
                     }
                     "image" => {
-                        if text(node,"src")=="brand:cyclops" {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if let Some(icon)=self.scene_icon(node) {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
-                            ui.add(icon.image(ui.ctx(),colour).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if text(node,"src").starts_with("raster:") {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.allocate_ui(Vec2::new(w,h), |ui| {
-                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":text(node,"src"),"scene_size":[w,h]}));
+                        let size = crate::picture::extent(node, None);
+                        let source = text(node, "src");
+                        if source == "brand:cyclops" {
+                            let image = egui::Image::from_bytes("bytes://viu/cyclops.svg", include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice());
+                            ui.add(crate::picture::image(image, size, None));
+                        } else if let Some(icon) = self.scene_icon(node) {
+                            let colour = node_colour(ui.ctx(), node).unwrap_or(ui.visuals().text_color());
+                            ui.add(icon.image_sized(ui.ctx(), colour, size));
+                        } else if source.starts_with("raster:") {
+                            ui.allocate_ui(size, |ui| {
+                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":source,"scene_size":[size.x,size.y]}));
                             });
                         }
                     }
@@ -1851,47 +1902,72 @@ impl SceneView {
                         ui.add_space(num(node,"size").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32));
                     }
                     "list" => {
-                        let horizontal = text(node, "flow") == "horizontal";
-                        let wrapping = text(node, "flow") == "wrap";
-                        let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
-                        let list_rows = rows(node);
+                        let lists = self.measurement_nodes.as_ref().unwrap().2.clone();
+                        let nested = route.map(|(outer, _, item)| crate::templates::nested_key(outer, item["id"].as_str().unwrap_or_default(), id));
+                        let list_id = nested.as_deref().unwrap_or(id);
+                        let Some(data) = lists.get(list_id) else { return };
+                        let plan = Cells::new(node, data, Viewport::Inline {
+                            fill: node.ports.get("viewport") == Some(&Value::Bool(true)),
+                            stick: node.ports.get("stick_to_bottom") == Some(&Value::Bool(true)),
+                        });
                         let scroll_request = node.ports.get("scroll_to").cloned().unwrap_or(Value::Null);
                         let request_key = ui.scope_id().with((&key, "scroll-request"));
                         let scroll_target = if ui.ctx().data(|d| d.get_temp::<Value>(request_key)).as_ref() != Some(&scroll_request) {
                             ui.ctx().data_mut(|d| d.insert_temp(request_key, scroll_request.clone()));
                             scroll_request["id"].as_str().map(str::to_owned)
                         } else { None };
+                        // Register the viewport below its children but above the
+                        // enclosing row, without creating an extra tab stop.
+                        let shield = (nested.is_some() || data.shield).then(|| {
+                            let target = ui.make_persistent_id(("viewport", list_id, self.cell_scope));
+                            Cell::reserve(ui, target, Sense::click() - Sense::focusable_noninteractive())
+                        });
                         let mut draw = |ui: &mut egui::Ui| {
-                            for item in list_rows {
-                                if let Some(instance) =
-                                    item["id"].as_str().and_then(|id| data.instances.get(id))
-                                {
-                                    if wrapping {
-                                        let template = text(node, "row");
-                                        let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
+                            let widths = crate::flex::inline_widths(ui, &plan, &lists, |root, nodes| {
+                                intrinsic_text_width(ui, root, nodes, &self.tree.model, &mut self.numbers, false, 0)
+                            });
+                            for (index, (item_id, item, instance)) in plan.iter().enumerate() {
+                                    let template = plan.template;
+                                    let first_event = events.len();
+                                    if plan.flow == Flow::Wrap || widths.is_some() {
+                                        let width = widths.as_ref().map_or_else(
+                                            || intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0),
+                                            |widths| widths[index],
+                                        );
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
                                         ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32)), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                            self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
+                                            if widths.is_some() {
+                                                ui.set_width(width);
+                                                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                                            }
+                                            self.node(ui, template, instance, Some((list_id, node, item)), depth + 1, events);
                                         });
                                     } else {
                                         let top = ui.cursor().min;
                                         self.node(
                                             ui,
-                                            text(node, "row"),
+                                            template,
                                             instance,
-                                            Some((id, node, item)),
+                                            Some((list_id, node, item)),
                                             depth + 1,
                                             events,
                                         );
-                                        if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
+                                        if Some(item_id) == scroll_target.as_deref() {
                                             ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
                                         }
                                     }
+                                    if let Some(parent) = &data.parent {
+                                        for event in &mut events[first_event..] {
+                                            if event.body["node"] == list_id {
+                                                event.body["node"] = json!(id);
+                                            }
+                                            event.body["ancestors"] = parent.path();
+                                        }
+                                    }
                                     if let Some(c)=&mut capture {
-                                        let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
+                                        let row_key=format!("{item_id}#{template}");
                                         if let Some(rect)=self.list_part_rect(&row_key) {
-                                            let item_id=item["id"].as_str().unwrap_or("row");
                                             if c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true)) {
                                                 for (id, node) in instance.iter() {
                                                     if node.ports.get("__design_caption")==Some(&Value::Bool(true)) && let Some(rect)=self.list_part_rect(&format!("{item_id}#{id}")) {
@@ -1901,30 +1977,32 @@ impl SceneView {
                                             }
                                         }
                                     }
-                                }
                             }
                         };
-                        if wrapping {
-                            let gap = num(node, "gap").unwrap_or(0.);
+                        if plan.flow == Flow::Wrap {
+                            let gap = plan.gap;
                             ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
                                 ui.horizontal_wrapped(|ui| draw(ui));
                             });
-                        } else if horizontal {
+                        } else if plan.flow == Flow::Horizontal {
                             ui.horizontal(|ui| draw(ui));
-                        } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
-                            draw(ui);
-                        } else {
-                            let viewport=node.ports.get("viewport")==Some(&Value::Bool(true));
+                        } else if let Viewport::Inline { fill, stick } = plan.viewport {
                             let shown=egui::ScrollArea::vertical()
-                                .max_height(if viewport {ui.available_height()} else {280.0})
-                                .auto_shrink(if viewport {[false, false]} else {[true, true]})
-                                .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
-                                .id_salt(id)
+                                .max_height(if fill {ui.available_height()} else {280.0})
+                                .auto_shrink([!fill; 2])
+                                .stick_to_bottom(stick)
+                                .id_salt(list_id)
                                 .show(ui, |ui| draw(ui));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                             let _=shown;
+                        } else {
+                            draw(ui);
+                        }
+                        if let Some(mut shield) = shield {
+                            // ScrollAreaOutput.inner_rect precedes auto-shrink.
+                            shield.expand_to_include_rect(ui.min_rect());
                         }
                     }
                     "row" | "column" => {
@@ -1965,21 +2043,27 @@ impl SceneView {
                             if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::scrolling_tools(ui,&mut draw);}
                             return;
                         }
-                        let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
-                        let has_row_button = is_list_row && has_button(node, nodes, 0);
-                        let list_row_hit = has_row_button
-                            .then(|| {
-                                // Register before the children so their hits take priority.
-                                // Set the final extent on the same Ui without adding a tab stop.
-                                let origin = ui.available_rect_before_wrap().min;
-                                ui.new_child(egui::UiBuilder::new()
-                                    .id_salt("list-row-click")
-                                    .max_rect(egui::Rect::from_min_max(origin, origin))
-                                    .sense(Sense::click()))
-                            });
-                        let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
+                        let is_list_row = row_target.is_some();
+                        let own_click = node.ports.contains_key("on_click");
+                        let interactive = is_list_row || own_click
+                            || node.ports.contains_key("on_hover")
+                            || node.ports.contains_key("on_leave");
+                        // Match the shell's parent-first hit order when a child
+                        // owns an action. Keep ordinary rows in their old order.
+                        let scope = route.map_or("", |(list, _, _)| list);
+                        let reserve = interactive && self.reservations.get(scope)
+                            .is_some_and(|hits| hits.contains(&key));
+                        if reserve && sense.is_focusable() {
+                            // Selectable labels take clicks too. Text beside a
+                            // child action must still hit the enclosing row.
+                            ui.style_mut().interaction.selectable_labels = false;
+                        }
+                        let target = row_target.or_else(|| reserve.then(|| ui.make_persistent_id("list-parent")));
+                        let list_row_hit = target.filter(|_| reserve).map(|target| Cell::reserve(ui, target, sense));
+                        let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
-                        let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
+                        let cell_width = grown_cell.then(|| ui.available_width());
+                        let frame_width = cell_width.or(num(node,"width")).or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
                         let frame = egui::Frame::new()
                             .fill(Color32::TRANSPARENT)
@@ -2366,52 +2450,35 @@ impl SceneView {
                         if let Some(assignment)=assignment {
                             assignment.apply(&mut response.rect);
                         }
-                        if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
+                        if !node.ports.contains_key("background_radials") {
+                            let rect = row::background_rect(node, response.rect);
+                            ui.painter().set(radial_shape, egui::Shape::rect_filled(rect, num(node,"radius").unwrap_or(0.), background));
+                        }
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
-                        if is_list_row
-                            || node.ports.contains_key("on_click")
-                            || node.ports.contains_key("on_hover")
-                            || node.ports.contains_key("on_leave")
-                        {
-                            let hit = if let Some(mut row) = list_row_hit {
-                                row.expand_to_include_rect(response.rect);
-                                let hit = row.unique_id();
-                                drop(row);
-                                ui.ctx().read_response(hit).expect("list row hit area")
+                        if interactive {
+                            let hit = if let Some(target) = target {
+                                // The node scope owns min_height. Its padded
+                                // content can be shorter than the reported row.
+                                let mut rect = response.rect;
+                                if min_height.is_some() {
+                                    rect.max.y = rect.bottom().max(ui.min_rect().bottom());
+                                }
+                                let cell = Cell { rect, clip: ui.clip_rect() };
+                                cell.interact(ui, target, list_row_hit, sense)
                             } else {
-                                ui.interact(response.rect, response.id.with("click"), Sense::click())
+                                ui.interact(response.rect, response.id.with("click"), sense)
                             };
-                            // In a list every click sends the command of the list, so
-                            // the whole row is one button.
-                            let button = match route {
-                                Some((_, list, _)) => list.ports.contains_key("on_click") && text(list, "row") == id,
-                                None => node.ports.contains_key("on_click"),
-                            };
-                            if button {
-                                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes, route.is_some())));
-                            }
-                            if hit.has_focus() && hit.enabled() {
-                                let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                                let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
-                                toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
-                            }
-                            if (hit.hovered() || has_row_button && hit.contains_pointer())
+                            let over = hit.hovered() || (reserve || !own_click && !is_list_row) && hit.contains_pointer();
+                            if over
                                 && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
+                                && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
-                            let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
-                            let pointer_press = on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
-                            if pointer_press
-                                || (hit.clicked() && (!on_press || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)))) {
-                                let start = events.len();
-                                route_event(&self.tree.name, id, node, route, events);
-                                if pointer_press {
-                                    for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
-                                }
-                            }
+                            activate(ui, &self.tree.name, &hit, response.rect, events);
+                            hit_rect = Some(hit.interact_rect);
                             let body = |kind| {
-                                let mut body = json!({"scene":self.tree.name,"node":route.map_or(id, |(id,_,_)| id),"kind":kind});
+                                let owner = if own_click { id } else { route.map_or(id, |(list,_,_)| list) };
+                                let mut body = json!({"scene":self.tree.name,"node":owner,"kind":kind});
                                 if let Some((_,_,item)) = route { body["item"] = item.clone(); }
                                 body
                             };
@@ -2422,13 +2489,13 @@ impl SceneView {
                             // hover pass must preserve its events or replay entry.
                             let was = ui.ctx().data_mut(|d| {
                                 let was = d.get_temp::<bool>(hover_id).unwrap_or(false);
-                                d.insert_temp(hover_id, hit.hovered());
+                                d.insert_temp(hover_id, over);
                                 was
                             });
-                            if was && !hit.hovered() && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
+                            if was && !over && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
                                 events.push(Event { command: command.into(), body: body("leave") });
                             }
-                            if hit.hovered() && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
+                            if over && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
                                 events.push(Event { command: command.into(), body: body("hover") });
                             }
                         }
@@ -2456,54 +2523,36 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
-        let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        let own_context =
-            crate::native_menu::has_context_menu(node) || node.ports.contains_key("on_context");
-        let (owner, source) = if !own_context {
-            row_context.map_or((id, &**node), |(list_id, list, _)| (list_id, list))
-        } else {
-            (id, &**node)
-        };
-        if response.enabled()
-            && node.family != "button"
-            && (crate::native_menu::has_context_menu(source)
-                || source.ports.contains_key("on_context"))
+        if let Some(target) = row_target
+            && matches!(node.family.as_str(), "text" | "image" | "spacer")
+            && row_context.is_some_and(|(_, list, _)| {
+                list.ports.contains_key("on_click")
+                    || list.ports.contains_key("on_context")
+                    || crate::native_menu::has_context_menu(list)
+            })
         {
-            let entries = context_entries(source);
-            let at = ui
-                .input(|i| {
-                    i.pointer
-                        .secondary_clicked()
-                        .then(|| i.pointer.interact_pos())
-                        .flatten()
-                })
-                .filter(|pos| {
-                    !self.context_claimed
-                        && response.rect.intersect(ui.clip_rect()).contains(*pos)
-                        && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
-                });
-            self.context_claimed |= at.is_some();
-            let item = route.map(|(_, _, item)| item);
-            if entries.is_empty() {
-                if at.is_some()
-                    && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
-                {
-                    events.push(Event {
-                        command: command.into(),
-                        body: context_body(&self.tree.name, owner, item),
-                    });
+            if node.family == "spacer" {
+                if ui.layout().is_vertical() {
+                    response.rect.max.x = allocated.right();
+                } else {
+                    response.rect.max.y = allocated.bottom();
                 }
-            } else if let Some(command) =
-                toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries)
-            {
-                events.push(Event {
-                    command: command.into_owned(),
-                    body: item.map_or_else(
-                        || json!({}),
-                        |item| context_body(&self.tree.name, owner, Some(item)),
-                    ),
-                });
             }
+            let cell = Cell {
+                rect: response.rect,
+                clip: ui.clip_rect(),
+            };
+            let hit = cell.interact(ui, target, None, sense);
+            activate(ui, &self.tree.name, &hit, response.rect, events);
+            hit_rect = Some(hit.interact_rect);
+        }
+        if let Some((parent, cell, index)) = branch {
+            let rect = hit_rect.unwrap_or(response.rect);
+            if let Some(cell) = cell {
+                self.presses.place(cell, ui, rect);
+            }
+            self.presses.place(index, ui, rect);
+            self.press_parent = parent;
         }
         if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
@@ -2544,7 +2593,13 @@ impl SceneView {
                 .ctx()
                 .layer_transform_to_global(ui.layer_id())
                 .unwrap_or_default()
-                .mul_rect(bounds.intersect(ui.clip_rect()));
+                .mul_rect(
+                    Cell {
+                        rect: bounds,
+                        clip: ui.clip_rect(),
+                    }
+                    .visible(),
+                );
             if let Some((list_id, list, item)) = route {
                 if let Some(item) = item["id"].as_str() {
                     // Include the template root in the row node map and use
@@ -2600,21 +2655,14 @@ impl SceneView {
     }
 
     fn column_grows(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> bool {
-        node.family == "column"
-            && column_children(node, nodes)
-                .any(|(id, child)| self.column_child_visible(id, child) && grows(child))
+        node.family == "column" && self.visible_children(node, nodes).any(|(_, n)| grows(n))
     }
 
     /// For each child that a row draws, whether it takes all the room it is
     /// given. In a row that is not measured, only these families fill, and a
     /// width of the child's own comes before its `fill`.
     fn greedy_children(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> Vec<bool> {
-        children(node)
-            .filter_map(|id| Some((id, nodes.get(id)?)))
-            .filter(|(id, child)| {
-                child.ports.get("hidden") != Some(&Value::Bool(true))
-                    && self.column_child_visible(id, child)
-            })
+        self.visible_children(node, nodes)
             .map(|(_, child)| {
                 matches!(child.family.as_str(), "text" | "row" | "column" | "control")
                     // A titled group draws its own frame, without a fill.
@@ -2627,13 +2675,24 @@ impl SceneView {
             .collect()
     }
 
-    fn column_child_visible(&self, id: &str, node: &Node) -> bool {
+    fn node_visible(&self, id: &str, node: &Node) -> bool {
         !self.overlays.contains(id)
+            && node.ports.get("hidden") != Some(&Value::Bool(true))
             && node
                 .ports
                 .get("slot_only")
                 .and_then(Value::as_str)
                 .is_none_or(|slot| self.slots.contains_key(slot))
+    }
+
+    fn visible_children<'a>(
+        &self,
+        node: &'a Node,
+        nodes: &'a BTreeMap<String, Node>,
+    ) -> impl Iterator<Item = (&'a str, &'a Node)> {
+        children(node)
+            .filter_map(move |id| Some((id, nodes.get(id)?)))
+            .filter(move |(id, child)| self.node_visible(id, child))
     }
 
     #[expect(
@@ -2652,8 +2711,8 @@ impl SceneView {
         height: f32,
     ) {
         let area = ui.available_rect_before_wrap();
-        let cells: Vec<_> = column_children(node, nodes)
-            .filter(|(id, child)| self.column_child_visible(id, child))
+        let cells: Vec<_> = self
+            .visible_children(node, nodes)
             .map(|(id, child)| {
                 let cache = layout_height_key(
                     ui,
@@ -4451,6 +4510,9 @@ mod scene_button_tests {
                 "Card",
                 "Ced Details",
                 "Close",
+                // Each list item also has its own labelled test.more action.
+                "Details",
+                "Details",
                 "Sound",
                 "Term Details"
             ]
@@ -4633,12 +4695,85 @@ mod scene_button_tests {
     }
 }
 
-fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
-    depth < 128
-        && (node.family == "button"
-            || children(node)
-                .filter_map(|child| nodes.get(child))
-                .any(|child| has_button(child, nodes, depth + 1)))
+#[derive(Clone)]
+struct PressTarget {
+    node: String,
+    row: Option<(String, String)>,
+    cell: bool,
+}
+
+impl PressTarget {
+    fn resolve<'a>(&self, view: &'a SceneView) -> Option<(&'a Node, Value)> {
+        let (_, nodes, lists) = view.measurement_nodes.as_ref()?;
+        let mut body = json!({"scene":view.tree.name,"node":self.node});
+        let Some((list, item)) = &self.row else {
+            return Some((nodes.get(&self.node)?, body));
+        };
+        let data = lists.get(list)?;
+        let owner = data.owner(&view.tree, lists)?;
+        let node = if self.cell {
+            body["node"] = json!(data.node);
+            owner
+        } else {
+            data.instances.get(item)?.get(&self.node)?
+        };
+        if !self.cell && node.family == "list" {
+            body["ancestors"] = json!([{"list":list,"item":item}]);
+        } else {
+            body["item"] = data.item(owner, item)?.clone();
+            if let Some(parent) = &data.parent {
+                body["ancestors"] = parent.path();
+            }
+        }
+        Some((node, body))
+    }
+}
+
+impl SceneView {
+    fn dispatch_presses(&mut self, ui: &mut egui::Ui, events: &mut Vec<Event>) {
+        use crate::press::Kind;
+        let mut opening = None;
+        for action in self.presses.finish(ui) {
+            let Some((source, mut body)) = action.target.resolve(self) else {
+                continue;
+            };
+            let port = if action.kind == Kind::Context {
+                if crate::native_menu::has_context_menu(source) {
+                    self.open_context = Some((action.id.with("context-menu"), action.target));
+                    opening = Some(action.pos);
+                    continue;
+                }
+                body["kind"] = json!("context");
+                "on_context"
+            } else {
+                body["kind"] = json!("click");
+                if action.kind == Kind::Press {
+                    body["activation"] = json!("pointer");
+                }
+                "on_click"
+            };
+            if let Some(command) = source.ports.get(port).and_then(Value::as_str) {
+                events.push(Event {
+                    command: command.into(),
+                    body,
+                });
+            }
+        }
+        if let Some((id, target)) = self.open_context.take()
+            && let Some((node, mut body)) = target.resolve(self)
+        {
+            let entries = context_entries(node);
+            if let Some(command) = toolkit::menu::context_over(ui, id, opening, &entries) {
+                body["kind"] = json!("context");
+                events.push(Event {
+                    command: command.into_owned(),
+                    body,
+                });
+            } else if toolkit::menu::context_is_open(ui.ctx(), id) {
+                self.open_context = Some((id, target));
+            }
+        }
+    }
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
@@ -4649,12 +4784,14 @@ fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
         })
 }
 
-fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
-    let mut body = json!({"scene":scene,"node":owner,"kind":"context"});
-    if let Some(item) = item {
-        body["item"] = item.clone();
+fn instance_key(route: Option<(&str, &Node, &Value)>, id: &str) -> String {
+    match route {
+        None => id.to_owned(),
+        Some((list, _, item)) if list.starts_with('@') => {
+            crate::templates::nested_key(list, item["id"].as_str().unwrap_or_default(), id)
+        }
+        Some((_, _, item)) => format!("{}#{id}", item["id"].as_str().unwrap_or_default()),
     }
-    body
 }
 
 fn route_event(
@@ -4745,15 +4882,7 @@ fn num(node: &Node, port: &str) -> Option<f32> {
 /// The `color` port of a text or symbolic icon: hex, `panel.*` or `design.*`.
 /// `None` when it is missing or unknown, so the painter keeps its own ink.
 fn node_colour(ctx: &egui::Context, node: &Node) -> Option<Color32> {
-    let name = text(node, "color");
-    color(name).or_else(|| {
-        let role = if name.starts_with("panel.") {
-            name
-        } else {
-            name.strip_prefix("design.")?
-        };
-        crate::appearance::colour(ctx, role)
-    })
+    scene_paint(ctx, text(node, "color"))
 }
 fn color(s: &str) -> Option<Color32> {
     let s = s.strip_prefix('#')?;
@@ -4767,67 +4896,6 @@ fn color(s: &str) -> Option<Color32> {
         byte(4)?,
         if s.len() == 8 { byte(6)? } else { 255 },
     ))
-}
-
-fn rendered_number(
-    ui: &egui::Ui,
-    node: &Node,
-    numbers: &mut crate::numbers::Numbers,
-) -> Option<String> {
-    node.ports.get("number").map(|spec| {
-        // Use the stable, list-scoped identity, independent of the animation sample.
-        let identity = node
-            .ports
-            .get("__measure_identity")
-            .and_then(Value::as_u64)
-            .unwrap_or(node as *const Node as usize as u64);
-        numbers.text(
-            ui,
-            &identity.to_string(),
-            spec,
-            node.ports.get("motion") != Some(&Value::Bool(false)),
-        )
-    })
-}
-
-fn text_baseline(ui: &egui::Ui, node: &Node, numbers: &mut crate::numbers::Numbers) -> f32 {
-    let number = rendered_number(ui, node, numbers);
-    let cache = natural_size_key(node).with((
-        "baseline",
-        number.as_deref(),
-        ui.pixels_per_point().to_bits(),
-        font_state_key(ui),
-    ));
-    if let Some(v) = measure_get::<f32>(ui, cache) {
-        return v;
-    }
-    let bounded_runs = measurement_runs(node, true, number.as_deref());
-    let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-    let mut job = crate::spans::job(
-        ui,
-        &bounded_runs,
-        num(node, "size").unwrap_or(13.),
-        node.ports.get("mono") == Some(&Value::Bool(true)),
-        bold,
-        Color32::WHITE,
-        (
-            node.ports.get("font").and_then(Value::as_str),
-            num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-            node.ports.get("mono_font").and_then(Value::as_str),
-        ),
-    );
-    for s in &mut job.sections {
-        s.format.line_height = num(node, "line_height").map(|v| v.clamp(0.1, 4096.));
-    }
-    record_measurement_work();
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let value = g
-        .rows
-        .first()
-        .and_then(|r| r.glyphs.first().map(|glyph| r.pos.y + glyph.pos.y))
-        .unwrap_or(0.);
-    measure_put(ui, cache, value);
-    value
 }
 
 fn bounded_layout(value: f32, maximum: f32) -> f32 {
@@ -4986,11 +5054,9 @@ fn column_children<'a>(
         .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
 }
 
-/// What a clickable row or column is called: the text drawn in it, else the
-/// title of its hover tip, as when it shows only an icon. A row inside it with a
-/// click of its own is left out, except in a list, where the whole row is one
-/// button.
-fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
+/// Use visible text or, for an icon, the hover tip title. A list item keeps
+/// its full label even when a child action also has a name of its own.
+pub(crate) fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
     fn collect(
         node: &Node,
         nodes: &BTreeMap<String, Node>,
@@ -5152,6 +5218,14 @@ fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, v
 
 #[cfg(test)]
 mod length_tests;
+
+#[cfg(test)]
+thread_local! {
+    static RESERVATION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod reservation_tests;
 
 #[cfg(test)]
 mod measurement_cache_tests {
@@ -5426,47 +5500,7 @@ fn intrinsic_text_width(
             font_state_key(ui),
         ));
         let sizes = measure_get::<(f32, f32)>(ui, cache).unwrap_or_else(|| {
-            let runs = measurement_runs(node, false, number.as_deref());
-            let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-            let mut job = crate::spans::job(
-                ui,
-                &runs,
-                num(node, "size").unwrap_or(13.),
-                node.ports.get("mono") == Some(&Value::Bool(true)),
-                bold,
-                Color32::WHITE,
-                (
-                    node.ports.get("font").and_then(Value::as_str),
-                    num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-                    node.ports.get("mono_font").and_then(Value::as_str),
-                ),
-            );
-            for s in &mut job.sections {
-                s.format.extra_letter_spacing = num(node, "letter_spacing").unwrap_or(0.);
-            }
-            record_measurement_work();
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let natural = galley.size().x;
-            let mut minimum = 0.0_f32;
-            let mut start = None;
-            let mut seen = 0;
-            'rows: for row in &galley.rows {
-                for glyph in &row.glyphs {
-                    seen += 1;
-                    if seen > 4096 {
-                        minimum = natural;
-                        break 'rows;
-                    }
-                    if glyph.chr.is_whitespace() {
-                        start = None;
-                    } else {
-                        let begin = *start.get_or_insert(glyph.pos.x);
-                        minimum = minimum.max(glyph.max_x() - begin);
-                    }
-                }
-                start = None;
-            }
-            let result = (natural, minimum);
+            let result = label::widths(ui, node, number.as_deref());
             measure_put(ui, cache, result);
             result
         });
@@ -5503,7 +5537,7 @@ fn intrinsic_text_width(
     }
     if !matches!(node.family.as_str(), "column" | "row" | "grid") {
         let width = match node.family.as_str() {
-            "image" => image_extent(node).x,
+            "image" => crate::picture::extent(node, None).x,
             "drawing" => num(node, "w").unwrap_or(280.),
             "spacer" => num(node, "size").unwrap_or(8.),
             "field" => ui.spacing().text_edit_width,
@@ -5679,15 +5713,9 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        toolkit::button::paint_outline(
-            ui.painter(),
-            rect.shrink(0.5),
-            num(node, "radius").unwrap_or_else(|| {
-                toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
-            }),
-            num(node, "outline_offset").unwrap_or_default(),
-            egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
-        );
+        let radius = num(node, "radius")
+            .unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32);
+        row::outline(ui.painter(), node, rect.shrink(0.5), radius, outline);
     }
 }
 
@@ -5707,32 +5735,6 @@ mod icon_colour_tests;
 #[cfg(test)]
 #[path = "view_list_scroll_tests.rs"]
 mod list_scroll_tests;
-fn image_extent(node: &Node) -> egui::Vec2 {
-    // Share the image painter's sizing contract with intrinsic layout.
-    let default = if text(node, "src").starts_with("raster:") {
-        320.
-    } else if text(node, "src").starts_with("icon:") {
-        24.
-    } else {
-        200.
-    };
-    let w = num(node, "w")
-        .or_else(|| {
-            text(node, "src")
-                .starts_with("icon:")
-                .then(|| num(node, "h"))
-                .flatten()
-        })
-        .unwrap_or(default);
-    egui::vec2(
-        w,
-        num(node, "h").unwrap_or(if text(node, "src").starts_with("raster:") {
-            180.
-        } else {
-            w
-        }),
-    )
-}
 fn prepare_measurements(
     nodes: &mut BTreeMap<String, Node>,
     scene: &str,
@@ -5880,45 +5882,10 @@ fn record_measurement_work() {
     #[cfg(test)]
     MEASUREMENT_WORK.set(MEASUREMENT_WORK.get() + 1);
 }
-fn font_state_key(ui: &egui::Ui) -> u64 {
+pub(crate) fn font_state_key(ui: &egui::Ui) -> u64 {
     ui.ctx()
         .data(|d| d.get_temp::<u64>(egui::Id::unique("scene-font-state")))
         .unwrap_or(0)
-}
-fn measurement_runs(node: &Node, first_line: bool, number: Option<&str>) -> Value {
-    let mut left = 4096;
-    let mut out = Vec::new();
-    if let Some(runs) = node.ports.get("spans").and_then(Value::as_array) {
-        for run in runs.iter().take(64) {
-            let source = run["text"].as_str().unwrap_or("");
-            let text: String = source
-                .chars()
-                .take(left)
-                .take_while(|c| !first_line || *c != '\n')
-                .collect();
-            left -= text.chars().count();
-            let mut bounded = serde_json::Map::new();
-            for key in ["bold", "mono", "role", "color", "highlight", "strike"] {
-                if let Some(v) = run.get(key) {
-                    bounded.insert(key.into(), v.clone());
-                }
-            }
-            bounded.insert("text".into(), json!(text));
-            out.push(Value::Object(bounded));
-            if left == 0 || first_line && source.as_bytes().iter().take(4096).any(|c| *c == b'\n') {
-                break;
-            }
-        }
-    } else {
-        let text: String = number
-            .unwrap_or_else(|| text(node, "text"))
-            .chars()
-            .take(4096)
-            .take_while(|c| !first_line || *c != '\n')
-            .collect();
-        out.push(json!({"text":text}));
-    }
-    Value::Array(out)
 }
 fn cross_align<'a>(node: &'a Node, fallback: &'a str) -> &'a str {
     node.ports
