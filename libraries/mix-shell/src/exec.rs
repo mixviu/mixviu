@@ -651,14 +651,21 @@ pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
         return false;
     };
     let mut words = inner[..end - 1].split_whitespace();
-    words.next().is_some_and(|cmd| cmd.starts_with(char::is_alphabetic))
-        && words.next().is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
+    words
+        .next()
+        .is_some_and(|cmd| cmd.starts_with(char::is_alphabetic))
+        && words
+            .next()
+            .is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
 }
 
 /// Only show literal words that mean the same in a Mix list. Never expand
 /// shell variables, globs or substitutions just to construct a diagnostic.
 fn plain_words(text: &str) -> Option<Vec<String>> {
-    if !text.chars().all(|c| c.is_alphanumeric() || " \t'\"-_./:=,@+%".contains(c)) {
+    if !text
+        .chars()
+        .all(|c| c.is_alphanumeric() || " \t'\"-_./:=,@+%".contains(c))
+    {
         return None;
     }
     let words = shell_tokenize(text, &NoVars);
@@ -751,7 +758,9 @@ pub fn refuse_bash_keywords_in(
                 return Err(refusal);
             }
             if head == "for"
-                && items.get(index + 1).is_some_and(|(_, next)| head_word(next) == "do")
+                && items
+                    .get(index + 1)
+                    .is_some_and(|(_, next)| head_word(next) == "do")
                 && let Some(rest) = piece.strip_prefix("for ")
                 && let Some((var, words)) = rest.trim().split_once(" in ")
                 && var.starts_with('$')

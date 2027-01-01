@@ -1319,7 +1319,8 @@ impl Parser {
         let opener = self.pos;
         self.advance(); // skip 'function'
         let name = self.expect_identifier()?;
-        let (params, body) = self.parse_function_tail(opener, /*expression_position=*/ false)?;
+        let (params, body) =
+            self.parse_function_tail(opener, /*expression_position=*/ false)?;
         Ok(StmtKind::FunctionDef { name, params, body })
     }
 

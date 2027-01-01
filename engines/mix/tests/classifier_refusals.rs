@@ -509,7 +509,11 @@ fn bash_status_uses_the_previous_simple_command() {
     std::fs::write(dir.path().join("Makefile"), "all:\n").unwrap();
     for (source, argv, expected) in [
         (r#"make; echo "rc=$?""#, r#"["make"]"#, "0\n"),
-        ("ls /nonexistent; echo $?", r#"["ls", "/nonexistent"]"#, "2\n"),
+        (
+            "ls /nonexistent; echo $?",
+            r#"["ls", "/nonexistent"]"#,
+            "2\n",
+        ),
         ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
     ] {
@@ -555,7 +559,12 @@ fn process_substitution_with_an_unknown_program_is_still_bash() {
     let (code, _, err) = run(&["-c", source]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("process substitution. Use a file"), "{err}");
-    for source in ["$x = 1; $x < (2)", "a < (b)", "a <(b)", "$x = 1; if $x <(2) then end"] {
+    for source in [
+        "$x = 1; $x < (2)",
+        "a < (b)",
+        "a <(b)",
+        "$x = 1; if $x <(2) then end",
+    ] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 0, "{source}: {err}");
     }
