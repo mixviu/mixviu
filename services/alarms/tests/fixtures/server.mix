@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A single-threaded HTTP fixture. The SSE response stays open while
+-- subsequent connections read or change the server's page.
+$base = env("HOME")
+$server = tcp_listen("127.0.0.1", 0)
+write_atomic($base .. "/port", to_string(tcp_local_addr($server).port))
+$stats = {opens: 0, gets: 0, marks: [], refused: 0}
+$page = []
+$mode = "updated"
+$stream = nil
+loop
+  $h = tcp_accept($server, {timeout: 5})
+  if $h == nil then break end
+  $path = split(tcp_recv_line($h), " ")[1]
+  $size = 0
+  $auth = false
+  loop
+    $line = tcp_recv_line($h)
+    if $line == "" then break end
+    if starts_with(lower($line), "content-length:") then $size = to_number(trim(split($line, ":")[1])) end
+    if starts_with(lower($line), "authorization: basic ") then $auth = true end
+  end
+  $body = {}
+  if $size > 0 then
+    $buf = buffer()
+    while $size > 0
+      $chunk = tcp_recv($h, {max: $size})
+      buffer_push($buf, $chunk)
+      $size = $size - bytes_len($chunk)
+    end
+    $body = json_parse(bytes_to_string($buf))
+  end
+  $code = "200 OK"
+  $response = {}
+  if $path == "/control" then
+    $mode = $body.mode ?? $mode
+    if $body.list != nil then
+      $page = $body.list
+      if $stream != nil then tcp_send($stream, "event: state\ndata: {\"changed\":{\"7\":{\"Alarm\":\"2\"}}}\n\n") end
+    end
+    if $body.check == true and $stream != nil then
+      try $chunk = tcp_recv($stream, {timeout: 0.01}) catch $closed $stream = nil end
+    end
+    $response = merge($stats, {closed: $stream == nil})
+  elif not $auth then
+    raise("AUTH", "missing basic auth")
+  elif $path == "/.well-known/jmap" then
+    $response = {primaryAccounts: {"urn:ietf:params:jmap:mail": "7"}}
+  elif $path == "/jmap/eventsource?types=Alarm&closeafter=no&ping=30" then
+    if $mode == "refused" then
+      $stats.refused = $stats.refused + 1
+      $code = "401 Unauthorized"
+    else
+      $stats.opens = $stats.opens + 1
+      $stream = $h
+      tcp_send($h, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+      continue
+    end
+  elif $path == "/jmap" then
+    $m = $body.methodCalls[0]
+    if $m[1].accountId != "7" then raise("ACCOUNT", "wrong server account") end
+    if $m[0] == "Alarm/get" then
+      if not has_key($m[1], "ids") or $m[1].ids != nil then raise("GET", "expected ids null") end
+      $stats.gets = $stats.gets + 1
+      $v = {list: $page}
+    elif $m[0] == "Alarm/set" then
+      $stats.marks = concat($stats.marks, [$m[1].update])
+      $id = keys($m[1].update)[0]
+      $v = {updated: nil, notUpdated: {}}
+      if $mode == "updated" then
+        $v.updated = {}
+        $v.updated[$id] = nil
+      elif $mode == "offline" then
+        tcp_close($h)
+        continue
+      else
+        $v.notUpdated[$id] = {type: $mode}
+      end
+      if $mode != "serverFail" then $page = [] end
+    else
+      raise("METHOD", "unexpected call")
+    end
+    $response = {methodResponses: [[$m[0], $v, $m[2]]]}
+  else
+    raise("PATH", "unexpected endpoint")
+  end
+  $json = json_encode($response)
+  tcp_send($h, "HTTP/1.1 " .. $code .. "\r\nConnection: close\r\nContent-Length: " .. to_string(byte_length($json)) .. "\r\n\r\n" .. $json)
+  tcp_close($h)
+end

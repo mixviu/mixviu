@@ -57,6 +57,7 @@ end
 fn plan($accounts, $open, $slots = 3)
   $keep = []
   $queue = []
+  $rest = []
   $old = []
   $more = false
   for $id in keys($accounts)
@@ -66,17 +67,21 @@ fn plan($accounts, $open, $slots = 3)
       $key = $id .. "/" .. $pair
       $mode = $a.shown[$pair]
       if $mode == "quiet" then continue end
-      if $mode == "old" then
+      if $mode == "marking" then
+        $slots = $slots - 1
+      elif $mode == "old" then
         push($old, $key)
       elif $open[$key] != nil then
         push($keep, $key)
       elif $a.rows[$pair] != nil then
         push($queue, $key)
+      elif contains(($open.rest ?? {}).members ?? [], $key) then
+        -- A restart can recover the count before the first complete read.
+        push($rest, $key)
       end
     end
   end
   $want = {}
-  $rest = []
   for $key in concat($keep, $queue)
     if $slots <= 0 then
       push($rest, $key)

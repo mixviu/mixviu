@@ -1,0 +1,335 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- mix --serve alarms.mix --name alarms
+$cards = require("lib/cards.mix")
+$mail = require("lib/mail.mix")
+$here = dirname(realpath(script_path()))
+$dir = env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/alarms"
+$file = $dir .. "/state.json"
+$secret = $mail.secrets()
+-- Match Email's session binding (apps/email/wire.mix).
+$binding = {instance: env("MIX_INSTANCE", env("MIX_SETTINGS_INSTANCE", hostname())), profile: "default"}
+-- lint: globals S
+$S = {accounts: {}, live: {}, open: {}, results: {}, timers: {}, saved: {}, ready: false}
+if is_file($file) then
+  $disk = json_parse(read_file($file))
+  $S.saved = $disk.shown
+  $S.open = $disk.open
+  -- Never replay a write whose outcome was lost in a restart.
+  for $id in keys($S.saved)
+    for $pair in keys($S.saved[$id])
+      if $S.saved[$id][$pair] == "marking" then $S.saved[$id][$pair] = "failed" end
+    end
+  end
+end
+
+fn save()
+  $shown = {}
+  for $id in keys($S.live) $shown[$id] = $S.live[$id].shown end
+  $disk = {shown: $shown, open: $S.open}
+  if deep_eq($disk, $S.last) then return end
+  if not is_dir($dir) then mkdir($dir, {parents: true}) end
+  chmod($dir, 0o700)
+  $tmp = $file .. "." .. uuid()
+  write_new($tmp, json_encode($disk), 0o600)
+  rename($tmp, $file)
+  $S.last = $disk
+end
+
+fn internal() = len(keys($event.headers ?? {})) == 0
+fn state($id, $name)
+  if $S.accounts[$id].state != $name then
+    $S.accounts[$id].state = $name
+    $S.accounts[$id].since = now_iso()
+  end
+end
+
+fn notify_call($cmd, $body)
+  send notify $cmd body=$body timeout=3
+  return {rc: $rc, value: $reply}
+end
+
+-- Reconcile withdrawals first. A full shared button budget falls back to
+-- the count and the next notification.closed/answered frees a slot.
+fn render($slots = 3)
+  if not $S.ready then return end
+  $p = $cards.plan($S.live, $S.open, $slots)
+  for $key in $p.close
+    $r = notify_call("notify.close", {id: $S.open[$key].id})
+    if not contains([0, 14, 15], $r.rc) then return end
+    $S.open = delete($S.open, $key)
+  end
+  $used = 0
+  for $key in keys($p.want)
+    $v = $p.want[$key]
+    $single = not contains(["old", "rest"], $key)
+    if $v.post == nil then
+      $S.open[$key].members = $v.members
+    else
+      $req = uuid()
+      $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", request_id: $req})
+      $r = notify_call("notify.send", $post)
+      if $r.rc == 16 and $single then
+        render($used)
+        return
+      end
+      if $r.rc != 0 then break end
+      $S.open[$key] = {id: $r.value.id, request: $req, members: $v.members}
+      if not $single then $S.open[$key].post = $v.post end
+      save()
+    end
+    if $single then $used = $used + 1 end
+  end
+  save()
+end
+
+fn cancel_read($id)
+  $timer = $S.accounts[$id].timer
+  if $timer != nil then
+    cancel_timer($timer)
+    $S.timers = delete($S.timers, $timer)
+    $S.accounts[$id].timer = nil
+  end
+end
+fn halt($id, $why)
+  cancel_read($id)
+  $watch = $S.accounts[$id].watch
+  if $watch != nil then
+    $S.accounts[$id].watch = nil
+    $unused = process_unwatch($watch)
+  end
+  state($id, $why)
+end
+fn start_child($id)
+  halt($id, "connecting")
+  $c = $S.accounts[$id].conf
+  $public = {id: $id, email: $c.email, url: $c.url, ca_path: $c.ca_path}
+  $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix", json_encode($public)],
+    {tag: $id, overflow: "block"})
+end
+
+-- Serialise reads and Seen for one account. Other streams and the Bus keep
+-- moving while a request waits. A new account generation drops late results.
+fn enqueue($id, $pair = nil, $followup = false)
+  $a = $S.accounts[$id]
+  if $a == nil then return end
+  $jobs = $a.jobs
+  push($jobs, {pair: $pair, followup: $followup})
+  $S.accounts[$id].jobs = $jobs
+  dispatch_next($id)
+end
+fn dispatch_next($id)
+  $a = $S.accounts[$id]
+  if $a.busy != nil or len($a.jobs) == 0 then return end
+  $j = $a.jobs[0]
+  $S.accounts[$id].jobs = slice($a.jobs, 1)
+  $S.accounts[$id].busy = uuid()
+  task_start("alarms.request", json_encode(merge($j, {id: $id, token: $S.accounts[$id].busy})))
+end
+fn job() = if type($event.args) == "map" then $event.args else json_parse($event.args) end
+on alarms.request async
+  if not internal() then
+    reply(10, "{}")
+    return
+  end
+  $j = job()
+  $a = $S.accounts[$j.id]
+  $out = {}
+  try
+    if $a.busy == $j.token and $a.account != nil and not contains(["waiting", "refused"], $a.state) then
+      $mark = if $j.pair == nil then nil else json_parse($j.pair)[0] end
+      $out = $mail.call($a.conf, $a.account, $mark)
+    end
+  catch $ignored end
+  $S.results[$j.token] = $out
+end
+on alarms.request
+  if not internal() then return end
+  $j = job()
+  $id = $j.id
+  $r = $S.results[$j.token] ?? {}
+  $S.results = delete($S.results, $j.token)
+  if ($S.accounts[$id] ?? {}).busy != $j.token then return end
+  if $r.stop != nil then halt($id, $r.stop) end
+  if $j.pair != nil then
+    if $r.gone == true then
+      $S.live[$id].rows = delete($S.live[$id].rows, $j.pair)
+      $S.live[$id].shown = delete($S.live[$id].shown, $j.pair)
+      enqueue($id)
+    elif $S.live[$id].shown[$j.pair] != nil then
+      $S.live[$id].shown[$j.pair] = "failed"
+    end
+  elif $r.page != nil then
+    $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
+    $S.live[$id] = $next
+    cancel_read($id)
+    if $next.delay != nil then
+      $timer = timer_once($next.delay, "alarms")
+      $S.timers[$timer] = $id
+      $S.accounts[$id].timer = $timer
+    end
+  end
+  $S.accounts[$id].busy = nil
+  render()
+  dispatch_next($id)
+end
+on timer.tick
+  if not internal() then return end
+  $id = $S.timers[$event.args.id]
+  if $id == nil then return end
+  $S.timers = delete($S.timers, $event.args.id)
+  $S.accounts[$id].timer = nil
+  enqueue($id, nil, true)
+end
+on proc.line
+  $e = $event.args
+  if not internal() or ($S.accounts[$e.tag] ?? {}).watch != $e.watch then return end
+  $id = $e.tag
+  if starts_with($e.line, "open ") then
+    $S.accounts[$id].account = substr($e.line, 5)
+    state($id, "open")
+    enqueue($id)
+  elif $e.line == "look" then
+    enqueue($id)
+  elif contains(["connecting", "waiting", "refused"], $e.line) then
+    state($id, $e.line)
+  end
+end
+on proc.watch_exited
+  $e = $event.args
+  if not internal() or ($S.accounts[$e.tag] ?? {}).watch != $e.watch then return end
+  $S.accounts[$e.tag].watch = nil
+  if not contains(["waiting", "refused"], $S.accounts[$e.tag].state) then start_child($e.tag) end
+end
+
+-- Treat the topic only as a hint. Verify the recorded request and outcome
+-- with notifyd itself before writing to a calendar.
+fn settled($key)
+  $v = $S.open[$key]
+  $r = notify_call("notify.get", {id: $v.id})
+  if not contains([0, 14], $r.rc) then return end
+  $same = $r.rc == 0 and $r.value.request_id == $v.request
+  if $same and $r.value.status == "open" then return end
+  $S.open = delete($S.open, $key)
+  for $member in $v.members
+    $id = split($member, "/")[0]
+    $pair = substr($member, len($id) + 1)
+    if $S.live[$id] == nil or $S.live[$id].shown[$pair] == nil then continue end
+    $S.live[$id].shown[$pair] = "quiet"
+    if $same and $r.value.outcome.kind == "action" and $r.value.outcome.action == "seen" then
+      $S.live[$id].shown[$pair] = "marking"
+      enqueue($id, $pair)
+    end
+  end
+end
+fn changed($number = nil)
+  if not $S.ready then return end
+  for $key in keys($S.open)
+    if $number == nil or $S.open[$key].id == $number then settled($key) end
+  end
+  render()
+end
+subscribe("notify.changed")
+on notification.answered
+  changed($event.args.id)
+end
+on notification.closed
+  changed($event.args.id)
+end
+
+fn settings()
+  send settingsd settings.get body={binding: $binding, view: "values", keys: ["email.accounts"]} timeout=3
+  if $rc != 0 or not deep_eq($reply.binding, $binding) then return end
+  $entries = $reply.values["email.accounts"] ?? []
+  $ids = map($entries, fn($e) = $e.id)
+  for $id in keys($S.accounts)
+    if not contains($ids, $id) then
+      halt($id, "off")
+      $S.accounts = delete($S.accounts, $id)
+      $S.live = delete($S.live, $id)
+    end
+  end
+  for $c in $entries
+    $id = $c.id
+    $before = $S.accounts[$id]
+    if $before != nil and deep_eq($before.conf, $c) then continue end
+    $same = $before != nil and $before.conf.enabled and $before.conf.url == $c.url and $before.conf.email == $c.email
+    if $before != nil then halt($id, "off") end
+    $S.accounts[$id] = {conf: $c, jobs: []}
+    if not $same or not $c.enabled then $S.live[$id] = $cards.fresh() end
+    if $c.enabled then
+      if not $S.ready then $S.live[$id] = $cards.fresh($S.saved[$id] ?? {}) end
+      start_child($id)
+    else
+      state($id, "off")
+    end
+  end
+  $S.saved = {}
+  $S.ready = true
+  changed()
+end
+subscribe("settingsd.desktop.keys.default.email")
+on settingsd.desktop.keys.default.email
+  settings()
+end
+subscribe("noded.props.changed")
+on noded.props.changed
+  $e = $event.args
+  if $e.path != "services.registered" then return end
+  if contains($e.new ?? [], "settingsd") and not contains($e.old ?? [], "settingsd") then settings() end
+  if contains($e.new ?? [], "notify") and not contains($e.old ?? [], "notify") then changed() end
+end
+on bus.connected
+  settings()
+end
+on bus.gap
+  settings()
+end
+
+-- Email may create its config directory after settings.apply, and may
+-- replace just the password without changing settings at all.
+fn watch_secret()
+  $parent = dirname($secret)
+  while not is_dir($parent) $parent = dirname($parent) end
+  if $S.parent == $parent then return end
+  if $S.fs != nil then fs_unwatch($S.fs) end
+  $S.parent = $parent
+  $S.fs = fs_watch($parent)
+end
+on fs.changed
+  if not internal() then return end
+  $hit = $event.args.overflow == true
+  for $c in $event.args.changes ?? []
+    if $c.path == $secret or $c.old_path == $secret or starts_with($secret, $c.path .. "/") then $hit = true end
+  end
+  if not $hit then return end
+  watch_secret()
+  for $id in keys($S.accounts)
+    if $S.accounts[$id].conf.enabled then start_child($id) end
+  end
+end
+if not is_reload_candidate() then watch_secret() end
+on lifecycle.commit
+  watch_secret()
+  settings()
+end
+
+on alarms.status desc "Email account ids, stream state, since and ringing count"
+  $rows = []
+  for $id in keys($S.accounts)
+    $a = $S.accounts[$id]
+    push($rows, {id: $id, state: $a.state, since: $a.since, ringing: len(keys($S.live[$id].rows))})
+  end
+  reply(0, json_encode({accounts: $rows}))
+end
+on alarms.list desc "Ringing alarms by account for the local owner"
+  $h = $event.headers ?? {}
+  $peer = if $h.broker_principal == nil then {} else json_parse($h.broker_principal) end
+  if $h.broker_origin != "local" or starts_with($h.from ?? "", "mcp-s-") or ($peer.unix_uid ?? uid()) != uid() then
+    reply(10, json_encode({error_code: "NOT_ALLOWED"}))
+    return
+  end
+  $out = {}
+  for $id in keys($S.live) $out[$id] = values($S.live[$id].rows) end
+  reply(0, json_encode({accounts: $out}))
+end

@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- One owned process per account. No credentials in the control channel.
+$mail = require("lib/mail.mix")
+$conf = json_parse(args()[0])
+$kind = ""
+$wait = 0.2
+fn heard($line)
+  global $kind, $wait
+  if starts_with($line, "event:") then
+    $kind = trim(substr($line, 6))
+  elif starts_with($line, "data:") then
+    $wait = 0.2
+    if $kind == "state" then print("look") end
+  end
+  return true
+end
+
+fn connect_stream()
+  $s = $mail.request($conf)
+  if $s.value == nil then return $s.stop end
+  $account = $s.value.primaryAccounts["urn:ietf:params:jmap:mail"]
+  if type($account) != "string" or not re_match($account, '^[0-9]+$') then return nil end
+  $h = $mail.headers($conf)
+  if $h == nil then return "waiting" end
+  $h.Accept = "text/event-stream"
+  $opts = $mail.options($conf, 0)
+  $opts.idle_timeout = 90
+  $opts.on_open = fn($r)
+    if $r.status != 200 then return false end
+    print("open " .. $account)
+    return true
+  end
+  $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Alarm&closeafter=no&ping=30",
+    fn($l) = heard($l), nil, $h, $opts)
+  if $r.status == 401 then return "refused" end
+  return nil
+end
+
+loop
+  $stop = nil
+  try $stop = connect_stream() catch $ignored end
+  if $stop != nil then
+    print($stop)
+    break
+  end
+  print("connecting")
+  sleep($wait)
+  $wait = min(30, $wait * 2)
+end

@@ -3,6 +3,12 @@ fn assert($ok)
   if not $ok then raise("FAILED", "unexpected card plan") end
 end
 $c = require("../scripts/lib/cards.mix")
+$mail = require("../scripts/lib/mail.mix")
+$file = {is_file: true, uid: uid(), perm: 0o400}
+assert($mail.private_file($file))
+assert(not $mail.private_file(merge($file, {uid: uid() + 1})))
+assert(not $mail.private_file(merge($file, {perm: 0o640})))
+assert(not $mail.private_file(merge($file, {is_file: false})))
 $now = date_parse("2027-01-02T01:00:00Z")
 $r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", start: {local: "2027-01-02T11:30:00"}}
 $past = merge($r, {due: "2027-01-01T23:59:59Z"})

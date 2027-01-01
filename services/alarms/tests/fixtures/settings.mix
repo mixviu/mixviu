@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$entries = []
+on fake.private
+  send alarms alarms.list timeout=1
+  reply(0, json_encode({code: $rc}))
+end
+on settings.get
+  reply(0, json_encode({binding: $event.args.binding, values: {"email.accounts": $entries}}))
+end
+on fake.set
+  $entries = $event.args.entries
+  $topic = "settingsd.desktop.keys.default.email"
+  publish($topic, "{}", {command: $topic})
+  reply(0, "{}")
+end

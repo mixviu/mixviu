@@ -1,0 +1,209 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$pb = require("../../../tests/lib/private_bus.mix")
+$bins = require("../../../tests/lib/binaries.mix")
+$mix = $bins.binary("mix")
+$here = dirname(realpath(script_path()))
+$tmp = "/tmp/alarms-" .. uuid()
+$home = $tmp .. "/home"
+$bus = $pb.start({dir: $tmp, name: "alarm-test"})
+$envs = merge($pb.client_env_unix($bus), {HOME: $home, PATH: env("PATH"), XDG_STATE_HOME: $home,
+  MIX_APP_HOME: $home .. "/email", MIX_STATS: "off"})
+$log = $home .. "/test.log"
+$secret = $home .. "/email/config/secrets.conf.mix"
+$pw = uuid()
+$email = "person@example.org"
+$pids = []
+$start = monotonic()
+
+fn check($ok, $label)
+  if not $ok then raise("FAILED", $label) end
+end
+fn until_ok($fn, $label)
+  $end = monotonic() + 1.3
+  loop
+    if $fn() then return end
+    check(monotonic() < $end, $label)
+    sleep(0.012)
+  end
+end
+fn launch($name, $path)
+  $argv = if $name == "" then [$mix, $path] else [$mix, "--serve", $path, "--name", $name] end
+  $pid = spawn($argv, {clear_env: true, env: $envs, die_with_parent: true, stdout: {file: $log, append: true}, stderr: "stdout"})
+  push($pids, $pid)
+  return $pid
+end
+fn clean($s)
+  check(not contains($s, $pw) and not contains($s, base64_encode($email .. ":" .. $pw)), "secret escaped")
+end
+fn ask($svc, $cmd, $b = {})
+  send $svc $cmd body=$b timeout=1
+  clean(json_encode($result))
+  if $rc != 0 then return nil end
+  return $reply
+end
+fn control($b = {})
+  return json_parse(http_request("POST", $url .. "/control", json_encode($b)).body)
+end
+fn status()
+  return ((ask("alarms", "alarms.status") ?? {}).accounts ?? [])[0] ?? {}
+end
+fn notes($all = false)
+  return ask("notify", "notify.list", {all: $all}) ?? []
+end
+fn cards($n)
+  until_ok(fn() = len(notes()) == $n, "expected " .. to_string($n) .. " cards")
+end
+fn set_accounts($entries)
+  check(ask("settingsd", "fake.set", {entries: $entries}) != nil, "settings change")
+end
+fn seen()
+  $card = notes()[0]
+  check(deep_eq($card.actions, [{id: "seen", label: "Seen"}]), "one fixed button")
+  check(ask("notify", "notify.action", {id: $card.id, action: "seen"}) != nil, "button accepted")
+end
+fn private_client()
+  export MIX_NODED_URL=$envs.MIX_NODED_URL
+  bus_reconnect()
+end
+fn inspect_process($pid)
+  $base = "/proc/" .. to_string($pid)
+  clean(read_file($base .. "/cmdline"))
+  clean(read_file($base .. "/environ"))
+end
+
+try
+  mkdir(dirname($secret), {parents: true})
+  launch("", $here .. "/fixtures/server.mix")
+  launch("notify", $here .. "/../../notifyd/scripts/notifyd.mix")
+  launch("settingsd", $here .. "/fixtures/settings.mix")
+  $listener = $here .. "/../scripts/alarms.mix"
+  $pid = launch("alarms", $listener)
+  until_ok(fn() = is_file($home .. "/port"), "fixture listening")
+  $url = "http://127.0.0.1:" .. trim(read_file($home .. "/port"))
+  $account = {id: "a", enabled: true, url: $url, email: $email}
+  until_ok(fn() = ask("settingsd", "settings.get", {binding: {}}) != nil, "settings ready")
+  set_accounts([$account])
+  until_ok(fn() = status().state == "waiting", "missing password waits")
+  write_new($secret, data_encode({schema_version: 1, passwords: {a: $pw}}), 0o644)
+  chmod($secret, 0o644)
+  sleep(0.07)
+  check(status().state == "waiting" and control().opens == 0, "world readable file refused")
+  chmod($secret, 0o600)
+  until_ok(fn() = control().gets == 1, "open reads before the first event")
+  $row = {id: "bell", due: now_iso(), title: "Appointment", place: "Room 7"}
+  control({list: [$row]})
+  cards(1)
+  check(notes()[0].summary == $row.title and contains(notes()[0].body, $row.place), "text from Alarm/get")
+  control({list: [$row]})
+  until_ok(fn() = control().gets == 3, "second push rereads")
+  check(len(notes(true)) == 1, "duplicate push")
+  $s = status()
+  check($s.state == "open" and $s.ringing == 1 and $s.since != nil and $s.id == "a" and len(keys($s)) == 4, "status fields")
+  launch("mcp-s-aaaa-test", $here .. "/fixtures/settings.mix")
+  until_ok(fn() = (ask("mcp-s-aaaa-test", "fake.private") ?? {}).code == 10, "agent refused")
+  private_client()
+  check(ask("alarms", "alarms.list").accounts.a[0].title == $row.title, "local owner")
+  inspect_process($pid)
+  $found = false
+  for $path in glob("/proc/" .. to_string($pid) .. "/task/*/children")
+    for $child in split(trim(read_file($path)), " ")
+      if $child != "" then
+        inspect_process($child)
+        $found = true
+      end
+    end
+  end
+  check($found, "inspected the listener child")
+  seen()
+  until_ok(fn() = control().gets == 4 and status().ringing == 0, "read after Seen")
+  check(deep_eq(control().marks, [{bell: {acknowledged: true}}]), "exact mark")
+  cards(0)
+  control({list: [$row]})
+  cards(1)
+  control({list: []})
+  cards(0)
+  check(len(control().marks) == 1, "marked elsewhere")
+  control({list: [$row]})
+  cards(1)
+  ask("notify", "notify.dismiss", {id: notes()[0].id})
+  cards(0)
+  $stopped = kill($pid, 15)
+  until_ok(fn() = control({check: true}).closed, "restart drops stream")
+  $pid = launch("alarms", $listener)
+  until_ok(fn() = status().ringing == 1, "restart read")
+  check(len(notes(true)) == 3 and len(control().marks) == 1 and len(notes()) == 0, "restart respects dismissal")
+  control({list: []})
+  until_ok(fn() = status().ringing == 0, "pair dropped")
+  control({list: [$row], mode: "serverFail"})
+  cards(1)
+  for $mode in ["serverFail", "offline"]
+    control({mode: $mode})
+    $count = len(control().marks)
+    seen()
+    until_ok(fn() = len(control().marks) > $count and len(notes()) == 1, "failed Seen restored")
+    check(contains(notes()[0].body, "Couldn't mark"), "failure message")
+  end
+  for $mode in ["notFound", "invalidProperties"]
+    control({mode: $mode, list: [$row]})
+    cards(1)
+    $before = control().gets
+    seen()
+    until_ok(fn() = status().ringing == 0 and control().gets > $before, $mode)
+    cards(0)
+  end
+  -- Compete with six unrelated buttons. The third slot becomes available
+  -- without a maild push, then a dismissal promotes the fourth alarm.
+  $others = []
+  for $i = 1 to 6
+    $b = ask("notify", "notify.send", {summary: "Other", actions: [{id: "ok", label: "OK"}]})
+    push($others, $b.id)
+  end
+  $four = map(["a", "b", "c", "d"], fn($k) = merge($row, {id: $k, title: $k}))
+  control({list: $four, mode: "updated"})
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "2 more alarms"), "shared budget")
+  ask("notify", "notify.close", {id: $others[0]})
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "1 more alarm"), "third slot")
+  $prior = len(notes(true))
+  $stopped = kill($pid, 15)
+  until_ok(fn() = control({check: true}).closed, "open cards survive restart")
+  $pid = launch("alarms", $listener)
+  until_ok(fn() = status().ringing == 4, "restart with overflow")
+  check(len(notes(true)) == $prior, "no repeat of open cards or count")
+  $one = filter(notes(), fn($n) = $n.summary == "a")[0]
+  ask("notify", "notify.dismiss", {id: $one.id})
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "d"), "promotion on dismissal")
+  cards(8)
+  check(len(control().marks) == 5, "no retry or mark on dismissal")
+  set_accounts([merge($account, {enabled: false})])
+  until_ok(fn() = status().state == "off" and control({check: true}).closed, "disabled closes socket")
+  cards(5)
+  control({mode: "refused"})
+  set_accounts([$account])
+  until_ok(fn() = status().state == "refused", "401")
+  sleep(0.28)
+  check(control().refused == 1, "401 stays asleep")
+  control({mode: "updated"})
+  set_accounts([merge($account, {name: "Changed"})])
+  until_ok(fn() = status().state == "open", "change restarts stream")
+  set_accounts([])
+  until_ok(fn() = status().id == nil and control({check: true}).closed, "removed")
+  $file = $home .. "/mix/alarms/state.json"
+  check(stat($file).perm == 0o600, "private state")
+  clean(read_file($file))
+  clean(read_file($home .. "/mix/notifyd/state.json"))
+  clean(read_file($bus.log))
+  clean(read_file($log))
+  print("PASS private Bus in " .. to_string(monotonic() - $start) .. " seconds")
+catch $message, $err
+  clean(read_file($log))
+  eprint(read_file($log))
+  eprint(json_encode(status()))
+  raise($err.code, $message)
+finally
+  for $p in $pids
+    if process_alive($p) then $sent = kill($p, 15) end
+  end
+  export MIX_NODED_URL=$bus.url
+  $pb.stop($bus)
+  run_argv_must(["rm", "-rf", $tmp])
+end

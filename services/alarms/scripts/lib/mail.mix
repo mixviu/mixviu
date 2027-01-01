@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Same absolute-root precedence as config::AppDirs::resolve("email").
+fn secrets()
+  for $v in ["MIX_APP_HOME", "MIX_APPS_HOME", "MIX_VAR", "MIX_ROOT", "XDG_STATE_HOME", "HOME"]
+    $base = env($v)
+    if not starts_with($base, "/") then continue end
+    $suffix = {MIX_APP_HOME: "", MIX_APPS_HOME: "/email", MIX_VAR: "/email",
+      MIX_ROOT: "/var/email", XDG_STATE_HOME: "/mix/email", HOME: "/.local/state/mix/email"}
+    return $base .. $suffix[$v] .. "/config/secrets.conf.mix"
+  end
+  raise("CONFIG", "No application root")
+end
+
+fn private_file($s)
+  return $s.is_file and $s.uid == uid() and contains([0o400, 0o600], $s.perm)
+end
+
+fn headers($conf)
+  try
+    $path = secrets()
+    $s = stat($path, {follow_symlinks: false})
+    if not private_file($s) then return nil end
+    $data = data_parse(read_file($path))
+    if $data.schema_version != 1 or type($data.passwords) != "map" or len(keys($data)) != 2 then return nil end
+    if not all(values($data.passwords), fn($p) = type($p) == "string") then return nil end
+    if ($data.passwords[$conf.id] ?? "") == "" then return nil end
+    return {Authorization: "Basic " .. base64_encode($conf.email .. ":" .. $data.passwords[$conf.id]), "Content-Type": "application/json"}
+  catch $ignored
+    -- A parser diagnostic may include the input.
+    return nil
+  end
+end
+
+fn options($conf, $timeout)
+  $opts = {max_redirects: 0, timeout: $timeout}
+  if $conf.ca_path != nil then $opts.ca_file = $conf.ca_path end
+  return $opts
+end
+
+fn request($conf, $body = nil)
+  $headers = headers($conf)
+  if $headers == nil then return {stop: "waiting"} end
+  $session = $body == nil
+  $url = $conf.url .. (if $session then "/.well-known/jmap" else "/jmap" end)
+  $method = if $session then "GET" else "POST" end
+  $r = http_request($method, $url, $body, $headers, options($conf, 8))
+  if $r.status == 401 then return {stop: "refused"} end
+  if $r.status != 200 then return {} end
+  return {value: json_parse($r.body)}
+end
+
+fn call($conf, $account, $mark)
+  $method = "Alarm/get"
+  $args = {accountId: $account, ids: nil}
+  if $mark != nil then
+    $method = "Alarm/set"
+    $args = {accountId: $account, update: {}}
+    $args.update[$mark] = {acknowledged: true}
+  end
+  $r = request($conf, json_encode({using: ["urn:ietf:params:jmap:core", "https://mixviu.ai/jmap/pim"],
+    methodCalls: [[$method, $args, "a"]]}))
+  if $r.value == nil then return $r end
+  $m = $r.value.methodResponses[0]
+  if $m[0] != $method or $m[2] != "a" then return {} end
+  $v = $m[1]
+  if $mark == nil then
+    if type($v.list) == "list" then return {page: $v} end
+    return {}
+  end
+  $error = (($v.notUpdated ?? {})[$mark] ?? {}).type
+  return {gone: has_key($v.updated ?? {}, $mark) or contains(["invalidProperties", "notFound"], $error)}
+end
