@@ -586,6 +586,26 @@ fn a_dock_panel_keeps_the_overflow_chevron_inside_its_header() {
     }
 }
 
+#[test]
+fn a_selected_tab_without_room_for_its_name_is_in_the_menu() {
+    // The first leaves the tab nothing at all, the second a strip of 4 points.
+    for width in [30.0, 38.0] {
+        let mut h = pro(Rect::NOTHING, move |ui, _| {
+            ui.allocate_ui(vec2(width, 0.0), |ui| {
+                ui.set_width(width);
+                panel::group(ui, "dock", &["Color", "Swatches"], |_, _| {});
+            });
+        });
+        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+        h.run();
+        assert!(h.query_by_label("Color").is_none(), "{width}");
+        h.get_by_role_and_label(Role::Button, "More tabs").click();
+        h.run();
+        assert!(h.query_by_label("Color").is_some(), "{width}");
+        assert!(h.query_by_label("Swatches").is_some(), "{width}");
+    }
+}
+
 struct Column {
     order: Vec<usize>,
     strips: Vec<Rect>,
