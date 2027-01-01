@@ -21,7 +21,7 @@ fn out($m)
   write_stdout(json_encode($m) .. "\n")
 end
 
--- A retry keeps its line ID or event UID. Mail has no such key yet.
+-- The service owns mail retries. A tool retry keeps its line ID or event UID.
 fn ask($command, $args)
   $b = json_encode($args)
   $tries = 0

@@ -39,6 +39,12 @@ Between turns it sleeps in agentd until a contact writes.
 about another contact's mail. A person maintains Contacts. The agent has
 read access only. All addresses on a card count, ignoring case.
 
+Set `allowed_recipients: "contacts"` on the agent's account in maild.
+Agentmail checks Contacts for wakes, reading limits and every new message.
+Maild checks again at delivery, including every member of a chat. This
+catches changes between the two checks. Either refusal gives the agent
+`CONTACTS`. A refusal by maild also makes agentmail reload the book.
+
 Give the agent the two mailbox tools in place of the whole Bus, in agentd's
 settings:
 
@@ -93,9 +99,10 @@ limit items wait unread and the operator hears once. A qualifying wake from
 `persons` bypasses the limits and restores the consecutive allowance. A chat
 line qualifies, as does mail verified by local submission or DKIM. SPF alone
 and a mail that repeats another mail's verified sender, recipients, subject
-and text spend the ordinary allowance. The mailbox remembers the last 200
-distinct fingerprints with their original mail IDs. Only qualifying items
-carry `person: true`.
+and text spend the ordinary allowance. Agentmail keeps the fingerprint and
+original mail ID of each qualifying mail for nine days from the wake.
+At 2,000 fingerprints no mail restores wakes until an entry expires.
+Only qualifying items carry `person: true`.
 
 ## The agent's tools
 
@@ -107,7 +114,7 @@ carry `person: true`.
   `to` with up to five addresses and an optional `topic` instead of `chat`.
 - `do {act: "mail.send", to, subject, text}` sends plain text.
   `do {act: "mail.reply", key, text}` answers only the verified sender.
-  No forwarding, Bcc, files or automatic retry of unconfirmed mail.
+  No forwarding, Bcc or files.
 - `do {act: "event.add", title, start, end}` adds a private event in the
   first event calendar in account order. Use UTC times such as
   `2027-01-05T01:00:00Z`. Remove a private event with
@@ -117,17 +124,32 @@ Every recipient and every other chat member must still be a contact.
 Before writing, agentmail checks the address book state and refreshes changed
 contacts. Lists show only key, time and a plain address if available for
 strangers' mail, unverified mail and mail addressed elsewhere. The agent's
-own mail filed solely in Sent or Drafts is exempt.
+own mail filed solely in Sent or Drafts is exempt unless written while limited.
+Chat lists omit the last line.
 
 Opening hidden mail or reading a stranger's chat line limits the whole
 session. Reading an event with a stranger as organiser or guest has the
 same effect, including in lists.
 From then on the agent may write only to `persons` and cannot add or remove
-events. `agentmail.status` reports `stranger: true`. The operator hears once.
-The limit survives retries, resume, binding the same session and restarts.
-An older session with no record of its reads starts limited. Only starting
-a new session or binding a different session lifts it.
-Binding back to an earlier session forgets that session's limit.
+events. `agentmail.status` reports `stranger: true`. The limit stays with
+that conversation through retries, resume, rebinding and restarts.
+
+For a session started by agentmail with an `agent` in the settings, the last
+open turn ends the conversation. Agentmail stops offering items, cancels
+the pending wait and starts a fresh session. If the wait fired first,
+that turn finishes in the old session. All counts, pauses, notices, pending
+work and answers stay with the mailbox. History records the change.
+An operator's start, bind or pause takes precedence.
+
+If replacement fails, the old session stays limited and agentmail tries
+again after its next turn. A session given by `bind` stays in place.
+The operator hears once when the limit stays.
+
+An answer written while limited may quote a stranger. Opening such mail
+limits the new session too. The draft carries `mixviu-agentmail-limited`.
+In each chat the same rule covers the agent's own lines from its first
+to its last limited write, including any intervening lines. A marked line
+ID protects a write even if its sequence number never came back.
 
 The service knows the agent by the Bus name of its tool server
 (`mcp-s-SESSION-…`), which the broker stamps on each call. An agent with only these
@@ -173,13 +195,21 @@ starts only when at least eight seconds remain, and the tool waits up to 40
 seconds for the action's reply. A confirmed mail with the same goal, subject
 and text is refused within the same turn.
 
-Agentmail checks maild for a submission for that draft before allowing
-another send to the same goal. A matching record confirms the earlier send.
-The absence of a record leaves the block in place, since local delivery can
-happen before maild records the submission. After 15 minutes, agentmail
-tells the operator once. A successful `agentmail.resume {address}` clears
-unconfirmed blocks, including old ones without draft IDs. Check Sent before
-resuming a mailbox with an unconfirmed submission. The send may have happened.
+Agentmail saves one submission key and the draft ID before asking maild
+to send. If the answer is lost, it repeats the same request once if time
+allows, then at increasing intervals for up to 15 minutes. Maild returns
+the first receipt for that key. A key conflict stops repeats.
+`PENDING` means confirmation is still outstanding. `UNCONFIRMED` means
+the action ran out of time. In either case leave the retries to agentmail.
+
+After 15 minutes agentmail looks up the submission by draft ID. If absent,
+it removes the draft only if the Email state still matches the state before
+the lookup. A changed state or unreachable server leaves the decision open.
+A confirmed failure restores the day's slot and the operator hears once
+if the result came late. A reservation without a draft ID never submitted
+anything. Another action for the same goal checks the earlier attempt first.
+An operator pause suspends retries. Resume continues them and keeps the block
+until the outcome is known.
 
 Each look has a 20-second budget across all requests. It keeps its discovery
 position and the items it has already fetched so the next look can continue.
