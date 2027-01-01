@@ -6,7 +6,7 @@ citizen: dopus
 ```mix
 {
 "center-pane":{"background":"design.dock","children":["panes"],"padding":0,"widget":"column"},
-"form":{"definition":{"id":"form","initial":{"body":"","choices":[],"field":null,"open":false,"title":""},"kind":"dialog-form","label":"","properties":{"style":"gold"}},"on_intent":"dopus.intent","widget":"control"},
+"form":{"definition": {"id": "form", "initial": {"body": "", "choices": [], "field": nil, "open": false, "title": ""}, "kind": "dialog-form", "label": "", "properties": {"style": "gold"}}, "on_intent": "dopus.intent", "widget": "control"},
 "left-flow":{"children":["left-location-row","left-tree","left-summary-row"],"clip":false,"gap":"design.space_snug","padding":0,"widget":"column"},
 "left-location":{"definition":"= $model.location_controls.left","grow":1,"on_intent":"dopus.intent","widget":"control"},
 "left-location-row":{"children":["places-toggle","left-location"],"cross_align":"center","gap":"design.space_md","height":"design.pane_header","max_height":"design.pane_header","padding_x":"design.space_sm","widget":"row"},

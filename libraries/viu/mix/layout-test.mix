@@ -32,6 +32,10 @@ check($n.form.cross_align=="center" and deep_eq($n.form.children,["input","add"]
 check($n.empty.definition.properties.weak and $n.error.definition.properties.role=="error","text styles")
 $hint=$n.empty.definition.properties
 check($hint.wrap and $hint.centered_justified and $hint.align=="center","centre wrapped hints on both axes")
+$panel=$l.empty_panel("setup","hint","configure").setup
+check($panel.children[0]=="configure" and $panel.placements.configure.measure and $panel.placements.hint.edge=="fill","keep actions in view")
+$nullable=$l.document("sample","sample",[{root:{widget:"control",definition:{id:"root",kind:"divider",initial:nil,label:"null"}}}])
+check(contains($nullable,": nil") and contains($nullable,'"null"'),"distinguish absent values from text")
 $tools=$l.tool_row("tools",["toggle","path"],{header:true}).tools
 check($tools.height=="design.pane_header" and $tools.max_height==$tools.height and $tools.cross_align=="center" and $tools.gap=="design.space_md","align tools to side headings")
 check(deep_eq($l.side_list("side","Services",["filter","tree"]).side.children,["filter","tree"]),"filtered side list")

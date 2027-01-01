@@ -48,7 +48,11 @@ fn document($name,$citizen,$parts)
     for $child in $node.children ?? []
       if $all[$child]==nil then raise("LAYOUT",$id.." missing child "..$child) end
     end
-    push($rows,json_encode($id)..":"..json_encode($node))
+    -- The scene parser reads bare null as text. Use Mix data for nullable
+    -- nodes, retaining the compact JSON spelling for the common subset.
+    $wire=json_encode($node)
+    if contains($wire,"null") then $wire=data_encode($node) end
+    push($rows,json_encode($id)..":"..$wire)
   end
   return "---\nscene: 1\nname: "..$name.."\ncitizen: "..$citizen.."\n---\n```mix\n{\n"..join($rows,",\n").."\n}\n```\n"
 end
@@ -115,6 +119,15 @@ fn empty_state($id,$text,$opts={})
   $props={weak:true,wrap:true,align:"center",centered_justified:true}
   if $opts.frame!=nil then $props.frame=$opts.frame end
   return label_node($id,$text,$props,delete(delete($opts,"wrap"),"frame"))
+end
+
+-- A centred hint consumes its viewport. Measure any action first so it
+-- stays reachable even at large text sizes.
+fn empty_panel($id,$hint,$action)
+  $placements={}
+  $placements[$action]={edge:"bottom",size:"content",measure:true}
+  $placements[$hint]={edge:"fill"}
+  return part($id,{widget:"dock",children:[$action,$hint],placements:$placements})
 end
 
 fn notice($id,$text,$opts={})

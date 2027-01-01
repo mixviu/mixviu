@@ -161,12 +161,13 @@ on viu.saved.loaded
 end
 on workshop.layout
   $a=$event.args
-  if $a.value.child=="services" or ($a.node=="inspector" and $a.value.child!="traffic") then
-    $f=if type($a.value)=="map" then $a.value.fraction else $a.value end
+  $slot=if type($a.value)=="map" then $a.value else {child:"services",fraction:$a.value} end
+  if $slot.child=="services" then
+    $f=$slot.fraction
     if $state.window_width<640 then $state.split_v=$model.share(clamp($f,0.25,0.8)) else $state.split=$model.share(clamp($f,0.1,0.8)) end
-  elif $a.value.child=="traffic" then
-    if $model.effective_dock($state)=="right" then $state.dock_width=clamp($a.value.fraction,0.2,0.5)
-    else $state.dock_height=clamp($a.value.fraction,0.12,0.5) end
+  elif $slot.child=="traffic" then
+    if $model.effective_dock($state)=="right" then $state.dock_width=clamp($slot.fraction,0.2,0.5)
+    else $state.dock_height=clamp($slot.fraction,0.12,0.5) end
   end
   $state=changed_workshop($state,["split","dock_width","dock_height"]);reply(0,"{}")
 end

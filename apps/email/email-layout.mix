@@ -33,7 +33,8 @@ end
 fn workspace()
   return $layout.document("email", "email", [
     $layout.card("root",["no-accounts","workspace","legacy-core"],{"spacing":"joined"}),
-    $layout.pane("no-accounts",["No accounts"],["empty-body","empty-actions"],{"frame":"dock","hidden":"= !$model.no_accounts"}),
+    $layout.pane("no-accounts",["No accounts"],["account-setup"],{"frame":"dock","hidden":"= !$model.no_accounts"}),
+    $layout.empty_panel("account-setup","empty-body","empty-actions"),
     $layout.tool_row("empty-actions",["open-settings"],{"spacing":"default"}),
     $layout.empty_state("empty-body","email has no account yet. Accounts are set up in prefs, under email: the server URL, your address, your password, and an optional CA bundle for a server whose certificate is self-issued."),
     button("open-settings","",{"style":"primary","text":"Open email settings"}),
@@ -62,7 +63,7 @@ fn workspace()
     bound("pim-list","= $model.pim_table","email.intent"),
     bound("emails","= $model.native_table","email.intent"),
     $layout.pane("account-state",["Account"],["account-state-body"],{"hidden":"= $model.ready","leading":"account-places-toggle"}),
-    $layout.card("account-state-body",["connection-state","open-settings-again"],{"inset":"top","spacing":"snug"}),
+    $layout.empty_panel("account-state-body","connection-state","open-settings-again"),
     $layout.empty_state("connection-state",""),
     button("open-settings-again","",{"style":"primary","text":"Open email settings"}),
     {"reader-host":{"children":["reader-stack"],"focus_target":"reader-focus","passthrough_single":true,"placements":{"reader-stack":{"edge":"fill"}},"widget":"dock"}},
