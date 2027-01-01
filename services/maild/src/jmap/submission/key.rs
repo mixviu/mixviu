@@ -9,11 +9,20 @@ use crate::db::Db;
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/mail:key";
 
 #[derive(Debug)]
-pub(super) struct InvalidKey;
+pub(super) enum InvalidKey {
+    Malformed,
+    /// The key already belongs to this submission, made with another content.
+    Taken(String),
+}
 
 impl std::fmt::Display for InvalidKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Use 1 to 128 visible ASCII characters and a different key for each message")
+        f.write_str(match self {
+            Self::Malformed => "Use 1 to 128 visible ASCII characters",
+            Self::Taken(_) => {
+                "This key belongs to another submission. Repeat with the same emailId, identityId, envelope and sendAt, or use a new key"
+            }
+        })
     }
 }
 
@@ -21,7 +30,15 @@ impl std::error::Error for InvalidKey {}
 
 impl InvalidKey {
     pub(super) fn response(&self) -> Value {
-        json!({"type":"invalidProperties","properties":[PROPERTY],"description":self.to_string()})
+        let description = self.to_string();
+        match self {
+            Self::Malformed => {
+                json!({"type":"invalidProperties","properties":[PROPERTY],"description":description})
+            }
+            Self::Taken(id) => {
+                json!({"type":"alreadyExists","existingId":id,"description":description})
+            }
+        }
     }
 }
 
@@ -67,7 +84,7 @@ impl Key {
         let value = value
             .as_str()
             .filter(|s| (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or(InvalidKey)?;
+            .ok_or(InvalidKey::Malformed)?;
         // Hash the request, including relative hold parameters, before looking
         // at the draft or the clock. serde_json sorts object keys.
         let payload = (
@@ -111,7 +128,7 @@ impl Key {
                 return Ok(None);
             };
             if hash != saved {
-                return Err(InvalidKey.into());
+                return Err(InvalidKey::Taken(id).into());
             }
             let mut created = json!({"id":id,"sendAt":send_at});
             if let Some(thread) = thread {

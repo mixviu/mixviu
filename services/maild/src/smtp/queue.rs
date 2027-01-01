@@ -163,7 +163,7 @@ pub async fn cancel(
     let inline = db.inline_ids.clone();
     let busy = move || {
         anyhow::ensure!(
-            !inline.lock().unwrap().contains(&id),
+            !first_attempts(&inline).contains(&id),
             "queue entry {id} is being delivered now, try again"
         );
         Ok::<_, anyhow::Error>(())
@@ -327,6 +327,12 @@ pub async fn enqueue_submission(
     enqueue_message(db, from_addr, to_addrs, blob_hash, Some(submission)).await
 }
 
+/// Taken after a panic too: every change is one insert or remove, and a guard
+/// that is dropped while unwinding must not stop the process.
+fn first_attempts(ids: &Mutex<BTreeSet<i64>>) -> std::sync::MutexGuard<'_, BTreeSet<i64>> {
+    ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Created inside the enqueue transaction and carried with the work across
 /// commit. Dropping an unfinished attempt hands its row back to the worker.
 pub(crate) struct FirstAttempt {
@@ -337,7 +343,7 @@ pub(crate) struct FirstAttempt {
 
 impl FirstAttempt {
     pub fn begin(db: &Db, id: i64) -> Self {
-        db.inline_ids.lock().unwrap().insert(id);
+        first_attempts(&db.inline_ids).insert(id);
         Self {
             id,
             inline: db.inline_ids.clone(),
@@ -352,7 +358,7 @@ impl FirstAttempt {
 
 impl Drop for FirstAttempt {
     fn drop(&mut self) {
-        self.inline.lock().unwrap().remove(&self.id);
+        first_attempts(&self.inline).remove(&self.id);
         if let Some(wake) = &self.wake {
             wake.notify_one();
         }
@@ -368,7 +374,7 @@ pub(crate) async fn ready_after_inline(db: &Db, entry: &QueueEntry) -> Result<bo
     let inline = db.inline_ids.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        if inline.lock().unwrap().contains(&id) {
+        if first_attempts(&inline).contains(&id) {
             return Ok(false);
         }
         Ok(conn.query_row(
@@ -693,7 +699,7 @@ pub(crate) async fn fetch_batch(
         // Snapshot under the connection lock so a new row cannot appear
         // between reading the set and applying the exclusion before LIMIT.
         let busy = inline
-            .map(|ids| serde_json::to_string(&*ids.lock().unwrap()))
+            .map(|ids| serde_json::to_string(&*first_attempts(&ids)))
             .transpose()?;
         let rows = stmt.query_map(params![domains, busy, limit], row_to_entry)?;
         let entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -729,7 +735,7 @@ pub(crate) async fn next_retry_delay(
             "SELECT unixepoch(MIN(next_retry)) - unixepoch('now','subsec') \
              FROM smtp_queue WHERE next_retry IS NOT NULL AND {DELIVERY_ELIGIBLE}"
         );
-        let busy = serde_json::to_string(&*inline.lock().unwrap())?;
+        let busy = serde_json::to_string(&*first_attempts(&inline))?;
         let seconds: Option<f64> =
             conn.query_row(&sql, params![domains, busy], |row| row.get(0))?;
         Ok(seconds.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))))

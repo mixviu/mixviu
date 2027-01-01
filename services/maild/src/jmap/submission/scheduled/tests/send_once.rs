@@ -165,7 +165,10 @@ async fn lost_receipts_after_filing_do_not_reverse_acceptance_or_duplicate_mail(
         let error = queue::cancel(&state.db, &state.mailstore, id, "operator")
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("already been delivered"), "{error}");
+        assert!(
+            error.to_string().contains("already been delivered"),
+            "{error}"
+        );
     }
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);
     state.mailstore.delete_email(1, source).unwrap();
@@ -223,9 +226,15 @@ async fn simultaneous_creates_use_one_rate_slot_and_replay_before_admission() {
     ] {
         let mut changed = args.clone();
         *changed.pointer_mut(path).unwrap() = value;
-        invalid_key(&submit(state, &changed).await);
+        taken_key(&submit(state, &changed).await, &answer["id"]);
     }
     assert_eq!(copies(state), [1, 1]);
+}
+
+fn taken_key(result: &Value, first: &Value) {
+    let error = &result["notCreated"]["a"];
+    assert_eq!(error["type"], "alreadyExists", "{result}");
+    assert_eq!(&error["existingId"], first);
 }
 
 fn invalid_key(result: &Value) {
@@ -363,7 +372,7 @@ async fn holds_replay_the_original_answer_after_release_and_after_cancel() {
     let due = instant(first["created"]["a"]["sendAt"].as_str().unwrap()).unwrap();
     let mut changed = args.clone();
     changed["create"]["a"]["envelope"]["mailFrom"]["parameters"]["HOLDFOR"] = "301".into();
-    invalid_key(&apply(state, changed).await);
+    taken_key(&apply(state, changed).await, &first["created"]["a"]["id"]);
     let mut stop = args.clone();
     stop["create"]["a"][PROPERTY] = "c".into();
     let canceled = apply(state, stop.clone()).await;
@@ -566,7 +575,10 @@ async fn cancel_takes_a_row_that_filed_nothing_despite_an_old_mark() {
     let args = immediate(draft(state));
     FILING_HOOK.scope(hook, submit(state, &args)).await;
     let id = count(state, "SELECT max(id) FROM smtp_queue");
-    let account = count(state, "SELECT local_account_id FROM smtp_queue WHERE id=(SELECT max(id) FROM smtp_queue)");
+    let account = count(
+        state,
+        "SELECT local_account_id FROM smtp_queue WHERE id=(SELECT max(id) FROM smtp_queue)",
+    );
     // A mark of the same number from before a restore of the queue.
     state
         .mailstore
@@ -621,7 +633,9 @@ async fn cancel_takes_the_remote_rest_of_a_row_that_was_filed_locally() {
     let receipts = |status: &str| {
         count(
             state,
-            &format!("SELECT count(*) FROM smtp_delivery WHERE queue_id={id} AND status='{status}'"),
+            &format!(
+                "SELECT count(*) FROM smtp_delivery WHERE queue_id={id} AND status='{status}'"
+            ),
         )
     };
     assert_eq!((receipts("delivered"), receipts("bounced")), (1, 1));

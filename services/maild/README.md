@@ -208,7 +208,9 @@ An `EmailSubmission/set` create may include `https://mixviu.ai/jmap/mail:key`,
 a case-sensitive string of 1 to 128 visible ASCII characters (`!` through
 `~`). Use one key per send per account. Retry with the same `emailId`,
 `identityId`, envelope (including hold parameters) and `sendAt`. A change
-returns `invalidProperties` naming the key. A refused create leaves it free.
+returns `alreadyExists` with the first submission as `existingId`; a key of
+another form returns `invalidProperties`. So keep the draft with its key until
+the answer is there. A refused create leaves the key free.
 
 A retry returns the original create result even after the draft is gone or
 a hold has been released or cancelled. It costs no send allowance and repeats
