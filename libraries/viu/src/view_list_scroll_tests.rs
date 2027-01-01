@@ -171,11 +171,13 @@ EXTRA
     let (_, events) = draw(&mut view, vec![key(egui::Key::Enter)]);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].body["item"]["id"], "Alpha");
-    view.apply_model(model(&["Gamma", "Beta", "Delta"])).unwrap();
+    view.apply_model(model(&["Gamma", "Beta", "Delta"]))
+        .unwrap();
     assert!(draw(&mut view, vec![key(egui::Key::Enter)]).1.is_empty());
     draw(&mut view, vec![]);
     assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
-    view.apply_model(model(&["Gamma", "Beta", "Alpha"])).unwrap();
+    view.apply_model(model(&["Gamma", "Beta", "Alpha"]))
+        .unwrap();
     draw(&mut view, vec![]);
     assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
     let pos = view.geometry["Alpha#tile"].center();

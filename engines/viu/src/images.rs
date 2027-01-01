@@ -545,7 +545,9 @@ fn prepare_with(
                 &mut drawn,
                 None,
             );
-            let app = data.item(owner, item).and_then(|row| row["app_id"].as_str());
+            let app = data
+                .item(owner, item)
+                .and_then(|row| row["app_id"].as_str());
             for (id, node) in nodes {
                 if drawn.contains(id) && node.family == "image" {
                     let image = RowImage {
