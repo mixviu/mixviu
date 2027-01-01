@@ -8,7 +8,7 @@ model: {"cells":{"d_0_0":{"background":null,"bold":false,"color":"panel.foregrou
 ```mix
 root: {"background":"panel.background","enter":"menu","exit":"menu","children":["cal_day","cal_full","cal_gap","cal_nav","wk_h","wk_0","wk_1","wk_2","wk_3","wk_4","wk_5","cal_fill","cal_open"],"fill":true,"gap":"design.space_snug","padding":"design.space_lg","widget":"column"}
 cal_day: {"bold":true,"color":"panel.foreground","size":"design.text_display","text":"= $model.day","widget":"text"}
-cal_full: {"color":"panel.muted","size":"design.text_caption","text":"= $model.full","widget":"text"}
+cal_full: {"color":"panel.muted","elide":true,"min_width":"design.spacing_none","size":"design.text_caption","text":"= $model.full","widget":"text"}
 cal_gap: {"size":"design.space_md","widget":"spacer"}
 cal_nav: {"align":"center","align_self":"stretch","children":["cal_title","cal_prev","cal_today","cal_next"],"gap":"design.space_snug","widget":"row"}
 cal_title: {"bold":true,"color":"panel.foreground","fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
@@ -16,13 +16,13 @@ cal_prev: {"height":"design.row","icon":"chevron-left","label":"Previous month",
 cal_today: {"button_style":"panel","height":"design.row","label":"Today","on_click":"cal_today","widget":"button"}
 cal_next: {"height":"design.row","icon":"chevron-right","label":"Next month","on_click":"cal_next","widget":"button"}
 wk_h: {"children":["wh_0","wh_1","wh_2","wh_3","wh_4","wh_5","wh_6"],"align_self":"stretch","gap":"design.space_sm","widget":"row"}
-wh_0: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c0","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_1: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c1","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_2: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c2","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_3: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c3","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_4: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c4","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_5: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c5","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
-wh_6: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c6","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_0: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c0","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_1: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c1","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_2: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c2","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_3: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c3","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_4: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c4","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_5: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c5","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
+wh_6: {"align":"center","bold":true,"color":"panel.muted","wrap":true,"size":"design.text_caption","text":"= $model.weekdays.c6","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
 wk_0: {"children":["d_0_0","d_0_1","d_0_2","d_0_3","d_0_4","d_0_5","d_0_6"],"align_self":"stretch","align":"stretch","min_height":"design.calendar_week_height","gap":"design.space_sm","widget":"row"}
 d_0_0: {"align":"center","children":["d_0_0_mark"],"grow":1,"justify":"center","min_width":"design.calendar_column_min","widget":"row"}
 d_0_0_mark: {"align":"center","background":"= $model.cells.d_0_0.background","children":["d_0_0_t"],"height":"= $model.marker_size ?? 'design.calendar_column_min'","hover":"panel.hover","justify":"center","radius":"= $model.marker_size == nil ? 'design.radius_m' : $model.marker_size / 2","max_width":"= $model.marker_size ?? 'design.calendar_column_min'","min_width":"= $model.marker_size ?? 'design.calendar_column_min'","widget":"row"}

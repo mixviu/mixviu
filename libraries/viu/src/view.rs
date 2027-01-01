@@ -146,6 +146,12 @@ struct PaneShares {
 }
 
 impl SceneView {
+    fn list_part_rect(&self, key: &str) -> Option<&egui::Rect> {
+        self.geometry
+            .get(key)
+            .or_else(|| self.widgets.geometry.get(key))
+    }
+
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
     pub fn request_widget_rectangles(&mut self) {
@@ -1948,10 +1954,10 @@ impl SceneView {
                                     }
                                     if let Some(c)=&mut capture {
                                         let row_key=format!("{item_id}#{template}");
-                                        if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
+                                        if let Some(rect)=self.list_part_rect(&row_key) {
                                             if c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true)) {
                                                 for (id, node) in instance.iter() {
-                                                    if node.ports.get("__design_caption")==Some(&Value::Bool(true)) && let Some(rect)=self.geometry.get(&format!("{item_id}#{id}")) {
+                                                    if node.ports.get("__design_caption")==Some(&Value::Bool(true)) && let Some(rect)=self.list_part_rect(&format!("{item_id}#{id}")) {
                                                         c.secondary_text(*rect);
                                                     }
                                                 }
@@ -4389,6 +4395,18 @@ mod model_refused_tests {
 #[cfg(test)]
 mod scene_button_tests {
     use super::*;
+
+    #[test]
+    fn compound_list_caption_uses_widget_geometry_when_present() {
+        let source = "---\nscene: 1\nname: list\ncitizen: test\n---\n```mix\nroot: {widget:text, text: Details}\n```\n";
+        let mut view = SceneView::new(source).unwrap();
+        let row = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100., 30.));
+        let detail = row.shrink(4.);
+        view.geometry.insert("one#row".into(), row);
+        view.widgets.geometry.insert("one#detail".into(), detail);
+        assert_eq!(view.list_part_rect("one#row"), Some(&row));
+        assert_eq!(view.list_part_rect("one#detail"), Some(&detail));
+    }
     use egui::{Event as InputEvent, PointerButton, RawInput, Rect, Shape};
 
     fn button_view(ports: &str) -> SceneView {

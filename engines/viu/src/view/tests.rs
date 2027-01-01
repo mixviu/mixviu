@@ -1824,6 +1824,8 @@ fn shipped_bar(bottom: bool) -> Arc<Content> {
     model["clock"]["time"] = json!("9:59");
     if bottom {
         model["clock"]["date"] = json!("Sun 27 Dec");
+        model["notes"]["has_count"] = json!(true);
+        model["notes"]["count"] = json!("42");
     } else {
         for name in ["apps", "term", "files", "shot", "settings"] {
             model[name]["has_icon"] = json!(false);
@@ -1886,6 +1888,8 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
     let model = document.model.as_mut().unwrap();
     model["cells"]["d_0_0"]["text"] = json!("28");
     model["weekdays"]["c0"] = json!("Mon");
+    let full = "Wednesday 28 September — ".repeat(7);
+    model["full"] = json!(&full);
     let tree = scene::resolve(&document).unwrap();
     let lists = crate::templates::validate_templates(&tree).unwrap();
     let content = Arc::new(Content {
@@ -1907,6 +1911,30 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
         let (_, size, ink) = text.iter().find(|(label, ..)| label == "28").unwrap();
         assert_eq!(*size, wanted);
         assert!(view.layout.nodes["d_0_0"].expand(0.5).contains_rect(*ink));
+        let weekday_cell = view.layout.nodes["wh_0"];
+        let mut weekday: Vec<_> = text
+            .iter()
+            .filter(|(_, _, ink)| weekday_cell.contains(ink.center()))
+            .collect();
+        weekday.sort_by(|a, b| a.2.top().total_cmp(&b.2.top()));
+        let label: String = weekday.iter().map(|line| line.0.as_str()).collect();
+        assert_eq!(label, "Mon", "{scale}×: {weekday:?} in {weekday_cell:?}");
+        for line in weekday {
+            assert!(weekday_cell.expand(0.5).contains_rect(line.2));
+            assert!(!line.2.intersect(*ink).is_positive());
+        }
+        let date = text
+            .iter()
+            .find(|(label, ..)| label.starts_with("Wednesday"))
+            .unwrap();
+        assert!(
+            date.0 == full || date.0.ends_with('…'),
+            "{scale}×: {date:?}"
+        );
+        assert!(
+            view.layout.nodes["root"].contains_rect(date.2),
+            "{scale}×: {date:?}"
+        );
     }
 }
 
@@ -1916,6 +1944,7 @@ fn shipped_bars_keep_large_text_inside() {
         (1., 1., None),
         (1.2, 1.25, None),
         (0.85, 1.5, None),
+        (1., 2., None),
         (0.85, 3., None),
         (1., 3., Some(18.)),
     ] {
@@ -1940,17 +1969,60 @@ fn shipped_bars_keep_large_text_inside() {
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
             let (minimum, normal) = if bottom { (15., 18.) } else { (13., 17.) };
             let authored_max = if bottom { 19. } else { 17. };
-            let limit = authored_max * scale as f32 * look.theme.interface_size_scale();
+            let style = scene.text_styles().ui;
+            let limit = authored_max * style.scale;
+            let scaled_minimum = minimum * style.scale;
+            let clock_height = rects["clock"].height()
+                - if bottom {
+                    0.
+                } else {
+                    2. * look.length_style.space_snug as f32
+                };
+            let caption = look.length_style.text_caption as f32 * style.scale;
+            // The date gives way when it and the minimum time line do not
+            // fit. Only the height constraint can shrink the time further.
+            let show_date =
+                bottom && clock_height + 0.5 >= style.line(scaled_minimum) + style.line(caption);
+            let time_height = clock_height - if show_date { style.line(caption) } else { 0. };
+            let floor = if style.line(scaled_minimum) <= time_height + 0.5 {
+                scaled_minimum
+            } else if style.line_height.is_none() {
+                (time_height / 1.2).floor() - 1.0
+            } else {
+                minimum
+            };
             assert!(
-                time.1 >= minimum && time.1 <= limit.ceil(),
+                time.1 >= floor && time.1 <= limit.ceil(),
                 "{case}: {time:?}"
             );
             assert!(rects["clock"].expand(0.5).contains_rect(time.2), "{case}");
             assert!(rects["root"].contains_rect(rects["clock"]), "{case}");
             assert!(rects["clock"].contains_rect(rects["clock_time"]), "{case}");
             if bottom {
+                let badge = text.iter().find(|(label, ..)| label == "42").unwrap();
+                assert_eq!(badge.1, caption, "{case}: badge");
+                assert_eq!(rects.contains_key("clock_date"), show_date, "{case}: date");
                 if let Some(date) = rects.get("clock_date") {
                     assert!(rects["clock"].contains_rect(*date), "{case}");
+                    let date = text
+                        .iter()
+                        .find(|(label, ..)| label == "Sun 27 Dec")
+                        .unwrap();
+                    assert_eq!(date.1, caption, "{case}: date");
+                }
+                if scale == 2.0 {
+                    let mut roomy = SceneUi::with_look(content.clone(), look.clone());
+                    let labels = bar_frame(
+                        &mut roomy,
+                        egui::vec2(bar.x, 120.),
+                        &mut readback::Readback::default(),
+                    );
+                    let date = labels
+                        .iter()
+                        .find(|(label, ..)| label == "Sun 27 Dec")
+                        .unwrap();
+                    assert_eq!(date.1, caption, "{case}: date in a taller panel");
+                    assert!(roomy.layout.nodes["clock"].contains_rect(date.2), "{case}");
                 }
                 if scale == 1.0 {
                     assert!(rects.contains_key("clock_date"), "{case}");

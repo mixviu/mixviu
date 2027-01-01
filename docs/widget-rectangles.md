@@ -120,9 +120,9 @@ The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
 by role. Open sections have separate header and content inset comparisons.
-The checker compares primary control and list text with `body_size` at
-the reported zoom. It uses the caption role on compound list rows and
-checks both dimensions of a label against its paint clip. A dock's
+The checker compares primary control and list text with `body_size` and
+secondary list text with `text_caption` at the reported zoom. It checks both
+dimensions of a label against its paint clip. A dock's
 `sidebar-slot/<id>` part gives the reference top for its sidebar below any
 earlier docked strips.
 For each horizontal tool group the first gap is checked against the entry's

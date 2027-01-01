@@ -550,11 +550,10 @@ impl SceneUi {
         };
         let mut style = look.map_or_else(|| panel.style, |look| look.length_style);
         let scale = look.map_or(1.0, |look| look.text_scale);
-        // Text steps scale in TextStyle::node_size. Their line boxes are
-        // separate lengths shared by the toast and the fitted Notes row.
-        let line_scale = f64::from(scale) * f64::from(theme.interface_size_scale());
-        style.notification_line_height *= line_scale;
-        style.notification_summary_height *= line_scale;
+        // Preparation applies the session scale to the card's line boxes.
+        let interface = f64::from(theme.interface_size_scale());
+        style.notification_line_height *= interface;
+        style.notification_summary_height *= interface;
         let images = |tree: &ResolvedScene, _: &crate::templates::PreparedLists| {
             crate::images::prepare(tree, None, toolkit::icons::stroke_width(&theme))
         };
