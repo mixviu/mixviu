@@ -409,6 +409,7 @@ async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<P
         .then_some(snap.value.value))
 }
 
+/// Whether `addr` is an enabled alias that leads to `owner` and to nobody else.
 /// Read the same mapping on the admission transaction. Opening a second
 /// property-store transaction here would race an alias edit.
 pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) -> Result<bool> {
@@ -422,9 +423,11 @@ pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) ->
         if let Some(value) = mapping.read(conn, &key)?
             && is_enabled(&value).unwrap_or(false)
         {
-            return Ok(targets_from_value(&value)?.iter().any(|target| {
-                crate::smtp::envelope::mailbox_addresses(&canon(target)).contains(&canon(owner))
-            }));
+            let targets = targets_from_value(&value)?;
+            return Ok(!targets.is_empty()
+                && targets.iter().all(|target| {
+                    crate::smtp::envelope::mailbox_addresses(&canon(target)).contains(&canon(owner))
+                }));
         }
     }
     Ok(false)
