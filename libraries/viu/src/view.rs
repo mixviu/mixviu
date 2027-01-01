@@ -81,7 +81,7 @@ type MeasurementNodes = (
 
 /// A part of a row, grid or column that clips its content at its own edges.
 #[derive(Clone, Copy)]
-struct Cell {
+struct ClipCell {
     ui: egui::Id,
     clip: egui::Rect,
     /// The clip around this cell and the cells it is in: the window's, a scroll
@@ -96,7 +96,7 @@ pub struct SceneView {
     scene_images: crate::image_view::Images,
     motion_parent: Option<String>,
     /// The layout cell being drawn.
-    cell: Option<Cell>,
+    cell: Option<ClipCell>,
     painted: PaintedGalleys,
     frame_palette: u64,
     context_claimed: bool,
@@ -1086,7 +1086,7 @@ impl SceneView {
         ui: &mut egui::Ui,
         draw: impl FnOnce(&mut Self, &mut egui::Ui),
     ) {
-        let cell = Cell {
+        let cell = ClipCell {
             ui: ui.unique_id(),
             clip: ui.clip_rect(),
             outer: self.paint_limit(parent),
