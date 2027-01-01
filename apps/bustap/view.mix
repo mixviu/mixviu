@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix")
 $actions=require("actions.mix")
+$layout=require("../../libraries/viu/mix/layout.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 fn service_summary($counts)
   -- Stable alphabetical ties, highest counts first, bounded to eight entries.
@@ -10,7 +11,7 @@ end
 -- What the window shows, in small: equal signatures mean an equal model. A row
 -- never changes once it is in the history, so the totals stand for the rows.
 fn signature($s)
-  return [$s.seen,$s.evicted,$s.dropped,len($s.rows),fmt("%.1f",$s.rate),$s.paused,$s.selected,$s.filter,$s.status,$s.error,$s.connected,$s.window_close]
+  return [$s.seen,$s.evicted,$s.dropped,len($s.rows),fmt("%.1f",$s.rate),$s.paused,$s.selected,$s.filter,$s.status,$s.error,$s.connected,$s.subscription_id!=nil,$s.window_close,$s.dialog,$s.theme_choice,$s.theme_effective.mode]
 end
 -- The table's rows, kept between updates: `held` is the last answer. Only new
 -- messages are drawn up; another filter or selection starts again.
@@ -35,10 +36,22 @@ fn project($s,$rows=nil)
   for $pair in [["time","Time",112],["direction","Direction",76],["from","From",100],["to","To",100],["command","Command",220],["kind","Kind",64],["rc","RC",40],["outcome","Outcome",110],["latency","ms",60],["size","Bytes",70]]
     push($columns,{id:$pair[0],label:$pair[1],width:$pair[2],min_width:{time:96,direction:44,from:50,to:50,command:144,kind:44,outcome:50}[$pair[0]] ?? 35,sortable:false,remainder:$pair[0]=="command",align:if contains(["rc","latency","size"],$pair[0]) then "right" else "left" end})
   end
-  $registry=$actions.registry($s);$menus=[]
-  for $name in ["File","View"] push($menus,{id:$name,label:$name,enabled:true,children:filter($registry,fn($a)=$a.menu==$name)}) end
+  $registry=$actions.registry($s)
+  $menus=$frame.menus(["File","View","Help"],$registry)
+  $toolbar=$frame.toolbar($registry,{macros:false,mode:$s.theme_choice.mode ?? $s.theme_effective.mode})
+  $shortcuts=$frame.shortcuts($registry,nil,{no_repeat:["view.pause","view.own","view.mode","view.search","help.shortcuts"]})
   $counts=service_summary($s.counts)
-  $model={window_close:$s.window_close,shortcuts:filter($registry,fn($a)=$a.shortcut!=nil),values:{filter:$s.filter.text},options:{id:"options",kind:"widget-row",label:"Traffic controls",initial:{left:[{id:"pause",kind:"toggle",label:"Pause",initial:$s.paused,properties:{text:"Pause"}},{id:"clear",kind:"button",label:"Clear",initial:"Clear",properties:{text:"Clear"}},{id:"hide",kind:"button",label:"Hide selected service",initial:"Hide service",properties:{text:"Hide service",enabled:$s.selected!=nil}},{id:"own",kind:"toggle",label:"Own traffic",initial:$s.filter.own,properties:{text:"Own traffic"}}],right:[{id:"filter",kind:"field",label:"Filter traffic",initial:$s.filter.text,properties:{search:true,placeholder:"From, to or command",width:220}}]},properties:{chrome:"options",scroll_below:800,scroll_width:1000}},table:{id:"traffic",kind:"tree-table",label:"Bus messages",initial:{key:"traffic",rows:$rows,columns:$columns},properties:{style:"grid",frame:"dock",stick_to_bottom:not $s.paused}},summary:{id:"counts",kind:"label",label:"",initial:"Services · "..join($counts," · "),properties:{weak:true,truncate:true}}}
-  $status={left:(if $s.paused then "Paused · " else "" end)..$s.status,icon:if $s.connected then "plug" else "unplug" end,error:$s.error!=nil,message:$s.error,right:[fmt("%.1f msg/s",$s.rate),to_string($s.seen).." total",to_string(len($rows)).." shown",to_string($s.evicted).." history evicted",to_string($s.dropped).." lost"]}
-  return $frame.apply($model,{icon:"plug",title:"Bus Tap",menus:$menus,toolbar:[],status:$status})
+  $model={window_close:$s.window_close,shortcuts:if $s.dialog==nil then $shortcuts else [] end,theme_choice:$s.theme_choice,values:{filter:$s.filter.text},options:{id:"options",kind:"widget-row",label:"Traffic controls",initial:{left:[{id:"pause",kind:"toggle",label:"Pause",initial:$s.paused,properties:{text:"Pause"}},{id:"clear",kind:"button",label:"Clear",initial:"Clear",properties:{text:"Clear"}},{id:"hide",kind:"button",label:"Hide selected service",initial:"Hide service",properties:{text:"Hide service",enabled:$s.selected!=nil}},{id:"own",kind:"toggle",label:"Own traffic",initial:$s.filter.own,properties:{text:"Own traffic"}}],right:[{id:"filter",kind:"field",label:"Filter traffic",initial:$s.filter.text,properties:{search:true,placeholder:"From, to or command",width:220}}]},properties:{chrome:"options",scroll_below:800,scroll_width:1000}},table:{id:"traffic",kind:"tree-table",label:"Bus messages",initial:{key:"traffic",rows:$rows,columns:$columns},properties:{style:"grid",frame:"dock",stick_to_bottom:not $s.paused}},summary:{id:"counts",kind:"label",label:"",initial:"Services · "..join($counts," · "),properties:{weak:true,truncate:true}}}
+  $status={left:(if $s.paused then "Paused · " else "" end)..$s.status,connected:$s.connected and $s.subscription_id!=nil,error:$s.error!=nil,message:$s.error,right:[fmt("%.1f msg/s",$s.rate),to_string($s.seen).." total",to_string(len($rows)).." shown",to_string($s.evicted).." history evicted",to_string($s.dropped).." lost"]}
+  $model.native_overlays=[]
+  if $s.dialog=="search" then
+    $commands=filter($registry,fn($a)=$a.id!="view.search")
+    $model.native_overlays=[{command:"bustap.intent",definition:{id:"command-search",kind:"command-palette",label:"",
+      initial:{open:true,commands:$commands}}}]
+  elif $s.dialog!=nil then
+    $help=if $s.dialog=="shortcuts" then {title:"Keyboard shortcuts",grid:$shortcuts}
+      else {title:"About Bus Tap",body:"Inspect Bus message traffic, timing and loss. Message bodies are not collected."} end
+    $model.native_overlays=[$layout.dialog("help-dialog","bustap.intent",$s.dialog,$help)]
+  end
+  return $frame.apply($model,{icon:"plug",title:"Bus Tap",menus:$menus,toolbar:$toolbar,status:$status})
 end

@@ -59,6 +59,10 @@ fn start_observer($s,$filter)
   return {state:$s,ok:true}
 end
 $state=publish_bustap($state)
+on viu.theme.changed
+  $state.theme_effective=$event.args
+  $state=publish_bustap($state)
+end
 on bus.connected
   $state.connected=true
   $out=start_observer($state,$state.filter);$state=$out.state;$state=publish_bustap($state)
