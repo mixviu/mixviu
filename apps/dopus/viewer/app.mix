@@ -25,6 +25,7 @@ fn emit_bus_edge($edge,$payload)
   catch $ignored
   end
 end
+$last_step=0
 -- Whoever heard "playing" must also hear that it stopped.
 fn leave_film($reason)
   if $state.kind=="video" and starts_with($state.last_bus_edge ?? "","playing:") then
@@ -54,7 +55,7 @@ fn publish_viewer()
   $playing=$is_video and (($s.media?.phase ?? "")=="playing")
   $actions=$core.actions($s.kind)
   $toolbar=$core.toolbar($s.kind,$playing)
-  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,video_active:$is_video,message:if $is_video then "" else $s.message end,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,film:$film,"gold-actions":$actions}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
+  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,keyboard_repeat:if $is_video then ["Comma","Period"] else [] end,video_active:$is_video,message:if $is_video then "" else $s.message end,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,film:$film,"gold-actions":$actions}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
   -- The native host validates the initial context before any session delivery.
   -- An empty object selects defaults; an absent field is not a context.
   $m.appearance={};$m.theme_choice={}
@@ -309,10 +310,14 @@ on viu.files.dropped
   if $event.args.paths[0]!=nil then $state.explicit_paths=nil;open_viewer($event.args.paths[0],true,nil);publish_viewer() end
 end
 on viu.key
+  global $last_step
+  -- A held step key runs slowly through the film: ten pictures a second at most.
+  if ($event.args.repeat ?? false) and monotonic()-$last_step<0.1 then return end
   $phase=if $state.kind=="video" then (live_media()?.phase ?? nil) else nil end
   $hit=$core.resolve_key($state.kind,$event.args,$state.fullscreen ?? false,$phase)
   if $hit==nil then return end
   $id=$hit.id;$p=$hit.params
+  if $id=="step" then $last_step=monotonic() end
   if $id=="mute" and ($p.toggle ?? false) then
     $m=live_media()
     $p={on:not ($m?.muted ?? false)}
