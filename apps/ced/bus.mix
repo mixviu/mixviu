@@ -79,13 +79,27 @@ fn call_timer($s,$token)
   end
   return finish_call(close_call_dialog($s,$token),$token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"})
 end
+-- The call that saves the first of these documents. None while its mail is under way.
+fn save_hint($s,$dirty)
+  $row=$dirty[0];$mail=$s.mail[$row.document]
+  if $mail!=nil and ($mail.saving or $mail.sending) then return nil end
+  $body={id:"file.save",params:{tab:to_number($row.document)}}
+  if $row.path==nil and $mail==nil then
+    $body.id="file.save_as"
+    $body.params.args={path:path_join(env("HOME",cwd()),$row.name..".txt")}
+  end
+  return {command:"ced.execute",body:$body,reason:"Save "..$row.name.." first (at any path, if it has none), then quit again"}
+end
 fn quit_failure($s,$action)
   $session=require("session.mix")
   $dirty=$session.unsaved($s)
   $hint=if $action==nil then {command:"app.quit",body:{close_anyway:true}} else {command:"ced.execute",body:{id:"file.exit",params:{args:{close_anyway:true}}}} end
   $hint.reason="Close without saving the list of open files and positions"
   $message=$s.session_error ?? "Could not save open files and positions"
-  if len($dirty)>0 then $message=$message..". Save first: "..$session.unsaved_names($dirty) end
+  if len($dirty)>0 then
+    $message=$message..". Save first: "..$session.unsaved_names($dirty)
+    $hint=save_hint($s,$dirty)
+  end
   return {error_code:"UNAVAILABLE",message:$message,reason:"session_save",hint:$hint}
 end
 fn check_calls($s)
@@ -140,7 +154,7 @@ fn quit_call($s,$e,$args,$action=nil)
   if any($dirty,fn($r)=$s.mail[$r.document]!=nil) or ($anyway and len($dirty)>0) then
     $why="Save before quitting: "..$session.unsaved_names($dirty)
     if from_comp($e.headers) then $s=require("actions.mix").failed($s,$action,$why,{},true) end
-    return refused($s,"CONFLICT",$why,"dirty")
+    return refused($s,"CONFLICT",$why,"dirty",save_hint($s,$dirty))
   end
   if $s.exit_after_save and not $s.exit_dialog then return refused($s,"CONFLICT","Ced is already closing","busy") end
   if $action!=nil then $s=$core.queue_job($s,"action-publish",{body:viu_action_event($action,"bus",$e.args.params,nil)}) end

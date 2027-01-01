@@ -16,7 +16,7 @@ fn unsaved($s)
   for $t in $s.tabs
     $m=$s.mail[$t.document]
     if $t.dirty or ($t.pending ?? 0)>0 or $t.detached_copy or ($t.conflicts ?? 0)>0 or ($t.path==nil and ($t.bytes ?? 0)>0) or ($m!=nil and ($m.saving or $m.sending)) then
-      push($rows,{document:$t.document,name:$t.path ?? "untitled-"..$t.document})
+      push($rows,{document:$t.document,path:$t.path,name:$t.path ?? "untitled-"..$t.document})
     end
   end
   return $rows

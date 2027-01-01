@@ -443,6 +443,13 @@ end
     $blocked=$bus.bus_command($dirty,$call)
     $answer=json_parse(read_file($reply_file))
     verify($answer.rc==10 and contains($answer.body.message,"/tmp/report") and contains($answer.body.message,"untitled-2") and not $blocked.exit_anyway,"Bus cannot skip unsaved text")
+    verify(deep_eq($answer.body.hint.body,{id:"file.save",params:{tab:1}}),"The hint saves the changed file, it doesn't repeat a call that is refused")
+    $bus.check_calls(merge($dirty,{exit_dialog:false,exit_after_save:false,waits:{exit:{kind:"quit",action:$action}}}))
+    verify(json_parse(read_file($receipt)).body.hint.body.id=="file.save","So does the hint of a close that couldn't save the list")
+    $scratch=$dirty;$scratch.tabs[0].dirty=false
+    $bus.bus_command($scratch,$call)
+    $body=json_parse(read_file($reply_file)).body.hint.body
+    verify($body.id=="file.save_as" and $body.params.tab==2 and ends_with($body.params.args.path,"/untitled-2.txt"),"Untitled text needs a path")
   end
   -- A program's pick doesn't take away the line that a person's own action left.
   $mine=merge($naming,{actions:[{id:"edit.duplicate_line"},{id:"file.exit"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
