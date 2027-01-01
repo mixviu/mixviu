@@ -2177,11 +2177,14 @@ impl Widgets {
                     } else {
                         ui.visuals().weak_text_color()
                     };
+                    let mark_size = 14.0;
                     if let Some(icon) = value["icon"]
                         .as_str()
                         .and_then(crate::icons::Icon::from_name)
                     {
-                        ui.add(crate::icons::image_of(ui.ctx(), icon, 14.0, colour));
+                        ui.add(crate::icons::image_of(ui.ctx(), icon, mark_size, colour));
+                    } else if value["reserve_icon"] == true {
+                        ui.allocate_space(egui::Vec2::splat(mark_size));
                     }
                     // Reserve the right fields before laying out the notice.
                     let mut rect = ui.available_rect_before_wrap();

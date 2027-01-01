@@ -115,6 +115,29 @@ fn parts_are_opt_in_and_use_painted_galleys() {
 }
 
 #[test]
+fn status_notice_keeps_its_origin_without_a_connection_mark() {
+    let origin = |icon: Option<&str>| {
+        let source = scene(json!({
+            "root":{"widget":"control","definition":{"id":"root","kind":"status-line","label":"",
+                "initial":{"left":"Ready","right":[],"icon":icon,"reserve_icon":true},"properties":{}}}
+        }));
+        let mut view = SceneView::new(&source).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        viu::icons::install(&ctx);
+        let output = paint(&mut view, &ctx, 720., 100., Vec::new());
+        let x = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Ready" => Some(t.pos.x),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        x.expect("painted notice")
+    };
+    assert_eq!(origin(None), origin(Some("plug")));
+    assert_eq!(origin(None), origin(Some("unplug")));
+}
+
+#[test]
 fn status_and_gold_table_report_painted_parts() {
     let source = scene(json!({
         "root":{"widget":"dock","children":["status","table"],"placements":{"status":{"edge":"bottom","size":"design.status_height"},"table":{"edge":"fill"}}},
