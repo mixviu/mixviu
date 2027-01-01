@@ -19,6 +19,7 @@ pub struct ListData {
     pub node: String,
     pub parent: Option<ParentRow>,
     pub instances: BTreeMap<String, BTreeMap<String, Node>>,
+    indices: BTreeMap<String, usize>,
 }
 
 /// Every list of a revision, by list node id.
@@ -43,6 +44,12 @@ pub fn nested_key(list: &str, item: &str, node: &str) -> String {
 }
 
 impl ListData {
+    /// Look up the authored value without scanning siblings on a hit or
+    /// when a picture first scrolls into view.
+    pub fn item<'a>(&self, owner: &'a Node, id: &str) -> Option<&'a Value> {
+        rows(owner).get(*self.indices.get(id)?)
+    }
+
     pub fn owner<'a>(&self, tree: &'a ResolvedScene, lists: &'a PreparedLists) -> Option<&'a Node> {
         match &self.parent {
             None => tree.nodes.get(&self.node),
@@ -142,7 +149,7 @@ fn instantiate(
         node: id.to_owned(),
         ..Default::default()
     };
-    for item in rows(node) {
+    for (index, item) in rows(node).iter().enumerate() {
         let mut nodes = BTreeMap::new();
         template_node(tree, text(node, "row"), item, set, evaluation, &mut nodes)
             .map_err(|mut error| {
@@ -153,8 +160,9 @@ fn instantiate(
                 }
                 error
             })?;
-        data.instances
-            .insert(item["id"].as_str().unwrap_or_default().into(), nodes);
+        let key = item["id"].as_str().unwrap_or_default();
+        data.indices.insert(key.into(), index);
+        data.instances.insert(key.into(), nodes);
     }
     Ok(data)
 }
@@ -350,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn round_two_invalid_inner_rows_or_an_over_budget_revision_leave_the_old_model_intact() {
+    fn invalid_inner_rows_or_an_over_budget_revision_leave_the_old_model_intact() {
         let source = r#"---
 scene: 1
 name: pages
@@ -371,6 +379,13 @@ caption: {widget:text, text:"Entry"}
             json!({"groups": (0..groups).map(|i| json!({"id":i.to_string(),"entries":entries})).collect::<Vec<_>>()})
         };
         let initial = model(1, 2);
+        for binding in ["$model.groups", "$item.entries"] {
+            let literal = source.replace(&format!("\"= {binding}\""), "[{id:same},{id:same}]");
+            let error = crate::view::SceneView::with_model(&literal, initial.clone())
+                .err()
+                .expect("duplicate literal row IDs must fail in the schema");
+            assert!(error.contains("unique"), "{error}");
+        }
         let mut view = crate::view::SceneView::with_model(source, initial.clone()).unwrap();
         let ctx = egui::Context::default();
         let render = |view: &mut crate::view::SceneView| {

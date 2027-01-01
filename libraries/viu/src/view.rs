@@ -1798,8 +1798,9 @@ impl SceneView {
                         } else { None };
                         // Register the viewport below its children but above the
                         // enclosing row, without creating an extra tab stop.
-                        let shield = nested.as_ref().filter(|_|matches!(plan.viewport,Viewport::Inline{..})).map(|_| {
-                            Cell::reserve(ui,ui.make_persistent_id(("viewport",list_id,self.cell_scope)),Sense::click()-Sense::focusable_noninteractive())
+                        let shield = nested.as_ref().map(|_| {
+                            let target = ui.make_persistent_id(("viewport", list_id, self.cell_scope));
+                            Cell::reserve(ui, target, Sense::click() - Sense::focusable_noninteractive())
                         });
                         let mut draw = |ui: &mut egui::Ui| {
                             let widths = crate::flex::inline_widths(ui, &plan, &lists, |root, nodes| {
@@ -1867,14 +1868,15 @@ impl SceneView {
                                 .stick_to_bottom(stick)
                                 .id_salt(list_id)
                                 .show(ui, |ui| draw(ui));
-                            if let Some(mut shield)=shield {
-                                shield.expand_to_include_rect(shown.inner_rect);
-                            }
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                             let _=shown;
                         } else {
                             draw(ui);
+                        }
+                        if let Some(mut shield) = shield {
+                            // ScrollAreaOutput.inner_rect precedes auto-shrink.
+                            shield.expand_to_include_rect(ui.min_rect());
                         }
                     }
                     "row" | "column" => {
@@ -1916,7 +1918,8 @@ impl SceneView {
                             return;
                         }
                         let is_list_row = row_target.is_some();
-                        let list_row_hit = row_target.filter(|_|has_button(node,nodes,0)).map(|target|Cell::reserve(ui,target,Sense::click()));
+                        let list_row_hit = row_target.filter(|_| has_button(node, nodes, 0))
+                            .map(|target| Cell::reserve(ui, target, Sense::click()));
                         let has_row_button = list_row_hit.is_some();
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
@@ -2304,7 +2307,7 @@ impl SceneView {
                                 && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
-                            activate(ui,&self.tree.name,&hit,response.rect,events);
+                            activate(ui, &self.tree.name, &hit, response.rect, events);
                             if is_list_row {
                                 row_hit = Some(hit.clone());
                             }
@@ -2409,9 +2412,15 @@ impl SceneView {
             };
             // A release over a replacement is not a click. Don't let the
             // enclosing list reinterpret it as a background context event.
-            self.context_claimed |= at.is_some() || row_hit.as_ref().is_some_and(|hit| {
-                ui.input(|i| i.pointer.secondary_clicked() && i.pointer.interact_pos().is_some_and(|pos|hit.interact_rect.contains(pos)))
-            });
+            self.context_claimed |= at.is_some()
+                || row_hit.as_ref().is_some_and(|hit| {
+                    ui.input(|i| {
+                        i.pointer.secondary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|pos| hit.interact_rect.contains(pos))
+                    })
+                });
             let item = route.map(|(_, _, item)| item);
             if entries.is_empty() {
                 if at.is_some()

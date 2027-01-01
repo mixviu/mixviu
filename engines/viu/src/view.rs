@@ -511,9 +511,9 @@ impl SceneUi {
     }
 
     fn set_images(&mut self, images: crate::images::Prepared) {
-        // Layout only observes which keys resolved. Replacing pixels at
-        // the same key leaves the authored picture dimensions in force.
-        if self.images.keys().ne(images.keys()) {
+        // Only document fallbacks participate in layout. A refresh drops
+        // lazily resolved row pictures without changing their dimensions.
+        if self.images.keys().filter(|k| k.0.is_empty()).ne(images.keys()) {
             self.responsive_layouts = RefCell::default();
         }
         self.images = images;

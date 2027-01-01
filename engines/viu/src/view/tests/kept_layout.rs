@@ -68,7 +68,7 @@ caption: {widget:text, text:"= $item.name"}
 }
 
 #[test]
-fn round_two_horizontal_cells_share_gaps_caps_and_rounding_in_both_hosts() {
+fn horizontal_cells_share_gaps_caps_and_rounding_in_both_hosts() {
     for count in [3, 20, 30] {
         let items = (0..count)
             .map(|i| {
@@ -375,7 +375,7 @@ fn held_thumb_tracks_changed_rows_and_settles_across_scale_changes() {
 }
 
 #[test]
-fn round_two_taller_than_view_cell_has_one_visible_hit_and_scrollable_remainder() {
+fn taller_than_view_cell_has_one_visible_hit_and_scrollable_remainder() {
     let source = volume_list_source(1, true).replace(
         "row_height: 36",
         "row_height: 720, max_height: 120, on_context:menu",
@@ -458,7 +458,7 @@ fn panel_click(
 }
 
 #[test]
-fn round_two_inner_gap_owns_click_and_wheel() {
+fn inner_gap_owns_click_and_wheel() {
     let source = r#"---
 scene: 1
 name: gaps
@@ -500,7 +500,7 @@ tile: {widget:text, text:Go}
 }
 
 #[test]
-fn round_two_nested_image_work() {
+fn nested_images_are_prepared_on_first_visible_paint() {
     let source = r#"---
 scene: 1
 name: pictures
@@ -521,8 +521,10 @@ tile: {widget:image, src:"icon:bell", w:20, h:20}
             .join(","),
     );
     let (mut scene, ctx) = settle(&source);
-    eprintln!("prepared images {}", scene.images.len());
-    assert!((1..=6).contains(&scene.images.len()));
+    assert_eq!(scene.images.len(), 5);
+    crate::images::REQUESTS.set(0);
+    draw(&mut scene, &ctx, 400., 1.);
+    assert_eq!(crate::images::REQUESTS.get(), 0);
     scene.scroll.insert("root".into(), 48. * 100.);
     draw(&mut scene, &ctx, 400., 1.);
     assert!(

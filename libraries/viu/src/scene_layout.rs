@@ -35,7 +35,7 @@ impl Geometry {
         }
         let instances = self.rows.entry(list.into()).or_default();
         if cell && list.starts_with('@') && !self.paint_order.contains_key(list) {
-            self.paint_order.insert(list.into(),self.paint_order.len());
+            self.paint_order.insert(list.into(), self.paint_order.len());
         }
         let row = instances.entry(item.into()).or_default();
         if cell {
@@ -150,7 +150,7 @@ pub fn rect_json(rect: Rect) -> Value {
 
 #[cfg(test)]
 #[test]
-fn round_two_nested_readback_work_order_and_lifetime() {
+fn nested_readback_follows_paint_order_and_forgets_retired_parents() {
     let source = r#"---
 scene: 1
 name: parents

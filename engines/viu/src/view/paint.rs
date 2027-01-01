@@ -151,10 +151,7 @@ fn row_route(scene: &SceneUi, placed: &Placed, node: &Node, own: bool) -> Arc<Ro
                 Route::new(tree, &data.node, list_node)
             };
             route.ancestors = data.parent.as_ref().map(|p| p.path());
-            route.item = crate::templates::rows(list_node)
-                .iter()
-                .find(|row| row["id"].as_str() == Some(item.as_str()))
-                .cloned();
+            route.item = data.item(list_node, item).cloned();
             Arc::new(route)
         }
     }
@@ -995,15 +992,27 @@ fn paint_image(
     // Only document pictures can affect layout (panel substitutions).
     // Resolve row assets after clipping, once per content or look change.
     if let Source::Row { list, item: row } = &item.source
-        && !scene.images.contains_key(&key) && !scene.missing_images.contains(&key)
+        && !scene.images.contains_key(&key)
+        && !scene.missing_images.contains(&key)
     {
         let tree = &scene.content.tree;
         let lists = &scene.content.lists;
-        let app = lists[list].owner(tree,lists)
-            .and_then(|owner| crate::templates::rows(owner).iter().find(|v|v["id"].as_str()==Some(row.as_str())))
-            .and_then(|v|v["app_id"].as_str()).unwrap_or(row);
-        let image = crate::images::RowImage{key:&key,node,app};
-        let assets=crate::images::prepare(tree,Some(image),toolkit::icons::stroke_width(&scene.panel.theme));
+        let data = &lists[list];
+        let app = data
+            .owner(tree, lists)
+            .and_then(|owner| data.item(owner, row))
+            .and_then(|v| v["app_id"].as_str())
+            .unwrap_or(row);
+        let image = crate::images::RowImage {
+            key: &key,
+            node,
+            app,
+        };
+        let assets = crate::images::prepare(
+            tree,
+            Some(image),
+            toolkit::icons::stroke_width(&scene.panel.theme),
+        );
         if assets.is_empty() {
             scene.missing_images.insert(key.clone());
         }

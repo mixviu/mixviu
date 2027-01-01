@@ -253,11 +253,13 @@ pub(crate) fn prepare(
                         source.starts_with("icon:") || source == "brand:cyclops"
                     })))
     };
-    let builtin = if let Some(image)=&row {
-        embedded(&image.key.2,image.node,true)
+    let builtin = if let Some(image) = &row {
+        embedded(&image.key.2, image.node, true)
     } else {
         let templates = crate::templates::template_ids(tree);
-        tree.nodes.iter().all(|(id,node)| templates.contains(id) || embedded(id,node,false))
+        tree.nodes
+            .iter()
+            .all(|(id, node)| templates.contains(id) || embedded(id, node, false))
     };
     if builtin {
         #[cfg(test)]
@@ -344,10 +346,14 @@ fn resolve_images(
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
-    cache
-        .lock()
-        .unwrap()
-        .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
+    // Stroke is part of the bounded cache key. Sweep old weights once
+    // during document preparation, never once per visible picture.
+    if row.is_none() {
+        cache
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
+    }
     let mut insert = |key, id: &str, node: &scene::Node, app: Option<&str>| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return;
@@ -493,24 +499,24 @@ fn resolve_images(
 }
 
 fn visible<'a>(
-        get: &impl Fn(&str) -> Option<&'a scene::Node>,
-        id: &str,
-        out: &mut BTreeSet<String>,
-        tree: Option<&scene::ResolvedScene>,
-    ) {
-        let Some(node) = get(id) else {
-            return;
-        };
-        if crate::view::flag(node, "hidden") || !out.insert(id.into()) {
-            return;
-        }
-        for child in crate::templates::children(node) {
-            visible(get, child, out, tree);
-        }
-        if let Some(target) = tree.and_then(|tree| fallback_reference(tree, id)) {
-            visible(get, target, out, tree);
-        }
+    get: &impl Fn(&str) -> Option<&'a scene::Node>,
+    id: &str,
+    out: &mut BTreeSet<String>,
+    tree: Option<&scene::ResolvedScene>,
+) {
+    let Some(node) = get(id) else {
+        return;
+    };
+    if crate::view::flag(node, "hidden") || !out.insert(id.into()) {
+        return;
     }
+    for child in crate::templates::children(node) {
+        visible(get, child, out, tree);
+    }
+    if let Some(target) = tree.and_then(|tree| fallback_reference(tree, id)) {
+        visible(get, target, out, tree);
+    }
+}
 
 // Resolver fixtures have no viewport. Supply all their unhidden pictures.
 #[cfg(test)]
@@ -521,7 +527,7 @@ fn prepare_with(
     stroke: f32,
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
-    let mut prepared=resolve_images(tree,None,cache,stroke,&resolve);
+    let mut prepared = resolve_images(tree, None, cache, stroke, &resolve);
     let mut drawn = BTreeSet::new();
     visible(&|id| tree.nodes.get(id), "root", &mut drawn, Some(tree));
     for (list, data) in lists {
@@ -539,14 +545,15 @@ fn prepare_with(
                 &mut drawn,
                 None,
             );
-            let app = crate::templates::rows(owner)
-                .iter()
-                .find(|row| row["id"].as_str() == Some(item.as_str()))
-                .and_then(|row| row["app_id"].as_str().or_else(|| row["id"].as_str()));
+            let app = data.item(owner, item).and_then(|row| row["app_id"].as_str());
             for (id, node) in nodes {
-                if drawn.contains(id) && node.family=="image" {
-                    let image = RowImage{key:&(list.clone(),item.clone(),id.clone()),node,app:app.unwrap_or(item)};
-                    prepared.extend(resolve_images(tree,Some(&image),cache,stroke,&resolve));
+                if drawn.contains(id) && node.family == "image" {
+                    let image = RowImage {
+                        key: &(list.clone(), item.clone(), id.clone()),
+                        node,
+                        app: app.unwrap_or(item),
+                    };
+                    prepared.extend(resolve_images(tree, Some(&image), cache, stroke, &resolve));
                 }
             }
         }

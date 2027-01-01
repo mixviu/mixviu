@@ -48,19 +48,19 @@ fn focus_and_accessible_name_follow_the_item_and_release_never_selects_a_replace
 }
 
 #[test]
-fn round_two_same_slot() {
+fn same_slot_replacement_does_not_inherit_a_press() {
     exercise_row("", true);
 }
 
 #[test]
-fn round_two_reserved_button() {
+fn a_row_containing_a_button_keeps_focus_and_rejects_replacement_clicks() {
     let child = "action: {widget:button, label:Go, on_click:run}";
     exercise_row(child, false);
     exercise_row(child, true);
 }
 
 #[test]
-fn round_two_reserved_list() {
+fn a_row_containing_a_list_keeps_focus_and_rejects_replacement_clicks() {
     let child = "action: {widget:list, rows:[{id:go}], row:inner, scroll:false, on_click:run}\ninner: {widget:text, text:Go}";
     exercise_row(child, false);
     exercise_row(child, true);
@@ -133,7 +133,11 @@ EXTRA
             draw(&mut view, vec![press(true)]);
             view.apply_model(model(&["Delta", "Beta"])).unwrap();
             let release = draw(&mut view, vec![press(false)]).1;
-            assert!(release.is_empty(), "{button:?} clicked replacement: {:?}",release[0].body);
+            assert!(
+                release.is_empty(),
+                "{button:?} clicked replacement: {:?}",
+                release[0].body
+            );
             draw(&mut view, vec![]);
             assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
             assert!(draw(&mut view, vec![key(egui::Key::Enter)]).1.is_empty());
@@ -141,6 +145,18 @@ EXTRA
             draw(&mut view, vec![]);
             assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
         }
+        // A missing frame cancels the press, even if the same ID returns.
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(&mut view, vec![press(true)]);
+        view.apply_model(model(&["Beta"])).unwrap();
+        draw(&mut view, vec![]);
+        view.apply_model(model(&["Alpha", "Beta"])).unwrap();
+        assert!(draw(&mut view, vec![press(false)]).1.is_empty());
         return;
     }
     view.apply_model(model(&["Gamma", "Beta", "Alpha"]))
@@ -155,6 +171,13 @@ EXTRA
     let (_, events) = draw(&mut view, vec![key(egui::Key::Enter)]);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].body["item"]["id"], "Alpha");
+    view.apply_model(model(&["Gamma", "Beta", "Delta"])).unwrap();
+    assert!(draw(&mut view, vec![key(egui::Key::Enter)]).1.is_empty());
+    draw(&mut view, vec![]);
+    assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
+    view.apply_model(model(&["Gamma", "Beta", "Alpha"])).unwrap();
+    draw(&mut view, vec![]);
+    assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
     let pos = view.geometry["Alpha#tile"].center();
     let button = |pressed| egui::Event::PointerButton {
         pos,
@@ -172,7 +195,7 @@ EXTRA
 }
 
 #[test]
-fn round_two_reserved_row_clips_both_buttons() {
+fn reserved_row_clips_both_buttons() {
     let source = r#"---
 scene: 1
 name: clipped
@@ -186,31 +209,47 @@ child: {widget:button, label:Go, on_click:child}
 "#;
     let mut view = SceneView::new(source).unwrap();
     let ctx = egui::Context::default();
-    let draw = |view:&mut SceneView,events| {
-        let mut events_out=Vec::new();
-        ctx.run_ui(egui::RawInput{events,..Default::default()},|ui|events_out.extend(view.show(ui))).drop_without_applying_deltas();
+    let draw = |view: &mut SceneView, events| {
+        let mut events_out = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| events_out.extend(view.show(ui)),
+        )
+        .drop_without_applying_deltas();
         events_out
     };
-    draw(&mut view,vec![]);
-    draw(&mut view,vec![]);
+    draw(&mut view, vec![]);
+    draw(&mut view, vec![]);
     let viewport = view.scroll_layouts.last().unwrap().1;
     let row = view.geometry["one#tile"];
-    let inside=egui::pos2(row.right()-10.,viewport.center().y);
-    let outside=egui::pos2(inside.x,viewport.bottom()+30.);
+    let inside = egui::pos2(row.right() - 10., viewport.center().y);
+    let outside = egui::pos2(inside.x, viewport.bottom() + 30.);
     assert!(row.contains(outside));
-    for button in [egui::PointerButton::Primary,egui::PointerButton::Secondary] {
-        for pos in [inside,outside] {
-            let click=|pressed|egui::Event::PointerButton{pos,pressed,button,modifiers:Default::default()};
-            draw(&mut view,vec![egui::Event::PointerMoved(pos)]);
-            draw(&mut view,vec![click(true)]);
-            let result=draw(&mut view,vec![click(false)]);
-            assert_eq!(result.len(),usize::from(pos==inside),"{button:?} {pos:?}");
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        for pos in [inside, outside] {
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button,
+                modifiers: Default::default(),
+            };
+            draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
+            draw(&mut view, vec![click(true)]);
+            let result = draw(&mut view, vec![click(false)]);
+            assert_eq!(
+                result.len(),
+                usize::from(pos == inside),
+                "{button:?} {pos:?}"
+            );
         }
     }
 }
 
 #[test]
-fn round_two_distinct_mounts() {
+fn same_scene_in_distinct_mounts_has_distinct_targets() {
     egui::Context::default()
         .run_ui(Default::default(), |ui| {
             let target = |ui: &mut egui::Ui| Cell::id(ui, "same", "list", "item");
@@ -223,7 +262,7 @@ fn round_two_distinct_mounts() {
 }
 
 #[test]
-fn round_two_leaf_roots() {
+fn leaf_roots_route_enter_and_context_with_ancestors() {
     for leaf in [
         "text, text:Go",
         "image, src:\"icon:bell\", w:24, h:24",
@@ -274,12 +313,10 @@ tile: {widget:LEAF}
         draw(vec![]);
         draw(vec![key(egui::Key::Tab)]);
         let (pos, _) = draw(vec![]);
-        let mut enter = draw(vec![key(egui::Key::Enter)]).1;
-        if enter.is_empty() {
-            draw(vec![key(egui::Key::Tab)]);
-            draw(vec![]);
-            enter = draw(vec![key(egui::Key::Enter)]).1;
-        }
+        // Tab from the enclosing row to its inner item.
+        draw(vec![key(egui::Key::Tab)]);
+        draw(vec![]);
+        let enter = draw(vec![key(egui::Key::Enter)]).1;
         let click = |pressed| egui::Event::PointerButton {
             pos,
             pressed,
@@ -289,11 +326,6 @@ tile: {widget:LEAF}
         draw(vec![egui::Event::PointerMoved(pos)]);
         draw(vec![click(true)]);
         let menu = draw(vec![click(false)]).1;
-        eprintln!(
-            "{leaf} at {pos:?}: Enter {}, menu {}",
-            enter.len(),
-            menu.len()
-        );
         for (events, command) in [(enter, "pick"), (menu, "menu")] {
             assert_eq!(events.len(), 1, "{leaf} {command}");
             assert_eq!(events[0].command, command);
@@ -307,7 +339,7 @@ tile: {widget:LEAF}
 }
 
 #[test]
-fn round_two_inner_offsets_follow_parents() {
+fn inner_offsets_follow_parents() {
     let source = r#"---
 scene: 1
 name: offsets
@@ -341,7 +373,7 @@ caption: {widget:text, text:"= $item.id"}
 }
 
 #[test]
-fn round_two_mixed_widths() {
+fn mixed_widths_measure_fixed_rows_only_on_cache_miss() {
     let source = r#"---
 scene: 1
 name: widths
@@ -359,9 +391,12 @@ tile: {widget:row, children:[], grow:"= $item.grow"}
     let lists = &view.measurement_nodes.as_ref().unwrap().2;
     let plan = Cells::new(&view.tree.nodes["root"], &lists["root"], Viewport::Expanded);
     let ctx = egui::Context::default();
-    for frame in 0..2 {
+    for frame in 0..4 {
         let mut calls = 0;
         ctx.run_ui(Default::default(), |ui| {
+            if frame >= 2 {
+                ui.set_width(750.);
+            }
             assert_eq!(
                 crate::flex::inline_widths(ui, &plan, lists, |_, _| {
                     calls += 1;
@@ -373,8 +408,7 @@ tile: {widget:row, children:[], grow:"= $item.grow"}
             );
         })
         .drop_without_applying_deltas();
-        eprintln!("fixed measurements {frame}: {calls}");
-        assert_eq!(calls, if frame == 0 { 250 } else { 0 });
+        assert_eq!(calls, if frame % 2 == 0 { 250 } else { 0 });
     }
 }
 
