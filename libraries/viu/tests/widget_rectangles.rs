@@ -598,9 +598,18 @@ fn compound_list_reports_captions_as_secondary() {
     let mut view = SceneView::new(source).unwrap();
     let ctx = egui::Context::default();
     let parts = published_parts_at(&mut view, &ctx, 350., 160.);
-    let parts = parts.as_array().unwrap().iter().find(|w| w["id"] == "root")
-        .unwrap()["parts"].as_array().unwrap();
-    let cells: Vec<_> = parts.iter().filter(|p| p["text_size"].is_number()).collect();
+    let parts = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "root")
+        .unwrap()["parts"]
+        .as_array()
+        .unwrap();
+    let cells: Vec<_> = parts
+        .iter()
+        .filter(|p| p["text_size"].is_number())
+        .collect();
     assert_eq!(cells.len(), 2, "{parts:?}");
     assert_ne!(cells[0]["secondary"], true);
     assert_eq!(cells[1]["secondary"], true);

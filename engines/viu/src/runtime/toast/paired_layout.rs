@@ -526,7 +526,10 @@ fn notification_text_follows_the_text_size_setting() {
                 let base = if role == "app line" {
                     authored.fonts[role]
                 } else {
-                    crate::appearance::fixture("dark", 1.0).theme.style().body_size as f32
+                    crate::appearance::fixture("dark", 1.0)
+                        .theme
+                        .style()
+                        .body_size as f32
                 };
                 let wanted = base * text_scale as f32;
                 assert!(

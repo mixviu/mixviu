@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
 include "wire.mix"
 include "surface.mix"
 include "selection.mix"

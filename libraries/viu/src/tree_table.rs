@@ -446,7 +446,9 @@ mod focus_ring_tests {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(250., 180.))),
                     ..Default::default()
                 },
-                |ui| { draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new()); },
+                |ui| {
+                    draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                },
             );
             for label in ["Subject", "From", "Date"] {
                 assert!(output.shapes.iter().any(|shape| matches!(
@@ -2308,7 +2310,12 @@ pub(crate) fn gold_rows(
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.column == text(column, "id"));
-                minimum.max(collection::header_width(ui, text(column, "label"), metrics, sorted))
+                minimum.max(collection::header_width(
+                    ui,
+                    text(column, "label"),
+                    metrics,
+                    sorted,
+                ))
             } else {
                 minimum
             };

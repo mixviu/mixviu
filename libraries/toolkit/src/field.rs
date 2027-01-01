@@ -24,8 +24,8 @@ use crate::icons::Icon;
 use crate::tooltip::TooltipResponse as _;
 use egui::emath::GuiRounding;
 use egui::{
-    EventFilter, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, Widget, WidgetInfo, pos2, vec2,
+    EventFilter, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Widget, WidgetInfo, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 

@@ -125,7 +125,13 @@ mod tests {
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let mut view = crate::view::SceneUi::with_look(
-            Arc::new(crate::view::Content { tree, lists, revision: 1, frame: None, dialog: false }),
+            Arc::new(crate::view::Content {
+                tree,
+                lists,
+                revision: 1,
+                frame: None,
+                dialog: false,
+            }),
             look,
         );
         let ctx = egui::Context::default();
@@ -133,12 +139,16 @@ mod tests {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             view.show(ui, &mut Vec::new());
         });
-        let size = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == "Body" => {
-                Some(text.galley.job.sections[0].format.font_id.size)
-            }
-            _ => None,
-        }).unwrap();
+        let size = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Body" => {
+                    Some(text.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            })
+            .unwrap();
         assert!((size - 22.0).abs() < 0.001, "{size}");
         output.textures_delta.clear();
     }

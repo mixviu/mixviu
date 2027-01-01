@@ -818,17 +818,27 @@ mod tests {
     #[test]
     fn page_tab_fits_the_remaining_strip() {
         let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240., 100.))),
-            ..Default::default()
-        }, |ui| {
-            ui.horizontal(|ui| {
-                page_tab(ui, false, "First tab");
-                let right = ui.available_rect_before_wrap().right();
-                let tab = page_tab(ui, true, "A very long translation of the second tab");
-                assert!(tab.rect.right() <= right + 0.5, "{:?} runs past {right}", tab.rect);
-            });
-        });
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240., 100.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    page_tab(ui, false, "First tab");
+                    let right = ui.available_rect_before_wrap().right();
+                    let tab = page_tab(ui, true, "A very long translation of the second tab");
+                    assert!(
+                        tab.rect.right() <= right + 0.5,
+                        "{:?} runs past {right}",
+                        tab.rect
+                    );
+                });
+            },
+        );
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape, egui::Shape::Text(text) if text.galley.elided
         )));
