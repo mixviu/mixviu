@@ -708,6 +708,19 @@ pub fn refuse_bash_keywords_in(
             if let Some(refusal) = refuse_programs_in_mix(source, items) {
                 return Err(refusal);
             }
+            // A sigil in the loop header identifies Mix. Try this after
+            // checking for shell commands embedded in a Mix loop.
+            if let Some(source) = source
+                && head == "for"
+                && let Some(rest) = piece.strip_prefix("for")
+                && rest
+                    .split_whitespace()
+                    .find(|word| *word != "each")
+                    .is_some_and(|word| word.starts_with('$'))
+                && let Err(error) = crate::shell::probe_parse_mix_result(source)
+            {
+                return Err(error.to_string());
+            }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
                  write the Mix form instead.",
@@ -829,14 +842,6 @@ fn reads_the_same_in_sh(program: &str) -> bool {
 }
 
 fn has_mix_statement_head(piece: &str) -> bool {
-    let mut words = piece.split_whitespace();
-    if words.next() == Some("for") {
-        return match words.next() {
-            Some("each") => words.next(),
-            word => word,
-        }
-        .is_some_and(|word| word.starts_with('$'));
-    }
     let (name_and_tail, function) = if let Some(rest) = piece.strip_prefix('$') {
         (rest, false)
     } else if let Some(rest) = piece.strip_prefix("fn")
