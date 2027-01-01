@@ -52,3 +52,9 @@ equal(selection_act("delete").body.notice,"1 event was left alone. 1 held email 
 equal($mail_form.ids,["mail"])
 equal(wire_start("email.delete",{keys:[$key,$mail]}).body.notice,"1 held email was left alone.")
 equal(last_job().args.ids,["mail"])
+$status="Current account"
+$count=len($wire_waiting)
+for $reply in [{rc:0},{rc:10,body:{message:"Other account failed"}}]
+  held_finished({command:"held.stop",account:"two"},$reply)
+  equal([$status,len($wire_waiting)],["Current account",$count])
+end

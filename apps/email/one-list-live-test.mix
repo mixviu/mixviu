@@ -89,3 +89,8 @@ surface_account("two")
 equal($wire_data.one.one_wake,nil)
 one_list_timer($removed,80,1000075)
 equal(last_job(),nil)
+$active="one";$box="in"
+$wire_data.one.one_clock={mono:32,wall:1000100}
+$wire_data.one.one_wake={ticket:"previous-list",extra:55000}
+one_list_clock_sync(true,32,1000100)
+equal(latest_timer().delay,60000)

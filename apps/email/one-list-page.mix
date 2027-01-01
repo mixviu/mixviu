@@ -41,12 +41,15 @@ fn merge_page($before,$after,$side,$budget,$append=nil)
   $append=$append ?? appendable($old.rows,$incoming,$side)
   $joined=if $append then concat($old.rows,slice($incoming,0,$room)) else add_rows($old.rows,$incoming,$room,$side) end
   $before[$side]=merge($old,{rows:$joined,cursor:$page.cursor,continued:true})
+  if $old.filtered==true or $page.filtered==true then
+    $before[$side]=merge($before[$side],{total:len($joined),filtered:true})
+  end
   $before.at_limit=size($before)>=$budget
   $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
   return $before
 end
 fn refreshed_row($row,$patches)
-  if $row.kind!="mail" or $patches[$row.id]==nil then return $row end
+  if $row.kind!="mail" or $row.held!=nil or $patches[$row.id]==nil then return $row end
   return merge($row,$patches[$row.id])
 end
 -- A refresh has a new clock and authoritative first pages. Reconcile the
@@ -61,7 +64,7 @@ fn refresh($before,$fresh,$delta,$stable_past)
     $page=$fresh[$side]
     $old=$before[$side]
     if $page==nil or $old==nil then continue end
-    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $tombstones[$row.id]!=true)
+    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $row.held!=nil or $tombstones[$row.id]!=true)
     if $side=="past" then $page.rows=map($page.rows,fn($row)=refreshed_row($row,$patches)) end
     $fresh[$side]=$page
     $incoming={}
@@ -73,7 +76,7 @@ fn refresh($before,$fresh,$delta,$stable_past)
     for $row in $old.rows
       $known=$incoming[identity($row)]
       if $known!=nil then push($tail,$known);continue end
-      if $row.kind=="mail" and $tombstones[$row.id]==true then continue end
+      if $row.kind=="mail" and $row.held==nil and $tombstones[$row.id]==true then continue end
       if $side=="ahead" then
         -- A complete ahead page, or the part of ahead covered by a short
         -- window, tells us which old rows have crossed the line.
@@ -88,7 +91,8 @@ fn refresh($before,$fresh,$delta,$stable_past)
     -- loaded rows. A burst that fills the first page can leave a gap.
     if ($side=="past" and $stable_past and $old.continued==true and $page.cursor!=nil and
         any($old.rows,fn($row)=$incoming[identity($row)]!=nil)) then
-      $fresh.past=merge($page,{cursor:$old.cursor,cursor_now:$old.cursor_now ?? $before.now,continued:true})
+      $fresh.past=merge($page,{cursor:$old.cursor,cursor_now:$old.cursor_now ?? $before.now,continued:true,
+        filtered:$page.filtered==true or $old.filtered==true})
     end
   end
   for $side in ["ahead","past"]
@@ -106,6 +110,9 @@ fn refresh($before,$fresh,$delta,$stable_past)
     $fresh.past.rows=add_rows($fresh.past.rows,order_rows($arrivals,"past"),$budget,"past")
   end
   $fresh.at_limit=size($fresh)>=capacity()
+  for $side in ["ahead","past"]
+    if ($fresh[$side] ?? {}).filtered==true then $fresh[$side].total=len($fresh[$side].rows) end
+  end
   return $fresh
 end
 fn retained_mail($body,$old,$new)

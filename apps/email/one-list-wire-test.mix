@@ -5,6 +5,9 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $body=one_list_fixture("server","same",$group)
+$chat_row=$body.past.rows[1]
+equal($one.row_ok(merge($chat_row,{id:repeat("x",255)})),true)
+equal($one.row_ok(merge($chat_row,{id:repeat("x",256)})),false)
 for $bad in [1798611799000,"2026-02-30T06:23:19Z","2026-12-30T06:23:19+00:00"]
   $malformed=$body
   $malformed.ahead.rows[0].held.sendAt=$bad
@@ -33,11 +36,11 @@ for $state in ["connecting","failed","old","no-contacts","no-chat","ready"]
   $job=last_job()
   $query=$job.args._item_query
   if $state=="old" then equal($query,nil);continue end
-  equal($query,{limit:50,sides:["ahead","past"]})
+  equal($query,{limit:50,sides:["ahead","past"],show:["mail","chat","event"]})
   $page=$one.fetch($job.entry,$job.session,$query,fn($p)=packet($p)).body
   finish_job($job,$page)
   equal([$wire_data.one.one_list.now,$page.emails[1].from[0].name,$page.emails[1].hasAttachment],[$body.now,"Ann",true])
-  equal($calls[-2][1],{accountId:"server",limit:50,sides:["ahead","past"]})
+  equal($calls[-2][1],{accountId:"server",limit:50,sides:["ahead","past"],show:["mail","chat","event"]})
   equal($calls[-1][1].ids,["same"])
 end
 for $args in [{mailbox:"archive"},{mailbox:"in",sort:"subject"},{mailbox:"in",sort:"from"}]

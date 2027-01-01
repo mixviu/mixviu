@@ -30,6 +30,12 @@ equal(composer_command($compose_focused,"mail.send").rc,0)
 group_check_done(merge($family,{members:{uid1:true}}))
 equal(len(group_jobs("compose-send")),0)
 equal($composers[$compose_focused].busy,false)
+equal(composer_command($compose_focused,"mail.send").rc,0)
+equal(sort(map(group_jobs("group-check"),fn($j)=$j.account)),["one","two"])
+group_check_done()
+equal(len(group_jobs("compose-send")),1)
+$sent=group_jobs("compose-send")[0]
+equal([$sent.args.to,$sent.args.bcc,$sent.args.body],[$me.email,"member1@example.com, member2@example.com","Friday?"])
 new_group_message("email")
 $private=group_button()
 message_intent({kind:"privacy",private:false})
@@ -67,3 +73,10 @@ group_check_done()
 equal([last_job().args.request.op,last_job().args.request.args.to,last_job().args.request.args.text],
   ["send",["member1@example.com","member2@example.com"],"Friday?"])
 print("Group send uses the displayed way, fresh cards, private MIME and the full envelope")
+chat_owner_close()
+$message_drafts={}
+equal(message_new({to:$ann.email,way:"email",text:"Private draft"},true).rc,0)
+$draft=$chat_state.form
+$wire_data.one.person_to=$ann.email
+equal(message_new({group:"family",to:nil},true).body.error_code,"BUSY")
+equal($chat_state.form,$draft)
