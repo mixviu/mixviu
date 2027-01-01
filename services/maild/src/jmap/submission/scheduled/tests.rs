@@ -127,7 +127,9 @@ async fn cancel_rejects_intervening_write() {
     let state = &built.app_state;
     let new_hold = || request(draft(state), "600", &["bob@example.com"]);
     let (id, _) = hold(state, new_hold()).await;
-    let old = changelog::current_state(&state.db.conn, 1, KIND).await.unwrap();
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
     let mut other = String::new();
     let mut latest = String::new();
     let result = crate::jmap::mutation::call_inner(
@@ -138,18 +140,25 @@ async fn cancel_rejects_intervening_write() {
         &mut HashMap::new(),
         async {
             other = hold(state, new_hold()).await.0;
-            latest = changelog::current_state(&state.db.conn, 1, KIND).await.unwrap();
+            latest = changelog::current_state(&state.db.conn, 1, KIND)
+                .await
+                .unwrap();
         },
     )
     .await;
     assert_ne!(old, latest);
     let error = result.unwrap_err();
-    let typed = error.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap();
+    let typed = error
+        .downcast_ref::<crate::jmap::types::JmapMethodError>()
+        .unwrap();
     assert_eq!(typed.error_type, "stateMismatch");
     let conn = state.db.conn.lock().unwrap();
     assert_eq!(changelog::current_state_conn(&conn, 1, KIND).unwrap(), latest);
     for key in [id, other] {
-        assert_eq!(cancel_status(&conn, 1, &key).unwrap().as_deref(), Some("pending"));
+        assert_eq!(
+            cancel_status(&conn, 1, &key).unwrap().as_deref(),
+            Some("pending")
+        );
     }
 }
 
@@ -158,7 +167,9 @@ async fn cancel_with_matching_state() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let (id, _) = hold(state, request(draft(state), "600", &["bob@example.com"])).await;
-    let old = changelog::current_state(&state.db.conn, 1, KIND).await.unwrap();
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
     let (reply, extra) = crate::jmap::mutation::call(
         state,
         1,
@@ -173,8 +184,14 @@ async fn cancel_with_matching_state() {
     assert_ne!(reply["newState"], old);
     assert_eq!(reply["updated"], json!({&id:{"undoStatus":"canceled"}}));
     let conn = state.db.conn.lock().unwrap();
-    assert_eq!(reply["newState"], changelog::current_state_conn(&conn, 1, KIND).unwrap());
-    assert_eq!(cancel_status(&conn, 1, &id).unwrap().as_deref(), Some("canceled"));
+    assert_eq!(
+        reply["newState"],
+        changelog::current_state_conn(&conn, 1, KIND).unwrap()
+    );
+    assert_eq!(
+        cancel_status(&conn, 1, &id).unwrap().as_deref(),
+        Some("canceled")
+    );
 }
 
 fn items(state: &AppState, account: i32, role: MailboxRole) -> Vec<ItemId> {

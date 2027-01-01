@@ -6,9 +6,10 @@ const METHOD: &str = "CalendarEvent/set";
 
 async fn events(state: &AppState) -> (String, String, Value) {
     let db = &state.db;
-    let calendar = crate::db::calendar::create_calendar(&db.conn, 1, "Test", None, None, None, &["event"])
-        .await
-        .unwrap();
+    let calendar =
+        crate::db::calendar::create_calendar(&db.conn, 1, "Test", None, None, None, &["event"])
+            .await
+            .unwrap();
     let event = json!({"calendarId":calendar,"item":{"start":{"date":"2027-01-02"}}});
     let reply = calendar::event_set(db, 1, json!({"create":{"a":event,"b":event}}))
         .await
@@ -39,10 +40,18 @@ async fn intervening_edit(work: impl FnOnce(&str) -> Value) {
     .await;
     assert_ne!(latest, old);
     let error = result.unwrap_err();
-    assert_eq!(error.downcast_ref::<JmapMethodError>().unwrap().error_type, "stateMismatch");
+    assert_eq!(
+        error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+        "stateMismatch"
+    );
     let stored = read(state, &id).await;
     assert_eq!(stored["state"], latest);
     assert_eq!(stored["list"][0]["title"], "Other");
+}
+
+#[tokio::test]
+async fn single_create_rejects_intervening_write() {
+    intervening_edit(|_| json!({"create":{"a":{"item":{"kind":"todo","title":"Ours"}}}})).await;
 }
 
 #[tokio::test]
@@ -57,7 +66,9 @@ async fn destroy_rejects_intervening_write() {
 
 async fn matching(state: &AppState, old: Value, mut args: Value) -> Value {
     args["ifInState"] = old.clone();
-    let (reply, extra) = call(state, 1, METHOD, args, &mut HashMap::new()).await.unwrap();
+    let (reply, extra) = call(state, 1, METHOD, args, &mut HashMap::new())
+        .await
+        .unwrap();
     assert!(extra.is_none());
     assert_eq!(reply["oldState"], old);
     assert_ne!(reply["newState"], old);

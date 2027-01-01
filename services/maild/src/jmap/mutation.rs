@@ -160,6 +160,10 @@ pub(super) async fn call_inner(
     }
     #[cfg(test)]
     after_check.await;
+    // Count the original work before scheduled submissions consume any of it.
+    // Each create runs separately, updates and destroys each run as a batch.
+    let stages =
+        creates.len() + usize::from(!updates.is_empty()) + usize::from(!destroys.is_empty());
     if method == "EmailSubmission/set" && !updates.is_empty() {
         let scheduled_keys: Vec<_> = creates
             .iter()
@@ -210,10 +214,13 @@ pub(super) async fn call_inner(
             merge(&mut response, result);
         }
     }
-    // Later stages retain the initial oldState and supply the final newState.
-    // This guard is a start-of-call precondition, not a transaction spanning
-    // stages: another request may write between them.
-    base.as_object_mut().unwrap().remove("ifInState");
+    // A sole write stage gets the original precondition. Only handlers that
+    // compare inside the write transaction close the race with another client.
+    // Multiple stages rely on the initial check because our own first write
+    // can advance the state. Keep the initial oldState and merge each newState.
+    if stages > 1 {
+        base.as_object_mut().unwrap().remove("ifInState");
+    }
     let mut pending = creates;
     let mut submission_emails = HashMap::new();
     while !pending.is_empty() {
