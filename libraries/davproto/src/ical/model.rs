@@ -561,7 +561,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 more |= extra_parameters(
                     p,
                     if p.name == "TRIGGER" {
-                        &["RELATED"]
+                        &["RELATED", "VALUE"]
                     } else {
                         &[]
                     },
