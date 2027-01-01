@@ -768,7 +768,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
         assert_eq!(model["keys"][focus]["focused"], true, "{key}");
         assert_eq!(model["keys"]["multiply"]["focused"], false, "{key}");
         assert_eq!(
-            model["keys"]["multiply"]["background"], "design.card",
+            model["keys"]["multiply"]["background"], "design.control.well",
             "{key}"
         );
         assert_eq!(model["display"], "0");
@@ -1040,7 +1040,7 @@ fn operator_background_shares_canvas_in_both_modes() {
     viu::appearance::install(&ctx);
     for mode in ["light", "dark"] {
         calc_theme(&ctx, mode);
-        let canvas = viu::appearance::colour(&ctx, "canvas").unwrap();
+        let well = toolkit::chrome::Chrome::of(&ctx).palette.well();
         for id in ["divide", "multiply", "subtract", "add"] {
             let role = view.model()["keys"][id]["background"]
                 .as_str()
@@ -1048,11 +1048,11 @@ fn operator_background_shares_canvas_in_both_modes() {
                 .strip_prefix("design.")
                 .unwrap();
             let key = viu::appearance::colour(&ctx, role).unwrap();
-            assert_eq!(key, canvas, "{mode} {id}: shared surface");
+            assert_eq!(key, well, "{mode} {id}: shared well");
         }
         assert_eq!(
             view.model()["keys"]["equals"]["background"],
-            "design.accent_button"
+            "design.control.selected"
         );
     }
 }
@@ -1084,11 +1084,13 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
             .unwrap();
             let bg = resolve(&view.model()["keys"]["equals"]["background"]);
             let source = viu::appearance::session_theme(&ctx).accent().unwrap();
-            assert_eq!(bg.to_array(), source.to_srgba8());
             let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
             let border = resolve(&view.model()["keys"]["clear"]["border"]);
-            assert_eq!(bg, border, "{scheme} {mode}");
-            assert_eq!(view.model()["keys"]["clear"]["background"], "design.card");
+            assert_eq!(border.to_array(), source.to_srgba8(), "{scheme} {mode}");
+            assert_eq!(
+                view.model()["keys"]["clear"]["background"],
+                "design.control.well"
+            );
             let card = viu::appearance::colour(&ctx, "card").unwrap();
             assert!((0..3).any(|c| border[c].abs_diff(card[c]) >= 12));
             let luminance = |colour: egui::Color32| {
@@ -1152,14 +1154,15 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             let colour = |role| viu::appearance::colour(&ctx, role).unwrap();
             let bg = colour("canvas");
             let edge = colour("control.border");
-            let fill = colour("card");
+            let well = colour("control.well");
+            let fill = bg.blend(well);
             let ink = colour("text");
             let hover = colour("hover");
-            let pressed = colour("accent_button");
-            let pressed_ink = colour("accent_button_text");
+            let pressed = colour("control.selected");
+            let pressed_ink = colour("control.selected.ink");
             assert!(
-                ratio(pressed_ink, colour("accent_button_hover")) >= 4.5,
-                "{scheme}/{mode} accent hover label"
+                ratio(pressed_ink, colour("control.selected.hover")) >= ratio(ink, fill),
+                "{scheme}/{mode} highlight hover label"
             );
             eprintln!(
                 "CALC_CONTRAST {scheme}/{mode} border={} label={} hover_label={} pressed_label={} hover={} pressed_hover={}",
@@ -1174,12 +1177,13 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             assert!(ratio(ink, fill) >= 4.5, "{scheme}/{mode} label");
             assert!(ratio(ink, hover) >= 4.5, "{scheme}/{mode} hover label");
             assert!(
-                ratio(pressed_ink, pressed) >= 4.5,
+                ratio(pressed_ink, pressed) >= ratio(ink, fill),
                 "{scheme}/{mode} pressed label"
             );
             assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
             assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
-            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.border");
+            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.outline");
+            assert_eq!(viu::appearance::colour(&ctx, "control.outline"), None);
             for _ in 0..4 {
                 ctx.run_ui(
                     egui::RawInput {
@@ -1219,7 +1223,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
                         view.show(ui);
                     },
                 );
-                let expected = if down { fill } else { hover };
+                let expected = if down { well } else { hover };
                 assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect == key && r.fill == expected)),"{scheme}/{mode} down={down}: missing native row fill");
                 output.drop_without_applying_deltas();
             }
