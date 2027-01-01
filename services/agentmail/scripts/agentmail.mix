@@ -1010,7 +1010,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
       $S.a[$address].told = delete($S.a[$address].told,"mails")
       tell($address,"mails","has reached the daily mail limit. A mail was refused.")
     end
-    refuse("LIMIT","Daily mail limit reached.")
+    refuse("LIMIT","Daily mail limit reached.",{hint: "Answer by chat today: act chat.send, with to and text."})
     return
   end
   try

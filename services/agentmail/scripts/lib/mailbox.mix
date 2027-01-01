@@ -448,8 +448,8 @@ fn event_write($box, $b)
       $pages = page_number($pages, "CalendarEvent/query")
       $page = method($box,"CalendarEvent/query",$q)
       if len($page.ids) > 0 then
-        for $event in method($box,"CalendarEvent/get",{ids: $page.ids}).list
-          if $event.uid == $e.uid then return {key: "event:" .. $event.id} end
+        for $item in method($box,"CalendarEvent/get",{ids: $page.ids}).list
+          if $item.uid == $e.uid then return {key: "event:" .. $item.id} end
         end
       end
       if $page.cursor == nil then break end
@@ -743,8 +743,8 @@ fn read_item($box, $b, $contacts)
     return {value: delete(delete(delete($chat,"members"),"peer"),"topic_author"), authors:$authors,
       stranger: $R.stranger_chat($chat.lines,$contacts)}
   elif starts_with($b.key,"event:") then
-    $event = one($box, "CalendarEvent/get", $id)
-    return {value: $event.item, stranger: $R.stranger_event($event.item,$contacts,identities($box))}
+    $item = one($box, "CalendarEvent/get", $id)
+    return {value: $item.item, stranger: $R.stranger_event($item.item,$contacts,identities($box))}
   end
   $e = email_one($box, $id, unique(concat($BODY, $SOURCE, ["threadId"])), true)
   $mail = $R.plain_mail($e)

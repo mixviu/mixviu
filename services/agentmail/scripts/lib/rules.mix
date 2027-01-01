@@ -281,8 +281,8 @@ fn _spaced($s) = trim(re_replace($s ?? "", "\\s+", " "))
 -- exactly what it took. A scan or an offer alone never records a fingerprint.
 fn wake_mail($e)
   $l = merge(plain_mail($e), {how: $e[$VERIFIED].how})
-  $to = map($e.to ?? [], fn($p) = [lower($p.email),_spaced($p.name)])
-  $cc = map($e.cc ?? [], fn($p) = [lower($p.email),_spaced($p.name)])
+  $to = map($e.to ?? [], fn($p) = [_spaced(lower($p.email)),_spaced($p.name)])
+  $cc = map($e.cc ?? [], fn($p) = [_spaced(lower($p.email)),_spaced($p.name)])
   $l.message = hash_sha256(json_encode([verified($e),$to,$cc,_spaced($l.subject),_spaced($l.text)]))
   -- Don't retain a page of full-size eligible bodies while assembling a wake.
   if byte_length($l.text) > $MAX_BYTES then
@@ -463,21 +463,21 @@ fn hide_topic($chat)
   return delete(delete($chat,"topic"),"title")
 end
 
-fn stranger_event($event, $contacts, $own = [])
-  for $p in event_people($event)
+fn stranger_event($item, $contacts, $own = [])
+  for $p in event_people($item)
     $address = if type($p) == "string" then $p elif type($p) == "map" then $p.address ?? $p.email ?? "" else "" end
     $email = re_replace(lower($address), "^mailto:", "")
     if not (is_person($own, $email) or is_person($contacts, $email)) then return true end
   end
-  for $change in values($event.changes ?? {})
+  for $change in values($item.changes ?? {})
     if stranger_event($change.patch ?? {}, $contacts, $own) then return true end
   end
   return false
 end
 
-fn event_people($event)
-  $organiser = if $event.organiser != nil then [$event.organiser] else [] end
-  return concat($organiser,$event.guests ?? [],$event.who ?? [],$event.contacts ?? [])
+fn event_people($item)
+  $organiser = if $item.organiser != nil then [$item.organiser] else [] end
+  return concat($organiser,$item.guests ?? [],$item.who ?? [],$item.contacts ?? [])
 end
 
 fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9._+-]+$")
@@ -529,6 +529,7 @@ fn validate_tool($name, $b)
       if $b.cursor != nil and (not _need($b.cursor) or $b.side != nil) then _usage("omit side with a cursor") end
       if not contains(["ahead","past"], $b.side ?? "past") then _usage("side is past or ahead") end
       if $b.text != nil and type($b.text) != "string" then _usage("text must be a string") end
+      if $b.cursor == nil and ($b.text ?? "") != "" and $b.show != nil and all(as_list($b.show), fn($k) = $k == "event") then _usage("text searches mail and chat only. List events by side, without text, and go through the titles") end
       if $b.show != nil and any(as_list($b.show), fn($k) = not contains(["mail","chat","event"], $k)) then _usage("unknown kind") end
       if $b.person != nil and any(as_list($b.person), fn($p) = not _address($p)) then _usage("person takes addresses") end
       $n = $b.limit ?? 50

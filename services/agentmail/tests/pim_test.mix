@@ -150,5 +150,15 @@ check("unknown field or mixed read",invalid("read",{key:"mail:1",text:"x"}) and 
 check("calendar and contacts", $R.validate_tool("read",{key:"event:1"}) and $R.validate_tool("read",{contacts:""}))
 check("page",deep_eq($R.page_args({show:"mail",person:$ann}),{show:["mail"],person:[$ann],limit:50,sides:["past"]}) and invalid("read",{limit:51}))
 check("cursor",deep_eq($R.page_args({cursor:"x"}),{limit:50,cursor:"x"}))
+-- Mix keeps $event for itself in a handler: code that assigns it works here and fails in the service.
+for $file in ["mailbox.mix","rules.mix"]
+  check($file .. " leaves $event alone",not contains(read_file(path_join(dirname(script_path()),"../scripts/lib/" .. $file)),"$event"))
+end
+fn refusal($b)
+  try $R.validate_tool("read",$b) catch $msg return $msg end
+  return nil
+end
+check("events aren't searched by text",contains(refusal({side:"ahead",show:["event"],text:"Plan"}) ?? "","List events by side"))
+check("text with other kinds",refusal({show:["mail","event"],text:"Plan"}) == nil and refusal({text:"Plan"}) == nil and refusal({show:"event",text:""}) == nil)
 check("mail cap",$R.check_conf({mailboxes:{}}).mails == 20 and $R.mail_full({mailed:20,mail_day:1},1,20) and not $R.mail_full({mailed:20,mail_day:1},2,20))
 print(to_string($n) .. " PIM checks passed")
