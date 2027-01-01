@@ -2608,6 +2608,8 @@ impl SceneView {
     }
 
     fn needs_reservation(&self, node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
+        #[cfg(test)]
+        RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
         // A child at the drawing limit still receives input.
         if depth >= Self::MAX_NODE_DEPTH {
             return false;
@@ -5043,6 +5045,14 @@ fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, v
 
 #[cfg(test)]
 mod length_tests;
+
+#[cfg(test)]
+thread_local! {
+    static RESERVATION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod reservation_tests;
 
 #[cfg(test)]
 mod measurement_cache_tests {
