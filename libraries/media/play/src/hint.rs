@@ -13,6 +13,10 @@ pub const WAV_ONLY: &str = "audio input accepts only WAV output";
 pub enum VideoInputError {
     NoAvc,
     NoAv1,
+    NoOpus,
+    SoundOnly,
+    Dimensions,
+    Hdr,
     Container,
     Hevc,
 }
@@ -22,6 +26,10 @@ impl fmt::Display for VideoInputError {
         f.write_str(match self {
             Self::NoAvc => "MP4: no H.264 track",
             Self::NoAv1 => "no AV1 track",
+            Self::NoOpus => "WebM sound must use Opus",
+            Self::SoundOnly => "the file contains sound only",
+            Self::Dimensions => "picture dimensions outside 8192 x 4320 limit",
+            Self::Hdr => "PQ and HLG video require conversion to SDR",
             Self::Container => "unsupported video container",
             Self::Hevc => HEVC,
         })
@@ -92,13 +100,60 @@ pub fn command(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> String {
 }
 
 pub fn video(input: &Path, next: impl FnOnce(&Path) -> String) -> String {
+    convert_video(input, ".av1.webm", "", next)
+}
+
+fn convert_video(
+    input: &Path,
+    suffix: &str,
+    filter: &str,
+    next: impl FnOnce(&Path) -> String,
+) -> String {
     let mut name = input.as_os_str().to_owned();
-    name.push(".av1.webm");
+    name.push(suffix);
     let output = Path::new(&name);
     format!(
-        "ffmpeg -i {} -c:v libaom-av1 -c:a libopus {} && {}",
+        "ffmpeg -i {}{filter} -c:v libaom-av1 -c:a libopus {} && {}",
         ffmpeg_path(input),
         ffmpeg_path(output),
         next(output)
     )
+}
+
+pub fn playback(input: &Path, error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let viewer = |path: &Path| command([OsStr::new("viewer"), path.as_os_str()]);
+    match error.downcast_ref::<VideoInputError>() {
+        Some(VideoInputError::SoundOnly) => {
+            let mut wav = input.as_os_str().to_owned();
+            wav.push(".wav");
+            Some(format!(
+                "{} && {}",
+                command([
+                    OsStr::new("av"),
+                    OsStr::new("decode"),
+                    input.as_os_str(),
+                    OsStr::new("--wav"),
+                    &wav,
+                ]),
+                command([OsStr::new("pw-play"), &wav])
+            ))
+        }
+        Some(VideoInputError::Dimensions) => Some(convert_video(
+            input,
+            ".4k.webm",
+            " -vf scale=3840:-2",
+            viewer,
+        )),
+        Some(_) => Some(video(input, viewer)),
+        None => {
+            let convert = matches!(
+                error.to_string().as_str(),
+                UNSUPPORTED_CONTAINER | "MP4 support is not built in"
+            ) || matches!(
+                error.downcast_ref::<media_webm::Error>(),
+                Some(media_webm::Error::Invalid("not WebM"))
+            );
+            convert.then(|| video(input, viewer))
+        }
+    }
 }

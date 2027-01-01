@@ -9,7 +9,8 @@ fn initial($comp,$folder,$raw)
   return {comp:$comp,folder:$folder ?? $storage.screenshots_directory(),state_dir:$state_dir,raw:$raw,status:"Ready",document:nil,handle:nil,source:nil,saved:nil,capture:nil,capture_file:nil,preview:nil,revision:0,preview_revision:nil,transfers:{},dragged:$storage.prune($raw),windows:[],outputs:[],windows_error:nil,busy:false,job:nil,serial:0,own:nil,restore_failed:false,pending:nil,pending_reply:nil,quitting:false,close_after:false,connected:true,look:{scheme:nil,mode:nil,style:nil,decorations:nil,captions:nil},effective:{scheme:"mono",mode:"dark"},keymap:{},ui:{macros_open:false,tool:"select",colour:[194,23,37,255],width:4,text:"",text_size:24,zoom:1,pan:{x:0,y:0},mode:"region",delay:0,cursor:false,output:nil,window:nil,dialog:nil,path:"",selected:nil}}
 end
 fn info($s)
-  return {schema:"screenshot.v1",app_id:"mix.screenshot",version:"0.1.2",pid:pid(),headless:$s.headless ?? false,connected:$s.connected,comp:$s.comp,busy:$s.busy,job:$s.job,status:$s.status,document:$s.document,source:$s.source,saved:$s.saved,capture:$s.capture,windows:$s.windows,outputs:$s.outputs,windows_error:$s.windows_error,theme:{mode:$s.look.mode,effective:$s.effective},ui:$s.ui}
+  return {schema:"screenshot.v1",app_id:"mix.screenshot",version:"0.1.2",pid:pid(),headless:$s.headless ?? false,connected:$s.connected,comp:$s.comp,busy:$s.busy,job:$s.job,status:$s.status,document:$s.document,source:$s.source,saved:$s.saved,capture:$s.capture,windows:$s.windows,outputs:$s.outputs,windows_error:$s.windows_error,theme:{mode:$s.look.mode,effective:$s.effective},ui:$s.ui,
+    recording:{phase:$s.record_phase ?? "idle",started_at:$s.take?.started_at,session:$s.take?.session,error:$s.record_error,reason:$s.record_reason,progress:$s.record_progress,video:$s.video}}
 end
 fn idle($s)
   if $s.quitting then raise("BUSY","Screenshot is closing") end
@@ -17,6 +18,7 @@ fn idle($s)
   if $s.busy then raise("BUSY","Another operation is still running") end
 end
 fn require_document($s)
+  if $s.video!=nil then raise("VIDEO","Drawing, crop and image copying are available for pictures") end
   if $s.document==nil then raise("NO_IMAGE","no image") end
 end
 fn clean($s)
@@ -26,6 +28,7 @@ end
 -- picture, else the rendered preview once it has caught up. Nil while the
 -- picture is being drawn.
 fn drag_file($s)
+  if $s.video!=nil and is_file($s.video.path) then return $s.video.path end
   if $s.document==nil or ($s.rendering ?? false) then return nil end
   if $s.saved!=nil and not $s.document.dirty and is_file($s.saved.path) then return $s.saved.path end
   if $s.preview!=nil and $s.preview_revision==$s.revision then return $s.preview end
@@ -100,6 +103,7 @@ fn replace_document($s,$handle,$doc,$source,$capture,$raw,$preview)
   close_document($s)
   $s=retire_preview($s)
   $s.handle=$handle;$s.document=$doc;$s.source=$source;$s.capture=$capture;$s.capture_file=$raw;$s.saved=nil;$s.preview=$preview
+  $s.video=nil
   $s.ui.tool="select";$s.ui.selected=nil;$s.ui.zoom=1;$s.ui.pan={x:0,y:0}
   return $s
 end

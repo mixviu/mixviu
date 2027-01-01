@@ -229,6 +229,19 @@ loudness and true-peak targets. `av` renders to WebM or fast-start MP4 and
 returns a JSON receipt. See the [render fixture](tests/mp4.rs) for a complete
 timeline and the [progress protocol](PROGRESS.md) for live status records.
 
+`av probe TAKE.vfl --json` reports `width`, `height`, `fps`, `frames`,
+`complete` and the recorded `error` (or null). It counts usable frames,
+including the valid prefix of an interrupted take with a torn final record.
+A take with no usable frames is refused.
+
+VFL segments normally require a complete take at 30 fps. To use an interrupted
+take, set `"interrupted": true` on its segment and keep `to_slot` at or below
+the usable frame count. The render receipt lists those paths in
+`interrupted_sources`.
+
+Prefix a command with `av --private` to create its output and staging files
+with permissions restricted to the current user.
+
 A `frames` segment plays a folder of PNGs, such as a renderer's PNG sequence
 export, one file per frame in name order:
 `{"frames":"card-frames","at_s":0,"duration_s":6}`. It counts as one source

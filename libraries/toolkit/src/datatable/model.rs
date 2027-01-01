@@ -258,6 +258,10 @@ pub enum TableEvent {
     /// Select every row of the whole set, every page (the footer's "Select
     /// all N" link): the app finds the keys, the page shows them selected.
     SelectEverything,
+    /// An inline action row was clicked or activated with Enter.
+    Action { id: String },
+    /// The last loaded rows are approaching the viewport.
+    NearEnd,
 }
 
 /// The page size a fresh state uses.
@@ -594,13 +598,19 @@ impl TableState {
                 self.focus = None;
             }
             TableEvent::SelectionChanged { keys, focus } => {
+                // A range holds its anchor. Without one (none yet, its row
+                // gone, Escape) it started at the end the focus came from.
+                if !self.anchor.as_ref().is_some_and(|a| keys.contains(a)) {
+                    self.anchor = if *focus < self.focus {
+                        keys.last().cloned()
+                    } else {
+                        keys.first().cloned()
+                    };
+                }
                 self.selection = keys.clone();
                 self.focus = *focus;
-                if self.anchor.is_none() {
-                    self.anchor = keys.first().cloned();
-                }
             }
-            TableEvent::SelectEverything => {}
+            TableEvent::SelectEverything | TableEvent::Action { .. } | TableEvent::NearEnd => {}
             TableEvent::Selected { index, key, pick } => {
                 self.focus = Some(*index);
                 self.anchor = Some(key.clone());
@@ -1036,6 +1046,21 @@ mod tests {
         state.apply(&one, SelectionMode::Multi);
         assert_eq!(state.selection, ["k5"]);
         assert!(state.collapse(&rows).is_none(), "one row stays");
+        // The next range starts from that row.
+        let up = state.extend(TableKey::Up, &rows, 10).unwrap();
+        state.apply(&up, SelectionMode::Multi);
+        assert_eq!(state.selection, ["k4", "k5"]);
+        let up = state.extend(TableKey::Up, &rows, 10).unwrap();
+        state.apply(&up, SelectionMode::Multi);
+        assert_eq!(state.selection, ["k3", "k4", "k5"]);
+        // The row it started from is gone: the focus takes over, once.
+        let fewer = keys(5);
+        state.rows_changed(&fewer);
+        for (to, selected) in [(2, vec!["k2", "k3"]), (1, vec!["k1", "k2", "k3"])] {
+            let range = state.range_to(to, &fewer).unwrap();
+            state.apply(&range, SelectionMode::Multi);
+            assert_eq!(state.selection, selected);
+        }
         // Ctrl+A: the page.
         let all = state.select_all(&rows).unwrap();
         state.apply(&all, SelectionMode::Multi);

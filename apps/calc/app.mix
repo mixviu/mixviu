@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix");$actions=require("actions.mix");$view=require("model.mix")
 $ctx=viu_context()
-$state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
+$state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},text_scale:1,mode:nil,pressed:nil,focus:nil,closed:false}
 fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
 end
@@ -103,6 +103,8 @@ end
 on viu.frame.close $state.closed=true;publish_calc() end
 on viu.session
   $state.appearance=$event.args.appearance
+  -- Kept apart: viu.theme.changed brings an appearance without it.
+  $state.text_scale=$event.args.appearance.text_scale ?? 1
   if $state.mode!=nil then $state.appearance.mode=$state.mode end
   publish_calc()
 end

@@ -129,4 +129,21 @@ impl XdgForeignState {
     pub fn importer_global(&self) -> GlobalId {
         self.importer.clone()
     }
+
+    /// Revoke exports when the exported surface loses its toplevel role.
+    pub fn revoke_toplevel<D>(state: &mut D, surface: &WlSurface)
+    where
+        D: XdgForeignHandler + crate::wayland::shell::xdg::XdgShellHandler,
+    {
+        let handles: Vec<_> = state
+            .xdg_foreign_state()
+            .exported
+            .iter()
+            .filter(|(_, export)| &export.exported_surface == surface)
+            .map(|(handle, _)| handle.clone())
+            .collect();
+        for handle in handles {
+            handlers::revoke(state, &handle);
+        }
+    }
 }

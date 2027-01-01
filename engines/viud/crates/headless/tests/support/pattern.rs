@@ -104,7 +104,7 @@ pub struct State {
     /// Every toplevel configure as `(width, height, maximized)`.
     pub configures: Vec<(i32, i32, bool)>,
     pub popup_done: u64,
-    last_press: Option<(u32, WlSeat)>,
+    pub last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
@@ -306,6 +306,18 @@ impl Pattern {
     }
     pub fn another_window(&self, name: &str) -> Self {
         Self::from_connection(self.conn.clone(), name, false, false, (200, 160))
+    }
+    pub fn window_with_token(&self, name: &str, token: String) -> Self {
+        Self::from_connection_requests(
+            self.conn.clone(),
+            name,
+            false,
+            false,
+            (200, 160),
+            &[],
+            false,
+            Some(token),
+        )
     }
     pub fn hide_cursor(&mut self) {
         let (serial, pointer) = self.state.last_enter.clone().expect("cursor enter");
@@ -580,7 +592,7 @@ impl Pattern {
         decorated: bool,
         size: (i32, i32),
     ) -> Self {
-        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[], false)
+        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[], false, None)
     }
 
     pub fn premap_fullscreen(stream: UnixStream, requests: &[bool]) -> Self {
@@ -594,6 +606,7 @@ impl Pattern {
             (1280, 720),
             requests,
             false,
+            None,
         )
     }
 
@@ -608,9 +621,11 @@ impl Pattern {
             (200, 160),
             &[],
             true,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_connection_requests(
         conn: Connection,
         name: &str,
@@ -619,6 +634,7 @@ impl Pattern {
         size: (i32, i32),
         requests: &[bool],
         scale_probe: bool,
+        token: Option<String>,
     ) -> Self {
         let mut queue = conn.new_event_queue::<State>();
         let qh = queue.handle();
@@ -723,6 +739,9 @@ impl Pattern {
             _top: top,
             _decoration: decoration,
         };
+        if let Some(token) = token {
+            client.present_launch_token(token);
+        }
         client.commit(true);
         mapping_trace!(
             "PATTERN initial buffer attached, committed and flushed app_id={name} size={:?}",

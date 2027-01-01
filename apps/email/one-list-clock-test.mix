@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$clock=require("one-list-clock.mix")
+$event=require("kind-event.mix")
+fn check($actual,$wanted)
+  if not deep_eq($actual,$wanted) then raise("TEST","Wanted "..json_encode($wanted)..", got "..json_encode($actual)) end
+end
+fn verify_clock()
+  if len(args())==0 then
+    print(run_argv_must([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"clock"],{env:{TZ:"America/New_York"},timeout:4}))
+    return
+  end
+  $before=date_parse("2026-03-08T04:50:00Z")*1000
+  $after=date_parse("2026-03-08T05:05:00Z")*1000
+  $meeting=date_parse("2026-03-08T13:00:00Z")*1000
+  check($clock.clock_label($meeting,$before),"Tomorrow 9:00")
+  check($clock.clock_label($meeting,$after),"Today 9:00")
+  $all_day=$event.row({key:"all-day",title:"Day off",start:{date:"2026-03-08"},at:date_parse("2026-03-07T14:00:00Z")*1000,list_now:$before})
+  check([$all_day.cells[2],$all_day.strong],["Sun 8 Mar",false])
+  $timed={key:"repeat",title:"Planning",start:{local:"2026-03-09T00:00:00",zone:"Australia/Sydney"},repeats:true,place:"Office",at:$meeting,list_now:$after}
+  $row=$event.row($timed)
+  check([$row.cells,$row.markers[0],$row.weak_cells[1],$row.strong],[["Planning","Office","Today 9:00"],["calendar","repeat"],true,false])
+  check($event.detail($timed,[]).lines,["When: Today 9:00","As written: 2026-03-09 00:00:00 Australia/Sydney","Where: Office"])
+end
+verify_clock()

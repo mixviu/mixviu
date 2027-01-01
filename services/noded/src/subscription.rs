@@ -14,7 +14,8 @@
 //! The broker treats topic payloads as **opaque bytes** (§ 2.1 of the delta).
 //! It parses the outer `topic.publish` wrapper to extract the body but never
 //! interprets the body's content — it only injects reserved routing headers
-//! (`topic`, `topic_seq`, `topic_stale`, `topic_op`, `broker_origin`) and
+//! (`topic`, `topic_seq`, `topic_replay`, `topic_stale`, `topic_op`,
+//! `broker_origin`) and
 //! forwards the annotated inner message verbatim.
 //!
 //! A record that finds a subscriber's queue full is dropped, and a marker
@@ -56,6 +57,7 @@ pub(crate) const MESH_FROM_HEADER: &str = "mesh_from";
 pub const RESERVED_HEADERS: &[&str] = &[
     "topic",
     "topic_seq",
+    "topic_replay",
     "topic_stale",
     "topic_op",
     // A drop marker is the broker's own statement (`gap`).
@@ -1165,6 +1167,8 @@ impl SubscriptionBroker {
                         return None;
                     }
                     let mut msg = snap.body.clone();
+                    // Else a subscriber takes what happened long ago for news.
+                    msg.set("topic_replay", "true");
                     if snap.stale_since.is_some() {
                         msg.set("topic_stale", "true");
                     }
@@ -2715,6 +2719,48 @@ command: maild.props.records.changed
             .await
             .unwrap();
         assert_eq!((s1, s2, s3), (1, 2, 3));
+    }
+
+    #[tokio::test]
+    async fn only_a_replay_says_that_it_is_one() {
+        let broker = SubscriptionBroker::new();
+        let (pub_tx, _pub_rx) = mpsc::channel::<String>(16);
+        let (early_tx, mut early_rx) = mpsc::channel::<String>(16);
+        let (late_tx, mut late_rx) = mpsc::channel::<String>(16);
+        let forged = BusMessage::new()
+            .with_header("command", "x")
+            .with_header("topic_replay", "true")
+            .to_wire();
+
+        broker.subscribe_topic("t", "early", early_tx).await;
+        broker
+            .publish("t", &forged, "p", pub_tx.clone(), true)
+            .await
+            .unwrap();
+        broker.subscribe_topic("t", "late", late_tx).await;
+        broker
+            .publish("t", &forged, "p", pub_tx, true)
+            .await
+            .unwrap();
+
+        let marks = |wires: Vec<String>| -> Vec<(String, bool)> {
+            wires
+                .iter()
+                .map(|wire| {
+                    let msg = bus::parse(wire).unwrap();
+                    let seq = msg.get("topic_seq").unwrap().to_owned();
+                    (seq, msg.get("topic_replay").is_some())
+                })
+                .collect()
+        };
+        assert_eq!(
+            marks(drain(&mut early_rx, 2).await),
+            [("1".into(), false), ("2".into(), false)]
+        );
+        assert_eq!(
+            marks(drain(&mut late_rx, 2).await),
+            [("1".into(), true), ("2".into(), false)]
+        );
     }
 
     #[tokio::test]

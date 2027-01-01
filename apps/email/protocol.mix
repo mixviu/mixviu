@@ -65,10 +65,12 @@ fn pointer($id)
   return replace(replace($id,"~","~0"),"/","~1")
 end
 -- All slice reads honour maxObjectsInGet, which may be smaller than set.
-fn slice_get($e,$s,$ids,$properties)
+fn slice_get($e,$s,$ids,$properties,$transport=nil)
   $out={list:[],notFound:[]};$at=0;$limit=object_limit($s,"maxObjectsInGet")
   while $at<len($ids)
-    $r=call($e,$s,"Email/get",{ids:slice($ids,$at,$at+$limit),properties:$properties});$at=$at+$limit
+    $args={ids:slice($ids,$at,$at+$limit),properties:$properties}
+    $r=if $transport==nil then call($e,$s,"Email/get",$args) else call($e,$s,"Email/get",$args,$transport) end
+    $at=$at+$limit
     $out.list=concat($out.list,$r.list ?? []);$out.notFound=concat($out.notFound,$r.notFound ?? [])
   end
   return $out
@@ -170,16 +172,21 @@ fn post($e,$s,$body,$read=false)
   if $r.status>=400 and $r.status<500 and $r.status!=408 then $email_protocol_transport.ambiguous=false end
   return $r
 end
-fn call($e,$s,$method,$args)
+fn call($e,$s,$method,$args,$transport=nil)
   global $email_protocol_transport
   $args.accountId=$s.account
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
+  $packet={using:$s.using,methodCalls:[[$method,$args,"c0"]]}
+  $r=if $transport==nil then post($e,$s,json_encode($packet),re_match($method,"/(get|query)$")) else $transport($packet) end
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
   $reply=json_parse($r.body);note_state($reply)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(method_code($v[1].type),redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
+  if $v[0]=="error" then
+    $email_protocol_transport.ambiguous=false
+    $code=if $method=="Item/query" and $v[1].type=="invalidArguments" then "INVALID_ARGUMENT" else method_code($v[1].type) end
+    raise($code,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s))
+  end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end
@@ -224,9 +231,9 @@ fn list_query($s,$a)
   $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
   return {filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true}
 end
-fn list_emails($e,$s,$ids)
+fn list_emails($e,$s,$ids,$transport=nil)
   if len($ids)==0 then return [] end
-  $get=call($e,$s,"Email/get",{ids:$ids})
+  $get=call($e,$s,"Email/get",{ids:$ids},$transport)
   $by={};for $m in $get.list $by[$m.id]=$m end
   if not deep_eq(sort(keys($by)),sort($ids)) then raise("SERVER","Query/get identities changed") end
   return emails(map($ids,fn($id)=$by[$id]))
@@ -261,9 +268,13 @@ fn get($e,$s,$id)
   end
   return $m
 end
-fn batch($e,$s,$command,$a)
+fn batch_ids($a)
   $ids=$arguments.list($a,"ids") ?? $arguments.list($a,"id")
   if $ids==nil or len($ids)==0 then raise("INVALID_ARGUMENT","ids is required") end
+  return unique($ids)
+end
+fn batch($e,$s,$command,$a,$ids=nil,$transport=nil)
+  $ids=$ids ?? batch_ids($a)
   $patch={};$done=[];$failed=[];$destroy=$command=="email.delete" and ($arguments.flag($a,"destroy") ?? false)
   if $command=="email.mark" then
     if not contains(keys($a),"read") and not contains(keys($a),"flagged") then raise("INVALID_ARGUMENT","read or flagged is required") end
@@ -278,7 +289,7 @@ fn batch($e,$s,$command,$a)
     $destination=$a.mailbox
     if $command=="email.delete" or $command=="email.junk" then
       $role=if $command=="email.delete" then "trash" elif $a.junk==true then "junk" else "inbox" end
-      $boxes=call($e,$s,"Mailbox/get",{}).list
+      $boxes=call($e,$s,"Mailbox/get",{},$transport).list
       $found=filter($boxes,fn($b)=$b.role==$role)
       if len($found)==0 then raise("SERVER","no mailbox has the "..$role.." role") end
       $destination=$found[0].id
@@ -288,7 +299,7 @@ fn batch($e,$s,$command,$a)
     if $from!=nil then $patch["mailboxIds/"..pointer($from)]=nil end
     $patch["mailboxIds/"..pointer($destination)]=true
   end
-  $ids=unique($ids);$at=0;$limit=object_limit($s,"maxObjectsInSet")
+  $at=0;$limit=object_limit($s,"maxObjectsInSet")
   -- JMAP Email ids are immutable (RFC 8621 §4.1.1); moves need no id remapping.
   while $at<len($ids)
     $part=slice($ids,$at,$at+$limit);$at=$at+$limit
@@ -300,7 +311,7 @@ fn batch($e,$s,$command,$a)
       if not $destroy then
         $members={}
         if $command!="email.mark" and $from==nil then
-          $current=slice_get($e,$s,$part,["mailboxIds"])
+          $current=slice_get($e,$s,$part,["mailboxIds"],$transport)
           for $m in $current.list $members[$m.id]=$m.mailboxIds ?? {} end
         end
         for $id in $part
@@ -316,7 +327,7 @@ fn batch($e,$s,$command,$a)
         $part=filter($part,fn($id)=contains(keys($args.update),$id))
         if len($part)==0 then continue end
       end
-      $r=call($e,$s,"Email/set",$args)
+      $r=call($e,$s,"Email/set",$args,$transport)
       $unknown=[]
       for $id in $part
         $error=if $destroy then ($r.notDestroyed ?? {})[$id] else ($r.notUpdated ?? {})[$id] end
@@ -327,7 +338,7 @@ fn batch($e,$s,$command,$a)
       end
       if len($unknown)>0 then
         try
-          $checked=slice_get($e,$s,$unknown,["id"])
+          $checked=slice_get($e,$s,$unknown,["id"],$transport)
           for $id in $unknown
             if contains($checked.notFound,$id) then
               if $destroy then push($done,$id) else push($failed,{id:$id,reason:"notFound"}) end
