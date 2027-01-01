@@ -49,8 +49,9 @@ impl TwoLine {
         // One size for each place in every row; weight and ink tell them apart.
         let font = cell_font(ui, metrics, true, style.strong);
         let ink = collection::row_ink(ui, selected, weak);
-        let natural = line(ui, &right.text, font, ink, 0.0, false);
-        let width = natural.size().x.ceil() + cell_insets(metrics, right.icons.len());
+        let insets = cell_insets(metrics, right.icons.len());
+        let natural = line(ui, &right.text, font, ink, upper.width() - insets, true);
+        let width = natural.size().x.ceil() + insets;
         let mut trailing = upper;
         trailing.min.x = (upper.right() - width).max(upper.left());
         upper.max.x = trailing.left();
