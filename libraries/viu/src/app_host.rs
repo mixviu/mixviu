@@ -3461,10 +3461,14 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
         let root = root
             .canonicalize()
             .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        // The chooser starts its endpoint itself, without `launch::load`.
+        let service = options.service.unwrap_or_else(|| "files".into());
+        crate::launch::check_service(&service, None, Some("files-2"))
+            .map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?;
         return crate::chooser_host::run(
             root,
             profile,
-            options.service.unwrap_or_else(|| "files".into()),
+            service,
             options
                 .url
                 .unwrap_or_else(bus::client_helpers::resolve_noded_url),

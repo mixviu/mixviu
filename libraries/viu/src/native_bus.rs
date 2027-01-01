@@ -80,7 +80,8 @@ pub struct Notice {
 /// timers, watches, jobs, windows and session. The name picks the handler, so
 /// the app can't tell a Bus message of that name from the real one, and none is
 /// let in. That holds for a topic of that name as well, its gap markers too.
-/// No app has topics of its own under `viu.`: `launch::load` refuses the name.
+/// No app has topics of its own under `viu.`: `launch::check_service` refuses
+/// the name.
 fn is_own_notice(name: &str) -> bool {
     name.starts_with("viu.")
         || matches!(name, "bus.overflow" | "bus.hint.completed")

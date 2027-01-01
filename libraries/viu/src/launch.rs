@@ -288,6 +288,35 @@ pub fn app_id(bundle: &Bundle) -> String {
             )
         })
 }
+/// `viu` and the names under it. The topics of an app begin with its service
+/// name, and the notices of its host begin with `viu.`
+/// (`native_bus::is_own_notice`).
+fn is_host_name(service: &str) -> bool {
+    service == "viu" || service.starts_with("viu.")
+}
+
+/// Refuses an app the service name of the host. `asked` is the name from the
+/// manifest or `--service`, `env` is `MIX_VIU_SERVICE`, which wins over it, and
+/// `free` is a name that `--service` would take.
+pub(crate) fn check_service(
+    asked: &str,
+    env: Option<&str>,
+    free: Option<&str>,
+) -> Result<(), String> {
+    let service = env.unwrap_or(asked);
+    if !is_host_name(service) {
+        return Ok(());
+    }
+    let way = match (env, free) {
+        (Some(_), _) => "change or unset MIX_VIU_SERVICE".to_owned(),
+        (None, Some(free)) => format!("choose another, such as --service {free}"),
+        (None, None) => "give the app another `service` in its manifest".to_owned(),
+    };
+    Err(format!(
+        "the service name {service} is kept for viu itself; {way}"
+    ))
+}
+
 pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
     load_with_bundle_read(root, args, || {})
 }
@@ -350,22 +379,25 @@ pub(crate) fn load_with_bundle_read(
     if let Some(service) = options.service {
         bundle.manifest.service = service;
     }
-    if let Some(pattern) = &bundle.manifest.service_pattern
-        && !regex::Regex::new(pattern)
-            .map_err(|e| e.to_string())?
-            .is_match(&bundle.manifest.service)
-    {
+    let pattern = bundle
+        .manifest
+        .service_pattern
+        .as_deref()
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let fits = |name: &str| pattern.as_ref().is_none_or(|p| p.is_match(name));
+    if !fits(&bundle.manifest.service) {
         return Err("invalid service name".into());
     }
-    // An app's topics begin with its service name, and the notices of its host
-    // begin with `viu.` (`native_bus::is_own_notice`).
-    let service = &bundle.manifest.service;
-    if service == "viu" || service.starts_with("viu.") {
-        return Err(format!(
-            "the service name {service} is kept for viu itself; choose another, such as --service {}-2",
-            bundle.manifest.app()
-        ));
-    }
+    let free = Some(format!("{}-2", bundle.manifest.app())).filter(|free| {
+        bundle.manifest.allow_native_overrides && !is_host_name(free) && fits(free)
+    });
+    check_service(
+        &bundle.manifest.service,
+        std::env::var("MIX_VIU_SERVICE").ok().as_deref(),
+        free.as_deref(),
+    )?;
     bundle.manifest.bus_url = options.url;
     if let Some(title) = options.title {
         bundle.manifest.title = title;
@@ -428,6 +460,24 @@ mod tests {
         assert_eq!(bundle.manifest.title, "Terminal");
         assert!(bundle.program.source.contains("mix.term"));
         assert!(!bundle.startup.unwrap().source.contains("--service"));
+    }
+    #[test]
+    fn no_setting_gives_an_app_the_service_name_of_the_host() {
+        use super::check_service;
+        for name in ["viu", "viu.second"] {
+            let refused = check_service(name, None, Some("files-2")).unwrap_err();
+            assert!(refused.ends_with("such as --service files-2"), "{refused}");
+            let refused = check_service(name, None, None).unwrap_err();
+            assert!(refused.ends_with("in its manifest"), "{refused}");
+            // MIX_VIU_SERVICE wins over the other two, so it is what to change.
+            let refused = check_service("files", Some(name), Some("files-2")).unwrap_err();
+            assert!(refused.contains(name), "{refused}");
+            assert!(refused.ends_with("unset MIX_VIU_SERVICE"), "{refused}");
+            assert!(check_service(name, Some("files"), None).is_ok());
+        }
+        for name in ["files", "viu-2", "viul.a", "my.viu"] {
+            assert!(check_service(name, None, None).is_ok(), "{name}");
+        }
     }
     #[test]
     fn open_plan_makes_paths_absolute_and_orders_open_before_activation() {
