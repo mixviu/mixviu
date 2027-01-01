@@ -227,7 +227,7 @@ try
 
   $r = $t.apply($ctx, file("unknown", {"tune.style.no_such_token": 3, "tune.style.fieldradius": 6}))
   check("an unknown tunable is skipped and listed, an alias mapped", $r.ok and deep_eq($r.skipped, ["tune.style.no_such_token"]) and
-    state().values["tune.style.field_radius"] == 6)
+    state().values["tune.style.control_radius"] == 6)
 
   $before = state().revision
   $r = $t.apply($ctx, $tmp .. "/unknown")
