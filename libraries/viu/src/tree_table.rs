@@ -296,6 +296,9 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 }
 
 #[cfg(test)]
+mod two_line_tests;
+
+#[cfg(test)]
 mod focus_ring_tests {
     use super::*;
 
@@ -1598,7 +1601,31 @@ pub fn validate(value: &Value) -> Result<(), String> {
 }
 
 pub fn validate_style(value: &Value, properties: &Value) -> Result<(), String> {
-    validate_table(value, properties["style"] == "gold")
+    let gold = properties["style"] == "gold";
+    validate_table(value, gold)?;
+    if !properties["two_line"].is_null()
+        && (!gold || two_line(properties, value["columns"].as_array().unwrap()).is_none())
+    {
+        return Err("two_line needs three distinct gold column ids [left, right, below]".into());
+    }
+    Ok(())
+}
+
+fn two_line(properties: &Value, columns: &[Value]) -> Option<toolkit::datatable::TwoLine> {
+    let [left, right, below] = properties["two_line"].as_array()?.as_slice() else {
+        return None;
+    };
+    if columns.len() != 3 || left == right || left == below || right == below {
+        return None;
+    }
+    let key = |id: &Value| {
+        columns.iter().position(|c| c["id"] == *id).map(|i| COLUMN_KEYS[i])
+    };
+    Some(toolkit::datatable::TwoLine {
+        left: key(left)?,
+        right: key(right)?,
+        below: key(below)?,
+    })
 }
 
 fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
@@ -2724,6 +2751,10 @@ pub(crate) fn gold_rows(
     let text_scale = toolkit::ui_scale::of(ui.ctx()).text_scale as f32;
     let visible = |column: &Value| !state.hidden.iter().any(|key| key == text(column, "id"));
     let visible_count = authored.iter().filter(|column| visible(column)).count();
+    let layout = two_line(&widget.properties, authored);
+    // A stacked table only lays out visible cells. No column samples or
+    // headings are needed until the three columns return.
+    let stacked = layout.is_some() && visible_count == 3 && toolkit::datatable::TwoLine::narrow(ui);
     let preferred = authored
         .iter()
         .enumerate()
@@ -2737,7 +2768,7 @@ pub(crate) fn gold_rows(
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
             let measured =
-                if saved.is_none() && (has_samples || fraction && column["align"] == "right") {
+                if !stacked && saved.is_none() && (has_samples || fraction && column["align"] == "right") {
                     gold_sample_width(
                         ui,
                         &widget.id,
@@ -2751,7 +2782,7 @@ pub(crate) fn gold_rows(
                 };
             let sampled = (has_samples && saved.is_none()).then_some(measured);
             let minimum = saved.map_or(minimum, |width| minimum.min(width));
-            let header = if (flexible || sampled.is_some()) && saved.is_none() {
+            let header = if !stacked && (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
@@ -2906,6 +2937,9 @@ pub(crate) fn gold_rows(
             .pager(widget.properties["pager"]!=false).empty_text(value["empty"].as_str().unwrap_or("No items"));
         table = table.viewport(text(value, "key"), value["start_key"].as_str(), value["near_end"] == true)
             .scroll_anchor(value["anchor_key"].as_str());
+        if let Some(layout) = layout {
+            table = table.two_line(layout);
+        }
         if let Some(text) = value["after_divider"].as_str() {
             table = table.empty_tail(text);
         }
