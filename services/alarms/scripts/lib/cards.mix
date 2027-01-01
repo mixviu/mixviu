@@ -30,15 +30,20 @@ fn plain($text, $limit)
   return slice(trim(re_replace($text, '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+', " ")), 0, $limit)
 end
 
+-- The event's own start on this desk's clock, however it was written; a whole
+-- day is only a date. Without a start it is the time of the alarm.
+fn start_text($row)
+  $day = ($row.start ?? {}).date
+  if $day != nil then return date_format(date_parse($day), "%a %-d %b %Y", {utc: true}) end
+  return date_format(date_parse($row.at ?? $row.due), "%a %-d %b %Y, %H:%M")
+end
+
 fn card($row, $more, $failed)
   $title = plain($row.title, 120)
   $parts = []
   if $failed then push($parts, "Couldn't mark as seen.") end
   if $row.limited != true then
-    $start = $row.start ?? {}
-    $when = $start.local ?? $start.date
-    if $when == nil then $when = date_format(date_parse($row.due), "%Y-%m-%d %H:%M") end
-    push($parts, plain(replace($when, "T", " "), 32))
+    push($parts, start_text($row))
   end
   $place = plain($row.place, 240)
   if $place != "" then push($parts, $place) end

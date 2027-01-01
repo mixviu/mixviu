@@ -11,8 +11,19 @@ $secret = $mail.secrets()
 $binding = {instance: env("MIX_INSTANCE", env("MIX_SETTINGS_INSTANCE", hostname())), profile: "default"}
 -- lint: globals S
 $S = {accounts: {}, live: {}, open: {}, results: {}, timers: {}, saved: {}, ready: false}
+$disk = nil
 if is_file($file) then
-  $disk = json_parse(read_file($file))
+  try
+    $disk = json_parse(read_file($file))
+    if type($disk.shown) != "map" or type($disk.open) != "map" then raise("STATE", "not a state of alarms") end
+  catch $ignored
+    $disk = nil
+    $kept = $file .. ".unreadable"
+    rename($file, $kept)
+    eprint("alarms: state file unreadable, moved to " .. $kept)
+  end
+end
+if $disk != nil then
   $S.saved = $disk.shown
   $S.open = $disk.open
   -- Never replay a write whose outcome was lost in a restart.

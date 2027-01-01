@@ -14,7 +14,7 @@ assert(not $mail.private_file(merge($file, {uid: uid() + 1})))
 assert(not $mail.private_file(merge($file, {perm: 0o640})))
 assert(not $mail.private_file(merge($file, {is_file: false})))
 $now = date_parse("2027-01-02T01:00:00Z")
-$r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", start: {local: "2027-01-02T11:30:00"}}
+$r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", at: "2027-01-02T01:30:00Z", start: {local: "2027-01-01T20:30:00", zone: "America/New_York"}}
 $past = merge($r, {due: "2027-01-01T23:59:59Z"})
 $p = {list: [$r, $past, merge($past, {id: "y"})]}
 $boot = $c.snapshot($c.fresh(), {list: [], pending: true}, $now)
@@ -24,7 +24,8 @@ $plan = $c.plan({a: $a}, {})
 $key = keys($plan.want)[0]
 $one = $plan.want[$key].post
 assert(len(keys($plan.want)) == 2 and $plan.want.old.post.summary == "2 overdue alarms")
-assert($one.summary == "Meeting" and $one.body == "2027-01-02 11:30:00 · Office")
+assert($one.summary == "Meeting" and $one.body == date_format($now + 1800, "%a %-d %b %Y, %H:%M") .. " · Office")
+assert($c.card(merge($r, {at: nil, start: {date: "2027-01-05"}}), false, false).body == "Tue 5 Jan 2027 · Office")
 assert(deep_eq($one.actions, [{id: "seen", label: "Seen"}]))
 $restart = $c.snapshot($c.fresh($a.shown), $p, $now + 1)
 $overdue = $c.plan({a: $restart}, $plan.want)
@@ -45,7 +46,7 @@ $text = $c.card($bad, true, false)
 assert(len($text.summary) == 120 and starts_with($text.summary, "Go "))
 assert($text.body == "Room 1 https://example.org · and others" and deep_eq($text.actions, $one.actions))
 assert(len(keys($text)) == 3)
-assert(contains($c.card(merge($r, {start: nil}), false, true).body, date_format($now - 3600, "%Y-%m-%d %H:%M")))
+assert(contains($c.card(merge($r, {start: nil, at: nil}), false, true).body, date_format($now - 3600, "%a %-d %b %Y, %H:%M")))
 assert(deep_eq($c.card(merge($r, {action: "AUDIO"}), false, false), $one))
 $two = $c.snapshot($c.fresh(), {list: [$r, merge($r, {id: "z"})]}, $now)
 $many = {a: $two, b: $two, c: $two}
