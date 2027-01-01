@@ -962,6 +962,26 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
 }
 
 #[test]
+fn an_old_release_cannot_protect_a_new_opening() {
+    let (mut lp, _event_loop) = panel_test_loop();
+    let panel = SurfaceId(1);
+    let panels = &mut lp.inner.comp.panels;
+    panels.holders.insert(
+        ("one".into(), "left".into()),
+        Holders::new("launcher".into(), Some(panel)),
+    );
+    panels.defer_release(panel);
+    panels.protected_returns.insert(panel);
+    panels.keyboard_openings.insert(panel, 1);
+    panels.keyboard_returns.insert(panel, (1, Some(SurfaceId(2))));
+    drain_released_returns(&mut lp, Some(panel));
+    let panels = &lp.inner.comp.panels;
+    assert!(panels.released_returns.is_empty());
+    assert!(panels.protected_returns.is_empty());
+    assert_eq!(panels.keyboard_returns[&panel].1, Some(SurfaceId(2)));
+}
+
+#[test]
 fn a_guard_ending_away_from_panels_retires_the_released_opening() {
     let (bar, panel, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
     for current in [Some(window), None] {
