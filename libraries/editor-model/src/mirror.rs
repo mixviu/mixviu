@@ -1398,6 +1398,7 @@ impl Mirror {
     pub fn dismiss_conflict(&mut self, rev: u64) -> bool {
         let before = self.conflicts.len();
         self.conflicts.retain(|c| c.rev != rev);
+        self.meta.dirty = self.is_dirty();
         self.conflicts.len() != before
     }
 
@@ -2046,18 +2047,16 @@ impl Mirror {
     }
 
     /// The service's own rule: a scratch that nobody has typed in or saved is
-    /// clean. Seeded text and recovered contents are not. Nor is a scratch that
-    /// came back empty while the draft is kept here: only this copy has it.
+    /// clean. Seeded text and recovered contents are not. Nor is an empty one
+    /// while text that the service never got is kept here: in the view until the
+    /// first snapshot, as a detached copy, or as a conflict.
     fn is_dirty(&self) -> bool {
-        let empty = if matches!(self.phase, Phase::Live) {
-            self.text.is_empty()
-        } else {
-            self.opened_empty
-        };
-        let untouched = empty
+        let untouched = self.text.is_empty()
+            && (self.opened_empty || matches!(self.phase, Phase::Live))
             && self.rev == 0
             && self.meta.saved_rev.is_none()
-            && self.detached_copy.is_none();
+            && self.detached_copy.is_none()
+            && self.conflicts.is_empty();
         self.pending() > 0
             || self.meta.recovered
             || (self.meta.saved_rev != Some(self.rev) && !untouched)

@@ -1056,6 +1056,8 @@ fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     net.fake = FakeEditd::new("0000e2e2");
     let open = scratch(&mut net.fake, json!({}));
     let step = net.mirror.reattach(&open);
+    net.mirror.note_saved(None, false);
+    assert!(net.mirror.meta().dirty, "the draft is still in the view");
     net.process(step);
     net.mirror.note_saved(None, false);
     let kept = net.mirror.detached_copy().map(|copy| copy.text.as_str());
@@ -1063,6 +1065,23 @@ fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     assert!(net.mirror.meta().dirty, "only this copy has the draft");
     let _ = net.mirror.take_theirs();
     assert!(!net.mirror.meta().dirty, "the draft is given up");
+}
+
+#[test]
+fn refused_text_keeps_the_mark_of_an_empty_scratch_until_it_is_dismissed() {
+    let mut net = Net::new("", None, 1, None);
+    net.mirror.note_saved(None, false);
+    let step = type_x(&mut net);
+    net.process(step);
+    let op = net.outbox.remove(0).op_id.unwrap();
+    let no = refused(wire::ErrorCode::ResourceLimit, "budget");
+    let step = net.mirror.on_reply(&op, Err(no));
+    net.process(step);
+    assert!(net.mirror.text().is_empty());
+    assert!(net.mirror.meta().dirty, "only the conflict has the text");
+    let rev = net.mirror.conflicts()[0].rev;
+    assert!(net.mirror.dismiss_conflict(rev));
+    assert!(!net.mirror.meta().dirty, "it is given up");
 }
 
 #[test]
