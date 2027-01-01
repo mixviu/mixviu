@@ -48,7 +48,9 @@ fn update($sid, $u)
 end
 
 fn attach($sid, $id, $new)
-  if $S.sessions[$sid] != nil and ($S.sessions[$sid].prompt != nil or $S.sessions[$sid].setup != nil) then raise("ACP_BUSY", "a request is still attached") end
+  $s = $S.sessions[$sid]
+  $setting = any(keys($S.sets), fn($k) = $S.sets[$k].session == $sid)
+  if $s != nil and ($s.prompt != nil or $s.setup != nil or $setting) then raise("ACP_BUSY", "a request is still attached") end
   $S.sessions[$sid] = {seq: 0, setup: $id, new: $new, replay: not $new, prompt: nil,
     meta: {}, reopen: nil, request: nil}
   $S.exited = delete($S.exited, $sid)

@@ -15,6 +15,11 @@ on agent.session.prompt
   reply(0, {session: $sid, turn: 1})
 end
 
+-- Accepted, and its result never comes.
+on agent.session.set
+  reply(0, {session: $event.args.session})
+end
+
 on agent.session.close
   write_file($dir .. "/closed", "")
   reply(0, {session: $event.args.session})

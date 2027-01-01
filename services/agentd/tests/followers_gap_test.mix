@@ -210,6 +210,18 @@ try
     $id = $id + 1
   end
   print("PASS ACP answers a waiting prompt when the read after a permission or a suspend is refused")
+  -- A load with other MCP servers closes the agent. A setting that the agent has
+  -- not answered yet would then stay open for good, so the load is refused.
+  remove($tmp .. "/closed")
+  call("gap-acp", "acp.input", {operation: "mode", request: 8, args: {session: "acp", mode: "plan"}})
+  write_file($tmp .. "/mcp/" .. $ref, json_encode([{type: "http", name: "third", url: "http://127.0.0.1:9/", headers: []}]))
+  chmod($tmp .. "/mcp/" .. $ref, 0o600)
+  call("gap-acp", "acp.input", {operation: "load", request: 9, args: {session: "acp", cwd: $tmp, mcp_ref: $ref}})
+  check(not is_file($tmp .. "/closed"), "ACP closed the agent while a setting was open")
+  check(wait_file($tmp .. "/gap-acp.out", '"id":9'), "ACP did not answer the load beside an open setting")
+  $answer = filter(split(read_file($tmp .. "/gap-acp.out"), "\n"), fn($l) = contains($l, '"id":9'))[0]
+  check(contains($answer, "a request is still attached"), "the load was not refused as busy: " .. $answer)
+  print("PASS ACP refuses a load while a setting is open")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   for $err in [nil, "/dev/full"]
     remove($tmp .. "/full.prompt")
