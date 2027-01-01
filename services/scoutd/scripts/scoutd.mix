@@ -140,8 +140,12 @@ fn arm()
   $watch = wakes()
   for $name in keys($heard)
     if has_key($watch, $name) then continue end
-    $heard = delete($heard, $name)
-    try unsubscribe($name) catch $m eprint("scoutd cannot unsubscribe from " .. $name .. ": " .. $m) end
+    try
+      unsubscribe($name)
+      $heard = delete($heard, $name)
+    catch $m
+      eprint("scoutd cannot unsubscribe from " .. $name .. ": " .. $m)
+    end
   end
 end
 
@@ -472,11 +476,11 @@ end
 
 -- No new wake from here on. What the settings topic brings later decides again.
 fn halt($id, $receipt)
-  global $halted, $watch
+  global $halted
   if $held == nil or $rules.freshness($held, $receipt) != "ignore" then
     $halted[$id] = {incarnation: $receipt.incarnation, revision: $receipt.revision}
   end
-  $watch = wakes()
+  arm()
 end
 
 -- Now, not when the topic comes: the same id could be made again before it.
