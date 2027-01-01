@@ -622,7 +622,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                                 hash,
                                 &entry.from_addr,
                                 &local_pending[0],
-                                attempt.unwrap_or_else(|| ScheduledAttempt::of_message(entry.id, &hash)),
+                                attempt.unwrap_or_else(|| {
+                                    ScheduledAttempt::of_message(entry.id, &hash)
+                                }),
                                 submitter,
                             )
                             .await

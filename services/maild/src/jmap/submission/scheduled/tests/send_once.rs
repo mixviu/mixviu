@@ -444,10 +444,10 @@ async fn paused_submission(
         }
         Ok(())
     });
-    let request = tokio::spawn(async move {
-        FILING_HOOK.scope(hook, submit(&state, &args)).await
-    });
-    tokio::time::timeout(LIMIT, started.notified()).await.unwrap();
+    let request = tokio::spawn(async move { FILING_HOOK.scope(hook, submit(&state, &args)).await });
+    tokio::time::timeout(LIMIT, started.notified())
+        .await
+        .unwrap();
     (request, resume)
 }
 
@@ -470,7 +470,9 @@ async fn stalled_local_filing_does_not_block_other_accounts_worker_or_cancel() {
         assert_eq!(db.inline_ids.lock().unwrap().len(), 2);
         assert_eq!(queue::next_retry_delay(db, None).await.unwrap(), None);
         let id = count(state, "SELECT min(id) FROM smtp_queue");
-        let error = queue::cancel(db, &state.mailstore, id, "operator").await.unwrap_err();
+        let error = queue::cancel(db, &state.mailstore, id, "operator")
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("being delivered now, try again"));
 
         // A missing CAS blob proves the worker took a remote row without DNS or SMTP.
@@ -478,13 +480,28 @@ async fn stalled_local_filing_does_not_block_other_accounts_worker_or_cancel() {
         queue::enqueue_submission(db, "", &["remote@example.net".into()], hash, Uuid::new_v4())
             .await
             .unwrap();
-        wait_until(|| count(state, "SELECT count(*) FROM smtp_delivery WHERE last_reply='blob not found'") == 1).await;
+        wait_until(|| {
+            count(
+                state,
+                "SELECT count(*) FROM smtp_delivery WHERE last_reply='blob not found'",
+            ) == 1
+        })
+        .await;
         let other = queue::enqueue_transaction(db, move |tx| {
             let id = queue::enqueue_entry(tx, "", &["other@example.net".into()], hash, None, None)?;
-            tx.execute("UPDATE smtp_queue SET next_retry=datetime('now','+1 hour') WHERE id=?1", [id])?;
+            tx.execute(
+                "UPDATE smtp_queue SET next_retry=datetime('now','+1 hour') WHERE id=?1",
+                [id],
+            )?;
             Ok((id, false))
-        }).await.unwrap();
-        assert!(queue::cancel(db, &state.mailstore, other, "operator").await.unwrap());
+        })
+        .await
+        .unwrap();
+        assert!(
+            queue::cancel(db, &state.mailstore, other, "operator")
+                .await
+                .unwrap()
+        );
 
         let mut bob = immediate(source);
         bob["create"]["a"]["envelope"]["mailFrom"]["email"] = "bob@example.com".into();
@@ -494,7 +511,9 @@ async fn stalled_local_filing_does_not_block_other_accounts_worker_or_cancel() {
         assert!(result["created"]["a"].is_object(), "{result}");
         assert_eq!(copies(state), [1, 1]);
         assert_eq!(items(state, 2, MailboxRole::Sent), [source]);
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     resume.send(()).unwrap();
     let response = tokio::time::timeout(LIMIT, request).await.unwrap().unwrap();
     assert!(response["created"]["a"].is_object(), "{response}");
@@ -511,12 +530,22 @@ async fn disconnected_client_leaves_the_task_to_finish_all_filings_and_sent() {
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     assert_eq!(state.db.inline_ids.lock().unwrap().len(), 2);
-    assert!(tokio::time::timeout(Duration::from_millis(20), state.db.queue_wake.notified()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), state.db.queue_wake.notified())
+            .await
+            .is_err()
+    );
     resume.send(()).unwrap();
     wait_until(|| items(state, 1, MailboxRole::Sent) == [source]).await;
     assert!(state.db.inline_ids.lock().unwrap().is_empty());
     assert_eq!(copies(state), [1, 1]);
-    assert_eq!(count(state, "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"), 2);
+    assert_eq!(
+        count(
+            state,
+            "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"
+        ),
+        2
+    );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
 }
 
@@ -532,7 +561,13 @@ async fn worker_retries_failed_first_attempt_without_flush_or_restart() {
     assert!(result["created"]["a"].is_object(), "{result}");
     wait_until(|| count(state, "SELECT count(*) FROM smtp_queue") == 0).await;
     assert_eq!(copies(state), [1, 1]);
-    assert_eq!(count(state, "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"), 2);
+    assert_eq!(
+        count(
+            state,
+            "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"
+        ),
+        2
+    );
     assert!(state.db.inline_ids.lock().unwrap().is_empty());
 }
 
@@ -541,13 +576,18 @@ async fn rollback_and_panic_release_all_first_attempts() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let args = immediate(draft(state));
-    execute(state, "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON smtp_delivery
-        WHEN NEW.target='bob@example.com' BEGIN SELECT RAISE(ABORT,'second receipt'); END");
+    execute(
+        state,
+        "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON smtp_delivery
+        WHEN NEW.target='bob@example.com' BEGIN SELECT RAISE(ABORT,'second receipt'); END",
+    );
     let result = submit(state, &args).await;
     assert_eq!(result["notCreated"]["a"]["type"], "serverFail");
     assert!(state.db.inline_ids.lock().unwrap().is_empty());
     execute(state, "DROP TRIGGER fail_second");
-    let result = submission::PANIC_IN_LOOP.scope((), submit(state, &args)).await;
+    let result = submission::PANIC_IN_LOOP
+        .scope((), submit(state, &args))
+        .await;
     assert!(result["created"]["a"].is_object(), "{result}");
     assert!(state.db.inline_ids.lock().unwrap().is_empty());
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);

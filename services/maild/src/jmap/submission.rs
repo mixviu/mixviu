@@ -444,7 +444,9 @@ async fn create_submission(
     #[cfg(test)]
     let deliver = {
         use crate::sieve::delivery::FILING_HOOK;
-        let hook = FILING_HOOK.try_with(Arc::clone).unwrap_or_else(|_| Arc::new(|| Ok(())));
+        let hook = FILING_HOOK
+            .try_with(Arc::clone)
+            .unwrap_or_else(|_| Arc::new(|| Ok(())));
         FILING_HOOK.scope(hook, deliver)
     };
     if let Err(error) = tokio::spawn(deliver).await {
@@ -460,25 +462,23 @@ async fn create_submission(
 
 async fn move_to_sent(ms: Arc<SqliteMailStore>, account_id: i32, email_uuid: Uuid) {
     // Best effort. A lookup or move error cannot undo acceptance.
-        let move_outcome = tokio::task::spawn_blocking(move || {
-            let sent_id = ms.mailbox_by_role(account_id, MailboxRole::Sent)?;
-            Ok::<_, anyhow::Error>(
-                sent_id.map(|id| ms.move_email(account_id, ItemId(email_uuid), id)),
-            )
-        })
-        .await;
-        match move_outcome {
-            Ok(Ok(Some(Err(e)))) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox move skipped");
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox lookup failed");
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox spawn_blocking failed");
-            }
-            Ok(Ok(None)) | Ok(Ok(Some(Ok(())))) => {}
+    let move_outcome = tokio::task::spawn_blocking(move || {
+        let sent_id = ms.mailbox_by_role(account_id, MailboxRole::Sent)?;
+        Ok::<_, anyhow::Error>(sent_id.map(|id| ms.move_email(account_id, ItemId(email_uuid), id)))
+    })
+    .await;
+    match move_outcome {
+        Ok(Ok(Some(Err(e)))) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox move skipped");
         }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox lookup failed");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox spawn_blocking failed");
+        }
+        Ok(Ok(None)) | Ok(Ok(Some(Ok(())))) => {}
+    }
 }
 
 /// EmailSubmission/get — query submission status.

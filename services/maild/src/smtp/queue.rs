@@ -700,7 +700,8 @@ pub(crate) async fn next_retry_delay(
              FROM smtp_queue WHERE next_retry IS NOT NULL AND {DELIVERY_ELIGIBLE}"
         );
         let busy = serde_json::to_string(&*inline.lock().unwrap())?;
-        let seconds: Option<f64> = conn.query_row(&sql, params![domains, busy], |row| row.get(0))?;
+        let seconds: Option<f64> =
+            conn.query_row(&sql, params![domains, busy], |row| row.get(0))?;
         Ok(seconds.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))))
     })
     .await?
