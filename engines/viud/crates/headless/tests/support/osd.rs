@@ -465,8 +465,8 @@ fn a_card_is_not_sampled_while_only_its_text_shows() {
         let mut pixels = before.clone();
         for y in 10..30 {
             for x in 10..50 {
-                let text = (18..22).contains(&y)
-                    && ((20..23).contains(&x) || (26..40).contains(&x));
+                let text =
+                    (18..22).contains(&y) && ((20..23).contains(&x) || (26..40).contains(&x));
                 let ink = if text { [255.0; 3] } else { [20.0, 46.0, 40.0] };
                 for (channel, to) in ink.into_iter().enumerate() {
                     let from = f64::from(client[channel]);
