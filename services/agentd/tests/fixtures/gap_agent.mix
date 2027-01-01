@@ -6,6 +6,7 @@ $held = false
 $mcp_ref = nil
 $setting = nil
 $settled = nil
+$again = false
 
 on agent.session.new
   reply(0, {session: "acp"})
@@ -33,6 +34,7 @@ end
 
 on agent.session.resume
   if is_file($dir .. "/other") and not is_file($dir .. "/resumable") then return reply(10, {error_code: "USAGE", message: "session is live"}) end
+  if is_file($dir .. "/resumed") then $again = true end
   write_file($dir .. "/resumed", "")
   reply(0, {session: $event.args.session})
 end
@@ -59,6 +61,8 @@ on agent.session.read
   if is_file($dir .. "/other") then push($events, {session: $sid, seq: 5, kind: "resumed"}) end
   if is_file($dir .. "/mcp_ref") then $mcp_ref = read_file($dir .. "/mcp_ref") end
   if $settled != nil then push($events, {session: $sid, seq: 6, kind: "setting_result", request: $settled, result: {}}) end
+  -- The worker's second resume has a row of its own, after all the others.
+  if $again then push($events, {session: $sid, seq: 7, kind: "resumed"}) end
   $status = if is_file($dir .. "/gone") and $sid == "acp" then "ended" elif $finished then "ready" else "running" end
   reply(0, {session: {session: $sid, status: $status, mcp_ref: $mcp_ref}, events: filter($events, fn($e) = $e.seq > $since), more: false})
 end
