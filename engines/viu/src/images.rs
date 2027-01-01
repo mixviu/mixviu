@@ -951,6 +951,9 @@ mod tests {
             let first = prepare();
             assert_eq!(first.contains_key(&key("root", None)), placeholder);
             let generation = resolver.generation();
+            // An existing image wins lookup even if decoding then fails.
+            std::fs::write(&path, b"incomplete").unwrap();
+            assert!(prepare().is_empty());
             std::fs::copy(fixtures.join("icon.png"), &path).unwrap();
             assert_eq!(
                 resolver.generation(),
