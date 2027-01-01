@@ -92,7 +92,7 @@ fn turn($s,$now)
     $h.error=$mesh.text($why)
   end
   $s.mesh_history=$h
-  if $s.picture.on and $s.row_key=="nodes:mesh" then $s.picture=$picture.turn($s.picture,if $h.replay!=nil then $h.replay.totals else $h.totals end,$h.ids,$s.mesh.self_name) end
+  if $s.picture.on and $s.row_key=="nodes:mesh" then $s.picture=$picture.turn($s.picture,if $h.replay!=nil then $h.replay.totals else $h.totals end,$h.ids,$s.mesh.self_name,$s.mesh.observer) end
   if $h.ticket==nil and $h.error==nil then
     if $h.wanted!=nil then
       $s=$work.launch(queue($s,"history.seek",{path:$h.path,when_ms:$h.wanted.when_ms}))

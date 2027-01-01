@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The busiest programs as blocks: height is the messages of the time counted,
--- orange is failures, and a small cube is a pair that talked just now. Pure:
+-- orange is failures, white is another node, and a small cube is a pair that talked just now. Pure:
 -- the traffic totals go in, a composition comes out.
 $history=require("history.mix")
-$PLACES=12;$COLUMNS=4;$CUBES=24;$BEAT_MS=950
+$PLACES=12;$COLUMNS=4;$CUBES=24;$LIFT=5;$BEAT_MS=950
 fn initial() return {on:false,places:{},programs:[],moved:[],seen:nil,since:nil,beat:0} end
 -- "maild on mail" is part of the block of that node.
 fn block_of($name)
@@ -12,15 +12,17 @@ fn block_of($name)
 end
 -- One turn: who is busy, and who talked since the last turn. A new count (an
 -- hour read again, a replay) starts from its own totals and moves nothing.
-fn turn($p,$totals,$ids,$self)
+-- $me asks the others for their state; a refusal of that is not a failure.
+fn turn($p,$totals,$ids,$self,$me)
   if $totals==nil then return merge(initial(),{on:$p.on}) end
   $same=$p.seen!=nil and $p.since==$totals.since_ms;$sums={};$pairs={};$seen={}
   for $key in keys($totals.flows)
     $f=$totals.flows[$key];$seen[$key]=$f.messages
     $from=block_of($history.program($f.from,$ids,$self));$to=block_of($history.program($f.to,$ids,$self))
+    $bad=if $from.name==$me or $to.name==$me then 0 else $f.failed+$f.rejected end
     for $end in [$from,$to]
       $sum=$sums[$end.name] ?? {name:$end.name,node:$end.node,messages:0,bad:0}
-      $sum.messages=$sum.messages+$f.messages;$sum.bad=$sum.bad+$f.failed+$f.rejected;$sums[$end.name]=$sum
+      $sum.messages=$sum.messages+$f.messages;$sum.bad=$sum.bad+$bad;$sums[$end.name]=$sum
     end
     $new=if $same then $f.messages-($p.seen[$key] ?? 0) else 0 end
     if $new>0 and $from.name!=$to.name then
@@ -41,12 +43,12 @@ fn turn($p,$totals,$ids,$self)
   $moved=take(sort_by(filter(values($pairs),fn($m)=$places[$m.from]!=nil and $places[$m.to]!=nil),fn($m)=-$m.messages),$CUBES)
   return merge($p,{places:$places,programs:$top,moved:$moved,seen:$seen,since:$totals.since_ms,beat:$p.beat+1})
 end
-fn ground($place) return [($place%$COLUMNS)*5-7.5,floor($place/$COLUMNS)*4.5-4.5] end
+fn ground($place) return [($place%$COLUMNS)*4.6-6.9,floor($place/$COLUMNS)*6.5-6.5] end
 fn blocks($p)
   $out=[]
   for $s in $p.programs
     $at=ground($p.places[$s.name])
-    push($out,{position:[$at[0],0,$at[1]],size:[1.5,0.2+min(3,log10(1+$s.messages)*0.75),1.5],tone:if $s.bad>0 then 1 elif $s.node then 2 else 0 end,glow:0,label:$s.name.." · "..to_string($s.messages),label_visible:true,motion:[0,0,0]})
+    push($out,{position:[$at[0],0,$at[1]],size:[1.5,0.2+min(2.4,log10(1+$s.messages)*0.6),1.5],tone:if $s.bad>0 then 1 elif $s.node then 2 else 0 end,glow:if $s.bad==0 and not $s.node then $LIFT else 0 end,label:$s.name.." · "..to_string($s.messages),label_visible:true,motion:[0,0,0]})
   end
   for $m in $p.moved
     $a=ground($p.places[$m.from]);$z=ground($p.places[$m.to]);$side=0.25+min(0.5,log10(1+$m.messages)*0.2)
