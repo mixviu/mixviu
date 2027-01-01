@@ -20,6 +20,6 @@ card with the error and a fresh Seen button.
 
 The listener keeps pairs, display state and notifyd references under
 `$XDG_STATE_HOME/mix/alarms` (default `~/.local/state/mix/alarms`).
-Only maild decides when alarms stop ringing. After a partial list the
-listener makes one follow-up read a minute later. An empty pending list
-waits for a push.
+Only maild decides when alarms stop ringing. After a partial list or a
+failed read the listener asks again a minute later, then every quarter of
+an hour until an answer is complete. Otherwise it reads only after a push.

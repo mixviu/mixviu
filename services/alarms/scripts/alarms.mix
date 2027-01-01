@@ -241,7 +241,7 @@ on alarms.request
     elif $S.live[$id].shown[$j.pair] != nil then
       $S.live[$id].shown[$j.pair] = "failed"
     end
-  elif $r.stop == nil then
+  elif $r.stop == nil and not contains(["waiting", "refused"], $S.accounts[$id].state) then
     -- No answer, or none that can be read: the cards stay, and it asks again.
     $next = {delay: if $j.followup then 900 else 60 end}
     try

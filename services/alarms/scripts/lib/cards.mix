@@ -17,9 +17,10 @@ end
 
 fn snapshot($a, $page, $now, $followup = false)
   $partial = $page.pending == true
-  $a.delay = nil
+  -- maild pushes when an empty pending list is done; the slow read is for a
+  -- push that gets lost.
+  $a.delay = if not $partial then nil elif $followup or len($page.list) == 0 then 900 else 60 end
   if $partial and len($page.list) == 0 then return $a end
-  if $partial and not $followup then $a.delay = 60 end
   $rows = if $partial then $a.rows else {} end
   $shown = if $partial then $a.shown else {} end
   for $r in filter($page.list, fn($r) = readable($r))
