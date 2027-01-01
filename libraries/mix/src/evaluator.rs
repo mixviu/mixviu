@@ -1327,6 +1327,23 @@ pub(crate) enum ReplyState {
 /// the supervised client's shutdown gate. Other failures retain their errors.
 pub const REPLY_SHUTTING_DOWN_CODE: &str = "BUS_REPLY_SHUTTING_DOWN";
 
+/// A host that closes while a `finally` runs displaces the error already on
+/// its way out, and `finally` keeps that one as the cause. It is the outcome:
+/// the close must not hide it.
+fn displaced_by_shutdown(error: MixError) -> MixError {
+    match error {
+        MixError::Structured(mut info) => {
+            while info.shutdown_interrupt
+                && let Some(cause) = info.cause.take()
+            {
+                info = cause;
+            }
+            MixError::Structured(info)
+        }
+        other => other,
+    }
+}
+
 fn is_reply_shutting_down(error: &MixError) -> bool {
     error
         .info()
@@ -8065,7 +8082,7 @@ impl Evaluator {
                 .await;
 
             let mut requested_exit = false;
-            match outcome {
+            match outcome.map(|done| done.map_err(displaced_by_shutdown)) {
                 Ok(Ok(_)) => {
                     self.scope.leave_handler_frame();
                 }
@@ -8089,6 +8106,9 @@ impl Evaluator {
                 }
                 Ok(Err(e)) if e.info().is_some_and(|info| info.shutdown_interrupt) => {
                     self.scope.leave_handler_frame();
+                    // Nothing to record, but the body did not complete: a
+                    // waiting caller gets HANDLER_FAULT, not NO_REPLY.
+                    faulted = true;
                     tracing::debug!(
                         command = %event.command,
                         handler_index = idx,

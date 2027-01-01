@@ -353,7 +353,10 @@ async fn handler_interrupt_only_spares_a_stopping_host() {
         assert!(s.stdout.to_string_lossy().is_empty());
         let expected = usize::from(!stopping);
         assert_eq!(runtime.faults.borrow().len(), expected);
-        assert_eq!(records.0.load(std::sync::atomic::Ordering::Relaxed), expected);
+        assert_eq!(
+            records.0.load(std::sync::atomic::Ordering::Relaxed),
+            expected
+        );
         if stopping {
             assert!(s.stderr.to_string_lossy().is_empty());
         } else {
@@ -376,6 +379,101 @@ async fn handler_interrupt_text_raised_while_stopping_is_a_fault() {
         .unwrap();
     assert_eq!(runtime.faults.borrow().len(), 1);
     assert!(s.stderr.to_string_lossy().contains("interrupted"));
+}
+
+/// The window closes at the handler's `emit`; replies are kept.
+struct ClosingBus {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    replies: RefCell<Vec<u8>>,
+}
+
+impl BusHandler for ClosingBus {
+    fn emit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> BusFuture<'a, MixResult<()>> {
+        Box::pin(async {
+            self.flag.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        })
+    }
+
+    fn port_exists<'a>(&'a self, _: &'a str) -> BusFuture<'a, MixResult<bool>> {
+        Box::pin(async { unreachable!("test only emits and replies") })
+    }
+
+    fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<IncomingEvent>> {
+        Box::pin(async { unreachable!("test dispatches directly") })
+    }
+
+    fn send<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a Value,
+    ) -> BusFuture<'a, MixResult<(i32, Value)>> {
+        Box::pin(async { unreachable!("test only emits and replies") })
+    }
+
+    fn reply<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Option<&'a str>,
+        rc: u8,
+        _: &'a str,
+    ) -> BusFuture<'a, MixResult<()>> {
+        Box::pin(async move {
+            self.replies.borrow_mut().push(rc);
+            Ok(())
+        })
+    }
+}
+
+/// What a close during the handler's `emit` leaves: recorded faults, the
+/// replies' codes and the stderr text.
+async fn close_at_emit(source: &str) -> (usize, Vec<u8>, String) {
+    let mut s = setup(source).await;
+    let runtime = Rc::new(RecordingRuntime {
+        stopping: true,
+        ..Default::default()
+    });
+    let bus = Rc::new(ClosingBus {
+        flag: s.eval.interrupt_flag(),
+        replies: RefCell::default(),
+    });
+    s.eval.set_serve_runtime(runtime.clone());
+    s.eval.set_bus_handler(bus.clone());
+    s.eval
+        .dispatch_event(mk_event(
+            "refresh",
+            "",
+            &[("type", "request"), ("from", "caller"), ("id", "request-1")],
+        ))
+        .await
+        .unwrap();
+    let faults = runtime.faults.borrow().len();
+    let replies = bus.replies.borrow().clone();
+    (faults, replies, s.stderr.to_string_lossy().to_string())
+}
+
+#[tokio::test]
+async fn an_interrupted_request_is_answered_as_unfinished() {
+    use mix::evaluator::HANDLER_FAULT_RC;
+    let (faults, replies, stderr) =
+        close_at_emit("on refresh\n emit peer note\n reply(\"fine\")\nend\n").await;
+    assert_eq!((faults, replies), (0, vec![HANDLER_FAULT_RC]), "{stderr}");
+    // An answer already given stands alone.
+    let (faults, replies, stderr) =
+        close_at_emit("on refresh\n reply(\"fine\")\n emit peer note\n print(1)\nend\n").await;
+    assert_eq!((faults, replies), (0, vec![0]), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_close_during_finally_does_not_hide_the_error_in_flight() {
+    let (faults, _, stderr) = close_at_emit(
+        "on refresh\n try\n  raise(\"EIO\", \"disk full\")\n finally\n  emit peer note\n  print(1)\n end\nend\n",
+    )
+    .await;
+    assert_eq!(faults, 1);
+    assert!(stderr.contains("disk full"), "{stderr}");
 }
 
 #[tokio::test]
