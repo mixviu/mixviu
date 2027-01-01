@@ -32,3 +32,8 @@ equal(surface_mailbox("one","in").rc,0)
 equal([last_job().args.ascending,last_job().args._item_query],[true,nil])
 table_event({event:"sort",sort:{column:"date",order:"descending"}})
 equal(last_job().args._item_query!=nil,true)
+$wire_data.one.chat_show="events"
+$prior=last_job().id
+$answer=table_event({event:"sort",sort:{column:"date",order:"ascending"}})
+equal([$answer.body.error_code,last_job().id,$mail_sort.order],["DISABLED",$prior,"descending"])
+equal(contains($answer.body.hint,"Choose All or Mail"),true)

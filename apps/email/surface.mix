@@ -401,6 +401,11 @@ fn surface_intent($a)
       end
     elif $kind=="cancel" then selection_cancel($active,true)
     elif $kind=="sort" then
+      if $p.sort.column=="date" and $p.sort.order=="ascending" and $current.chat_show=="events" and one_list_show_available() then
+        $refusal=wire_refuse("DISABLED","The ascending Inbox query does not include events.")
+        $refusal.body.hint="Choose All or Mail before sorting by date ascending."
+        return $refusal
+      end
       $previous=$mail_sort
       $mail_sort=$p.sort
       $position=surface_list_position(0)
