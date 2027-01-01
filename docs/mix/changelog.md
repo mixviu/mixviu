@@ -43,6 +43,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
   or a list.
 
+- `run_parallel` and `ssh_mix_many` finish every job when the system has no
+  thread to give, with the workers that did start, or one job after another
+  without any. Mix panicked and every result was lost.
+
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
   script's own handler got them, or nobody answered. Accepted `QUIT` and

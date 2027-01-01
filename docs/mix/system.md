@@ -708,7 +708,8 @@ still runs every job, just no more than 256 at once); a top-level `timeout`
 (`timeout: 0` is refused): one never-exiting job would park a worker forever and,
 because the call waits for all workers, hostage the whole batch. A parse error in
 **any** job fails the whole call before a single process spawns, exactly as
-`run_argv` validates before spawning.
+`run_argv` validates before spawning. When the system has fewer threads to give,
+every job still runs, with fewer at once.
 
 **This is PROCESS-level fan-out, not in-language concurrency.** The evaluator is
 single-threaded by construction and Mix `Value`s are never shared across

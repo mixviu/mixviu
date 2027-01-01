@@ -8036,53 +8036,47 @@ fn builtin_run_parallel(args: Vec<Value>) -> MixResult<Option<Value>> {
     // threads. Excess jobs still run — the workers drain them by index.
     const MAX_WORKERS: usize = 256;
     let workers = popts.max.min(n).min(MAX_WORKERS);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    // 09-25 entry: Ctrl-C must stop the fan-out — the pool
-                    // kept spawning jobs after the interrupt flag was set,
-                    // so a cancelled batch still launched every remaining
-                    // child. A worker seeing the flag marks its SLOT as an
-                    // interrupted outcome and stops pulling indices; the
-                    // marshal below encodes the flag like run_argv does.
-                    if crate::interrupt::is_interrupted() {
-                        // Claim remaining indices as interrupted so every
-                        // slot is assigned exactly once (the marshal
-                        // expects that invariant).
-                        let mut i = next.fetch_add(1, Ordering::Relaxed);
-                        while i < n {
-                            *slots[i].lock().expect("run_parallel slot poisoned") =
-                                Some(Ok(ProcOutcome {
-                                    stdout: Vec::new(),
-                                    stderr: Vec::new(),
-                                    exit_code: 0,
-                                    timed_out: false,
-                                    interrupted: true,
-                                    signal: None,
-                                    natural_code: None,
-                                    stdout_truncated: false,
-                                    stderr_truncated: false,
-                                    duration_ms: 0,
-                                }));
-                            i = next.fetch_add(1, Ordering::Relaxed);
-                        }
-                        break;
-                    }
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n {
-                        break;
-                    }
-                    let p = &parsed[i];
-                    let outcome = run_process(&proc_spec_from(&p.argv, &p.opts, caller)).map_err(
-                        |e| match e {
-                            MixError::Structured(info) => (info.code.clone(), info.message.clone()),
-                            other => ("RUNTIME_ERROR".to_string(), other.to_string()),
-                        },
-                    );
-                    *slots[i].lock().expect("run_parallel slot poisoned") = Some(outcome);
+    run_worker_pool(workers, || {
+        loop {
+            // 09-25 entry: Ctrl-C must stop the fan-out — the pool
+            // kept spawning jobs after the interrupt flag was set,
+            // so a cancelled batch still launched every remaining
+            // child. A worker seeing the flag marks its SLOT as an
+            // interrupted outcome and stops pulling indices; the
+            // marshal below encodes the flag like run_argv does.
+            if crate::interrupt::is_interrupted() {
+                // Claim remaining indices as interrupted so every
+                // slot is assigned exactly once (the marshal
+                // expects that invariant).
+                let mut i = next.fetch_add(1, Ordering::Relaxed);
+                while i < n {
+                    *slots[i].lock().expect("run_parallel slot poisoned") = Some(Ok(ProcOutcome {
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        exit_code: 0,
+                        timed_out: false,
+                        interrupted: true,
+                        signal: None,
+                        natural_code: None,
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        duration_ms: 0,
+                    }));
+                    i = next.fetch_add(1, Ordering::Relaxed);
                 }
-            });
+                break;
+            }
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let p = &parsed[i];
+            let outcome =
+                run_process(&proc_spec_from(&p.argv, &p.opts, caller)).map_err(|e| match e {
+                    MixError::Structured(info) => (info.code.clone(), info.message.clone()),
+                    other => ("RUNTIME_ERROR".to_string(), other.to_string()),
+                });
+            *slots[i].lock().expect("run_parallel slot poisoned") = Some(outcome);
         }
     });
 
@@ -9652,39 +9646,75 @@ impl Drop for FailProcessThreadGuard {
     }
 }
 
+/// The refusal a test asked for, if this thread start is the one it named.
+#[cfg(test)]
+fn injected_thread_refusal() -> Option<std::io::Error> {
+    let triggered = FAIL_PROCESS_THREAD.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.remaining <= 1 {
+            let hook = state.before_fail.take();
+            *guard = None;
+            Some(hook)
+        } else {
+            state.remaining -= 1;
+            None
+        }
+    });
+    if let Some(hook) = triggered? {
+        hook();
+    }
+    #[cfg(unix)]
+    return Some(std::io::Error::from_raw_os_error(libc::EAGAIN));
+    #[cfg(not(unix))]
+    return Some(std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "Resource temporarily unavailable",
+    ));
+}
+
 fn spawn_process_thread<F, T>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
     #[cfg(test)]
-    {
-        let triggered = FAIL_PROCESS_THREAD.with(|slot| {
-            let mut guard = slot.borrow_mut();
-            let state = guard.as_mut()?;
-            if state.remaining <= 1 {
-                let hook = state.before_fail.take();
-                *guard = None;
-                Some(hook)
-            } else {
-                state.remaining -= 1;
-                None
-            }
-        });
-        if let Some(before_fail) = triggered {
-            if let Some(hook) = before_fail {
-                hook();
-            }
-            #[cfg(unix)]
-            return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
-            #[cfg(not(unix))]
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "Resource temporarily unavailable",
-            ));
-        }
+    if let Some(refused) = injected_thread_refusal() {
+        return Err(refused);
     }
     std::thread::Builder::new().name(name.into()).spawn(f)
+}
+
+fn start_pool_worker<'scope, F: Fn() + Sync>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    work: &'scope F,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(refused) = injected_thread_refusal() {
+        return Err(refused);
+    }
+    std::thread::Builder::new()
+        .name("mix-pool".into())
+        .spawn_scoped(scope, work)
+        .map(drop)
+}
+
+/// Run `work` on up to `workers` threads and wait for all of them. `work` must
+/// take jobs from a shared queue until it is empty, so that any number of
+/// threads finishes the queue. When the system refuses a thread, those already
+/// running do the rest; when it refuses the first, the calling thread does all
+/// of it. `Scope::spawn` would panic and lose every result.
+fn run_worker_pool<F: Fn() + Sync>(workers: usize, work: F) {
+    std::thread::scope(|scope| {
+        for started in 0..workers {
+            if start_pool_worker(scope, &work).is_err() {
+                if started == 0 {
+                    work();
+                }
+                break;
+            }
+        }
+    });
 }
 
 /// Drain into shared state so a hard deadline can take an honest snapshot and
@@ -13589,38 +13619,32 @@ fn builtin_ssh_mix_many(args: Vec<Value>) -> MixResult<Option<Value>> {
     let slots: Vec<Mutex<ManySlot>> = (0..n).map(|_| Mutex::new(ManySlot::NotStarted)).collect();
     let next = AtomicUsize::new(0);
     let workers = max.min(n).min(SSH_MIX_MANY_MAX_WORKERS);
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    // Before taking a host AND before spawning: after Ctrl-C
-                    // no further ssh starts; untaken hosts stay NotStarted.
-                    if crate::interrupt::is_interrupted() {
-                        break;
-                    }
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n || crate::interrupt::is_interrupted() {
-                        break;
-                    }
-                    let started = std::time::Instant::now();
-                    let slot = match run_ssh_process(
-                        &argvs[i],
-                        template.stdin.as_deref(),
-                        template.timeout,
-                        caller,
-                        template.max_output,
-                    ) {
-                        Ok(o) => ManySlot::Ran(started.elapsed(), o),
-                        Err(MixError::Structured(info)) => {
-                            ManySlot::Failed(info.code.clone(), info.message.clone())
-                        }
-                        Err(other) => {
-                            ManySlot::Failed("RUNTIME_ERROR".into(), bare_error_message(&other))
-                        }
-                    };
-                    *slots[i].lock().expect("ssh_mix_many slot poisoned") = slot;
+    run_worker_pool(workers, || {
+        loop {
+            // Before taking a host AND before spawning: after Ctrl-C
+            // no further ssh starts; untaken hosts stay NotStarted.
+            if crate::interrupt::is_interrupted() {
+                break;
+            }
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n || crate::interrupt::is_interrupted() {
+                break;
+            }
+            let started = std::time::Instant::now();
+            let slot = match run_ssh_process(
+                &argvs[i],
+                template.stdin.as_deref(),
+                template.timeout,
+                caller,
+                template.max_output,
+            ) {
+                Ok(o) => ManySlot::Ran(started.elapsed(), o),
+                Err(MixError::Structured(info)) => {
+                    ManySlot::Failed(info.code.clone(), info.message.clone())
                 }
-            });
+                Err(other) => ManySlot::Failed("RUNTIME_ERROR".into(), bare_error_message(&other)),
+            };
+            *slots[i].lock().expect("ssh_mix_many slot poisoned") = slot;
         }
     });
 
@@ -33864,6 +33888,63 @@ mod ssh_helpers_tests {
             "{idle:?}"
         );
         assert!(matches!(i.get("ok"), Some(Value::Bool(false))), "{idle:?}");
+    }
+
+    /// Worker 1 refused: the calling thread does every job. A later one refused:
+    /// the workers before it do.
+    #[cfg(unix)]
+    #[test]
+    fn run_parallel_finishes_every_job_when_a_worker_thread_is_refused() {
+        for refused in 1..=3 {
+            let jobs = (0..5)
+                .map(|i| {
+                    Value::list(vec![
+                        Value::String("echo".into()),
+                        Value::String(format!("job {i}").into()),
+                    ])
+                })
+                .collect();
+            let mut opts = IndexMap::new();
+            opts.insert("max".into(), Value::Number(3.0));
+            let _fail = FailProcessThreadGuard::fail_nth(refused);
+            let results = builtin_run_parallel(vec![Value::list(jobs), Value::map(opts)])
+                .expect("a refused thread is no error")
+                .expect("value");
+            assert!(
+                FAIL_PROCESS_THREAD.with(|slot| slot.borrow().is_none()),
+                "worker {refused} was never refused"
+            );
+            let Value::List(results) = &results else {
+                panic!("list expected: {results:?}");
+            };
+            assert_eq!(results.len(), 5);
+            for (i, result) in results.iter().enumerate() {
+                let Value::Map(result) = result else {
+                    panic!("map expected: {result:?}");
+                };
+                let want = format!("job {i}\n");
+                assert!(
+                    matches!(result.get("stdout"), Some(Value::String(s)) if s.as_str() == want),
+                    "worker {refused} refused, job {i}: {result:?}"
+                );
+            }
+        }
+    }
+
+    /// The pool ssh_mix_many uses too, without an ssh.
+    #[test]
+    fn a_worker_pool_empties_its_queue_with_any_number_of_threads() {
+        for refused in 1..=4 {
+            let _fail = FailProcessThreadGuard::fail_nth(refused);
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            run_worker_pool(4, || {
+                while next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 50 {
+                    done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            assert_eq!(done.into_inner(), 50, "worker {refused} refused");
+        }
     }
 
     #[test]
