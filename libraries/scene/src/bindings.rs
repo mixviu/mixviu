@@ -326,7 +326,10 @@ pub fn reevaluate_with_model_limit(
                     "binding-eval"
                 },
                 node.line,
-                format!("binding evaluation failed for {path}: {code}"),
+                format!(
+                    "binding evaluation failed for {path}: {code}{}",
+                    crate::schema::port_hint(port)
+                ),
             )),
         }
     }
@@ -383,7 +386,18 @@ pub fn prepare_model_roots(
                     .or_default()
                     .insert(port.into(), value);
             }
-            Err(code) => diagnostics.push(Diagnostic::warning("binding-eval", node.line, code)),
+            Err(code) => diagnostics.push(Diagnostic::warning(
+                if code == "binding-type" {
+                    "binding-type"
+                } else {
+                    "binding-eval"
+                },
+                node.line,
+                format!(
+                    "binding evaluation failed for {path}: {code}{}",
+                    crate::schema::port_hint(port)
+                ),
+            )),
         }
     }
     let mut nodes = BTreeMap::new();
@@ -497,7 +511,10 @@ pub fn template_instantiate_with(
                     "binding-eval"
                 },
                 node.line,
-                format!("template binding failed for {path}: {code}"),
+                format!(
+                    "template binding failed for {path}: {code}{}",
+                    crate::schema::port_hint(port)
+                ),
             )
         })?;
         set_port(&mut out.ports, port, value);

@@ -3,7 +3,8 @@
 $_heights = {
   button:["control","control_small","menu_title_height"],
   field:["control"], header:["pane_header","row","title_bar_height"],
-  row:["row","control_small","pane_footer","pane_header","tool_bar","title_bar_height"]
+  row:["row","control","control_small","pane_footer","pane_header","tool_bar","title_bar_height"],
+  "control-band":["control"], "title-tools":["control","control_small","menu_title_height","title_bar_height"]
 }
 $_insets = ["pane_inset","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none","space_snug","space_mid","space_roomy","space_wide"]
 
@@ -101,6 +102,23 @@ fn role_of($kind,$p)
   return $kind
 end
 
+fn vertical_bar($w)
+  if $w.bar_layout!=nil then return $w.bar_layout=="vertical" end
+  -- Older replies have no orientation. A rail's distinct slots stack along Y.
+  $items=filter($w.parts ?? [],fn($p)=$p.part!="separator")
+  if len($items)<2 then return false end
+  $first=$items[0].rect
+  return all(slice($items,1),fn($p)=abs($p.rect.x+$p.rect.w/2-$first.x-$first.w/2)<=0.5 and abs(mid($p.rect)-mid($first))>=min($p.rect.h,$first.h)/2)
+end
+
+fn list_header($w,$part)
+  -- A reporting renderer can expose its text clip as a header. A column
+  -- header precedes the rows and cannot span the whole collection.
+  if $part.rect.h >= $w.rect.h-0.5 then return false end
+  $rows=filter($w.parts ?? [],fn($p)=$p.part=="row" or $p.selected!=nil)
+  return all($rows,fn($p)=$part.rect.y+$part.rect.h<=$p.rect.y+0.5)
+end
+
 -- A list can be inset inside its section. Measure the painted track against
 -- the smallest enclosing pane, including any unused space outside the list.
 fn pane_edge($entries,$list)
@@ -129,12 +147,14 @@ fn one_window($entries,$sizes)
   for $w in $entries
     $kind=$w.kind
     $list=contains(["tree-table","list"],$kind)
-    $tools=contains(["command-bar","section"],$kind)
+    $vertical=$kind=="command-bar" and vertical_bar($w)
+    $title_tools=$kind=="command-bar" and ($w.bar_layout=="title" or $w.gap_size=="space_snug")
+    $tools=$kind=="section" or ($kind=="command-bar" and not $vertical)
     $items=[]
     $row=nil
     $insets={}
-    if contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
-      $h=if $kind=="status-line" or $kind=="command-bar" then "row" elif $kind=="band" then "header" else $kind end
+    if not $vertical and contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
+      $h=if $kind=="command-bar" then (if $title_tools then "title-tools" else "control-band" end) elif $kind=="status-line" then "row" elif $kind=="band" then "header" else $kind end
       $out=concat($out,named($sizes,"height",$h,$w.id,$w.rect.h))
     end
     if $kind=="button" then push($buttons,{owner:$w.id,rect:$w.rect,at:point($w.id,mid($w.rect))}) end
@@ -142,6 +162,7 @@ fn one_window($entries,$sizes)
       if $p.rect.w<=0 or $p.rect.h<=0 then continue end
       $name=$w.id.."/"..$p.part
       $role=role_of($kind,$p)
+      if $list and $role=="header" and not list_header($w,$p) then continue end
       if $p.part=="separator" then
         push($items,$p)
         continue
@@ -155,7 +176,7 @@ fn one_window($entries,$sizes)
         $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w)))
         continue
       end
-      if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button") then
+      if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button" and not $vertical and not $title_tools and $w.bar_layout!="trailing") then
         $x=$p.rect.x-$w.rect.x
         $key=if $kind=="section" then $kind.."/"..$role else $kind end
         if $insets[$key]==nil or ($kind=="command-bar" and $x<$insets[$key].value) then
@@ -202,7 +223,16 @@ fn one_window($entries,$sizes)
   return concat($out,neighbours($buttons,"button-line"))
 end
 
-fn report($widgets,$settings,$exceptions=[])
+fn exception_matches($rule,$finding,$app)
+  if trim($rule.reason ?? "")=="" or $rule.rule!=$finding.rule then return false end
+  if $rule.app!=nil and $rule.app!=$app then return false end
+  if $rule.a_pattern!=nil or $rule.b_pattern!=nil then
+    return $rule.app!=nil and re_match($finding.a,$rule.a_pattern) and re_match($finding.b,$rule.b_pattern)
+  end
+  return $rule.a==$finding.a and $rule.b==$finding.b
+end
+
+fn report($widgets,$settings,$exceptions=[],$app=nil)
   $windows={}
   for $w in $widgets
     $key=json_encode([$w.window.id,$w.window.generation])
@@ -212,7 +242,7 @@ fn report($widgets,$settings,$exceptions=[])
   $out=[]
   for $group in values($windows)
     for $f in one_window($group,$settings.sizes)
-      if not any($exceptions,fn($e)=$e.rule==$f.rule and $e.a==$f.a and $e.b==$f.b and trim($e.reason ?? "")!="") then
+      if not any($exceptions,fn($e)=exception_matches($e,$f,$app)) then
         push($out,$f)
       end
     end
