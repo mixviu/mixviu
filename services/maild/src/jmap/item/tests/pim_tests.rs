@@ -44,6 +44,10 @@ async fn todo_sides_and_change_timer_follow_status_not_dates() {
     );
     let default = query(&db, &store, 1, json!({})).await.unwrap();
     assert_eq!(titles(&default, "ahead"), ["Overdue", "Dated"]);
+    assert_eq!(
+        default["ahead"]["rows"][0]["due"],
+        json!({"local":date(-366),"zone":"UTC"})
+    );
     assert!(rows(&default, "past").is_empty());
     let all = query(&db, &store, 1, json!({"show":["todo"]}))
         .await
@@ -288,6 +292,34 @@ async fn phone_recurrence_completion_and_moved_series() {
         result["past"]["rows"][0]["occurrence"],
         "2024-01-02T08:00:00"
     );
+}
+
+#[tokio::test]
+async fn finished_series_shows_what_was_done_last() {
+    let (_dir, db, store, _) = event_fixture().await;
+    let cal = calendar::create_calendar(&db.conn, 1, "Phone Tasks", None, None, None, &["todo"])
+        .await
+        .unwrap();
+    for (series, at, occurrence) in [
+        (
+            "20240101T110000Z",
+            "2024-01-02T11:00:00Z",
+            json!("2024-01-02T08:00:00"),
+        ),
+        ("20240103T110000Z", "2024-01-03T11:00:00Z", Value::Null),
+    ] {
+        let raw = raw_document(&format!(
+            "BEGIN:VTODO\r\nUID:series\r\nDTSTAMP:20240101T080000Z\r\nDTSTART:20240101T080000Z\r\nDUE:20240101T100000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Series\r\nSTATUS:COMPLETED\r\nCOMPLETED:{series}\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:series\r\nRECURRENCE-ID:20240102T080000Z\r\nSTATUS:COMPLETED\r\nCOMPLETED:20240102T110000Z\r\nEND:VTODO\r\n"
+        ));
+        phone_put(&db, cal, "series", &raw).await.unwrap();
+        let result = query(&db, &store, 1, json!({"show":["todo"]}))
+            .await
+            .unwrap();
+        assert!(rows(&result, "ahead").is_empty());
+        assert_eq!(titles(&result, "past"), ["Series"]);
+        let row = &result["past"]["rows"][0];
+        assert_eq!((&row["at"], &row["occurrence"]), (&instant(at), &occurrence));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

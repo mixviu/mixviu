@@ -45,10 +45,14 @@ pub(super) fn project(
             })
         }
         "todo" if schedule.finished => {
-            result.past = Some(Entry {
+            let whole = Entry {
                 at: schedule.completed_at.map(|at| at * 1000).or(changed),
                 original: None,
                 due: schedule.due.clone(),
+            };
+            result.past = Some(match last_done(schedule, changed) {
+                Some(done) if done.at > whole.at => done,
+                _ => whole,
             });
         }
         "todo" => {
@@ -88,35 +92,38 @@ pub(super) fn project(
                     due: None,
                 });
             }
-            if let Some(start) = &schedule.start {
-                result.past = schedule
-                    .changes
-                    .iter()
-                    .filter(|change| change.finished)
-                    .filter_map(|change| {
-                        let original = schedule.zones.original_key(&change.original, start)?;
-                        let at = change
-                            .completed_at
-                            .or(change.modified_at)
-                            .map(|at| at * 1000)
-                            .or(changed);
-                        Some(Entry {
-                            at,
-                            original: Some(original),
-                            due: written_due(
-                                schedule,
-                                Some(change),
-                                change.start.as_ref().unwrap_or(&change.original),
-                                change.duration.as_deref().or(schedule.duration.as_deref()),
-                            ),
-                        })
-                    })
-                    .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)));
-            }
+            result.past = last_done(schedule, changed);
         }
         _ => return (None, status),
     }
     (Some(result), status)
+}
+
+fn last_done(schedule: &Schedule, changed: Option<i64>) -> Option<Entry> {
+    let start = schedule.start.as_ref()?;
+    schedule
+        .changes
+        .iter()
+        .filter(|change| change.finished)
+        .filter_map(|change| {
+            let original = schedule.zones.original_key(&change.original, start)?;
+            let at = change
+                .completed_at
+                .or(change.modified_at)
+                .map(|at| at * 1000)
+                .or(changed);
+            Some(Entry {
+                at,
+                original: Some(original),
+                due: written_due(
+                    schedule,
+                    Some(change),
+                    change.start.as_ref().unwrap_or(&change.original),
+                    change.duration.as_deref().or(schedule.duration.as_deref()),
+                ),
+            })
+        })
+        .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)))
 }
 
 fn written_due(
