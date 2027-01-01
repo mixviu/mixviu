@@ -375,6 +375,7 @@ pub fn default_signed_headers() -> Vec<HeaderSpec> {
         HeaderSpec::Single("MIME-Version".into()),
         HeaderSpec::Single("Content-Type".into()),
         HeaderSpec::Single("Content-Transfer-Encoding".into()),
+        HeaderSpec::Single("Content-Disposition".into()),
         HeaderSpec::Single("List-Id".into()),
         HeaderSpec::Single("List-Help".into()),
         HeaderSpec::Single("List-Unsubscribe".into()),
