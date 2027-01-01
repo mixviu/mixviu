@@ -622,7 +622,10 @@ async fn missing_contacts_in_immediate_held_and_replacement_submissions() {
     .await
     .unwrap();
     assert_eq!(result["notCreated"]["a"], expected);
-    assert_eq!(apply(state, args.clone()).await["notCreated"]["a"], expected);
+    assert_eq!(
+        apply(state, args.clone()).await["notCreated"]["a"],
+        expected
+    );
 
     let (id, _) = hold(state, request(email, "300", &["bob@example.com"])).await;
     args["update"] = json!({&id:{"undoStatus":"canceled"}});
