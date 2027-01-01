@@ -29,7 +29,11 @@ impl Desk {
         let space = &mut lp.inner.host_space_mut().state;
         for w in host.space.state.elements() {
             if space.element_location(w).is_none() {
-                space.map_element(w.clone(), host.space.state.element_location(w).unwrap(), false);
+                space.map_element(
+                    w.clone(),
+                    host.space.state.element_location(w).unwrap(),
+                    false,
+                );
             }
         }
         space.refresh();
@@ -39,7 +43,9 @@ impl Desk {
             .append(&mut host.lifecycle[host.active_world]);
         std::mem::swap(&mut lp.state, &mut self.h.wire.state);
         std::mem::swap(&mut lp.inner.comp, &mut host.comp);
+        lp.state.seat.human_input_dispatch = true;
         f(lp);
+        lp.state.seat.human_input_dispatch = false;
         std::mem::swap(&mut lp.inner.comp, &mut host.comp);
         std::mem::swap(&mut lp.state, &mut self.h.wire.state);
         self.h.roundtrip();
@@ -48,7 +54,13 @@ impl Desk {
     fn key(&mut self, evdev: u32) {
         self.service(|lp| {
             for down in [true, false] {
-                seat::inject::key_on(lp, surfaces::SeatKind::Human, Keycode::new(evdev + 8), down, 0);
+                seat::inject::key_on(
+                    lp,
+                    surfaces::SeatKind::Human,
+                    Keycode::new(evdev + 8),
+                    down,
+                    0,
+                );
             }
         });
     }
@@ -58,7 +70,11 @@ impl Desk {
         SurfaceHandle::wl(&k.current_focus().expect("keyboard focus"))
     }
 
-    fn map(&mut self, parent: Option<&XdgToplevel>, token: Option<String>) -> (WlSurface, XdgToplevel) {
+    fn map(
+        &mut self,
+        parent: Option<&XdgToplevel>,
+        token: Option<String>,
+    ) -> (WlSurface, XdgToplevel) {
         let h = &mut self.h;
         let surface = h.client.create_surface();
         let (_xdg, top) = h.client.toplevel(&surface);
@@ -90,7 +106,13 @@ impl Desk {
         h.focus_keyboard_client(shell, &page);
         self.key(28); // Enter launches the app.
         let state = &mut self.h.wire.state;
-        let focus = state.seat.seat.get_keyboard().unwrap().current_focus().unwrap();
+        let focus = state
+            .seat
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .unwrap();
         let token = state.mint_launch_token(focus.client().unwrap().id()).unwrap();
 
         let (previous, _, _) = self.h.mapped_toplevel(80, 60);
@@ -98,6 +120,17 @@ impl Desk {
             let (root, top) = self.map(None, Some(token.clone()));
             let (_, middle) = self.map(Some(&top), None);
             let (leaf, _) = self.map(Some(&middle), None);
+            // All three are above the leaf but none may receive the grant.
+            let (hidden, _) = self.map(Some(&top), None);
+            let (away, _) = self.map(Some(&top), None);
+            let (gone, _) = self.map(Some(&top), None);
+            let hidden = window(&self.h, &hidden).0;
+            let away = window(&self.h, &away).0;
+            let gone = window(&self.h, &gone).0;
+            let registry = &mut self.h.wire.inner.comp.registry;
+            registry.set_minimized(hidden, true).unwrap();
+            registry.set_workspace(away, 2).unwrap();
+            registry.set_mapped(gone, false).unwrap();
             assert_eq!(self.focus(), self.h.handle_of_client(shell, &page));
             self.key(1); // Escape closes the still-focused page.
             self.h.roundtrip_client(shell);
