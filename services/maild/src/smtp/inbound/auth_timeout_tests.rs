@@ -329,8 +329,8 @@ fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
             (
                 ENVELOPE,
                 DATE,
-                "Content-Type: text/plain\r\n",
-                "a shown line not signed (Content-Type)",
+                "Content-Disposition: attachment\r\n",
+                "a shown line not signed (Content-Disposition)",
                 Some(VerificationMethod::Spf),
             ),
             (
@@ -347,6 +347,7 @@ fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
                 mx_verified_from(&verify, ENVELOPE, mail.as_bytes(), mail.as_bytes(), ARRIVED)
                     .map(|proof| proof.how),
                 expected,
+                "{reason}",
             );
             let mut events = warnings.0.lock().unwrap();
             let [event] = events.as_slice() else {
