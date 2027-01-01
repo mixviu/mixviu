@@ -3543,7 +3543,8 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             });
         }
     }
-    // Once more: the startup program can have set the variable.
+    // Once more, as a precaution: a startup program has run since. It may not
+    // set a variable (`StartupPolicy`).
     if let Err(e) = crate::launch::check_service(
         &bundle.manifest.service,
         crate::launch::env_service().as_deref(),

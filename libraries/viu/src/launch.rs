@@ -295,8 +295,7 @@ fn is_host_name(service: &str) -> bool {
     service == "viu" || service.starts_with("viu.")
 }
 
-/// What `MIX_VIU_SERVICE` says now: a launch policy or a startup program can
-/// set it.
+/// What `MIX_VIU_SERVICE` says now: a launch policy can set it.
 pub(crate) fn env_service() -> Option<String> {
     let env = std::env::var_os("MIX_VIU_SERVICE")?;
     Some(env.to_string_lossy().into_owned())
