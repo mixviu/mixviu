@@ -753,6 +753,7 @@ fn verified(seen: &Json, expected: &Json) -> bool {
         && expected["size"].is_string()
         && seen["size"] == expected["size"]
         && (expected["mtime_utc"].is_null() || seen["mtime_utc"] == expected["mtime_utc"])
+        && (expected["changed"].is_null() || seen["changed"] == expected["changed"])
         && (seen["type"] == "file" || (seen["type"].is_null() && expected["type"].is_null()))
         && same_file_id(seen, expected)
 }

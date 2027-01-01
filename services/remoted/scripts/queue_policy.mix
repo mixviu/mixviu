@@ -118,11 +118,17 @@ fn same_identity($seen, $record)
     and ($record.inode == nil or $seen.inode == $record.inode))
 end
 
-fn matches_evidence($seen, $record)
+-- A rename can change ctime on the same inode. Only the final name
+-- may use this check without the extra temporary-file check below.
+fn matches_published($seen, $record)
   return ($seen.present == true and $record != nil and $record.size != nil
     and ($seen.type == nil or $seen.type == "file") and same_identity($seen, $record)
     and $seen.size == $record.size
     and ($record.mtime_utc == nil or $seen.mtime_utc == $record.mtime_utc))
+end
+
+fn matches_evidence($seen, $record)
+  return matches_published($seen, $record) and ($record.changed == nil or $seen.changed == $record.changed)
 end
 
 fn agreed_target($seen, $agreed, $replacement_deleted)
@@ -163,7 +169,7 @@ fn settle_remote($intent, $temporary, $target, $check)
     end
     return {next: "continue_publication", code: nil, pass: false}
   end
-  if matches_evidence($target, $verified) then return {next: "done", code: nil, pass: false} end
+  if matches_published($target, $verified) then return {next: "done", code: nil, pass: false} end
   if $target.present or $intent.replacement_deleted then
     return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
   end
@@ -183,13 +189,17 @@ fn interrupted_publication($state, $decision, $replacement_deleted = false)
   return $decision
 end
 
+fn local_publication($seen, $record)
+  return $record.device != nil and $record.inode != nil and matches_published($seen, $record)
+end
+
 fn same_local_partial($seen, $record)
   return $record.device != nil and $record.inode != nil and matches_evidence($seen, $record)
 end
 
 -- §4. A successful result still requires syncing the held directory handle.
 fn settle_local($intent, $temporary, $target)
-  if $temporary.present == false and same_local_partial($target, $intent.temporary) then
+  if $temporary.present == false and local_publication($target, $intent.temporary) then
     return {next: "sync_and_finish", code: nil}
   end
   if (same_local_partial($temporary, $intent.temporary)

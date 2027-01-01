@@ -88,6 +88,15 @@ fn terminal_op($state, $row, $code)
   return $s.finish($state, $op, $result, $code)
 end
 
+fn retry_schedule($state, $row, $code)
+  if $row.budget <= 0 then return nil end
+  -- A recovered intent can outlive the in-memory transfer ticket.
+  $op = {op_id: $row.op_id, action: "transfer", site_id: $row.site_id, bytes: $row.bytes, error_code: $code}
+  if not $s.record($state, $op, "retry_wait") then return nil end
+  $delay = [1, 2, 4][3 - $row.budget] + (floor(monotonic() * 1000) % 100) / 1000
+  return {budget: $row.budget - 1, due: time() + $delay}
+end
+
 fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_timeout = false)
   $row = $saved.row
   $patch = merge($extra, {state: "failed", error_code: $code})
@@ -109,12 +118,11 @@ fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_tim
     $patch.state = "paused"
   elif $checkpoint_timeout and $row.budget == 0 then
     $patch.state = "paused"
-  elif $row.intent == nil and $row.budget > 0 and contains(["UNAVAILABLE", "TIMEOUT", "DISCONNECTED"], $code) then
-    $op = $state.ops[$row.op_id]
-    if $s.record($state, merge($op, {error_code: $code}), "retry_wait") then
+  elif $row.intent == nil and contains(["UNAVAILABLE", "TIMEOUT", "DISCONNECTED"], $code) then
+    $retry = retry_schedule($state, $row, $code)
+    if $retry != nil then
+      $patch = merge($patch, $retry)
       $patch.state = "retry_wait"
-      $patch.budget = $row.budget - 1
-      $patch.due = time() + [1, 2, 4][2 - $patch.budget] + (floor(monotonic() * 1000) % 100) / 1000
     end
   end
   if $patch.state == "cancelled" then $patch = $q.cancel_intent($row, $patch) end
@@ -282,7 +290,9 @@ end
 
 fn guard_publication($state, $saved, $seen)
   $row = $saved.row
-  if $seen.present == nil then return settle_later($state, $saved, "PUBLICATION_UNCERTAIN") end
+  if $seen.present == nil then
+    return settle_later($state, $saved, if transport_unreachable($seen) then "UNAVAILABLE" else "PUBLICATION_UNCERTAIN" end)
+  end
   if $seen.present and not $policy.agreed_target($seen, $row.intent.agreed, $row.intent.replacement_deleted) then
     if $row.settled or $row.intent.replacement_deleted then
       return review($state, $saved, $row.intent.temporary, $seen)
@@ -329,11 +339,15 @@ fn publish_failure($state, $saved, $code, $temp = {}, $target = {})
   return finish_work($state, $row, $code)
 end
 
-fn settle_later($state, $saved, $code)
+fn settle_later($state, $saved, $code, $allow_retry = true)
   $row = $saved.row
   if $row.state != "needs_review" then
-    $row = $store.save($state.db, $saved, {error_code: $code, settled: true}, []).row
-    $state.queue_deferred[$row.item_id] = $row.site_id
+    $patch = {error_code: $code, settled: true, due: nil}
+    if $allow_retry and $code == "UNAVAILABLE" then
+      $patch = merge($patch, retry_schedule($state, $row, $code) ?? {})
+    end
+    $row = $store.save($state.db, $saved, $patch, []).row
+    $state.queue_deferred[$row.item_id] = {site_id: $row.site_id, woken: false}
   end
   $state = $q.release($state, $row)
   return finish_work($state, $row, $code)
@@ -443,8 +457,8 @@ fn confirm_publication($state, $saved, $body, $stopping)
   $temp = $body.temporary
   $target = $body.target
   $expected = $row.intent.temporary
-  $same = if $row.destination.scheme == "file" then $policy.same_local_partial($target, $expected)
-    else $policy.matches_evidence($target, $expected) end
+  $same = if $row.destination.scheme == "file" then $policy.local_publication($target, $expected)
+    else $policy.matches_published($target, $expected) end
   if $temp.present == false and $same then
     if $row.destination.scheme == "file" then
       if $stopping then return settle_later($state, $saved, "PUBLICATION_UNCERTAIN") end
@@ -551,7 +565,7 @@ fn reconcile_terminal($state, $saved, $job, $body, $code, $stopping)
   end
   if contains(["settle_connect", "source_connect"], $stage) and $body.kind == "trust" then
     remote_drop_challenge($body.challenge_id)
-    return settle_later($state, $saved, "UNAVAILABLE")
+    return settle_later($state, $saved, "UNAVAILABLE", false)
   end
   if $stage == "settle_connect" then return names($state, $row, "settle") end
   if $stage == "source_connect" then return source_check($state, $row) end
@@ -669,6 +683,9 @@ fn terminal_row($state, $saved, $job, $data)
     end
     $saved = $bound
     $row = $saved.row
+    if not ($state.queue_connections[$row.item_id] ?? {}).from_wake then
+      $state = wake($state, $row.site_id)
+    end
   end
   $extra = {}
   if $job.stage == "copy" and $body.offset != nil then
@@ -706,9 +723,15 @@ fn terminal_row($state, $saved, $job, $data)
   end
   if $job.stage == "probe" then return probed($state, $saved, $body) end
   if $job.stage == "reuse_verified" then
-    if ($policy.matches_evidence($body.temporary, $row.partial)
-      and ($row.destination.scheme != "file" or $policy.same_local_partial($body.temporary, $row.partial))) then
+    $local = $row.destination.scheme == "file"
+    $same = if $local then $policy.same_local_partial($body.temporary, $row.partial)
+      else $policy.matches_evidence($body.temporary, $row.partial) end
+    if $same then
       return start_publication($state, $saved, $body.temporary, $row.partial.size)
+    end
+    if $local and $body.temporary.present and $body.temporary.size == $row.partial.size then
+      -- A matching tail on resume cannot prove the rest of a rewritten part.
+      return failed($state, $saved, "INTEGRITY", false, {partial: merge($row.partial, {offset: "0"})})
     end
     $saved = $store.save($state.db, $saved, {resume_verified: false}, [])
     return probe($state, $saved.row)
@@ -763,7 +786,7 @@ end
 
 fn wake($state, $site_id)
   for $id in keys($state.queue_deferred)
-    if $state.queue_deferred[$id] == $site_id then $state.queue_deferred = delete($state.queue_deferred, $id) end
+    if $state.queue_deferred[$id].site_id == $site_id then $state.queue_deferred[$id].woken = true end
   end
   return $state
 end
@@ -858,7 +881,7 @@ fn folder_delete_terminal($state, $saved, $stage, $body, $code, $stop)
     return check_source_later($state, $saved)
   end
   if $code != nil or $body.kind == "trust" then
-    if $row.intent.delete_sent then return settle_later($state, $saved, "UNAVAILABLE") end
+    if $row.intent.delete_sent then return settle_later($state, $saved, "UNAVAILABLE", transport_unreachable({code: $code})) end
     return closed_copy($state, $saved)
   end
   if $stage == "folder_connect" then return delete_folder($state, $row) end
@@ -899,18 +922,34 @@ fn tick($state)
   return $state
 end
 
+fn tick_settlement($state, $saved)
+  $row = $saved.row
+  $wait = $state.queue_deferred[$row.item_id]
+  if $wait != nil and not $wait.woken and ($row.due == nil or $row.due > time()) then return $state end
+  $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
+  if $row.state == "deleting_source" then
+    $state = check_source_later($state, $saved)
+  else
+    $state = recheck_publication($state, $saved)
+  end
+  -- A connect can succeed while every stat fails. Do not let two
+  -- settlements wake each other indefinitely after one successful login.
+  if $wait != nil and $wait.woken and $state.queue_connections[$row.item_id] != nil then
+    $state.queue_connections[$row.item_id].from_wake = true
+  end
+  return $state
+end
+
 fn tick_row($state, $saved, $rows)
   $row = $saved.row
   if $state.queue_work[$row.item_id] != nil and site_slots($state, $row.site_id) < 2 then
     $state = maintenance_start($state, $saved)
-  elif $row.state == "deleting_source" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
-    $state = check_source_later($state, $saved)
   elif ($row.state == "publishing" and $row.agreed != nil and not deep_eq($row.intent.agreed, $row.last_publication_agreement)
     and session_id($state, $row) != nil and not $row.settled) then
     $row = $store.save($state.db, $saved, {last_publication_agreement: $row.intent.agreed}, []).row
     $state = names($state, $row, "publish_look")
-  elif $row.state == "publishing" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
-    $state = recheck_publication($state, $saved)
+  elif contains(["publishing", "deleting_source"], $row.state) and site_slots($state, $row.site_id) < 2 then
+    $state = tick_settlement($state, $saved)
   elif $row.state == "running" and $row.folder == "children" and site_slots($state, $row.site_id) < 2 then
     $state = folder_status($state, $saved, $rows)
   elif $row.folder != nil and contains(["pausing", "cancelling"], $row.state) then
