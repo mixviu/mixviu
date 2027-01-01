@@ -154,8 +154,20 @@ try
     sleep(0.1)
   end
   check($cleared,"a fixed save clears Ced's loader verdict with the new digest")
+  -- A clean buffer still prevents removal. Close it before confirming.
+  rpc("ced","fake.close",{path:$path})
   $snap=snapshot($selection)
-  $r=rpc("scenes","scenes.editor.action",{action:"remove",selection:$selection,state_token:$snap.state_token,confirmed:true})
+  $request={action:"remove",selection:$selection,state_token:$snap.state_token,confirmed:true}
+  $reply=call("scenes","scenes.editor.action",$request)
+  if $reply.result.failure.code=="SCENES_STALE" then
+    -- The loader may have drained the fixed save on the first request.
+    $snap=snapshot($selection)
+    check($snap.inventory.scenes[0].accepted_digest==hash_sha256($good),"confirm only the fixed save")
+    $request.state_token=$snap.state_token
+    $reply=call("scenes","scenes.editor.action",$request)
+  end
+  check($reply.rc==0,"remove after closing Ced: " .. json_encode($reply.result.failure))
+  $r=$reply.result
   check($r.selection.scene==nil and not is_dir($tmp .. "/scenes/notes") and is_dir($tmp .. "/scenes/.recovery"),"confirmed native removal retains recovery data")
   $r=rpc("scenes","scenes.editor.open",{view:"arrange",first_run:true})
   check($r.source=="application" and logs("apps","apps.launch")[0].args.uris[0]=="mix-scene-editor:arrange/","default cold activation launches the desktop app")

@@ -71,11 +71,34 @@ for $flag in [true, false]
   $stored.records[0].human_only = 1
   refuses("restore refuses non-bool human_only", "STATE_INVALID", fn() = $n.restore(json_encode($stored)))
 end
+-- literal: the text is shown as it is, and may be longer.
+for $bad in [nil, 1, "true", [], {}]
+  refuses("non-bool literal " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", literal: $bad}, 100, $T))
+end
+$note = $n.add($s, {summary: "x", body: repeat("b", 1200), literal: true}, 100, $T)
+check("literal survives restore and view", $n.view($n.restore(json_encode($note.state)).records[0]).literal == true)
+check("an ordinary record has no literal flag", not has_key($n.view($n.add($s, {summary: "x"}, 100, $T).record), "literal"))
+refuses("a literal body has a limit too", "USAGE", fn() = $n.add($s, {summary: "x", body: repeat("b", 1201), literal: true}, 100, $T))
+refuses("an ordinary body keeps its limit", "USAGE", fn() = $n.add($s, {summary: "x", body: repeat("b", 501)}, 100, $T))
+$note.state.records[0].literal = 1
+refuses("restore refuses non-bool literal", "STATE_INVALID", fn() = $n.restore(json_encode($note.state)))
 refuses("restore refuses non-bool confirm", "STATE_INVALID", fn() = $n.restore(json_encode({schema: 1, seq: 1, records: [{id: 1, summary: "x", actions: [{id: "ok", label: "OK", confirm: "true"}]}]})))
 $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)
 $s = $a.state
 check("first id is 1", $a.record.id == 1)
 check("app defaults to source", $a.record.app == "claude@vt4")
+-- The card has one line for the app name and for a button.
+$wide = $n.add($n.new_state(), {summary: "x", app: " Files\nsecond\r\n\tline\u{2028}end ", actions: [{id: "a", label: "Keep\nthis\u{7}file"}, {id: "b", label: "Don't ask"}]}, 1, $T).record
+check("line breaks in the app name become one space", $wide.app == "Files second line end")
+check("line breaks in a label become one space", $wide.actions[0].label == "Keep this file" and $wide.actions[1].label == "Don't ask")
+check("an app name from the source is one line too", $n.add($n.new_state(), {summary: "x", source: "a\nb"}, 1, $T).record.app == "a b")
+check("an app name of only line breaks falls back to the source", $n.add($n.new_state(), {summary: "x", app: "\n \n", source: "job"}, 1, $T).record.app == "job")
+check("line breaks alone in both fall back to MixViu", $n.add($n.new_state(), {summary: "x", app: "\n", source: "\n"}, 1, $T).record.app == "MixViu")
+$full = repeat("a", 32)
+check("the label limit counts what the button shows", $n.add($n.new_state(), {summary: "x", actions: [{id: "a", label: $full .. "\n"}]}, 1, $T).record.actions[0].label == $full)
+refuses("a label of 33 letters", "USAGE", fn() = $n.add($n.new_state(), {summary: "x", actions: [{id: "a", label: $full .. "a"}]}, 1, $T))
+check("the source itself is kept as sent", $n.add($n.new_state(), {summary: "x", source: "a\nb"}, 1, $T).record.source == "a\nb")
+refuses("a label of only line breaks", "USAGE", fn() = $n.add($n.new_state(), {summary: "x", actions: [{id: "a", label: "\n\n"}]}, 1, $T))
 $b = $n.add($s, {summary: "Is this okay?", actions: $yes_no, timeout_ms: 5000}, 100, $T)
 $s = $b.state
 check("deadline is now + timeout", $b.record.deadline_t == 105)

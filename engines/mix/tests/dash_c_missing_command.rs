@@ -244,16 +244,75 @@ fn mix_runtime_errors_still_surface() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot use 'a' as number"));
 }
 
-/// Retention: `&&` chains and the typed refusals are untouched — the
-/// guard does not reach control operators, and refusals fire before any
-/// classification outcome runs.
+/// A missing program is a failure to `&&` and `||`. As a Mix text it counted
+/// as true: `nosuchcmd && print(1)` printed 1, `nosuchcmd || print(1)` did
+/// nothing, and both exited 0.
 #[test]
-fn chains_and_refusals_unchanged() {
+fn a_missing_program_fails_its_chain() {
+    let dir = temp_dir("chain-missing");
+    install_command(dir.path(), "zqxnext", "printf 'NEXT %s\\n' \"$1\"");
+
+    for line in [
+        "nosuchcmd && print(1)",
+        "nosuchcmd&&print(1)",
+        "nosuchcmd -x && print(1)",
+        "nosuchcmd \"a && b\" && print(1)",
+        "nosuchcmd || print(1)",
+        "nosuchcmd && nosuchother",
+        "nosuchcmd && zqxnext a",
+        "nosuchcmd && \"a\nb\"",
+        "nosuchcmd || \"a\nb\"",
+    ] {
+        missing(&run_c(dir.path(), line), line, "nosuchcmd");
+    }
+
+    // A chain goes on after a line end.
+    for line in [
+        "nosuchcmd &&\nprint(1)",
+        "nosuchcmd &&\nzqxnext a",
+        "nosuchcmd ||\nprint(1)",
+        "nosuchcmd --x &&\nprint(1)",
+    ] {
+        missing(&run_c(dir.path(), line), line, "nosuchcmd");
+    }
+
+    // `||` runs what follows, and the chain takes its exit code.
+    for (line, expected) in [
+        ("nosuchcmd || zqxnext b", "NEXT b\n"),
+        ("nosuchcmd ||\nzqxnext b", "NEXT b\n"),
+        ("nosuchcmd ||\nzqxnext a &&\nzqxnext b", "NEXT a\nNEXT b\n"),
+        ("nosuchcmd && zqxnext a || zqxnext b", "NEXT b\n"),
+    ] {
+        let out = run_c(dir.path(), line);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "line: {line}\n{stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{line}");
+        assert!(
+            stderr.contains("nosuchcmd: No such file or directory"),
+            "line: {line}\n{stderr}"
+        );
+    }
+}
+
+/// Retention: a chain whose head is Mix code stays Mix, and the typed
+/// refusals fire before any classification outcome runs.
+#[test]
+fn mix_chains_and_refusals_unchanged() {
     let dir = temp_dir("chains");
 
-    let out = run_c(dir.path(), "nosuchcmd && print(1)");
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+    for (line, expected) in [
+        ("print(1) && print(2)", "1\n2\n"),
+        ("\"text\" && print(1)", "1\n"),
+        ("upper && print(1)", "1\n"),
+        // `||` looks at the last exit code, not at the value.
+        ("nil || print(1)", ""),
+        ("$x = 1; $x == 1 && print(1)", "1\n"),
+    ] {
+        let out = run_c(dir.path(), line);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "line: {line}\n{stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{line}");
+    }
 
     let out = run_c(dir.path(), "x = 1");
     assert_eq!(out.status.code(), Some(2));

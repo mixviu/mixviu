@@ -26,6 +26,8 @@ fn push_eligible()
   return not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil
 end
 fn publish_email()
+  one_list_clock_sync(push_eligible())
+  people_streams_sync(not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing)
   push_sync(if $fixture then nil else $active end,push_eligible(),time())
   $app_mode.save("email",$chrome.theme_choice.mode)
   composer_launch()
@@ -68,7 +70,9 @@ fn send_request()
   return {operation_id:"email-"..fmt("%.0f",random(0,1000000000000)).."-"..fmt("%.0f",random(0,1000000000000)),account:$e.user,to:$recipients,subject:$draft.subject,text:$draft.text}
 end
 include "wire.mix"
+include "held-bus.mix"
 include "push.mix"
+include "people-streams.mix"
 $push_window_open=true
 fn push_now()
   return time()
@@ -91,6 +95,7 @@ include "forms.mix"
 include "dialog.mix"
 include "persistence.mix"
 include "chat-owner.mix"
+$chat_contacts_enabled=true
 if not $fixture then config_load() end
 if not $fixture then composer_load_drafts() end
 publish_email()
@@ -134,7 +139,7 @@ on email.read
   if wire_chat_denied("email.open",$active,{id:$event.args.id}) then
     $blocked_read=$wire_chat_view.refusal();reply($blocked_read.rc,json_encode($blocked_read.body));return
   end
-  if not $connected or not any($rows,fn($r)=$r.key==$event.args.id) then raise("MESSAGE","Choose a listed message on a connected account") end
+  if not $connected or not any($rows,fn($r)=$r.key==$wire_item_key.make($active,"mail",$event.args.id)) then raise("MESSAGE","Choose a listed message on a connected account") end
   begin_mail("read",{id:$event.args.id});$serial=$serial+1;$busy=true;$pending={op:"read"};$status="Reading message";publish_email();reply(0,"{}")
 end
 on email.send
@@ -199,93 +204,9 @@ on email.intent
   publish_email();reply(0,"{}")
 end
 
-fn execute_email($id,$origin,$args={})
-  $r=apply_email($id,$origin,$args)
-  if $r.rc==0 then
-    send "viu-local" "native.executed" body={id:$id,origin:$origin,params:nil,result:nil}
-    publish_email();$r.body={executed:$id}
-  end
-  return $r
-end
-fn apply_email($id,$origin,$args={})
-  global $chrome,$view,$serial,$busy,$pending,$status,$reader_markdown,$reader_auto,$attachments_inline,$attachments_expanded
-  $s=action_context()
-  $found=filter($actions.registry($s),fn($a)=$a.id==$id)
-  if len($found)==0 then return {rc:10,body:{error_code:"UNKNOWN_ACTION",message:"No such command"}} end
-  if not $found[0].enabled then
-    if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
-    return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
-  end
-  if starts_with($id,"email.chat.") or $id=="email.list.show" then return chat_owner_command($id,$args) end
-  if $id=="file.quit" or $id=="compose.close" then return composer_quit()
-  elif $id=="file.accounts" then
-    $path=path_join(dirname(script_path()),"prefs-job.mix")
-    send "viu-local" "jobs.start" id="prefs-"..$compose_ids.mint() owner={prefs:true} path=$path source=read_file($path) command="job.run" args={}
-  elif $id=="help.about" then $chrome.dialog="about"
-  elif $id=="help.shortcuts" then $chrome.dialog="shortcuts"
-  elif $id=="help.macros" then $chrome.macros_open=not $chrome.macros_open
-  elif $id=="view.search" then
-    $chrome.search=true;$chrome.search_serial=($chrome.search_serial ?? 0)+1
-  elif $id=="mail.compose" or $id=="compose.new" then
-    if not $fixture then $opened=composer_open({});publish_email();return $opened else $view="Compose" end
-  elif $id=="calendar.new_event" then $out=form_open("event");publish_email();return $out
-  elif $id=="contacts.new_contact" then $out=form_open("contact");publish_email();return $out
-  elif $id=="mail.print" then return wire_start("email.print",{},nil,"print")
-  elif $id=="mail.delete" then $out=selection_act("delete");publish_email();return $out
-  elif $id=="mail.move" then $out=selection_act("move");publish_email();return $out
-  elif contains(["mail.junk","mail.not_junk"],$id) then
-    return selection_act(if $id=="mail.junk" then "junk" else "not_junk" end)
-  elif $id=="file.refresh" then
-    if not $fixture then push_rearm(time()) end
-    if not $fixture then
-      $out=wire_refresh($active)
-      if $out.rc!=0 then publish_email();return $out end
-    elif len($entries)>0 then begin_mail("connect",{});$serial=$serial+1;$busy=true;$pending={op:"connect"};$status="Connecting" end
-  elif contains(["view.mail","view.calendar","view.contacts"],$id) then surface_mode(split($id,".")[1])
-  elif contains(["mail.flag","mail.mark_unread"],$id) then selection_act(if $id=="mail.flag" then "flag" else "read" end)
-  elif starts_with($id,"mail.reply") or $id=="mail.forward" then
-    $args={all:contains($id,"reply_all")}
-    if not $chat_view.availability($wire_sessions[$active]).read then $args.id=$message.id end
-    if ends_with($id,"_unquoted") then $args.quote=false elif ends_with($id,"_quoted") then $args.quote=true end
-    wire_start(if $id=="mail.forward" then "email.forward" else "email.reply" end,$args,nil,"compose-open")
-  elif $id=="view.reader.markdown" then $reader_markdown=not $reader_markdown;$reader_auto=false
-  elif $id=="mail.attachments" then $attachments_expanded=not $attachments_expanded
-  elif $id=="mail.save_attachments" then reader_files_intent({action:"save-all"})
-  elif $id=="mail.send_as_new" then
-    $a={account:$active,to:map($message.to ?? [],fn($a)=$compose_addresses.format($a)),cc:map($message.cc ?? [],fn($a)=$compose_addresses.format($a)),subject:$message.subject ?? "",body:$message.text ?? ""}
-    $from=($message.from ?? [])[0].email
-    if any($compose_sending.senders(wire_entry($active)),fn($s)=lower($s.address)==lower($from ?? "")) then $a.from=$from end
-    return composer_open($a)
-  elif $id=="view.attachments_inline" then $attachments_inline=not $attachments_inline
-  elif contains(["view.next_account","view.previous_account"],$id) then
-    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_address($entries[$at].id)
-  elif starts_with($id,"view.theme.") or starts_with($id,"view.mode") or starts_with($id,"view.style.") or starts_with($id,"view.decorations.") or starts_with($id,"view.captions.") then
-    $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
-    $parts=split($id,".");$value=$parts[len($parts)-1]
-    if $id=="view.mode" then
-      send "viu-local" "native.theme" body=$chrome.theme_choice
-      if $rc!=0 then return {rc:$rc,body:$reply} end
-      $value=if $reply.mode=="dark" then "light" else "dark" end
-    end
-    $edit={};$edit[$axis]=if $value=="session" then nil else $value end
-    $out=theme_email($edit)
-    if $out.rc!=0 then return $out end
-  else return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}} end
-  publish_email()
-  return {rc:0,body:{executed:$id}}
-end
-fn theme_email($args)
-  global $chrome
-  $edit=$actions.theme_edit($chrome.theme_choice,$args)
-  if not $edit.ok then return {rc:10,body:{error_code:"ARGUMENT",message:$edit.message}} end
-  send "viu-local" "native.theme" body=$edit.choice
-  if $rc!=0 then return {rc:$rc,body:$reply} end
-  $chrome.theme_choice=$edit.choice;$chrome.theme_effective=$reply
-  $body=$edit.choice;$body.effective=$reply
-  return {rc:0,body:$body}
-end
+include "action-owner.mix"
 on email.actions
-  reply(0,json_encode({actions:$actions.registry(action_context())}))
+  reply(0,json_encode({actions:$actions.for_agents(action_context())}))
 end
 on email.execute
   if $event.args.id!=nil and type($event.args.id)!="string" then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"id must be a string"}));return end
@@ -344,36 +265,7 @@ on email.search.intent
   if $event.args.value.choice!="cancel" then $out=execute_email($event.args.value.choice,"palette") end
   publish_email();reply(0,"{}")
 end
-on viu.timer
-  $a=$event.args.value
-  if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
-  if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
-  if $a.kind=="chat-events" then chat_live_timer($a);return end
-  if $a.kind=="chat-files" then chat_moves_pump();publish_email();return end
-  if $a.kind=="chat-moves" then
-    if chat_moves_look() then publish_email() end
-    return
-  end
-  if $a.kind=="config" then
-    try config_save() catch $failed $status="Window settings not saved: "..$failed end
-    return
-  end
-  if $a.kind=="connect" then
-    if wire_retry($a.account,$a.generation) then publish_email() end
-    return
-  end
-  if $a.kind=="suggest" then
-    -- Handler bodies share the module scope: a local named $c would replace
-    -- $c=require("core.mix") and fault every later publish (2026-11-27).
-    $cmp=$composers[$a.window]
-    if $cmp!=nil and $cmp.account==$a.account and $cmp.suggest.text==$a.text then wire_start("email.contacts.suggest",{account:$a.account,window:$a.window,field:$a.field,typed:$a.text,text:$a.query,limit:50},nil,"compose-suggest") end
-    return
-  end
-  if $a.kind=="draft" and $composers[$a.window]!=nil then
-    try composer_autosave($a.window) catch $failed $composers[$a.window].error="Draft not updated: "..$failed end
-    publish_email()
-  end
-end
+include "timer-owner.mix"
 on email.compose.attachment.add
   $out=composer_attachments("email.compose.attachment.add",$event.args);publish_email();reply($out.rc,json_encode($out.body))
 end
@@ -381,6 +273,7 @@ on email.compose.attachment.remove
   $out=composer_attachments("email.compose.attachment.remove",$event.args);publish_email();reply($out.rc,json_encode($out.body))
 end
 on viu.window.focused
+  if $event.args.window==nil then one_list_clock_sync(push_eligible()) end
   if $event.args.window==nil and not $fixture then push_rearm(time()) end
   if $event.args.window==nil and chat_owner_visible() then chat_owner_update({kind:"focus",focused:true});publish_email() end
   if $event.args.window!=nil then composer_focus($event.args.window) end
@@ -388,7 +281,7 @@ on viu.window.focused
 end
 on chat.intent
   $chat_intent_receipt=chat_owner_intent($event.args)
-  if $chat_intent_receipt.rc==0 then publish_email() end
+  if $chat_intent_receipt.rc==0 or $chat_state.form!=nil then publish_email() end
   reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
@@ -481,6 +374,12 @@ on email.mailbox.select
   $r=surface_mailbox($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.panel.action
+  if starts_with($event.args.id,"mail.add_contact.") then
+    $r=message_contact_add($event.args.id);publish_email();reply($r.rc,json_encode($r.body));return
+  end
+  if starts_with($event.args.id,"group.") then
+    $r=group_dialog_open(after($event.args.id,"group."));publish_email();reply($r.rc,json_encode($r.body));return
+  end
   $r=execute_email($event.args.id,"panel");reply($r.rc,json_encode($r.body))
 end
 on email.mailboxes
@@ -516,16 +415,13 @@ on email.mode
   $r=surface_mode($event.args.name);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.calendar.select
-  $r=surface_parent($event.args.account ?? $active,$event.args.id,true);publish_email();reply($r.rc,json_encode($r.body))
-end
-on email.book.select
-  $r=surface_parent($event.args.account ?? $active,$event.args.id,false);publish_email();reply($r.rc,json_encode($r.body))
+  $r=surface_calendar($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.attachment.save
   $r=wire_start("email.attachment.save",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 on email.open
-  $r=wire_start("email.open",$event.args,$event,"open");reply($r.rc,json_encode($r.body))
+  item_bus_open($event)
 end
 on email.mark
   $r=wire_start("email.mark",$event.args,$event);reply($r.rc,json_encode($r.body))
@@ -573,39 +469,55 @@ on email.event.delete
   $r=wire_start("email.event.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
-on email.books
-  $r=wire_start("email.books",$event.args,$event);reply($r.rc,json_encode($r.body))
+on email.contacts.home
+  $r=contacts_home_set($event.args);publish_email();reply($r.rc,json_encode($r.body))
 end
-
 on email.contacts
-  $r=wire_start("email.contacts",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contacts",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
+on email.group.intent
+  $r=group_dialog_intent($event.args);publish_email();reply($r.rc,json_encode($r.body))
+end
+on email.group.create
+  $r=group_command("email.group.create",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.update
+  $r=group_command("email.group.update",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.delete
+  $r=group_command("email.group.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.get
+  $r=group_command("email.group.get",$event.args);reply($r.rc,json_encode($r.body))
+end
 on email.contact.get
-  $r=wire_start("email.contact.get",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.get",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.create
-  $r=wire_start("email.contact.create",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.create",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.update
-  $r=wire_start("email.contact.update",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.update",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.delete
-  $r=wire_start("email.contact.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contacts.suggest
-  $r=wire_start("email.contacts.suggest",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contacts_bus_suggest($event.args);reply($r.rc,json_encode($r.body))
 end
 on email.print
   $r=wire_start("email.print",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on viu.http.stream
-  push_dispatch("stream",$event.args,time())
+  if $event.args.id==$push.id then one_list_clock_sync(push_eligible()) end
+  if $event.args.id==$push.id then push_dispatch("stream",$event.args,time())
+  else people_stream_dispatch("stream",$event.args) end
 end
 on email.push.status
   reply(0,json_encode(push_status()))
@@ -614,6 +526,12 @@ fn chat_bus($command,$args)
   $out=chat_owner_command($command,$args)
   publish_email()
   reply($out.rc,json_encode($out.body))
+end
+on email.person.show
+  chat_bus("email.person.show",$event.args)
+end
+on email.message.new
+  chat_bus("email.message.new",$event.args)
 end
 on email.chat.open
   chat_bus("email.chat.open",$event.args)

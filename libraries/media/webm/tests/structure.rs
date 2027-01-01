@@ -1,4 +1,4 @@
-use media_webm::{Demuxer, Error, Video, Writer, av1_config};
+use media_webm::{Demuxer, Error, Reader, Video, Writer, av1_config};
 use std::io::Cursor;
 
 fn writer() -> Writer<Cursor<Vec<u8>>> {
@@ -255,4 +255,46 @@ fn srgb_identity_sequence_is_refused() {
         av1_config(&obu),
         Err(Error::Invalid("sRGB identity colour is not Main 4:2:0"))
     ));
+}
+
+#[test]
+fn a_seekhead_entry_is_only_a_hint() {
+    const TRACKS: u32 = 0x1654ae6b;
+    let cluster = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x81, 0, 0, 0x80, 42])].concat(),
+    );
+    // Every id and number below has a fixed width, so the head's size is known.
+    let head = |pos: u64| {
+        let entry = el(
+            0x4dbb,
+            &[el(0x53ab, &TRACKS.to_be_bytes()), u(0x53ac, pos)].concat(),
+        );
+        el(0x114d9b74, &entry)
+    };
+    let head_len = head(0).len() as u64;
+    let own = el(TRACKS, &track(1, 1));
+    let numbers = |bytes: Vec<u8>| {
+        let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+        assert_eq!(reader.next_packet().unwrap().unwrap().data, [42]);
+        let tracks = reader.metadata().unwrap().tracks;
+        tracks.iter().map(|t| t.number).collect::<Vec<_>>()
+    };
+
+    // Bytes inside a Void that read as Tracks, and an entry that names them.
+    let forged = el(0xec, &el(TRACKS, &track(2, 1)));
+    let inside = head_len + (own.len() + cluster.len()) as u64 + 9;
+    assert_eq!(forged[9..13], TRACKS.to_be_bytes());
+    let bytes = file(&[head(inside), own.clone(), cluster.clone(), forged].concat());
+    assert_eq!(numbers(bytes), [1]);
+
+    // Entries past the end, and at an element that is something else.
+    for pos in [1 << 40, head_len + own.len() as u64] {
+        let bytes = file(&[head(pos), own.clone(), cluster.clone()].concat());
+        assert_eq!(numbers(bytes), [1]);
+    }
+
+    // Tracks stored after the first Cluster are still found through it.
+    let after = head_len + cluster.len() as u64;
+    assert_eq!(numbers(file(&[head(after), cluster, own].concat())), [1]);
 }

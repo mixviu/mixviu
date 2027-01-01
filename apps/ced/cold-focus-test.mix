@@ -96,6 +96,192 @@ for $phase in ["queued","running","attached"]
   assert_tab($s,$document,1,"The reused "..$phase.." document must stay focused after restore")
 end
 
+-- Ctrl+N, a menu, a recent file and the file requester all go through
+-- operation. Hold its job pump still, so that no host is needed.
+$dir=path_join(env("TMPDIR","/tmp"),"ced-focus-"..uuid())
+mkdir($dir)
+try
+  $source=replace(read_file(path_join(dirname(script_path()),"core.mix")),"require(\"","require(\""..dirname(script_path()).."/")
+  write_file(path_join($dir,"core.mix"),replace($source,"return pump(","return held(").."\nfn held($s) = $s\n")
+  $held=require(path_join($dir,"core.mix"))
+  for $ask in ["new","open","open a waiting file"]
+    $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+    $jobs=$s.queue
+    -- Four restored files are being read when the person asks.
+    for $job in slice($jobs,0,4) $s.running[$job.id]=$job end
+    $s.queue=slice($s.queue,4)
+    $s=$held.operation($s,if $ask=="new" then "new" else "open" end,if $ask=="new" then {} elif $ask=="open" then {path:$named} else {path:$jobs[8].payload.args.path} end)
+    $asked=$s.last_open
+    $s=$held.front_first($s)
+    if $s.queue[0].payload.document!=$asked then raise("FOCUS",$ask.." must open before the tabs that still wait") end
+    if len($s.queue)!=len($jobs)-4+if $ask=="open a waiting file" then 0 else 1 end then raise("FOCUS",$ask.." must keep every restored tab") end
+    $there=false
+    for $job in concat(slice($jobs,0,4),$s.queue)
+      $key=$job.payload.document
+      $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path})
+      $s.restore=delete($s.restore,$key)
+      $s=$held.finish_restore($s)
+      if $key==$asked then $there=true end
+      if $there and $held.current($s).document!=$asked then raise("FOCUS",$ask.." must keep the front while the session comes back") end
+    end
+    if len($s.tabs)!=len($jobs)+if $ask=="open a waiting file" then 0 else 1 end or $held.current($s).document!=$asked then raise("FOCUS",$ask.." must be in front after restore") end
+  end
+  -- Nobody asks for anything: the saved tab opens first and stays in front, and
+  -- its later jobs go before those of the other tabs, in their own order.
+  $s=$held.front_first($session.restore_session(empty_state(),{value:$saved}))
+  $front=$s.queue[0].payload.document
+  if $s.queue[0].payload.args.path!=$saved.tabs[$saved.active].path then raise("FOCUS","The tab that was in front must open first") end
+  $jobs=$s.queue
+  $s=$held.opened_tab($s,{document:$front,path:$jobs[0].payload.args.path})
+  for $job in slice($jobs,1)
+    $key=$job.payload.document
+    $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path})
+    if $held.current($s).document!=$front then raise("FOCUS","The saved tab must stay in front while the others come back") end
+  end
+  $order=fn($s)=map($held.front_first($s).queue,fn($j)=[$j.kind,$j.payload.document])
+  $s.queue=[]
+  for $job in [["open","2"],["caret","3"],["io",$front],["probe",nil],["open","asked"],["classify",$front]] $s=$held.queue_job($s,$job[0],{document:$job[1]}) end
+  if not deep_eq($order($s),[["io",$front],["classify",$front],["open","asked"],["open","2"],["caret","3"],["probe",nil]]) then raise("FOCUS","The front tab goes first, then what somebody asked for, and the rest keeps its order") end
+  $s.restore={}
+  if not deep_eq($order($s),map($s.queue,fn($j)=[$j.kind,$j.payload.document])) then raise("FOCUS","After the restore the queue keeps its order") end
+  $s=$held.finish_restore($s)
+  if $held.current($s).document!=$front or $s.launch_focus!=nil then raise("FOCUS","The saved tab must be in front after restore, with nothing pending") end
+  -- Two requests in a row; the first one ends last.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-older.md"});$older=$s.last_open
+  $s=$held.operation($s,"new",{});$newer=$s.last_open
+  $s=$held.front_first($s)
+  if not deep_eq(map(slice($s.queue,0,2),fn($j)=$j.payload.document),[$newer,$older]) then raise("FOCUS","Both requests must open before the restored tabs") end
+  $s=$held.opened_tab($held.opened_tab($s,{document:$newer}),{document:$older,path:"/tmp/ced-older.md"})
+  if $held.current($s).document!=$newer then raise("FOCUS","An older request must not take the front from the newest") end
+  -- The second of two requests fails: the first one stays in front.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue
+  $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+  $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"})
+  $s=$held.open_failed($s,$s.last_open)
+  for $job in $waiting
+    $s=$held.opened_tab($s,{document:$job.payload.document,path:$job.payload.args.path})
+    $s.restore=delete($s.restore,$job.payload.document)
+    $s=$held.finish_restore($s)
+    if $held.current($s).document!=$first then raise("FOCUS","After a failed request the tab in front must stay there") end
+  end
+  if $s.launch_focus!=nil or $s.restore_selection!=nil then raise("FOCUS","Nothing may stay pending after the restore") end
+  -- The newest request is still on its way when the last restored tab is there,
+  -- or it is that last tab and fails. The older request keeps the front.
+  for $end in ["arrives","fails","last restored tab fails"]
+    $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+    $waiting=$s.queue
+    $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+    $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"})
+    if $end=="last restored tab fails" then $waiting=concat(filter($waiting,fn($j)=$j.id!=$waiting[8].id),[$waiting[8]]) end
+    $path=if $end=="last restored tab fails" then $waiting[len($waiting)-1].payload.args.path else "/tmp/ced-slow.md" end
+    $s=$held.operation($s,"open",{path:$path});$slow=$s.last_open
+    for $job in $waiting
+      $key=$job.payload.document
+      if $key!=$slow then $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path}) end
+      $s.restore=delete($s.restore,$key)
+      if $key==$slow then $s=$held.open_failed($s,$slow) end
+      $s=$held.finish_restore($s)
+      if $held.current($s).document!=$first then raise("FOCUS",$end..": the older request must keep the front") end
+    end
+    if $end=="arrives" then $s=$held.opened_tab($s,{document:$slow,path:$path}) end
+    if $end=="fails" then $s=$held.open_failed($s,$slow) end
+    $s=$held.finish_restore($s)
+    $front=if $end=="arrives" then $slow else $first end
+    if $held.current($s).document!=$front or $s.launch_focus!=nil then raise("FOCUS",$end..": the wrong tab is in front at the end") end
+  end
+  -- Nobody asks for anything and the saved front tab's file is gone, when other
+  -- tabs are there already: its neighbour comes to the front, not the first one.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue;$gone=$s.launch_focus
+  for $i=0 to len($waiting)-1
+    $key=$waiting[$i].payload.document
+    if $key!=$gone then $s=$held.opened_tab($s,{document:$key,path:$waiting[$i].payload.args.path}) end
+    $s.restore=delete($s.restore,$key)
+    if $key==$gone then $s=$held.open_failed($s,$gone);$front=$held.current($s).document end
+    $s=$held.finish_restore($s)
+    if $i>$saved.active and $i<len($waiting)-1 and $held.current($s).document!=$front then raise("FOCUS","Restored tabs must come back behind the front when the saved one is gone") end
+  end
+  assert_tab($s,$waiting[$saved.active+1].payload.document,$saved.active,"The neighbour of a saved front tab that is gone must be in front")
+  -- The only request fails when restored tabs are there: the saved tab comes back.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"});$gone=$s.last_open
+  for $i=0 to len($waiting)-1
+    $key=$waiting[$i].payload.document
+    $s=$held.opened_tab($s,{document:$key,path:$waiting[$i].payload.args.path})
+    $s.restore=delete($s.restore,$key)
+    if $i==1 then $s=$held.open_failed($s,$gone);$front=$held.current($s).document end
+    $s=$held.finish_restore($s)
+    if $i>1 and $i<len($waiting)-1 and $held.current($s).document!=$front then raise("FOCUS","Restored tabs must come back behind the front after a failed request") end
+  end
+  assert_tab($s,$waiting[$saved.active].payload.document,$saved.active,"After the only request failed the saved tab must be in front")
+  -- Two requests before the session is read, and the second one fails.
+  $s=merge(empty_state(),{locations:{}})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+  $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"})
+  $s=$held.open_failed($s,$s.last_open)
+  $s.queue=[]
+  $s=$session.restore_session($s,{value:$saved})
+  for $job in $s.queue
+    $s=$held.opened_tab($s,{document:$job.payload.document,path:$job.payload.args.path})
+    $s.restore=delete($s.restore,$job.payload.document)
+    $s=$held.finish_restore($s)
+    if $held.current($s).document!=$first then raise("FOCUS","A request before the session must keep the front when the next one fails") end
+  end
+  -- The first of the two is still being read when the second one fails.
+  $s=merge(empty_state(),{locations:{}})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"})
+  $s=$held.open_failed($s,$s.last_open)
+  $s.queue=[]
+  $s=$session.restore_session($s,{value:$saved})
+  $waiting=$s.queue
+  for $i=0 to len($waiting)-1
+    if $i==3 then $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"}) end
+    $s=$held.opened_tab($s,{document:$waiting[$i].payload.document,path:$waiting[$i].payload.args.path})
+    $s.restore=delete($s.restore,$waiting[$i].payload.document)
+    $s=$held.finish_restore($s)
+    if $i>=3 and $held.current($s).document!=$first then raise("FOCUS","A slow request before the session must take the front and keep it") end
+  end
+  -- Three requests: the first is there, the third fails, the second ends last.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue
+  $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"})
+  $s=$held.opened_tab($s,{document:$s.last_open,path:"/tmp/ced-first.md"})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-second.md"});$second=$s.last_open
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"})
+  $s=$held.open_failed($s,$s.last_open)
+  for $i=0 to len($waiting)-1
+    if $i==3 then $s=$held.opened_tab($s,{document:$second,path:"/tmp/ced-second.md"}) end
+    $s=$held.opened_tab($s,{document:$waiting[$i].payload.document,path:$waiting[$i].payload.args.path})
+    $s.restore=delete($s.restore,$waiting[$i].payload.document)
+    $s=$held.finish_restore($s)
+    if $i>=3 and $held.current($s).document!=$second then raise("FOCUS","The newest request that did not fail must take the front and keep it") end
+  end
+  -- Somebody chooses a restored tab: its jobs go first from then on.
+  $s=$session.restore_session(empty_state(),{value:$saved})
+  $waiting=$s.queue
+  $s=$held.opened_tab($held.opened_tab($s,{document:$waiting[0].payload.document}),{document:$waiting[1].payload.document})
+  $s=$held.select_tab($s,1);$chosen=$held.current($s).document
+  $s.queue=[]
+  for $job in [["open",$waiting[5].payload.document],["classify",$chosen]] $s=$held.queue_job($s,$job[0],{document:$job[1]}) end
+  if $held.front_first($s).queue[0].payload.document!=$chosen then raise("FOCUS","The jobs of a chosen tab must go first") end
+  -- A request before the session is read, and nothing to bring back.
+  $s=merge(empty_state(),{locations:{}})
+  $s=$held.operation($s,"new",{})
+  $s=$held.opened_tab($s,{document:$s.last_open})
+  $s=$held.finish_restore($session.restore_session($s,{}))
+  if $s.launch_focus!=nil then raise("FOCUS","An empty session must leave nothing pending") end
+  $s=$held.opened_tab($held.operation($s,"new",{}),{document:"2"})
+  if $held.current($s).document!="2" then raise("FOCUS","A later tab must come to the front") end
+finally
+  run_argv_must(["rm","-r","--",$dir])
+end
+
 $s=complete_open(request_open(empty_state()))
 $s=$core.select_tab($s,0)
 $s=$session.restore_session($s,{value:$saved})

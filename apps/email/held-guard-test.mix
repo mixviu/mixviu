@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+
+$wire_sessions.one=one_list_offer($session)
+$key=$surface_key.make("one","mail","waiting")
+$wire_data.one.held_keys={}
+$wire_data.one.list_held_keys={}
+$wire_data.one.held_keys[$key]=true
+$count=len($wire_waiting)
+$cases=[
+  ["email.delete",{destroy:true}],["email.delete",{}],
+  ["email.move",{mailbox:"archive",from:"in"}],
+  ["email.junk",{junk:true}],["email.junk",{junk:false}],
+  ["email.mark",{read:true}],["email.mark",{flagged:true}]
+]
+for $case in $cases
+  for $target in [{ids:["waiting"]},{ids:["ordinary","waiting"]},{ids:"waiting"},{id:"waiting"},{key:$key}]
+    $answer=wire_start($case[0],merge($case[1],$target))
+    equal($answer.body.error_code,"HELD")
+    equal(contains($answer.body.hint,"email.held.stop"),true)
+  end
+end
+equal(len($wire_waiting),$count)
+$wire_data.one.held_keys={}
+$wire_data.one.list_held_keys[$key]=true
+equal(wire_start("email.delete",{ids:["waiting"]}).body.error_code,"HELD")
+$wire_data.one.list_held_keys={}
+$wire_data.one.open_key=$key
+$wire_data.one.open_item={kind:"mail",id:"waiting",held:{id:"submission-1"}}
+equal(wire_start("email.mark",{ids:["waiting"],read:true}).body.error_code,"HELD")
+
+-- An ID supplied without ever opening the Inbox is still checked by the job.
+$held=require("held-wire.mix")
+fn submission_reply($packet)
+  $call=$packet.methodCalls[0]
+  equal($call[0],"EmailSubmission/query")
+  equal($call[1].limit,1)
+  equal($call[1].filter.undoStatus,"pending")
+  $ids=if contains($call[1].filter.emailIds,"off-page") then ["submission-2"] else [] end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],{accountId:"server",ids:$ids},$call[2]]]})}
+end
+equal($held.pending_send({},$wire_sessions.one,["ordinary","off-page"],fn($p)=submission_reply($p)),true)
+equal($held.pending_send({},$wire_sessions.one,["ordinary"],fn($p)=submission_reply($p)),false)

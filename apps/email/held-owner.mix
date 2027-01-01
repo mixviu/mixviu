@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active wire_start wire_refuse item_summary item_open_key form_open wire_refresh_list status
+$held_key=require("item-key.mix")
+$held_args=require("arguments.mix")
+$held_wire=require("held-wire.mix")
+
+fn held_refusal()=$held_wire.refusal()
+
+fn held_request($command,$args,$event=nil,$purpose="held")
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply a held email key from email.list.") end
+  $key=$args.key ?? item_open_key()
+  $item=$held_key.read($key) ?? {}
+  $summary=if $item.kind=="mail" then item_summary($item.account,$key) ?? {} else {} end
+  if $summary.held==nil then return wire_refuse("STALE","Open an email that is still held or supply its key from email.list.") end
+  if $args.account!=nil and $args.account!=$item.account then
+    return wire_refuse("INVALID_ARGUMENT","Omit account or supply the account from the held email key.")
+  end
+  $worker={account:$item.account,submission:$summary.held.id,email_id:$item.id}
+  if $command=="held.change-time" then
+    try
+      $worker.send_at=$held_args.instant($held_args.required($args,"send_at"))
+    catch $invalid
+      return wire_refuse("INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset.")
+    end
+  end
+  return wire_start($command,$worker,$event,$purpose)
+end
+fn held_intent($id)
+  if $id=="held-stop" then return held_request("held.stop",{}) end
+  $key=item_open_key()
+  $summary=item_summary($active,$key) ?? {}
+  if $summary.held==nil then return wire_refuse("STALE","Open a held email to change its time.") end
+  return form_open("held-time",nil,$active,merge($summary,{key:$key}))
+end
+fn held_finished($job,$answer)
+  global $status
+  if $job.account!=$active or not contains(["held.stop","held.change-time"],$job.command) then return end
+  if $answer.rc!=0 then $status=$answer.body.message;return end
+  $status=if $job.command=="held.stop" then "Held send stopped." else "Send time changed." end
+  wire_refresh_list($active)
+end

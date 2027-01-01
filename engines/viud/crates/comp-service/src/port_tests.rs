@@ -687,6 +687,7 @@ impl WorkerClient for FakeClient {
         to: &'a str,
         command: &'a str,
         body: Value,
+        _caller: Option<String>,
     ) -> WorkerFuture<'a, Result<(), String>> {
         self.sent
             .lock()
@@ -714,6 +715,7 @@ async fn worker_sends_queued_fires_and_drops_stale_ones() {
             service: "term".into(),
             command: "term.stale".into(),
             body: json!({}),
+            caller: None,
             queued: std::time::Instant::now() - FIRE_TTL - Duration::from_millis(1),
         })
         .unwrap();
@@ -776,11 +778,16 @@ async fn a_fire_reaches_the_app_with_an_id() {
     let (fires, receiver) = fire_channel();
     let worker = tokio::spawn(fire_loop(Arc::new(client), receiver));
     assert!(fires.fire("example", "example.execute", json!({"id": "file.new"})));
-    assert!(fires.fire("example", "example.toggle", Value::Null));
+    assert!(fires.fire_for(
+        "example",
+        "example.toggle",
+        Value::Null,
+        Some("local:agent")
+    ));
     let mut ids = Vec::new();
-    for (command, body) in [
-        ("example.execute", r#"{"id":"file.new"}"#),
-        ("example.toggle", ""),
+    for (command, body, caller) in [
+        ("example.execute", r#"{"id":"file.new"}"#, None),
+        ("example.toggle", "", Some("local:agent")),
     ] {
         let got = tokio::time::timeout(Duration::from_secs(3), app.recv_shared())
             .await
@@ -789,6 +796,7 @@ async fn a_fire_reaches_the_app_with_an_id() {
         assert_eq!(got.command().command, command);
         assert_eq!(got.command().body, body);
         assert_eq!(got.command().header("type"), Some("request"));
+        assert_eq!(got.command().header(CALLER_HEADER), caller);
         ids.push(got.command().id.clone().expect("a request has an id"));
     }
     assert_ne!(ids[0], ids[1]);
@@ -1634,11 +1642,13 @@ async fn an_app_action_from_another_machine_is_refused() {
     let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
     let (reply_sender, mut replies) = tokio_mpsc::channel(4);
     let reply_timeouts = Arc::new(AtomicU64::new(0));
-    for (id, origin) in [(1, "local"), (2, "mesh")] {
+    for (id, origin) in [(1, Some("local")), (2, Some("mesh")), (3, None)] {
         let mut action = command("comp.window.action", id);
         action.args = json!({"id": 7, "generation": 3, "command": "file.close"});
         action.body = action.args.to_string();
-        action.headers.insert("broker_origin".into(), origin.into());
+        if let Some(origin) = origin {
+            action.headers.insert("broker_origin".into(), origin.into());
+        }
         handle_incoming(
             &ingress,
             &mut responders,
@@ -1652,17 +1662,22 @@ async fn an_app_action_from_another_machine_is_refused() {
     let Ok(PortCommand::Window(admitted)) = source.try_recv() else {
         panic!("the local action is admitted");
     };
-    assert!(matches!(admitted.op, WindowOp::Action { .. }));
-    assert!(source.try_recv().is_err(), "the other one stops here");
-    let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())
-        .await
-        .expect("the refusal is sent at once")
-        .expect("a refusal");
-    assert_eq!(refused.id.as_deref(), Some("2"));
-    assert_eq!(refused.rc, 10);
-    let body: Value = serde_json::from_str(&refused.body).unwrap();
-    assert_eq!(body["error_code"], "forbidden");
-    assert!(body["hint"].is_string());
+    let WindowOp::Action { asked_by, .. } = admitted.op else {
+        panic!("an action");
+    };
+    assert_eq!(asked_by.sender, "test-caller");
+    assert!(source.try_recv().is_err(), "the other two stop here");
+    for id in ["2", "3"] {
+        let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+            .await
+            .expect("the refusal is sent at once")
+            .expect("a refusal");
+        assert_eq!(refused.id.as_deref(), Some(id));
+        assert_eq!(refused.rc, 10);
+        let body: Value = serde_json::from_str(&refused.body).unwrap();
+        assert_eq!(body["error_code"], "forbidden");
+        assert!(body["hint"].is_string());
+    }
     responders.abort_all();
 }
 

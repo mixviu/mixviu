@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the large transfer alone so each test fits the five second budget.
+$mix=env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix")
+print(run_argv_must([$mix,path_join(dirname(script_path()),"chat-files-test.mix"),"long"]))

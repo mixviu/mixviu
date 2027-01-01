@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+fn wire_entry($account)={user:$me.email,identities:[{address:"alias@example.com"}]}
+$entries=[{id:"local",user:$me.email}]
+$sent={from:[{email:"ALIAS@example.com"}],to:[$ann,$bob]}
+equal(message_peer(wire_entry("local"),$sent),$ann.email)
+equal(message_peer(wire_entry("local"),merge($sent,{from:[$me]})),$ann.email)
+equal(message_peer(wire_entry("local"),merge($sent,{to:[$me,{email:"ALIAS@example.com"},$ann]})),$ann.email)
+equal(message_peer(wire_entry("local"),merge($sent,{to:[$me]})),"")
+equal(len($calls),0)
+equal(message_from_mail($sent).rc,0)
+equal(latest().args.to,$ann.email)
+respond({available:true,chatId:nil})
+equal(show_chat().start.label,"Send chat")
+equal(message_from_mail({from:[$bob],to:[$me]}).rc,0)
+equal(latest().args.to,$bob.email)
+respond({available:false,chatId:nil})
+equal(show_chat().start.properties.enabled,false)
+equal(show_chat().show_new_note,true)
+equal(show_chat().start.label,"Send chat")
+load_chat($group)
+click_chat("editor","Still here","set")
+equal(show_chat().has_mail,true)
+equal(show_chat().mail_icon.properties.icon,"mail")
+click_chat("mail_icon")
+equal([show_chat().address.initial,show_chat().start.label,show_chat().new_text.initial],["a@example.com, b@example.com","Send email",""])
+equal($chat_state.panes[$owned_chat.key("local","g")].draft,"Still here")
+print("Chat with the sender or first recipient and email the group without moving its draft")

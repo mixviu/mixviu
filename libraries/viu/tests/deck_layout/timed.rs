@@ -138,6 +138,148 @@ b:{widget:"column",children:["tall"]},tall:{widget:"spacer",size:80}}
     }
 }
 
+#[test]
+fn a_card_that_grows_past_its_cell_keeps_its_sides() {
+    for cards in [
+        r#"cards:{widget:"row",align:"stretch",fill:true,gap:28,children:["a","b"]}"#,
+        r#"cards:{widget:"grid",columns:2,column_gap:28,equal_height:true,children:["a","b"]}"#,
+        r#"cards:{widget:"column",height:200,gap:28,children:["a","b"]}"#,
+        r#"cards:{widget:"column",height:200,scroll:true,children:["page"]},
+page:{widget:"column",padding_left:20,padding_right:20,padding_top:20,children:["line"]},
+line:{widget:"row",align:"stretch",fill:true,gap:28,children:["a","b"]}"#,
+    ] {
+        let source = format!(
+            r##"---
+scene: 1
+name: grown-card
+citizen: test
+---
+```mix
+{{root:{{widget:"column",padding_left:40,padding_right:40,padding_top:40,children:["cards"]}},
+{cards},
+a:{{widget:"row",basis:0,grow:1,padding:10,background:"#ff0000",paint_effect:"= $model.effect",children:["icon","rest"]}},
+icon:{{widget:"column",basis:0,grow:1,background:"#0000ff",children:["small"]}},small:{{widget:"spacer",size:60}},
+rest:{{widget:"column",basis:0,grow:1,children:["more"]}},more:{{widget:"spacer",size:60}},
+b:{{widget:"column",basis:0,grow:1,background:"#00ff00",children:["tall"]}},tall:{{widget:"spacer",size:80}}}}
+```
+"##
+        );
+        let mut view =
+            SceneView::with_model(&source, json!({"effect":{"preset":"pop","time":0}})).unwrap();
+        let ctx = egui::Context::default();
+        let preset = motion::scene::paint_preset("pop").unwrap();
+        let mut largest = 0_f32;
+        let mut smallest = f32::MAX;
+        for frame in 0..120 {
+            let time = f64::from(frame) / 60.;
+            view.apply_model(json!({"effect":{"preset":"pop","time":time}}))
+                .unwrap();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 300.),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                view.show(ui);
+            });
+            let scale = preset.sample(time).get(motion::Property::Scale) as f32;
+            if frame >= 4 {
+                largest = largest.max(scale);
+                smallest = smallest.min(scale);
+                for colour in [Color32::RED, Color32::BLUE, Color32::GREEN] {
+                    let (painted, clip) = out
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Rect(r) if r.fill.to_opaque() == colour => {
+                                Some((r.rect, s.clip_rect))
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(
+                        clip.expand(0.05).contains_rect(painted),
+                        "{cards} {colour:?} scale {scale}: {painted:?} is cut at {clip:?}"
+                    );
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(largest > 1.04, "the bounce was not sampled: {largest}");
+        assert!(smallest < 0.9, "the growth was not sampled: {smallest}");
+    }
+}
+
+#[test]
+fn a_scroll_area_or_a_pane_still_holds_a_growing_card() {
+    for place in [
+        r#"list:{widget:"column",scroll:true,fill:true,children:["a","b"]},
+b:{widget:"column",children:["more"]},more:{widget:"spacer",size:400}"#,
+        r#"list:{widget:"column",fill:true,children:["pane"]},
+pane:{widget:"dock",children:["hold"],placements:{hold:{edge:"fill"}}},
+hold:{widget:"column",children:["a"]}"#,
+    ] {
+        let source = format!(
+            r##"---
+scene: 1
+name: held-card
+citizen: test
+---
+```mix
+{{root:{{widget:"column",height:200,padding_left:40,padding_right:40,children:["head","list"]}},
+head:{{widget:"spacer",size:40}},
+{place},
+a:{{widget:"column",fill:true,background:"#ff0000",paint_effect:"= $model.effect",children:["tall"]}},tall:{{widget:"spacer",size:100}}}}
+```
+"##
+        );
+        let time = (0..120)
+            .map(|i| f64::from(i) / 60.)
+            .max_by(|a, b| {
+                let preset = motion::scene::paint_preset("pop").unwrap();
+                let scale = |t: f64| preset.sample(t).get(motion::Property::Scale);
+                scale(*a).total_cmp(&scale(*b))
+            })
+            .unwrap();
+        let mut view =
+            SceneView::with_model(&source, json!({"effect":{"preset":"pop","time":time}})).unwrap();
+        let ctx = egui::Context::default();
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 300.),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                view.show(ui);
+            });
+            let (painted, clip) = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill.to_opaque() == Color32::RED => {
+                        Some((r.rect, s.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            if frame == 5 {
+                let top = view.geometry["a"].top();
+                assert!(painted.top() < top - 1., "{place}: the card did not grow");
+                assert!(
+                    clip.top() >= top - 0.5,
+                    "{place}: {painted:?} gets past {top} with {clip:?}"
+                );
+            }
+            out.drop_without_applying_deltas();
+        }
+    }
+}
+
 fn timed_models(path: &std::path::Path, slide: &str) -> Vec<Value> {
     let mut deck = Deck::new();
     let reply = deck.call("deck.open", json!({"path":path})).reply.unwrap();

@@ -176,7 +176,14 @@ impl Lengths {
 /// Ingress validation also covers token results in instantiated list rows.
 /// Resolution at render time uses the live style instead of this default.
 pub fn validate(tree: &ResolvedScene) -> Result<(), Diagnostic> {
-    defaults().scene(&mut tree.clone())
+    let lengths = defaults();
+    for (id, node) in &tree.nodes {
+        lengths.node(id, &mut node.clone())?;
+    }
+    if let Some(mut window) = tree.window.clone() {
+        lengths.window(&mut window)?;
+    }
+    Ok(())
 }
 
 pub fn defaults() -> &'static Lengths {

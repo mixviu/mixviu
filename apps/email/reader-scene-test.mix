@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+
+-- Keep the drawing paths shared even when a host lays out a control differently.
+for $path in ["surface.mix","kind-mail.mix","kind-chat.mix","chat-scene.mix","composer.mix"]
+  $shared=if $path=="composer.mix" then "composer_view" elif starts_with($path,"kind-") then "view" else "message_view" end
+  $uses=if $path=="surface.mix" then ["reader_head"] elif starts_with($path,"kind-") then ["row"]
+    elif $path=="chat-scene.mix" then ["reader_head","recipient_field","send_row"] else ["recipient_field","send_row"] end
+  $drawing=read_file(path_join($dir,$path))
+  check(contains($drawing,'require("message-view.mix")'),$path.." needs the common message view")
+  for $use in $uses
+    check(contains($drawing,"$"..$shared.."."..$use.."("),$path.." needs shared "..$use)
+  end
+end
+verify_scene("no account",true)
+if $native then
+  $bad_dock=$nodes
+  $bad_dock["message-list"].children=["old-past-list"]
+  $bad_dock["old-past-list"]={widget:"dock",children:["emails","old-past-more"],
+    placements:{emails:{edge:"fill"},"old-past-more":{edge:"bottom",size:"content"}}}
+  $bad_dock["old-past-more"]={widget:"row",children:[]}
+  $bad_source=before($source,"\x60\x60\x60mix\n").."\x60\x60\x60mix\n"..json_encode($bad_dock).."\n\x60\x60\x60\n"
+  send "viu-local" "scene.validate" body={source:$bad_source,model:email_scene_model(),draw:true}
+  check($rc!=0 and contains(to_string($result),"dock fill must be last"),"the original dock order is refused")
+end
+$entries=[{id:"a",name:"Example",enabled:true}]
+$active="a";$wire_views.a={state:"connecting"}
+verify_scene("connecting",true)
+connect_mail_fixture()
+verify_scene("ordinary mail",true)
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
+$inbound=$message
+$entries[0].user="me@example.com"
+$message={id:"sent",from:[{email:"me@example.com"}],to:[{name:"Ann",email:"ann@example.com"},{name:"Bob",email:"bob@example.com"}]}
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(deep_eq(map($add.children,fn($choice)=$choice.label),["Ann","Bob"]),"each sent recipient has Add to contacts")
+$message=$inbound
