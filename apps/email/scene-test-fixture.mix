@@ -203,6 +203,6 @@ fn connect_mail_fixture()
   $wire_data.a={box:$box,boxes:$boxes}
   $wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
   $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
-    attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
+    attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:len("a note."),undecodable:false}]}
   $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 end
