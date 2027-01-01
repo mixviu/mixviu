@@ -294,6 +294,11 @@ pub fn split_command_list(line: &str) -> Result<Vec<(Connector, &str)>, String> 
 /// following `;`/`|`/`&&` would mis-split a command that is really one span.
 /// Delimiters are ASCII (<0x80), so byte-wise scanning is correct for UTF-8.
 fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
+    closed_span_end(bytes, open).unwrap_or(bytes.len())
+}
+
+/// The same scan, with `None` for a span that is never closed.
+fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 1usize;
     let mut in_single = false;
     let mut in_double = false;
@@ -313,14 +318,14 @@ fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
             ')' if !in_single && !in_double => {
                 depth -= 1;
                 if depth == 0 {
-                    return i + 1;
+                    return Some(i + 1);
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    bytes.len()
+    None
 }
 
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
@@ -660,6 +665,23 @@ fn bare_dollar_question(piece: &str) -> Option<usize> {
 /// so nothing in the text can fail first. A `$(...)` span is skipped: its text
 /// belongs to the command inside.
 pub fn refuse_bash_heredoc(source: &str) -> Result<(), String> {
+    if let Some(tail) = unquoted_input_operator(source, b'<') {
+        let (operator, name) = if tail.starts_with("<<<") {
+            ("<<<", "here-string")
+        } else {
+            ("<<", "heredoc")
+        };
+        return Err(format!(
+            "{}`{operator}` after a program is a bash {name}, not Mix — give the program \
+             its input with `run_argv([\"PROGRAM\"], {{stdin: TEXT}})`, or write a file \
+             with `write_file(\"PATH\", TEXT)`. The whole command list was refused.",
+            line_prefix(Some(source), &tail[..2])
+        ));
+    }
+    Ok(())
+}
+
+fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
     let bytes = source.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
@@ -673,24 +695,18 @@ pub fn refuse_bash_heredoc(source: &str) -> Result<(), String> {
                 i = cmdsubst_span_end(bytes, i + 2);
                 continue;
             }
-            b'<' if !in_single && !in_double && bytes.get(i + 1) == Some(&b'<') => {
-                let (operator, name) = if bytes.get(i + 2) == Some(&b'<') {
-                    ("<<<", "here-string")
-                } else {
-                    ("<<", "heredoc")
-                };
-                return Err(format!(
-                    "{}`{operator}` after a program is a bash {name}, not Mix — give the program \
-                     its input with `run_argv([\"PROGRAM\"], {{stdin: TEXT}})`, or write a file \
-                     with `write_file(\"PATH\", TEXT)`. The whole command list was refused.",
-                    line_prefix(Some(source), &source[i..i + 2])
-                ));
+            b'<' if !in_single
+                && !in_double
+                && bytes.get(i + 1) == Some(&second)
+                && (second != b'(' || closed_span_end(bytes, i + 2).is_some()) =>
+            {
+                return Some(&source[i..]);
             }
             _ => {}
         }
         i += 1;
     }
-    Ok(())
+    None
 }
 
 /// B3 (TODO-mix 2026-09-24) + 09-29 #1: the whole-list refusal, run on the
@@ -712,6 +728,19 @@ pub fn refuse_bash_keywords_in(
     items: &[(Connector, &str)],
 ) -> Result<(), String> {
     let at = |piece: &str| line_prefix(source, piece);
+    let process_substitution = match source {
+        Some(line) => unquoted_input_operator(line, b'('),
+        None => items
+            .iter()
+            .find_map(|(_, piece)| unquoted_input_operator(piece, b'(')),
+    };
+    if let Some(tail) = process_substitution {
+        return Err(format!(
+            "{}`<(…)` is bash process substitution. Use a pipe, as in `echo a | sort -u`, \
+             or use a file. The whole command list was refused.",
+            at(&tail[..2])
+        ));
+    }
     for (_, piece) in items {
         if let Some(mix_form) = foreign_assignment(piece) {
             return Err(format!(
@@ -725,13 +754,12 @@ pub fn refuse_bash_keywords_in(
         }
     }
     for (_, piece) in items {
-        // A literal `$?` is bash's last-status — Mix has `$rc` and
-        // `.exit_code`. Quote-aware: inside single quotes `$?` is literal
-        // text, so it stays.
+        // Inside single quotes `$?` is literal text and stays.
         if let Some(pos) = bare_dollar_question(piece) {
             return Err(format!(
-                "{}`$?` at byte {pos} is bash syntax — in Mix read `$rc` (or a run result's \
-                 `.exit_code`); the whole command list was refused",
+                "{}`$?` at byte {pos} is bash syntax. `$rc` is empty in this shell list unless \
+                 set separately. `mix -c` exits with the status of its last command. In Mix code, \
+                 use `$r = run_argv([\"git\", \"--version\"])` and read `$r.exit_code`.",
                 at(piece)
             ));
         }
@@ -753,6 +781,19 @@ pub fn refuse_bash_keywords_in(
             }
             if let Some(refusal) = refuse_programs_in_mix(source, items) {
                 return Err(refusal);
+            }
+            // A sigil in the loop header identifies Mix. Try this after
+            // checking for shell commands embedded in a Mix loop.
+            if let Some(source) = source
+                && head == "for"
+                && let Some(rest) = piece.strip_prefix("for")
+                && rest
+                    .split_whitespace()
+                    .find(|word| *word != "each")
+                    .is_some_and(|word| word.starts_with('$'))
+                && let Err(error) = crate::shell::probe_parse_mix_result(source)
+            {
+                return Err(error.to_string());
             }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
