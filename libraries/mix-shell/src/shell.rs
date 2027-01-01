@@ -1282,7 +1282,10 @@ mod prop_tests {
             );
             let whole = format!("{open}\n{rest}");
             assert!(
-                matches!(classify_input(&whole, &HashMap::new()), InputKind::MixCode(_)),
+                matches!(
+                    classify_input(&whole, &HashMap::new()),
+                    InputKind::MixCode(_)
+                ),
                 "{whole:?} is complete"
             );
         }
@@ -1295,7 +1298,10 @@ mod prop_tests {
             "try\nprint(1)\nend",
         ] {
             assert!(
-                !matches!(classify_input(wrong, &HashMap::new()), InputKind::Incomplete),
+                !matches!(
+                    classify_input(wrong, &HashMap::new()),
+                    InputKind::Incomplete
+                ),
                 "{wrong:?} must be refused at once"
             );
         }

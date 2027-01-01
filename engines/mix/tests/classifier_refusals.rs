@@ -126,7 +126,10 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ("type ls", "`print(which(\"NAME\"))`"),
         (r#"eval "print(1)""#, "write `mix -c TEXT`"),
         ("trap cleanup EXIT", "`try … finally … end`"),
-        ("shopt -s nullglob", "gives an empty list when nothing matches"),
+        (
+            "shopt -s nullglob",
+            "gives an empty list when nothing matches",
+        ),
         ("cd /; alias ll=ls", "put it in `~/.mixrc`"),
     ] {
         let (code, out, err) = run_with_path(&["-c", line], empty.path());
