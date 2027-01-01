@@ -231,15 +231,25 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
     /// asked, which is then answered (no longer asked).
     fn collect(&mut self) {
         while let Ok((id, decoded)) = self.rx.try_recv() {
-            if let Some(at) = self
-                .asked
-                .iter()
-                .position(|(k, asked)| *asked == id && *k == decoded.0)
-            {
-                self.asked.swap_remove(at);
-                self.done.push(decoded);
-            }
+            self.accept(id, decoded);
         }
+    }
+
+    fn accept(&mut self, id: u64, decoded: Decoded<K, T>) {
+        if let Some(at) = self
+            .asked
+            .iter()
+            .position(|(k, asked)| *asked == id && *k == decoded.0)
+        {
+            self.asked.swap_remove(at);
+            self.done.push(decoded);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_reply(&mut self) {
+        let (id, decoded) = self.rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        self.accept(id, decoded);
     }
 
     fn start(&mut self) -> bool {

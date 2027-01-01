@@ -5,6 +5,8 @@ pub struct Svg {
     svg: svg_image::Svg,
     pub text: bool,
     pub size: [u32; 2],
+    #[cfg(test)]
+    pub before_render: std::sync::OnceLock<Box<dyn Fn([u32; 2]) + Send + Sync>>,
 }
 pub fn looks_like(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|s| {
@@ -26,10 +28,16 @@ impl Svg {
             text: svg.has_text,
             svg,
             size,
+            #[cfg(test)]
+            before_render: Default::default(),
         })
     }
 
     pub fn render(&self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        #[cfg(test)]
+        if let Some(before) = self.before_render.get() {
+            before(size);
+        }
         let data = self.svg.render((size[0], size[1]))?;
         image::RgbaImage::from_raw(size[0], size[1], data).ok_or("SVG pixel shape".into())
     }

@@ -1098,6 +1098,8 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
     ))
 }
 #[cfg(test)]
+mod svg_tests;
+#[cfg(test)]
 mod retained_tests {
     use super::*;
 
