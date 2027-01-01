@@ -457,9 +457,7 @@ fn panel_click(
     out
 }
 
-#[test]
-fn static_row_list_gap_does_not_activate_the_parent() {
-    let source = r#"---
+const STATIC_GAP: &str = r#"---
 scene: 1
 name: static-gap
 citizen: test
@@ -471,7 +469,10 @@ actions: {widget:list, rows:[{id:a},{id:b}], row:tile, row_height:32, gap:16, on
 tile: {widget:text, text:Go}
 ```
 "#;
-    let (mut scene, ctx) = settle(source);
+
+#[test]
+fn static_row_list_gap_does_not_activate_the_parent() {
+    let (mut scene, ctx) = settle(STATIC_GAP);
     let first = scene.layout.instances["actions"]["a"];
     let primary = egui::PointerButton::Primary;
     let hit = panel_click(&mut scene, &ctx, first.center(), primary);
@@ -479,6 +480,27 @@ tile: {widget:text, text:Go}
     let gap = first.center_bottom() + egui::vec2(0., 8.);
     assert!(scene.layout.nodes["root"].contains(gap));
     assert!(panel_click(&mut scene, &ctx, gap, primary).is_empty());
+}
+
+#[test]
+fn static_row_list_gap_in_app_preserves_child_priority() {
+    let ctx = egui::Context::default();
+    let mut view = viu::view::SceneView::new(STATIC_GAP).unwrap();
+    let mut pass = |events| {
+        let mut commands = Vec::new();
+        ctx.run_ui(egui::RawInput {events,..Default::default()}, |ui| {
+            commands.extend(view.show(ui).into_iter().map(|event|event.command));
+        }).drop_without_applying_deltas();
+        (view.geometry["a#tile"],commands)
+    };
+    pass(vec![]);
+    let first = pass(vec![]).0;
+    for (pos, expected) in [(first.center(),vec!["inner"]), (first.center_bottom()+egui::vec2(0.,8.),vec![])] {
+        let press = |pressed| egui::Event::PointerButton {pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+        pass(vec![egui::Event::PointerMoved(pos)]);
+        pass(vec![press(true)]);
+        assert_eq!(pass(vec![press(false)]).1,expected);
+    }
 }
 
 #[test]
@@ -499,28 +521,50 @@ child: {widget:button, label:Go, on_click:go}
         let mut view = viu::view::SceneView::new(source).unwrap();
         let mut pass = |events| {
             let mut commands = Vec::new();
-            ctx.run_ui(egui::RawInput {events,..Default::default()}, |ui| {
-                if app {
-                    commands.extend(view.show(ui).into_iter().map(|event|event.command));
-                } else {
-                    let mut emit = Vec::new();
-                    scene.show(ui,&mut emit);
-                    commands.extend(emit.iter().filter_map(event_of).map(|(_,c,_)|c.to_owned()));
-                }
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if app {
+                        commands.extend(view.show(ui).into_iter().map(|event| event.command));
+                    } else {
+                        let mut emit = Vec::new();
+                        scene.show(ui, &mut emit);
+                        commands.extend(
+                            emit.iter()
+                                .filter_map(event_of)
+                                .map(|(_, c, _)| c.to_owned()),
+                        );
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
             commands
         };
-        let key = |key| egui::Event::Key {key, physical_key:None, pressed:true, repeat:false, modifiers:Default::default()};
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
         pass(vec![]);
         pass(vec![]);
-        let pos = egui::pos2(180.,15.);
-        let click = |pressed| egui::Event::PointerButton {pos,pressed,button:egui::PointerButton::Secondary,modifiers:Default::default()};
+        let pos = egui::pos2(180., 15.);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: Default::default(),
+        };
         pass(vec![egui::Event::PointerMoved(pos)]);
         pass(vec![click(true)]);
-        assert_eq!(pass(vec![click(false)]),["menu"],"app={app}");
+        assert_eq!(pass(vec![click(false)]), ["menu"], "app={app}");
         pass(vec![key(egui::Key::Tab)]);
         pass(vec![]);
-        assert_eq!(pass(vec![key(egui::Key::Enter)]),["go"],"app={app}");
+        assert_eq!(pass(vec![key(egui::Key::Enter)]), ["go"], "app={app}");
     }
 }
 
@@ -611,7 +655,7 @@ tile: {widget:image, src:"icon:bell", w:20, h:20}
 fn row_picture_retries_changed_file_without_a_revision() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("row.png");
-    std::fs::write(&path,b"incomplete").unwrap();
+    std::fs::write(&path, b"incomplete").unwrap();
     let source = r#"---
 scene: 1
 name: recovery
@@ -621,21 +665,36 @@ citizen: test
 root: {widget:list, row:tile, rows:[{id:one},{id:two}], row_height:48, max_height:48}
 tile: {widget:image, src:"file://FILE", w:20, h:20}
 ```
-"#.replace("FILE",path.to_str().unwrap());
+"#
+    .replace("FILE", path.to_str().unwrap());
     let (mut scene, ctx) = settle(&source);
     assert!(scene.images.is_empty());
-    assert_eq!(scene.missing_images.len(),1);
-    let pass = |scene:&mut SceneUi,time| {
-        ctx.run_ui(egui::RawInput{time:Some(time),screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.,240.))),..Default::default()},|ui|scene.show(ui,&mut Vec::new())).drop_without_applying_deltas();
+    assert_eq!(scene.missing_images.len(), 1);
+    let pass = |scene: &mut SceneUi, time| {
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 240.),
+                )),
+                ..Default::default()
+            },
+            |ui| scene.show(ui, &mut Vec::new()),
+        )
+        .drop_without_applying_deltas();
     };
     crate::images::REQUESTS.set(0);
-    pass(&mut scene,2.);
-    assert_eq!(crate::images::REQUESTS.get(),0);
-    std::fs::write(&path,include_bytes!("../../../tests/fixtures/icon.png")).unwrap();
-    pass(&mut scene,4.);
-    assert_eq!(scene.images.len(),1);
+    pass(&mut scene, 2.);
+    assert_eq!(crate::images::REQUESTS.get(), 0);
+    scene.scroll.insert("root".into(), 48.);
+    pass(&mut scene, 3.);
+    assert_eq!(scene.missing_images.len(), 1);
+    std::fs::write(&path, include_bytes!("../../../tests/fixtures/icon.png")).unwrap();
+    pass(&mut scene, 4.);
+    assert_eq!(scene.images.len(), 1);
     assert!(scene.missing_images.is_empty());
     crate::images::REQUESTS.set(0);
-    pass(&mut scene,6.);
-    assert_eq!(crate::images::REQUESTS.get(),0);
+    pass(&mut scene, 6.);
+    assert_eq!(crate::images::REQUESTS.get(), 0);
 }
