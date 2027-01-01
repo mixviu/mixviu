@@ -17,6 +17,7 @@ $refused = {}
 -- Paused or deleted by a verb, with the stamp of that write, until settings of that stamp arrive.
 $halted = {}
 $registry = "noded.props.changed"
+$manifests = nil
 -- Exact command to its sole owner and current classification.
 $routes = {}
 $timers = {}
@@ -112,6 +113,20 @@ fn save_state($id, $last_trigger, $stored)
     [$id, $last_trigger, json_encode($stored), basis($scouts[$id].definition)])
 end
 
+-- Registration announces a name with an empty manifest. The service
+-- declares its commands later, without a second services.registered.
+-- Observe just that broker operation, after it runs, with no body.
+fn watch_manifests($needed)
+  global $manifests
+  if $needed and $manifests == nil then
+    send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
+    if $rc == 0 then $manifests = $reply.subscription_id else eprint("scoutd cannot watch command registrations") end
+  elif not $needed and $manifests != nil then
+    send noded noded.observe.stop body={subscription_id: $manifests} timeout=3
+    if $rc == 0 then $manifests = nil end
+  end
+end
+
 -- The broker owns the command index. Fetch HELP once per target, including
 -- when several Scouts or commands share it. Plain handlers hold off sends
 -- until the new routes and the subscriptions are both installed.
@@ -130,6 +145,7 @@ fn discover($ids)
   for $verb in keys($routes)
     if not has_key($wanted, $verb) then $routes = delete($routes, $verb) end
   end
+  watch_manifests(len($wanted) > 0)
   if len($wanted) == 0 then return end
   if not has_key($heard, $registry) then
     subscribe($registry)
@@ -159,6 +175,7 @@ end
 
 -- Why a Scout cannot run, or nil.
 fn obstacle($d)
+  if len($d.actions.read) > 0 and $manifests == nil then return "The Bus cannot report command registrations" end
   for $verb in $d.actions.read
     if $routes[$verb].why != nil then return $routes[$verb].why end
   end
@@ -489,8 +506,18 @@ on "topic.*"
   publication($event)
 end
 
+on noded.observe.event
+  $h = $event.headers
+  if $h.topic != nil then publication($event); return end
+  if ($manifests != nil and $h.type == "event" and $h.from == "noded" and $h.subscription_id == $manifests and
+    ($event.args.outcome == "broker_handled" or $event.args.dropped_count > 0)) then
+    arm(keys($scouts))
+  end
+end
+
 on bus.connected
   if len($event.headers) != 0 then publication($event); return end
+  $manifests = nil
   read_prefix(true)
 end
 

@@ -5,6 +5,11 @@ $calls = []
 $held = false
 $waiting = 0
 $peak = 0
+-- Change just the manifest without a registration or a settings change.
+on fixture.declare
+  send noded noded.commands.set body=json_encode($event.args.names)
+  reply($rc, "{}")
+end
 on fixture.set
   $value = $event.args.value ?? $value
   $held = $event.args.hold ?? false

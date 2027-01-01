@@ -7,11 +7,11 @@ fn idle($ctx)
   -- The observer hears of the last subscription a moment after scoutd has made it.
   $t.until(fn() = $t.sent("topic.subscribe") == 2, "one subscription for the settings and one for the topic")
   $t.check($t.reads() == 1, "observer saw the initial read")
-  $t.define([$t.disk()], 3)
   $t.with_meter($ctx, fn($c) quiet($c) end)
 end
 
 fn quiet($ctx)
+  $t.define([$t.disk()], 3)
   $t.until(fn() = $t.summary("disk").state == "watching" and $t.sent("HELP") > 0, "timer armed and read available")
   $before = $t.traffic()
   sleep(5)

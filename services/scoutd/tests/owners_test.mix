@@ -48,6 +48,13 @@ fn owners($ctx)
     state_is("watching")
     $t.change({"scouts.disk.actions.read": ["example.disk", "example.erase"]})
     denied($n + 3)
+    $t.change($t.disk())
+    state_is("watching")
+    $t.call("meter", "fixture.declare", {names: ["fixture.declare"]})
+    denied($n + 4)
+    $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk"]})
+    state_is("watching")
+    $t.check($t.manual().rc == 0, "a command declared after registration restores the read")
   finally
     if process_alive($meter) then kill($meter, 9) end
   end

@@ -67,6 +67,8 @@ fn with_meter($ctx, $test)
   $pid = serve($ctx, "meter", "fixtures/meter.mix")
   try
     until(fn() = contains(call("observer", "fixture.registered").services, "meter"), "broker reported the meter")
+    until(fn() = deep_eq(call("noded", "noded.commands.owner", {command: "example.disk"}).services, ["meter"]),
+      "meter declared its commands")
     $test($ctx)
   finally
     if process_alive($pid) then kill($pid, 9) end
