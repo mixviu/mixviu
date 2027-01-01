@@ -2,7 +2,7 @@
 -- Hand-built Bus replies. No display or running app required.
 $rules=require("layout_rules.mix")
 $window={id:7,generation:2}
-$sizes={sizes:{body_size:13,pane_header:24,control:24,row:24,space_md:8,spacing_none:0,space_snug:6}}
+$sizes={sizes:{body_size:13,text_caption:11.5,pane_header:24,control:24,row:24,space_md:8,spacing_none:0,space_snug:6}}
 $clean=[
   {id:"places",kind:"section",window:$window,rect:{x:0,y:40,w:120,h:300},parts:[
     {part:"header",rect:{x:8,y:48,w:104,h:24},text_rect:{x:8,y:53,w:50,h:14},text_size:13}]},
@@ -56,11 +56,16 @@ $list_label=$clean[4]
 $list_label.parts[1].text_size=11
 catches([$list_label],"list-text-size",2)
 $list_label.parts[1].secondary=true
+$list_label.parts[1].text_size=10
+catches([$list_label],"list-caption-size",1.5)
+$list_label.parts[1].text_size=11.5
 expect_layout(len($rules.findings([$list_label],$sizes))==0,"caption in a list")
 $key={id:"key-3",kind:"row",clickable:true,window:$window,rect:{x:0,y:0,w:40,h:24},parts:[{part:"row",rect:{x:0,y:0,w:40,h:24},text_size:24}]}
 $exceptions=json_parse(read_file(path_join(dirname(script_path()),"../layout_exceptions.json")))
 expect_layout(len($rules.report([$key],$sizes,$exceptions,"calc").findings)==0,"Calculator display-size key")
 catches([$key],"control-text-size",11)
+$other_key=merge($key,{id:"key-clear",parts:[merge($key.parts[0],{text_size:21})]})
+expect_layout(any($rules.report([$key,$other_key],$sizes,$exceptions,"calc").findings,fn($f)=$f.rule=="text-size"),"Calculator keys share one display size")
 $side=$clean
 $side[0].parts[0].rect.y=38
 $side[0].parts[0].text_rect.y=43

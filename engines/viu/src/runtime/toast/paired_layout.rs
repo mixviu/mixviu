@@ -111,6 +111,7 @@ struct SurfaceLayout {
     /// The font size painted in each text's box, and where its glyphs are.
     fonts: BTreeMap<&'static str, f32>,
     ink: BTreeMap<&'static str, Rect>,
+    line_ink: BTreeMap<&'static str, Vec<(Rect, Rect)>>,
 }
 
 impl SurfaceLayout {
@@ -155,6 +156,7 @@ impl SurfaceLayout {
             .collect();
         let mut fonts = BTreeMap::new();
         let mut ink = BTreeMap::new();
+        let mut line_ink = BTreeMap::<_, Vec<_>>::new();
         for role in ["app line", "summary", "body", "action 1"] {
             let Some(rect) = local.get(role) else {
                 continue;
@@ -165,7 +167,12 @@ impl SurfaceLayout {
                 {
                     fonts.insert(role, text.galley.job.sections[0].format.font_id.size);
                     let glyphs = text.galley.mesh_bounds;
-                    ink.insert(role, glyphs.translate(text.pos.to_vec2() + origin));
+                    let glyphs = glyphs.translate(text.pos.to_vec2() + origin);
+                    ink.insert(role, glyphs);
+                    line_ink
+                        .entry(role)
+                        .or_default()
+                        .push((glyphs, clipped.clip_rect.translate(origin)));
                 }
             }
         }
@@ -184,6 +191,7 @@ impl SurfaceLayout {
             lines,
             fonts,
             ink,
+            line_ink,
         }
     }
 }
@@ -567,6 +575,34 @@ fn large_notification_text_stays_on_the_card_and_apart() {
                     pair[0].bottom() < pair[1].top(),
                     "text {text_scale}: {ink:?} overlap"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn body_sized_notification_lines_fit_and_match_the_first_card() {
+    for scale in [1.5, 2.0] {
+        let mut fixture = PairFixture::with_look(crate::appearance::body_size_fixture(scale));
+        let note = &NOTIFICATIONS[2];
+        fixture.show_notification(note);
+        fixture.paired_layout(380, 1.0);
+        let (toast, notes) = fixture.paired_layout(380, 1.0);
+        let case = format!("{scale}×");
+        check_geometry(note, &case, &toast, &notes);
+        check_lines(note, &case, &toast, &notes);
+        for surface in [&toast, &notes] {
+            let mut previous = surface.ink["app line"].bottom();
+            for (role, count) in [("summary", 1), ("body", 3)] {
+                let mut lines = surface.line_ink[role].clone();
+                lines.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+                assert_eq!(lines.len(), count, "{case}: {role}");
+                for (ink, clip) in lines {
+                    assert!(surface.rects[role].expand(0.5).contains_rect(ink), "{case}: {role} {ink:?}");
+                    assert!(clip.expand(0.5).contains_rect(ink), "{case}: {role} {ink:?} clipped by {clip:?}");
+                    assert!(ink.top() >= previous, "{case}: {role} lines overlap");
+                    previous = ink.bottom();
+                }
             }
         }
     }

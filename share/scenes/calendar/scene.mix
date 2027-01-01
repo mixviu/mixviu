@@ -8,7 +8,7 @@ model: {"cells":{"d_0_0":{"background":null,"bold":false,"color":"panel.foregrou
 ```mix
 root: {"background":"panel.background","enter":"menu","exit":"menu","children":["cal_day","cal_full","cal_gap","cal_nav","wk_h","wk_0","wk_1","wk_2","wk_3","wk_4","wk_5","cal_fill","cal_open"],"fill":true,"gap":"design.space_snug","padding":"design.space_lg","widget":"column"}
 cal_day: {"bold":true,"color":"panel.foreground","size":"design.text_display","text":"= $model.day","widget":"text"}
-cal_full: {"color":"panel.muted","size":"design.text_caption","text":"= $model.full","widget":"text"}
+cal_full: {"color":"panel.muted","elide":true,"min_width":"design.spacing_none","size":"design.text_caption","text":"= $model.full","widget":"text"}
 cal_gap: {"size":"design.space_md","widget":"spacer"}
 cal_nav: {"align":"center","align_self":"stretch","children":["cal_title","cal_prev","cal_today","cal_next"],"gap":"design.space_snug","widget":"row"}
 cal_title: {"bold":true,"color":"panel.foreground","fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}

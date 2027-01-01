@@ -475,6 +475,50 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_retains_saved_widths_at_each_text_scale() {
+        let mut widget = Widget::new("mail", "tree-table", "Mail", json!({}));
+        widget.properties["style"] = json!("gold");
+        let ctx = egui::Context::default();
+        let value = json!({
+            "key":"mail",
+            "columns":[
+                {"id":"date","label":"Date","samples":["Wednesday 28 May 2025"]},
+                {"id":"size","label":"Size","resizable":true,"width":90},
+                {"id":"subject","label":"Subject","fraction":0.55},
+                {"id":"from","label":"From","remainder":true}
+            ],
+            "state":{"widths":{"date":180,"size":143,"subject":201,"from":157}},
+            "rows":[]
+        });
+        for text_scale in [1.0, 1.5, 2.0, 3.0] {
+            let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            toolkit::install(&ctx, &theme);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 180.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            let widths = ["Date", "Size", "Subject", "From"].map(|label| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(shape.clip_rect.width())
+                    }
+                    _ => None,
+                })
+            });
+            assert_eq!(widths, [Some(180.), Some(143.), Some(201.), Some(157.)], "{text_scale}×");
+        }
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -2303,25 +2347,30 @@ pub(crate) fn gold_rows(
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let sampled = gold_sample_width(
-                ui,
-                &widget.id,
-                column,
-                table_rows(value),
-                index,
-                state.density,
-            );
             let minimum = number(column, "min_width", 40.0);
             let resizable = column["resizable"] == true;
             let flexible =
                 column["fraction"].is_number() || column["remainder"] == true || resizable;
-            let saved = flexible
+            let has_samples = column["samples"].is_array();
+            let saved = (flexible || has_samples)
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
-            let floor = if sampled.is_some() {
-                minimum
-            } else if let Some(saved) = saved {
+            let sampled = if has_samples && saved.is_none() {
+                gold_sample_width(
+                    ui,
+                    &widget.id,
+                    column,
+                    table_rows(value),
+                    index,
+                    state.density,
+                )
+            } else {
+                None
+            };
+            let floor = if let Some(saved) = saved {
                 saved.max(minimum)
+            } else if sampled.is_some() {
+                minimum
             } else if resizable {
                 number(column, "width", 90.0).max(minimum)
             } else if flexible {
@@ -2344,7 +2393,7 @@ pub(crate) fn gold_rows(
                 floor
             };
             let shown = visible(column) || visible_count == 0 && index == 0;
-            (sampled, minimum, floor, header, shown)
+            (sampled, saved, minimum, floor, header, shown)
         })
         .collect::<Vec<_>>();
     let budget = ui.available_width()
@@ -2352,9 +2401,9 @@ pub(crate) fn gold_rows(
         - ui.spacing().scroll.allocated_width();
     let (minimum_total, header_total, sample_total) = preferred
         .iter()
-        .filter(|(_, _, _, _, shown)| *shown)
+        .filter(|(_, _, _, _, _, shown)| *shown)
         .fold((0.0, 0.0, 0.0), |(min, head, full), entry| {
-            let (sampled, _, floor, header, _) = *entry;
+            let (sampled, _, _, floor, header, _) = *entry;
             (
                 min + floor,
                 head + header,
@@ -2377,13 +2426,17 @@ pub(crate) fn gold_rows(
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let (sampled, minimum, floor, header, _) = preferred[index];
+            let (sampled, saved, minimum, floor, header, _) = preferred[index];
             let min = if header > floor {
                 floor + (header - floor) * header_share
             } else {
                 minimum
             };
-            let width = if let Some(width) = sampled {
+            let width = if let Some(initial) =
+                saved.filter(|_| column["samples"].is_array() || column["remainder"] == true)
+            {
+                Width::Resizable { initial, min }
+            } else if let Some(width) = sampled {
                 // Keep room for headings before spending surplus width on
                 // longer cells, even when there are no rows on the page.
                 Width::Fixed(min + (width - min).max(0.0) * sample_share)

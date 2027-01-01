@@ -22,6 +22,7 @@ for each $role, $names in $literal_tool.name_table($root)
     $exact_lengths["design." .. $name] = to_number($size)
   end
 end
+$exact_lengths = delete($exact_lengths, "design.text_caption")
 $record = contains(args(), "--record")
 -- The toast's height policy moved from behaviour.mix into the host's shared
 -- Notes layout (engines/viu/src/runtime/toast.rs, #836); its tests live there.
@@ -842,9 +843,13 @@ for each $case in $panel_cases
     check(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix") == $doc, "exact old document: " .. $case.id)
     check(deep_eq(json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json")), $model), "model capture: " .. $case.id)
   end
-  -- Preserve the edge mount and check the design height for the two-line clock.
-  $mount = merge(json_parse(header($doc, "window")), {h: "design.panel_height"})
-  check(deep_eq(json_parse(header($panel_source, "window")), $mount), "panel edge mount and design height: " .. $case.id)
+  -- The historical builder's one-line panel and the live two-line panel
+  -- have the same edge mount and each declares its own height.
+  $old_mount = json_parse(header(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix"), "window"))
+  $live_mount = json_parse(header($panel_source, "window"))
+  check($old_mount.h == 52, "historic panel height: " .. $case.id)
+  check($live_mount.h == "design.panel_height", "live panel design height: " .. $case.id)
+  check(deep_eq(delete($old_mount, "h"), delete($live_mount, "h")), "panel edge mount: " .. $case.id)
   check(header($panel_source, "name") == "panel" and header($panel_source, "citizen") == "scene-panel", "panel page id scene-panel and behaviour routing")
   -- The visible tree: pinned to its own capture. Until 2026-10-12 it was
   -- compared with the legacy builder's document by shape; the panel left that

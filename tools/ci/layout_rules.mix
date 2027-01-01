@@ -9,7 +9,7 @@ $_heights = {
 $_insets = ["pane_inset","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none","space_snug","space_mid","space_roomy","space_wide"]
 
 fn size_keys()
-  $names = concat($_insets,["body_size"])
+  $names = concat($_insets,["body_size","text_caption"])
   for $group in values($_heights)
     for $name in $group
       if not contains($names,$name) then push($names,$name) end
@@ -299,6 +299,9 @@ fn one_window($entries,$sizes)
       if $p.text_size!=nil and $body then
         $rule=if $list_text then "list-text-size" else "control-text-size" end
         $out=concat($out,compare($rule,point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
+      end
+      if $list_text and $p.secondary==true and $p.text_size!=nil then
+        $out=concat($out,compare("list-caption-size",point($name,$p.text_size),point("design.text_caption",$sizes.text_caption*($w.zoom ?? 1))))
       end
       if $p.text_size!=nil and $role=="button" then
         push($button_labels,{owner:$w.id,rect:$p.rect,at:point($name,$p.text_size)})
