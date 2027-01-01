@@ -62,31 +62,45 @@ fn notify_call($cmd, $body)
   return {rc: $rc, value: $reply}
 end
 
+-- "gone"; "answered": somebody was faster, and what was pressed counts, so the
+-- plan is out of date; or "stuck": no answer.
 fn withdraw($key)
+  if $S.open[$key].id == nil then return "stuck" end
   $r = notify_call("notify.close", {id: $S.open[$key].id})
   if contains([0, 14], $r.rc) then
     $S.open = delete($S.open, $key)
-    return true
+    return "gone"
   end
-  -- 15: somebody was faster, and what was pressed counts.
-  if $r.rc == 15 then settled($key) else $S.open[$key].unsure = true end
-  return $S.open[$key] == nil
+  if $r.rc == 15 then settled($key) end
+  if $S.open[$key] == nil then return "answered" end
+  $S.open[$key].unsure = true
+  return "stuck"
 end
 
--- Retire buttons first. Keep the old count until notifyd accepts a
--- promotion, otherwise its withdrawal would trigger another failed try.
 fn render($slots = 3)
   if not $S.ready then return end
   for $key in keys($S.open)
     if ($S.open[$key] ?? {}).unsure == true then settled($key) end
   end
-  -- A pressed button must not wait for the next alarm.
+  for $try in range(1, 4)
+    if draw($slots) then break end
+  end
+  -- A pressed button or a new card must not wait for the next alarm.
   if $S.again == nil and any(values($S.open), fn($v) = $v.unsure == true) then
     $S.again = timer_once(30, "alarms")
   end
+  save()
+end
+
+-- Retire buttons first. Keep the old count until notifyd accepts a
+-- promotion, otherwise its withdrawal would trigger another failed try.
+-- False when the plan went out of date on the way.
+fn draw($slots)
   $p = $cards.plan($S.live, $S.open, $slots)
   for $key in $p.close
-    if not contains(["old", "rest"], $key) and not withdraw($key) then return end
+    if contains(["old", "rest"], $key) then continue end
+    $w = withdraw($key)
+    if $w != "gone" then return $w == "stuck" end
   end
   $used = 0
   for $key in keys($p.want)
@@ -95,25 +109,31 @@ fn render($slots = 3)
     if $v.post == nil then
       $S.open[$key].members = $v.members
     else
-      if not $single and $S.open[$key] != nil and not withdraw($key) then return end
+      if not $single and $S.open[$key] != nil then
+        $w = withdraw($key)
+        if $w != "gone" then return $w == "stuck" end
+      end
       $req = uuid()
       $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", request_id: $req})
       $r = notify_call("notify.send", $post)
-      if $r.rc == 16 and $single then
-        render($used)
-        return
-      end
-      if $r.rc != 0 then break end
-      $S.open[$key] = {id: $r.value.id, request: $req, members: $v.members}
+      if $r.rc == 16 and $single then return draw($used) end
+      if contains([10, 16], $r.rc) then break end
+      $S.open[$key] = {request: $req, members: $v.members}
       if not $single then $S.open[$key].post = $v.post end
+      -- No answer: the card may be there or not. settled() looks for it.
+      if $r.rc != 0 then
+        $S.open[$key].unsure = true
+        return true
+      end
+      $S.open[$key].id = $r.value.id
       save()
     end
     if $single then $used = $used + 1 end
   end
   for $key in ["old", "rest"]
-    if $S.open[$key] != nil and $p.want[$key] == nil then withdraw($key) end
+    if $S.open[$key] != nil and $p.want[$key] == nil and withdraw($key) == "answered" then return false end
   end
-  save()
+  return true
 end
 
 fn cancel_read($id)
@@ -273,6 +293,17 @@ end
 -- with notifyd itself before writing to a calendar.
 fn settled($key)
   $v = $S.open[$key]
+  if $v.id == nil then
+    $r = notify_call("notify.list", {all: true})
+    if $r.rc != 0 then return end
+    $v.id = (filter($r.value, fn($n) = $n.request_id == $v.request)[0] ?? {}).id
+    if $v.id == nil then
+      -- It never arrived: free to be sent again.
+      $S.open = delete($S.open, $key)
+      return
+    end
+    $S.open[$key].id = $v.id
+  end
   $r = notify_call("notify.get", {id: $v.id})
   if not contains([0, 14], $r.rc) then
     -- No answer: still unsure, so render asks again.
