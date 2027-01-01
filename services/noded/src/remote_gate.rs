@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn every_broker_control_verb_has_an_explicit_grant_class() {
-        for row in crate::control::VERBS {
+        for row in crate::noded::control::VERBS {
             let verb = row.name;
             assert_ne!(
                 never_grant(verb),

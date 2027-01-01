@@ -146,7 +146,7 @@ pub(super) fn decode(body: &str) -> Result<Vec<ManifestEntry>, &'static str> {
     Ok(names)
 }
 
-pub(super) use crate::control::BROKER_CONTROL_VERBS;
+pub(super) use super::control::BROKER_CONTROL_VERBS;
 
 pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
     "maild",
@@ -348,14 +348,14 @@ mod tests {
             }
         }
         let mut names = HashSet::new();
-        for verb in crate::control::VERBS {
+        for verb in crate::noded::control::VERBS {
             assert!(names.insert(verb.name), "duplicate {}", verb.name);
             assert!(verb.name.len() <= bus::MAX_MANIFEST_NAME_BYTES);
             assert!(!verb.description.trim().is_empty(), "{}", verb.name);
         }
-        let rows: Vec<bus::CommandDescriptor> = serde_json::from_str(&crate::control::describe(
-            crate::control::Surface::Broker,
-        ))
+        let rows: Vec<bus::CommandDescriptor> = serde_json::from_str(
+            &crate::noded::control::describe(crate::noded::control::Surface::Broker),
+        )
         .unwrap();
         assert_eq!(rows[0].name, "HELP");
         assert_eq!(rows[1].name, "app.describe");

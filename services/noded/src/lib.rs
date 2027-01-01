@@ -16,7 +16,6 @@ use std::process::ExitCode;
 
 mod admission;
 mod authority;
-mod control;
 mod discovery;
 mod log_props;
 mod logger;

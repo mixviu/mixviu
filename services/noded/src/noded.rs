@@ -54,6 +54,8 @@ mod frame_policy;
 mod allows;
 #[path = "commands.rs"]
 mod commands;
+#[path = "control.rs"]
+pub(crate) mod control;
 #[path = "delivery_identity.rs"]
 mod delivery_identity;
 #[path = "history_projection.rs"]
@@ -6315,7 +6317,7 @@ async fn handle_noded_command(
         "HELP" | "app.describe" => {
             let mut reply = respond("0");
             reply.set("command", command);
-            reply.body = crate::control::describe(crate::control::Surface::Broker);
+            reply.body = control::describe(control::Surface::Broker);
             let _ = tx.try_send(reply.to_wire());
         }
         "noded.remote.status" => {
@@ -7815,7 +7817,7 @@ async fn handle_noded_command(
             let mut resp = respond("10");
             let message = format!("Unknown noded command: '{command}'");
             resp.set("error", &message);
-            resp.body = crate::control::unknown(&message);
+            resp.body = control::unknown(&message);
             let _ = tx.try_send(resp.to_wire());
         }
     }

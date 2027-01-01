@@ -26,8 +26,8 @@ use std::time::Instant;
 use anyhow::Result;
 use datetime::{DateTime, Utc};
 
-use crate::control::{self, Surface};
 use crate::log_props::{LogPropsSnapshot, LogStats};
+use crate::noded::control::{self, Surface};
 
 fn discovery_reply(command: &str, observer: bool) -> (u8, String) {
     match command {
