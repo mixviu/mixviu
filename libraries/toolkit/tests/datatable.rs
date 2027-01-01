@@ -520,7 +520,8 @@ fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
             );
         toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
         h.run();
-        let selected = |h: &Harness<'_, (Sample, Option<usize>)>| h.state().0.state.selection.clone();
+        let selected =
+            |h: &Harness<'_, (Sample, Option<usize>)>| h.state().0.state.selection.clone();
         let click = |h: &mut Harness<'_, (Sample, Option<usize>)>, label: &str, modifiers| {
             h.get_by_label_contains(label).click_modifiers(modifiers);
             h.run();
