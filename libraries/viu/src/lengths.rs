@@ -12,6 +12,17 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lengths(BTreeMap<String, f64>);
 
+/// Shared scene text steps that resolve as logical points and scale like typed sizes.
+const AUTHORED_TEXT_STEPS: &[&str] = &[
+    "text_caption",
+    "text_small",
+    "text_label",
+    "text_title",
+    "text_subheading",
+    "text_heading",
+    "text_display",
+];
+
 impl Lengths {
     /// Supply the style AFTER geometry::apply (normally Theme::style()).
     pub fn new(style: &ResolvedStyle) -> Self {
@@ -117,8 +128,11 @@ impl Lengths {
                 .ports
                 .get("size")
                 .and_then(Value::as_str)
-                // The pager label keeps the UI text scaling of its authored size.
-                .is_some_and(|s| s.starts_with("design.") && s != "design.notes_pager_label")
+                // Scene text steps and the pager label scale like typed sizes.
+                .and_then(|s| s.strip_prefix("design."))
+                .is_some_and(|name| {
+                    !AUTHORED_TEXT_STEPS.contains(&name) && name != "notes_pager_label"
+                })
         {
             node.ports.insert("__design_size".into(), json!(true));
         }

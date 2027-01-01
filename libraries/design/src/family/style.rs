@@ -760,6 +760,29 @@ style! {
     header_padding_right: f64 = LENGTH,
     header_padding_bottom: f64 = LENGTH,
     header_padding_left: f64 = LENGTH,
+    /// Shared scene sizes. Older themes that omit them inherit the live
+    /// house form; text steps are scaled by the renderer like typed numbers.
+    space_snug: f64 = LENGTH,
+    space_roomy: f64 = LENGTH,
+    text_caption: f64 = LENGTH,
+    text_small: f64 = LENGTH,
+    text_label: f64 = LENGTH,
+    text_title: f64 = LENGTH,
+    text_subheading: f64 = LENGTH,
+    text_heading: f64 = LENGTH,
+    text_display: f64 = LENGTH,
+    icon_small: f64 = LENGTH,
+    icon_medium: f64 = LENGTH,
+    icon_large: f64 = LENGTH,
+    row: f64 = LENGTH,
+    row_tall: f64 = LENGTH,
+    row_double: f64 = LENGTH,
+    control: f64 = LENGTH,
+    control_small: f64 = LENGTH,
+    pane_header: f64 = LENGTH,
+    pane_footer: f64 = LENGTH,
+    pane_inset: f64 = LENGTH,
+    section_gap: f64 = LENGTH,
 }
 
 /// Flat dialog title strip and corner action extent in logical points.
@@ -961,8 +984,13 @@ fn filled_tokens(
     };
     let scheme = default_scheme(family, name);
     for token in TOKENS.iter().filter(|token| !REQUIRED.contains(token)) {
+        // Older styles inherit new shared sizes from the house form. Keep
+        // frozen compatibility defaults ahead of it for historical tokens.
         if !filled.contains_key(*token)
-            && let Some((value, _)) = table.token(token, name, base, scheme)
+            && let Some(value) = table
+                .token(token, name, base, scheme)
+                .map(|(value, _)| value)
+                .or_else(|| crate::form::Form::Mixviu.tokens().get(*token))
         {
             filled.insert((*token).into(), value.clone());
         }
@@ -1031,6 +1059,8 @@ pub(crate) fn default_provenance(
                 table.token(token, name, base, default_scheme(&family, name))
             {
                 provenance.insert(format!("{PATH}.styles.{name}.{token}"), version.to_owned());
+            } else if crate::form::Form::Mixviu.tokens().contains_key(token) {
+                provenance.insert(format!("{PATH}.styles.{name}.{token}"), "house-form".into());
             }
         }
     }
@@ -1264,6 +1294,84 @@ mod tests {
             diagnostics
                 .iter()
                 .all(|d| d.severity == crate::DiagnosticSeverity::Info)
+        );
+    }
+
+    #[test]
+    fn older_themes_record_house_form_provenance_for_shared_scene_sizes() {
+        let source = crate::parse_design_source(
+            SourceIdentity::new("custom"),
+            include_str!("../../tests/fixtures/custom-named-style.theme.conf.mix"),
+        )
+        .unwrap();
+        let origins = default_provenance(&source.v1, crate::compat::table());
+        let DesignCompileResult::Success(compiled) = crate::compile_design(
+            &source,
+            DesignContext {
+                scheme: Scheme::Studio,
+                ..Default::default()
+            },
+        ) else {
+            panic!("custom style compiles");
+        };
+        let dictionary = compiled.candidate.dictionary();
+        assert_eq!(dictionary.style.unwrap().text_subheading, 16.0);
+        for token in [
+            "space_snug",
+            "space_roomy",
+            "text_caption",
+            "text_small",
+            "text_label",
+            "text_title",
+            "text_subheading",
+            "text_heading",
+            "text_display",
+            "icon_small",
+            "icon_medium",
+            "icon_large",
+            "row",
+            "row_tall",
+            "row_double",
+            "control",
+            "control_small",
+            "pane_header",
+            "pane_footer",
+            "pane_inset",
+            "section_gap",
+        ] {
+            let path = format!("{PATH}.styles.custom.{token}");
+            assert_eq!(
+                origins.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in default_provenance"
+            );
+            assert_eq!(
+                dictionary.defaulted.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in dictionary.defaulted"
+            );
+            assert!(
+                compiled.diagnostics.iter().any(|d| {
+                    d.code == "defaulted-style-token"
+                        && d.path == path
+                        && d.message == "defaulted from house form"
+                }),
+                "{path} diagnostic missing"
+            );
+        }
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.field_radius"))
+                .map(String::as_str),
+            Some("v2")
+        );
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.menu_radius"))
+                .map(String::as_str),
+            Some("v4")
         );
     }
 

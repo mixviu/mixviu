@@ -170,8 +170,12 @@ pub fn spacing(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
 /// The legacy layout tokens at `density`'s multiplier, exactly as the
 /// toolkit's `ui_scale` scales them today (the same tokens, the same
 /// margin rounding), so `comfortable` changes nothing.
-pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
-    let density = density.multiplier();
+pub fn legacy_lengths(style: ResolvedStyle, density: Density) -> ResolvedStyle {
+    scale_lengths(style, density.multiplier())
+}
+
+/// Also used by the toolkit for continuous density values in older profiles.
+pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     for length in [
         &mut style.push_height,
         &mut style.dock_margin,
@@ -241,6 +245,17 @@ pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedSty
         &mut style.space_xs,
         &mut style.space_sm,
         &mut style.space_md,
+        &mut style.space_snug,
+        &mut style.space_roomy,
+        &mut style.row,
+        &mut style.row_tall,
+        &mut style.row_double,
+        &mut style.control,
+        &mut style.control_small,
+        &mut style.pane_header,
+        &mut style.pane_footer,
+        &mut style.pane_inset,
+        &mut style.section_gap,
         &mut style.space_lg,
         &mut style.space_xl,
         &mut style.submenu_gap,
@@ -337,6 +352,41 @@ mod tests {
             assert_eq!(compact.body_size, style.body_size);
             assert_eq!(compact.radius, style.radius);
             assert_eq!(compact.spacing_m, style.spacing_m);
+        }
+    }
+
+    #[test]
+    fn margins_at_density_two_stay_in_range() {
+        let limit = f64::from(i8::MAX);
+        for (_, mut style) in styles() {
+            let doubled = scale_lengths(style, 2.0);
+            for margin in [
+                doubled.menu_margin,
+                doubled.window_margin,
+                doubled.panel_card_margin_bottom,
+                doubled.panel_card_margin_collapsed,
+                doubled.panel_card_margin_left,
+                doubled.panel_card_margin_right,
+                doubled.panel_card_margin_top,
+                doubled.tabs_studio_margin_bottom,
+                doubled.tabs_studio_margin_left,
+                doubled.tabs_studio_margin_right,
+                doubled.tabs_studio_margin_top,
+            ] {
+                assert_eq!(margin.fract(), 0.0);
+                assert!((0.0..=limit).contains(&margin), "margin {margin}");
+            }
+            assert_eq!(doubled.text_subheading, 16.0);
+
+            style.menu_margin = 80.0;
+            style.window_margin = 100.0;
+            style.panel_card_margin_bottom = 90.0;
+            style.tabs_studio_margin_top = 70.0;
+            let clamped = scale_lengths(style, 2.0);
+            assert_eq!(clamped.menu_margin, limit);
+            assert_eq!(clamped.window_margin, limit);
+            assert_eq!(clamped.panel_card_margin_bottom, limit);
+            assert_eq!(clamped.tabs_studio_margin_top, limit);
         }
     }
 
