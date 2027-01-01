@@ -1402,12 +1402,15 @@ mod doorway_tests {
             "example.com",
         );
         verify.dkim.overall = DkimOutcome::Pass;
-        verify.dkim.signatures.push(maild_auth::DkimSignatureResult {
-            d: "example.com".into(),
-            s: "test".into(),
-            result: maild_auth::DkimSignatureOutcome::Pass,
-            signed_headers: vec!["From".into(), "To".into(), "Cc".into()],
-        });
+        verify
+            .dkim
+            .signatures
+            .push(maild_auth::DkimSignatureResult {
+                d: "example.com".into(),
+                s: "test".into(),
+                result: maild_auth::DkimSignatureOutcome::Pass,
+                signed_headers: vec!["From".into(), "To".into(), "Cc".into()],
+            });
         let mx = FromEvidence::Mx(&verify);
         assert_eq!(
             mx.verify("alice@example.com", data).await,
