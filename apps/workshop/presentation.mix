@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$layout=require("../../libraries/viu/mix/layout.mix")
 $model=require("model.mix");$tree=require("tree.mix");$macro_view=require("macro-view.mix");$agent_view=require("agent-view.mix");$stream_view=require("streams-ui.mix");$mesh_view=require("mesh-view.mix");$traffic_view=require("traffic-view.mix")
 fn description($s)
   $c=$model.command($s,$s.selection)
@@ -59,7 +60,7 @@ fn project($s,$now=nil) return project_dirty($s,nil,{tree:true,macro:true,agent:
 fn project_dirty($s,$old,$dirty,$now=nil)
   $rows=if $old!=nil and not $dirty.tree then $old.tree.initial.rows else projected_rows($s) end
   $side=$model.effective_dock($s)
-  $placement=if $s.dock_open then {edge:$side,native_panel:true,name:if $side=="right" then "traffic-right" else "traffic-bottom" end,fraction:if $side=="right" then $s.dock_width else $s.dock_height end,reference_extent:if $side!="right" and $s.window_width>=640 then $s.window_height else nil end,resizable:true,minimum:if $side=="right" then 0.2 else 0.12 end,maximum:0.5} else {edge:"bottom",native_panel:true,name:"traffic-collapsed",size:"design.collapsed_dock"} end
+  $placement={edge:$side,native_panel:true,name:if $side=="right" then "traffic-right" else "traffic-bottom" end,fraction:if $side=="right" then $s.dock_width else $s.dock_height end,reference_extent:if $side!="right" and $s.window_width>=640 then $s.window_height else nil end,resizable:true,minimum:if $side=="right" then 0.2 else 0.12 end,maximum:0.5}
   $values={body:$s.body,reply:$s.answer,filter:$s.filter,description:if $old!=nil and not $dirty.tree then $old.values.description else description($s) end,"traffic-state":$s.observe.." · "..to_string($s.dropped).." dropped","traffic-pause":$s.traffic_paused,"traffic-filter":$s.traffic_filter}
   $extra=if $old!=nil and not $dirty.macro then retained($old,"macro_") else $macro_view.project($s) end
   $agents=if $old!=nil and not $dirty.agent then retained($old,"agent_") else $agent_view.project($s) end
@@ -71,12 +72,18 @@ fn project_dirty($s,$old,$dirty,$now=nil)
   $sv=$stream_view.project($s)
   for $key in keys($sv) $extra[$key]=$sv[$key] end
   $extra.show_macro=$s.macro_selected!=nil;$extra.show_mesh=$s.row_key=="nodes:mesh";$extra.show_agents=$s.row_key!=nil and ($s.row_key=="agents" or starts_with($s.row_key,"agent:") or starts_with($s.row_key,"agents:"));$extra.show_command=not $extra.show_macro and not $extra.show_mesh and not $extra.show_agents and not $extra.show_streams
+  $extra.intro=if $extra.show_streams and $extra.stream_intro and $extra.stream_error=="" then "streams"
+    elif $extra.show_agents and $extra.agent_intro and $extra.agent_error=="" then "agents" else "" end
   $values["macro-title"]=$extra.macro_title;$values["macro-meta"]=$extra.macro_meta;$values["macro-message"]=$extra.macro_message
   $values["agent-error"]=$extra.agent_error;$values["agent-title"]=$extra.agent_title;$values["agent-cap"]=$extra.agent_cap
   $values["stream-title"]=$extra.stream_title;$values["stream-error"]=$extra.stream_error
   $values["agent-new-error"]=$extra.agent_error;$values["agent-session-error"]=$extra.agent_error
   for $key in ["age","loss","observe_error","nodes_error","inspector_title","local_text","ping_text"] $values["mesh-"..replace($key,"_","-")]=$extra["mesh_"..$key] end
-  $out={details_key:$s.row_key ?? "",values:$values,split:$s.split,axis:if $s.window_width<640 then "vertical" else "horizontal" end,placements:{traffic:$placement,inspector:{edge:"fill",passthrough:true}},inspector_placements:{services:{edge:if $s.window_width<640 then "top" else "left" end,native_panel:true,name:if $s.window_width<640 then "services-top" else "services" end,fraction:if $s.window_width<640 then $s.split_v else $s.split end,resizable:true,minimum:if $s.window_width<640 then 0.25 else 0.1 end,maximum:0.8},details:{edge:"fill",native_panel:true}},tree:{id:"services-tree",kind:"tree-table",label:"Nodes and services",initial:{key:"services",rows:$rows,columns:[{id:"name",label:"",min_width:0}]},properties:{style:"outline",saved_scroll:"services",scroll_ready:$s.saved_restore.done or $s.saved_restore.shown,reveal_row:$s.reveal_key,reveal_serial:$s.reveal_serial}},body_editor:{id:"body",kind:"editor",label:"JSON body (optional)",initial:$s.body,properties:{rows:7,placeholder:"JSON body (optional)",interactive:$s.call==nil and $s.dialog==nil}},call_button:{id:"call",kind:"button",label:"Call command",initial:"",properties:{text:"Call command",style:"primary",enabled:not $model.busy($s) and $s.connected and $s.dialog==nil and $model.command($s,$s.selection)!=nil}},clear_button:{id:"clear",kind:"button",label:"Clear body",initial:"",properties:{text:"Clear body",style:"secondary",enabled:not $model.busy($s) and $s.dialog==nil}},traffic_hidden:not $s.dock_open}
+  $out={details_key:$s.row_key ?? "",values:$values,split:$s.split,axis:if $s.window_width<640 then "vertical" else "horizontal" end,inspector_placements:{traffic:$placement,content:{edge:"fill",native_panel:true}},
+    placements:{services:{edge:if $s.window_width<640 then "top" else "left" end,native_panel:true,name:if $s.window_width<640 then "services-top" else "services" end,fraction:if $s.window_width<640 then $s.split_v else $s.split end,resizable:true,minimum:if $s.window_width<640 then 0.25 else 0.1 end,maximum:0.8},inspector:{edge:"fill",passthrough:true}},
+    services_hidden:not $s.services_open,
+    services_toggle:$layout.pane_toggle("services-toggle","services-toggle","Show or hide nodes and services",{selected:$s.services_open}),
+    tree:{id:"services-tree",kind:"tree-table",label:"Nodes and services",initial:{key:"services",rows:$rows,columns:[{id:"name",label:"",min_width:0}]},properties:{style:"outline",saved_scroll:"services",scroll_ready:$s.saved_restore.done or $s.saved_restore.shown,reveal_row:$s.reveal_key,reveal_serial:$s.reveal_serial}},body_editor:{id:"body",kind:"editor",label:"JSON body (optional)",initial:$s.body,properties:{rows:7,placeholder:"JSON body (optional)",interactive:$s.call==nil and $s.dialog==nil}},call_button:{id:"call",kind:"button",label:"Call command",initial:"",properties:{text:"Call command",style:"primary",enabled:not $model.busy($s) and $s.connected and $s.dialog==nil and $model.command($s,$s.selection)!=nil}},clear_button:{id:"clear",kind:"button",label:"Clear body",initial:"",properties:{text:"Clear body",style:"secondary",enabled:not $model.busy($s) and $s.dialog==nil}},traffic_hidden:not $s.dock_open}
   for $k in keys($extra) $out[$k]=$extra[$k] end
   return $out
 end

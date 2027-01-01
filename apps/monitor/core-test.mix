@@ -6,6 +6,12 @@ $refused=false
 try $c.target("bad.node") catch $message $refused=true end
 if not $refused then raise("TARGET","Invalid node accepted") end
 $s=$c.initial()
+$hint=$c.project($s).waiting.properties
+if not ($hint.centered_justified and $hint.wrap and $hint.weak) then raise("EMPTY","Waiting hint") end
+for $online in [true,false]
+  $foot=$c.framed(merge($s,{connected:$online})).values["gold-status-text"]
+  if $foot.icon!=(if $online then "plug" else "unplug" end) then raise("STATUS","monitord connection") end
+end
 if $c.query($s).reverse!=false or not $s.reverse or $c.query($s).sort!="cpu" then raise("SORT","Match monitord's default descending CPU contract") end
 if len($c.project($s).table.initial.rows)!=0 then raise("EMPTY","No synthetic process rows") end
 -- Construct once: appending through a map field copies the growing list.

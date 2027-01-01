@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $core=require("core.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 fn registry($s)
   $out=[]
   for $a in $base
@@ -23,13 +24,23 @@ fn execute($s,$id)
     $service=if $r[0].kind=="request" then $r[0].to else $r[0].from end
     if $service=="(anon)" then raise("ARGUMENT","Anonymous service cannot be hidden") end
     if not contains($s.filter.hide,$service) then $s.filter.hide=push($s.filter.hide,$service) end
+  elif $id=="view.search" then $s.dialog="search"
+  elif $id=="help.shortcuts" then $s.dialog="shortcuts"
+  elif $id=="help.about" then $s.dialog="about"
+  elif $id=="view.mode" then
+    $s.theme_choice=$theme.action_edit($id,$s.theme_choice.mode ?? $s.theme_effective.mode)
   elif $id=="file.quit" then $s.window_close=true
   else raise("ARGUMENT","Unknown action") end
   return $s
 end
 fn intent($s,$a)
   if type($a)!="map" or type($a.id)!="string" then raise("ARGUMENT","intent id must be a string") end
-  if $a.id=="traffic" then
+  if $a.id=="command-search" and $s.dialog=="search" and $a.action=="choose" then
+    $s.dialog=nil
+    if $a.value!=nil then $s=execute($s,$a.value.command) end
+  elif $a.id=="help-dialog" and contains(["shortcuts","about"],$s.dialog) and $a.value.choice=="close" then
+    $s.dialog=nil
+  elif $a.id=="traffic" then
     if $a.action!="select" or type($a.value)!="map" then raise("ARGUMENT","traffic requires select and a key object") end
     if type($a.value.key)!="string" then raise("ARGUMENT","selection key must be a string") end
     if not any($s.rows,fn($r)=to_string($r.id)==$a.value.key) then raise("ARGUMENT","No such row") end

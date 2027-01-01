@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
+$layout=require("../../libraries/viu/mix/layout.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $nav=require("navigation.mix")
 $pages=require("pages.mix")
@@ -21,7 +22,7 @@ fn framed($s)
   $model=model($s)
   $free=$s.ui.dialog==nil
   $toolbar=map($frame.toolbar($actions.action_list($s).actions,{
-    leading:[{id:"sidebar.toggle",label:"Sidebar",icon:"panel-left",enabled:$free}],
+    leading:[$layout.pane_toggle("sidebar.toggle","sidebar.toggle","Sidebar",{toolbar:true,enabled:$free,selected:$s.nav.sidebar})],
     macros:{label:"Macros",enabled:$free},
     search:{label:"Search preferences",enabled:$free},
     shortcuts:{id:"help.shortcuts",label:"Keyboard shortcuts",enabled:$free},

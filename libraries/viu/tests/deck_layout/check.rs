@@ -864,6 +864,7 @@ fn real_workshop_and_dopus_rows_match_main_centred_cross_positions() {
             "right":{"id":"right-location","kind":"field","label":"","initial":"","properties":{"accessible_name":"Path","fill":true}}
         },
         "places_toggle":{"id":"places-toggle","kind":"button","label":"Show or hide Places","initial":"","properties":{"style":"icon","icon":"panel-left"}},
+        "properties_toggle":{"id":"properties-toggle","kind":"command-bar","label":"Properties panel","initial":[],"properties":{"hostable":false,"style":"gold","button_size":"toolbar"}},
         "up":{"id":"up","kind":"button","label":"Up to parent folder","initial":"","properties":{"style":"icon","icon":"arrow-up","enabled":true}},
         "__viu_metrics":{"height":600,"control_row_height":60,"item_spacing_x":8,"dialog_field_gap":4}
     });
