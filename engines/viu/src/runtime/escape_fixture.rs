@@ -103,7 +103,7 @@ impl Bar {
             match message {
                 // A key supplied by this fixture must never be classified as Bus input.
                 Outgoing::Fire(service, command, args)
-                | Outgoing::SceneInput(service, command, args, "physical") => {
+                | Outgoing::SceneInput(service, command, args, "physical", _) => {
                     calls.push((service, command, args))
                 }
                 Outgoing::Mode(output, edge, mode) => self.program.state.lock().unwrap().input(

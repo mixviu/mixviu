@@ -338,3 +338,10 @@ changes. viud's testkit
 `session_lock_popup` drives the behaviour with live clients, including the
 destroy-after-re-grab case.
 
+## xdg-foreign toplevel teardown
+
+viud calls `XdgForeignState::revoke_toplevel` from its xdg toplevel destroy
+hook. Revocation clears the imported parent and signals destruction to the
+importers even when the exporting client retains its export object. The
+`testkit` requester test holds the export across toplevel destruction.
+

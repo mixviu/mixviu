@@ -59,6 +59,7 @@ mod native_primitives;
 mod native_registration;
 mod native_theme;
 pub mod navigation_list;
+pub mod notice_queue;
 pub mod picture;
 pub mod raster;
 pub mod raster_decode;
@@ -68,7 +69,7 @@ pub mod raster_fit;
 mod registry_tests;
 mod sse;
 pub mod svg_image;
-mod video;
+pub mod video;
 
 mod drag_label;
 mod drag_paths;

@@ -13,6 +13,19 @@ on noded.observe.event
   $lost = $lost + $row.dropped_count
   if $row.from == "scout" and $row.message_type != "response" then push($sent, $row.command) end
 end
+$events = []
+on scout.triggered
+  push($events, {topic: $event.headers.topic, body: $event.args})
+end
+on scout.completed
+  push($events, {topic: $event.headers.topic, body: $event.args})
+end
+on fixture.events kind "query"
+  reply(0, json_encode({events: $events}))
+end
+subscribe("scout.triggered")
+subscribe("scout.completed")
+
 on fixture.traffic kind "query"
   reply(0, json_encode({sent: $sent, lost: $lost, subscription: $subscription}))
 end
