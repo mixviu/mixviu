@@ -821,7 +821,17 @@ pub(crate) async fn deliver_local(
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
     let attempt = crate::sieve::delivery::ScheduledAttempt::new(queue_id);
-    deliver_local_bytes(db, store, &account, &data, from, to, Some(attempt), submitter).await
+    deliver_local_bytes(
+        db,
+        store,
+        &account,
+        &data,
+        from,
+        to,
+        Some(attempt),
+        submitter,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1163,7 +1173,17 @@ mod cleanup_regressions {
             vec![fresh],
             "terminal local recipients must not starve fresh local work"
         );
-        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org", fresh, None).await?;
+        deliver_local(
+            &db,
+            &store,
+            1,
+            fresh_hash,
+            "",
+            "fresh@example.org",
+            fresh,
+            None,
+        )
+        .await?;
         recipient_result(
             &db.conn,
             fresh,

@@ -24,6 +24,11 @@ use key::{Creation, InvalidKey, Key};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+#[cfg(test)]
+tokio::task_local! {
+    static AFTER_FIRST: Arc<tokio::sync::Notify>;
+}
+
 /// EmailSubmission/set — queue messages for outbound delivery.
 pub async fn set(
     db: &Db,
@@ -49,7 +54,11 @@ pub async fn set(
         )
         .await;
     }
-    Ok(set_immediate(db, mailstore, aliases_runtime, account_id, args).await?.0)
+    Ok(
+        set_immediate(db, mailstore, aliases_runtime, account_id, args)
+            .await?
+            .0,
+    )
 }
 
 /// Return fresh creation references separately so implicit Email/set actions
@@ -79,8 +88,18 @@ pub(super) async fn set_immediate(
                 .iter()
                 .all(|key| args.get(key).is_none_or(serde_json::Value::is_null));
             let result = key::create(db, account_id, obj, |key| {
-                create_submission(db, mailstore, aliases_runtime, account_id, obj, legacy_sent_move, true, key)
-            }).await;
+                create_submission(
+                    db,
+                    mailstore,
+                    aliases_runtime,
+                    account_id,
+                    obj,
+                    legacy_sent_move,
+                    true,
+                    key,
+                )
+            })
+            .await;
             match result {
                 Ok(Creation::Fresh((id, send_at, state))) => {
                     committed_state = state.to_string();
@@ -151,7 +170,18 @@ pub(crate) async fn create_bus_submission(
     account_id: i32,
     obj: &serde_json::Value,
 ) -> Result<Uuid> {
-    Ok(create_submission(db, mailstore, aliases_runtime, account_id, obj, true, false, Key::default()).await?.0)
+    Ok(create_submission(
+        db,
+        mailstore,
+        aliases_runtime,
+        account_id,
+        obj,
+        true,
+        false,
+        Key::default(),
+    )
+    .await?
+    .0)
 }
 
 #[derive(Debug)]
@@ -324,12 +354,17 @@ async fn create_submission(
         if !seen.insert(addr) {
             continue;
         }
-        let targets = crate::props::aliases::recipient_accounts(aliases_runtime, &db.conn, addr).await?;
+        let targets =
+            crate::props::aliases::recipient_accounts(aliases_runtime, &db.conn, addr).await?;
         if targets.is_empty() {
             remote.push(addr.clone());
         }
         for target in targets {
-            local.entry(target.id).or_insert_with(|| (target.email, Vec::new())).1.push(addr.clone());
+            local
+                .entry(target.id)
+                .or_insert_with(|| (target.email, Vec::new()))
+                .1
+                .push(addr.clone());
         }
     }
     let inline = if local.is_empty() {
@@ -373,7 +408,8 @@ async fn create_submission(
         });
         let result = queue::deliver_local(
             db, mailstore, account, blob_hash, &from_addr, &recipient, id, submitter,
-        ).await;
+        )
+        .await;
         let settled = match result {
             Ok(reply) => queue::finish_inline(db, id, Some(reply)).await,
             Err(error) => {
@@ -383,6 +419,10 @@ async fn create_submission(
         };
         if let Err(error) = settled {
             tracing::error!(queue_id=id,%error,"Local receipt pending recovery");
+        }
+        #[cfg(test)]
+        if AFTER_FIRST.try_with(|signal| signal.notify_one()).is_ok() {
+            std::future::pending::<()>().await;
         }
     }
     drop(inline);
@@ -441,7 +481,9 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         .into());
     }
 
-    let include_key = args["properties"].as_array().is_some_and(|names| names.iter().any(|name| name == key::PROPERTY));
+    let include_key = args["properties"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name == key::PROPERTY));
     let conn = db.conn.clone();
     let (submissions, not_found, state) = tokio::task::spawn_blocking(move || {
         let conn = conn

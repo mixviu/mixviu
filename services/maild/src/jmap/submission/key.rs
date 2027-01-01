@@ -70,7 +70,12 @@ impl Key {
             .ok_or(InvalidKey)?;
         // Hash the request, including relative hold parameters, before looking
         // at the draft or the clock. serde_json sorts object keys.
-        let payload = (&obj["emailId"], &obj["identityId"], &obj["envelope"], &obj["sendAt"]);
+        let payload = (
+            &obj["emailId"],
+            &obj["identityId"],
+            &obj["envelope"],
+            &obj["sendAt"],
+        );
         let digest = blake3::hash(&serde_json::to_vec(&payload)?);
         Ok(Self {
             value: Some(value.to_owned()),
@@ -86,14 +91,22 @@ impl Key {
         let hash = self.hash.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-            let row = conn.query_row(
-                "SELECT s.id,s.send_at,s.payload_hash,h.thread_id
+            let row = conn
+                .query_row(
+                    "SELECT s.id,s.send_at,s.payload_hash,h.thread_id
                  FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
                  WHERE s.account_id=?1 AND s.submission_key=?2",
-                params![account, key],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)),
-            ).optional()?;
+                    params![account, key],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
             let Some((id, send_at, saved, thread)) = row else {
                 return Ok(None);
             };

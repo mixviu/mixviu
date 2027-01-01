@@ -7,6 +7,8 @@ use crate::mailstore::{ListOpts, MailboxRole};
 use crate::runtime::{BuiltMaild, RuntimeOpts, build_runtime};
 use std::time::Duration;
 
+mod send_once;
+
 const MESSAGE: &[u8] = b"From: alice@example.com\r\nTo: bob@example.com\r\nBcc: hidden@example.net\r\nResent-Bcc: hidden@example.net\r\nSubject: original\r\nMessage-ID: <held@example.com>\r\n\r\nOriginal body.\r\n";
 
 fn config(dir: &tempfile::TempDir) -> crate::config::Config {

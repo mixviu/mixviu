@@ -808,7 +808,17 @@ pub(in crate::jmap) async fn set(
         let result = key::create(db, account, object, |token| async move {
             let hold = match filing {
                 Ok(filing) => {
-                    prepare(db, store, aliases, account, object, filing, replacement, now).await
+                    prepare(
+                        db,
+                        store,
+                        aliases,
+                        account,
+                        object,
+                        filing,
+                        replacement,
+                        now,
+                    )
+                    .await
                 }
                 Err(property) => Err(Rejected(json!({
                     "type":"invalidProperties","properties":[property]
@@ -820,7 +830,8 @@ pub(in crate::jmap) async fn set(
                 hold
             });
             commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await
-        }).await;
+        })
+        .await;
         match result {
             Ok(Creation::Replay(answer)) => {
                 created.insert(key, answer);
