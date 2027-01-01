@@ -182,7 +182,10 @@ pub async fn cancel(
             // and the delivery lock keeps the worker away from it.
             busy()?;
             conn.query_row(
-                "SELECT local_account_id,COALESCE(unixepoch(created_at),0),
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM smtp_delivery WHERE queue_id=?1
+                            AND target<>'' AND status IN ('queued','deferred'))
+                        THEN local_account_id END,
+                        COALESCE(unixepoch(created_at),0),
                         EXISTS(SELECT 1 FROM scheduled_queue_payloads WHERE source_queue_id=?1)
                  FROM smtp_queue WHERE id=?1",
                 [id],
@@ -192,14 +195,15 @@ pub async fn cancel(
         };
         let Some((local, created, redirected)) = row else { return Ok(false); };
         // A receipt can be lost after its copy was filed. Such a mail has
-        // arrived; the worker recognises the copy and settles the row.
+        // arrived; the worker recognises the copy and settles the row. With
+        // the local receipt settled, what is left of the row can be cancelled.
         // Neither database lock spans access to the other store.
-        let filed = match local {
-            Some(account) => mailboxes.filed_from_queue(account, id, created)?,
+        let arrived = match local {
+            Some(account) => redirected || mailboxes.filed_from_queue(account, id, created)?,
             None => false,
         };
         anyhow::ensure!(
-            !filed && !redirected,
+            !arrived,
             "queue entry {id} has already been delivered, at least in part; the delivery worker finishes it"
         );
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;

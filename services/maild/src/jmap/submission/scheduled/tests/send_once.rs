@@ -596,6 +596,38 @@ async fn cancel_takes_a_row_that_filed_nothing_despite_an_old_mark() {
 }
 
 #[tokio::test]
+async fn cancel_takes_the_remote_rest_of_a_row_that_was_filed_locally() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    execute(
+        state,
+        "CREATE TEMP TRIGGER fail_receipt BEFORE UPDATE OF status ON smtp_delivery
+        BEGIN SELECT RAISE(ABORT,'lost receipt'); END",
+    );
+    submit(state, &immediate(draft(state))).await;
+    assert_eq!(copies(state), [1, 1]);
+    execute(state, "DROP TRIGGER fail_receipt");
+    let id = count(state, "SELECT max(id) FROM smtp_queue");
+    let cancel = || queue::cancel(&state.db, &state.mailstore, id, "operator");
+    assert!(cancel().await.is_err());
+    execute(
+        state,
+        &format!(
+            "UPDATE smtp_delivery SET status='delivered' WHERE queue_id={id};
+             INSERT INTO smtp_delivery(queue_id,recipient) VALUES({id},'remote@example.net')"
+        ),
+    );
+    assert!(cancel().await.unwrap());
+    let receipts = |status: &str| {
+        count(
+            state,
+            &format!("SELECT count(*) FROM smtp_delivery WHERE queue_id={id} AND status='{status}'"),
+        )
+    };
+    assert_eq!((receipts("delivered"), receipts("bounced")), (1, 1));
+}
+
+#[tokio::test]
 async fn worker_retries_failed_first_attempt_without_flush_or_restart() {
     let dir = tempfile::tempdir().unwrap();
     let built = runtime(&config(&dir), true).await;
