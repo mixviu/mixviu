@@ -19,6 +19,7 @@ $CONTENT_MAX = 1048576
 $DIRS_MAX = 16
 $PATH_MAX = 4096
 $TITLE_MAX = 200
+$ASK_TEXT_MAX = 900
 $OPTIONS_MAX = 8
 
 fn _usage($message)
@@ -710,14 +711,45 @@ fn permission_result($option_id)
   return {outcome: {outcome: "selected", optionId: $option_id}}
 end
 
+-- Text that a person approves is shown as it is. A character that can't be
+-- seen, or that turns the text around, shows as its code, for example
+-- [U+202E]; a tab is a space. Lines stay lines. Returns the text, at most
+-- $max characters, and how many characters of $s are not in it.
+fn literal_text($s, $max)
+  $out = []
+  $size = 0
+  for $c in chars(slice($s, 0, $max))
+    $part = if $c == "\t" then " " elif $c == " " or $c == "\n" or not re_match($c, "[\\p{C}\\p{Z}]") then $c else sprintf("[U+%04X]", ord($c)) end
+    if $size + len($part) > $max then break end
+    push($out, $part)
+    $size = $size + len($part)
+  end
+  return {text: join($out, ""), missing: len($s) - len($out)}
+end
+
+-- The notification for a permission request: {summary, body}. The title is the
+-- agent's text, whole; secrets leave it here, once. What doesn't fit is counted, and the
+-- count stands above the text, where no text can push it out of sight.
+fn ask_card($agent, $call, $session, $cwd, $secrets = [])
+  $c = if type($call) == "map" then $call else {} end
+  $wants = if $c.kind == "execute" then "run a command" elif $c.kind == "edit" then "change files" else "use a tool" end
+  $shown = literal_text(if type($c.title) == "string" then redact($c.title, $secrets) else "(the agent didn't say what)" end, $ASK_TEXT_MAX)
+  $where = literal_text(replace(redact($cwd, $secrets), "\n", " "), 200)
+  $head = "In " .. $where.text .. (if $where.missing > 0 then "…" else "" end) .. ", session " .. $session
+  if $shown.missing > 0 then $head = $head .. "\n" .. to_string($shown.missing) .. " more characters don't fit here" end
+  return {summary: literal_text(redact($agent, $secrets), 60).text .. " wants to " .. $wants, body: $head .. "\n" .. $shown.text .. (if $shown.missing > 0 then "…" else "" end)}
+end
+
 -- The agent.permission.requested body: the agent's text is bounded, so a
--- hostile request cannot push a huge payload to every subscriber.
-fn permission_topic($session, $key, $params)
-  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then slice($params.toolCall.title, 0, $TITLE_MAX) else nil end
+-- hostile request cannot push a huge payload to every subscriber. Secrets leave
+-- each text while it is whole: after a cut, half of one could stay.
+fn permission_topic($session, $key, $params, $secrets = [])
+  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then redact($params.toolCall.title, $secrets) else nil end
+  if $title != nil and len($title) > $TITLE_MAX then $title = slice($title, 0, $TITLE_MAX - 1) .. "…" end
   $options = []
   for each $o in $params.options ?? []
     if len($options) < $OPTIONS_MAX and type($o) == "map" and type($o.optionId) == "string" and $o.kind != "allow_always" then
-      push($options, {optionId: slice($o.optionId, 0, 64), name: slice(to_string($o.name ?? ""), 0, 64), kind: $o.kind})
+      push($options, {optionId: slice($o.optionId, 0, 64), name: slice(redact(to_string($o.name ?? ""), $secrets), 0, 64), kind: $o.kind})
     end
   end
   return {session: $session, request: slice($key, 0, 64), title: $title, options: $options}

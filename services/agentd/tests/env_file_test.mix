@@ -74,6 +74,13 @@ try
   check("keys and envelope identities are preserved", deep_eq($a.redact_envelope($e, ["ent", "0"]), $e))
   $card = $a.redact_envelope($a.permission_topic("session-0", "request-0", {toolCall: {title: "toolCall secret-token"}, options: [{optionId: "option-0", kind: "allow_once", name: "options secret-token"}]}), ["toolCall", "options", "secret-token", "0"])
   check("permission card is built from raw schema then only text is scrubbed", $card.session == "session-0" and $card.request == "request-0" and $card.title == "[redacted] [redacted]" and $card.options[0].name == "[redacted] [redacted]" and $card.options[0].optionId == "option-0")
+  $secret = ["my-provider-token"]
+  $split = $a.permission_topic("s", "r", {toolCall: {title: repeat("x", 190) .. "my-provider-token"},
+    options: [{optionId: "my-provider-token", kind: "allow_once", name: repeat("n", 60) .. "my-provider-token"}]}, $secret)
+  check("a secret across a cut leaves no part of itself", not contains($split.title, "my-") and not contains($split.options[0].name, "my-"))
+  check("an option keeps its id", $split.options[0].optionId == "my-provider-token")
+  $card = $a.ask_card("c", {title: repeat("x", $a.ASK_TEXT_MAX - 5) .. "my-provider-token"}, "s", repeat("w", 195) .. "my-provider-token", $secret)
+  check("nor on the notification", not contains($card.body, "my-"))
   $e = {kind: "error", error: {data: {request: {headers: "Bearer my-provider-token"}}}}
   check("nested request maps are payload", $a.redact_event({}, $e, ["my-provider-token"]).events[0].error.data.request.headers == "Bearer [redacted]")
   $e = {kind: "tool_call", session: "session-token", turn: "turn-token", request: "request-token", origin: "origin-token",

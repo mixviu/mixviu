@@ -212,7 +212,7 @@ end
 fn _approval($st, $m, $kind, $title)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = $m.id
-  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  $call = {toolCallId: $m.params.itemId ?? $key, title: $title, kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
     params: {sessionId: $st.thread, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
 end
