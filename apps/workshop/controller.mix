@@ -3,7 +3,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("theme.mix")
 $macros=require("macro.mix")
-$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$history_flow=require("history-flow.mix");$health_flow=require("health-flow.mix");$counter=require("counter.mix")
+$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$history_flow=require("history-flow.mix");$health_flow=require("health-flow.mix");$picture=require("picture.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
 $projection=require("presentation.mix")
 fn result($s,$body) return {state:$s,rc:0,body:$body,deferred:false} end
@@ -105,6 +105,10 @@ fn execute($s,$id,$origin)
   elif $id=="mesh.ping" then return $mesh_flow.ping($s)
   elif $id=="bus.health" then $s=start_check($s,nil,nil)
   elif $id=="mesh.replay" then $s=show_replay($s,not $history_flow.replaying($s),nil,nil)
+  elif $id=="mesh.programs" then
+    $on=not $s.picture.on;$s.picture=merge($picture.initial(),{on:$on})
+    if $on and $s.row_key!="nodes:mesh" then $s=select_row($s,"nodes:mesh").state end
+    $s=$history_flow.turn($s,$mesh.now_ms())
   elif $id=="bus.observe" then $s=$mesh_flow.queue($s,"observe",{on:$s.subscription==nil},nil)
   elif starts_with($id,"view.traffic.") then $s.dock_side=strip_prefix($id,"view.traffic.")
   else

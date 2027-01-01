@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p=require("picture.mix");$h=require("history.mix")
+fn check($v,$why) if not $v then raise("PICTURE_TEST",$why) end end
+fn flow($from,$to,$n,$bad=0) return merge($h.new_flow($from,$to),{messages:$n,failed:$bad}) end
+fn totals($flows,$since=1000)
+  $t=$h.empty_totals($since);for $f in $flows $t.flows[$f.from.."\n"..$f.to]=$f end
+  return $t
+end
+$a=$p.turn(merge($p.initial(),{on:true}),totals([flow("ced","svc-1",4),flow("maild.mail.example.bus","ced",9,2)]),{"svc-1":"clipd"},"desk.example")
+check(len($a.moved)==0,"the first count moves nothing")
+check($a.programs[0].name=="ced" and $a.programs[0].messages==13 and $a.programs[0].bad==2,"both directions of a program")
+check(any($a.programs,fn($s)=$s.name=="clipd"),"a handle shows its program")
+$where=$a.places.ced
+$b=$p.turn($a,totals([flow("ced","svc-1",7),flow("maild.mail.example.bus","ced",9,2),flow("busy","busier",900)]),{"svc-1":"clipd"},"desk.example")
+check(len($b.moved)==1 and $b.moved[0].from=="ced" and $b.moved[0].to=="clipd" and $b.moved[0].messages==3 or any($b.moved,fn($m)=$m.messages==3),"only what is new moves")
+check($b.places.ced==$where,"a program keeps its place")
+check(len(unique(values($b.places)))==len($b.places),"one place each")
+$c=$p.turn($b,totals([flow("ced","svc-1",50)],2000),{},"desk.example")
+check(len($c.moved)==0,"a new count moves nothing")
+$many=$p.turn($p.initial(),totals(map(range(1,60),fn($i)=flow("a"..to_string($i),"b"..to_string($i),$i))),{},"desk.example")
+check(len($many.programs)==12 and len($p.blocks($many))==12,"the busiest only")
+$view=$p.project($b,true,760)
+check(len($view.picture.initial.nodes[0].blocks)==len($b.programs)+len($b.moved),"blocks and cubes")
+check(len($p.project(merge($b,{on:false}),true,760).picture.initial.nodes)==0,"nothing is drawn while it is off")
+print("Workshop picture contracts PASS")

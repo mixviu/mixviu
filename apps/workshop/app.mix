@@ -180,7 +180,7 @@ on workshop.intent
     if $a.action=="select" then $state=$controller.open_row($state,split($a.value.key,"#")[0]) end
   elif $a.id=="health-check" then $state=$controller.start_check($state,nil,nil)
   elif $a.id=="subject-check" then $state=$controller.check_selected($state)
-  elif contains(["mesh-ping","mesh-start","mesh-replay"],$a.id) then $out=$controller.execute($state,{"mesh-ping":"mesh.ping","mesh-start":"bus.observe","mesh-replay":"mesh.replay"}[$a.id],"ui");$state=$out.state
+  elif contains(["mesh-ping","mesh-start","mesh-replay","picture-switch"],$a.id) then $out=$controller.execute($state,{"mesh-ping":"mesh.ping","mesh-start":"bus.observe","mesh-replay":"mesh.replay","picture-switch":"mesh.programs"}[$a.id],"ui");$state=$out.state
   elif starts_with($a.id,"agent-") then $state=$agent_ui.intent($state,$a,$event.headers)
   elif starts_with($a.id,"stream-") then $state=$stream_ui.intent($state,$a,$event.headers)
   elif $a.id=="macro-source" then

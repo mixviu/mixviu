@@ -10,7 +10,7 @@ fn menus($s)
   for $menu in ["File","Edit","View","Bus","Macros","Help"]
     $children=[];$last=nil;$theme=[];$theme_group=nil;$placement=[]
     for $a in filter($actions,fn($a)=$a.menu==$menu)
-      $group=if contains(["file.quit","edit.copy","mesh.ping","mesh.replay","bus.health","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
+      $group=if contains(["file.quit","edit.copy","mesh.ping","mesh.replay","mesh.programs","bus.health","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
       -- Prefix checks stay explicit: identifiers are public command data.
       $is_theme=starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode.") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.")
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}
