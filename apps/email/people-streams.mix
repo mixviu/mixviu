@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals contact_cache wire_sessions
+-- lint: globals entries active push push_initial push_close push_open push_timer push_event people_enabled people_open wire_generations
+-- Use the same event stream policy for the other open branches. The host
+-- admits four streams. Always reserve one for the selected address.
+$people_streams={}
+fn people_stream_sync($id,$keep)
+  global $push,$people_streams
+  $saved=$push
+  try
+    $generation=$wire_generations[$id] ?? 0
+    $push=$people_streams[$id] ?? merge($push_initial,{account:$id,background:true,epoch:$generation})
+    if not $keep or $push.epoch!=$generation then
+      push_close()
+      $people_streams=delete($people_streams,$id)
+      return
+    end
+    if $push.state=="off" then push_open(time()) end
+    $people_streams[$id]=$push
+  finally
+    $push=$saved
+  end
+end
+fn people_streams_sync($enabled)
+  $wanted=[]
+  if $enabled then
+    for $entry in $entries
+      $id=$entry.id
+      if $id!=$active and ((people_enabled($id) and people_open($id)) or $contact_cache.supported($wire_sessions[$id])) then push($wanted,$id) end
+      if len($wanted)==3 then break end
+    end
+  end
+  for $id in keys($people_streams)
+    if not contains($wanted,$id) or $people_streams[$id].epoch!=($wire_generations[$id] ?? 0) then people_stream_sync($id,false) end
+  end
+  for $id in $wanted
+    if $people_streams[$id]==nil then people_stream_sync($id,true) end
+  end
+end
+fn people_stream_dispatch($kind,$payload)
+  global $push,$people_streams
+  $saved=$push
+  for $id in keys($people_streams)
+    $stream=$people_streams[$id]
+    if $kind=="timer" and $payload.background!=$id then continue end
+    if $kind=="stream" and ($stream.id==nil or $stream.id!=$payload.id) then continue end
+    try
+      $push=$stream
+      if $kind=="timer" then push_timer($payload,time())
+      else push_event($payload,time()) end
+      $people_streams[$id]=$push
+    finally
+      $push=$saved
+    end
+    return
+  end
+end

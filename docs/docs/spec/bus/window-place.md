@@ -64,6 +64,18 @@ one value on a grab transition and `windows.s<ID>.resizing` when that flag
 flips. Geometry keeps its existing delta cadence during a drag. Window rows
 are hidden while the session is locked.
 
+## Transient parents
+
+`comp.windows.list`, `windows.s<ID>` and `surfaces.s<ID>` expose the read-only
+`transient_for` field. It is the session-local id of the transient's parent
+window row, or `null` if there is no such row. A surface that is not a mapped
+managed toplevel also reads `null`. The surface-tree `parent` field still
+identifies a popup or subsurface's parent surface.
+
+The normal `props.changed` stream reports a leaf change when the projected
+relation changes. For example, a mapped requester's `transient_for` becomes
+`null` when its parent closes.
+
 Stacking uses the existing workspace band and normal raise order for equal
 z values. Compositor-marked drawables remain barriers, and lock, OSD and
 other compositor bands remain above client windows. The scale and translation

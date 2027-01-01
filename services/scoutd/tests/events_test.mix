@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- What wakes a Scout, and what doesn't.
+$t = require("fixtures/case.mix")
+$mail = "example.mail.arrived"
+
+fn events($ctx)
+  $t.define([$t.scout("control", ["example.control"]), $t.scout("free", [$mail])], 4)
+  $t.flush()
+  $t.check($t.sent("topic.subscribe") == 3, "one subscription for the settings and one for each topic")
+
+  $before = $t.traffic()
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "spam"}) end) == "No match", "a false check says so")
+  $t.flush()
+  $quiet = filter(slice($t.traffic(), len($before)), fn($name) = $name == "topic.publish")
+  $t.check(len($quiet) == 2 and len($t.rows("mail")) == 0 and len($t.rows("free")) == 0,
+    "a false check publishes nothing and writes no row")
+
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "The rule matched", "a true check runs")
+  $t.flush()
+  $rows = $t.rows("mail")
+  $run = $rows[0].ref
+  $t.check(deep_eq(map($rows, fn($r) = $r.kind), ["triggered", "completed"]) and $rows[1].ref == $run and
+    re_match($rows[0].ts_utc, 'Z$') and deep_eq($rows[0].data, {scout: "mail", run: $run, cause: "topic"}) and
+    deep_eq($rows[1].data, {scout: "mail", run: $run, result: "matched"}), "one run is two rows with one id")
+  $t.check(deep_eq($t.published("mail"), [{topic: "scout.triggered", body: $rows[0].data},
+    {topic: "scout.completed", body: $rows[1].data}]), "and two events, in order, with ids only")
+
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "Already reported", "the cooldown holds")
+  $t.flush()
+  $t.check(len($t.rows("mail")) == 2 and len($t.published("mail")) == 2, "a match inside it leaves no trace")
+  $t.check(len($t.rows("free")) == 4, "without a cooldown each event is a run")
+
+  -- The sender chooses the command inside its event. Only the topic counts.
+  -- `bus.connected` is not in the list: Mix refuses a Bus message of that name.
+  for $command in ["scout.execute", "bus.gap", "settingsd.desktop.keys.default.scouts"]
+    $n = len($t.rows("free"))
+    $_ = $t.next_run("free", fn() $t.event($mail, {folder: "inbox"}, {command: $command}) end)
+    $t.check(len($t.rows("free")) == $n + 2, "an event that calls itself " .. $command .. " is one event")
+  end
+  $t.check($t.reads() == 1, "and none of them starts a read of the settings")
+
+  $n = len($t.rows("free"))
+  $peer = $t.serve($ctx, "remote", "fixtures/publisher.mix", true)
+  try
+    $t.call("remote", "fixture.publish", {topic: $mail, body: {folder: "inbox"}})
+  finally
+    kill($peer, 9)
+  end
+  $t.flush()
+  $t.check(len($t.rows("free")) == $n, "an event from off the node wakes nobody")
+
+  $t.change({"scouts.free.enabled": false})
+  $t.until(fn() = $t.summary("free").state == "paused", "pause lands")
+  $t.flush()
+  $t.check($t.sent("topic.unsubscribe") == 0, "a topic that another Scout watches stays")
+  $t.change({"scouts.mail.enabled": false, "scouts.old.enabled": false})
+  $t.until(fn() = $t.summary("mail").state == "paused", "the others pause")
+  $t.flush()
+  $t.check($t.sent("topic.unsubscribe") == 1, "the last one takes the subscription with it")
+  $t.event($mail, {folder: "inbox"}, {retain: true})
+  $t.flush()
+  $t.change({"scouts.free.enabled": true})
+  $t.until(fn() = $t.summary("free").state == "watching", "resume lands")
+  $t.flush()
+  $t.check(len($t.rows("free")) == $n, "the event the broker kept from the pause is no news")
+  $_ = $t.next_run("free", fn() $t.event($mail, {folder: "inbox"}) end)
+  $t.check(len($t.rows("free")) == $n + 2, "the next one is")
+end
+
+$t.run_case(fn($ctx) events($ctx) end)

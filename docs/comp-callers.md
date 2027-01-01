@@ -341,6 +341,14 @@ combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
 
+## Finding a window's requester
+
+Read `transient_for` on `comp.windows.list` rows to find dialogs belonging to
+a window id. For a file requester, check its app id and title as well. A
+requester without a parent window row has `transient_for: null`. The
+compositor also exposes the field through `windows.s<ID>` and
+`surfaces.s<ID>`, with ordinary `props.changed` deltas.
+
 ## Capture admission
 
 `comp.capture.frame` and `comp.record.start|marker|stop` require a protected

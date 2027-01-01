@@ -130,6 +130,8 @@ pub enum DkimOutcome {
 
 #[derive(Debug, Clone)]
 pub struct DkimSignatureResult {
+    /// Header names in this signature's h= list, including oversigned fields.
+    pub signed_headers: Vec<String>,
     pub d: String, // signing domain
     pub s: String, // selector
     pub result: DkimSignatureOutcome,
@@ -373,6 +375,7 @@ pub fn default_signed_headers() -> Vec<HeaderSpec> {
         HeaderSpec::Single("MIME-Version".into()),
         HeaderSpec::Single("Content-Type".into()),
         HeaderSpec::Single("Content-Transfer-Encoding".into()),
+        HeaderSpec::Single("Content-Disposition".into()),
         HeaderSpec::Single("List-Id".into()),
         HeaderSpec::Single("List-Help".into()),
         HeaderSpec::Single("List-Unsubscribe".into()),
@@ -413,5 +416,22 @@ mod tests {
             })
             .collect();
         assert_eq!(oversigned, vec!["From"]);
+        // `verifiedFrom` on the other side asks for each of these that a mail has.
+        for name in [
+            "To",
+            "Cc",
+            "Subject",
+            "Date",
+            "Sender",
+            "Content-Type",
+            "Content-Transfer-Encoding",
+            "Content-Disposition",
+        ] {
+            assert!(
+                hs.iter()
+                    .any(|h| matches!(h, HeaderSpec::Single(n) if n == name)),
+                "{name}"
+            );
+        }
     }
 }

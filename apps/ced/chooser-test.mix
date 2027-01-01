@@ -76,6 +76,8 @@ end
   $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},keys:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
+  verify(not has_key($chooser.request_body($job.payload,nil),"parent_window") and $chooser.request_body($job.payload,"wayland:fixture").parent_window=="wayland:fixture","Send only an available window handle")
+  verify(not has_key($r.state.chooser.body,"parent_window"),"The pending chooser state holds no window handle")
   verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
   $deadline=json_parse(read_file(path_join($dir,"timer.json")))
   verify($deadline.id=="file-chooser-deadline" and $deadline.delay==90000 and $deadline.value.correlation==$job.payload.correlation,"Open arms the overall deadline before the acknowledgement")

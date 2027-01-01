@@ -49,6 +49,8 @@ pub struct Frame {
 /// crossed. Scripts see this as the optional second `catch` binding.
 #[derive(Debug, Clone)]
 pub struct ErrorInfo {
+    /// Evaluator provenance only. A script can raise the same code and message.
+    pub(crate) shutdown_interrupt: bool,
     pub code: String,
     pub message: String,
     pub details: crate::value::Value,
@@ -63,6 +65,7 @@ impl ErrorInfo {
     /// function boundary — see `Evaluator::snapshot_error`).
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         ErrorInfo {
+            shutdown_interrupt: false,
             code: code.into(),
             message: message.into(),
             details: crate::value::Value::Nil,

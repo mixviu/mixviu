@@ -76,6 +76,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         }
     }
     let input_path = Path::new(&input);
+    if probe && (input_path.is_dir() || input_path.extension().is_some_and(|ext| ext == "vfl")) {
+        return print_probe(av::render::probe_vfl(input_path)?);
+    }
     let decoded_command = |path: &Path, needs_video: bool| {
         let mut argv = vec![
             OsString::from("av"),

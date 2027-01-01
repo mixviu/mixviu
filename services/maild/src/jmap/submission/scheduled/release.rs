@@ -436,6 +436,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 key: id,
                 owner: crate::mailstore::FilingOwner::Sent(id),
             }),
+            None,
         )?;
         Ok(Some(item))
     })

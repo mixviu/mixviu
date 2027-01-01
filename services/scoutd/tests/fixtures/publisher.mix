@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Publishes for a test that needs a sender other than itself.
+on fixture.publish
+  $a = $event.args
+  $rc_publish = publish($a.topic, json_encode($a.body))
+  reply($rc_publish, "{}")
+end
