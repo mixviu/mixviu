@@ -10,7 +10,7 @@ $secret = $mail.secrets()
 -- Match Email's session binding (apps/email/wire.mix).
 $binding = {instance: env("MIX_INSTANCE", env("MIX_SETTINGS_INSTANCE", hostname())), profile: "default"}
 -- lint: globals S
-$S = {accounts: {}, live: {}, open: {}, results: {}, timers: {}, saved: {}, ready: false}
+$S = {accounts: {}, live: {}, open: {}, results: {}, timers: {}, restarts: {}, again: nil, saved: {}, ready: false}
 $disk = nil
 if is_file($file) then
   try
@@ -37,6 +37,8 @@ end
 fn save()
   $shown = {}
   for $id in keys($S.live) $shown[$id] = $S.live[$id].shown end
+  -- Of an account that is switched off: what rings on must not come again.
+  for $id in keys($S.saved) $shown[$id] = $S.saved[$id] end
   $disk = {shown: $shown, open: $S.open}
   if deep_eq($disk, $S.last) then return end
   if not is_dir($dir) then mkdir($dir, {parents: true}) end
@@ -71,6 +73,13 @@ end
 -- promotion, otherwise its withdrawal would trigger another failed try.
 fn render($slots = 3)
   if not $S.ready then return end
+  for $key in keys($S.open)
+    if ($S.open[$key] ?? {}).unsure == true then settled($key) end
+  end
+  -- A pressed button must not wait for the next alarm.
+  if $S.again == nil and any(values($S.open), fn($v) = $v.unsure == true) then
+    $S.again = timer_once(30, "alarms")
+  end
   $p = $cards.plan($S.live, $S.open, $slots)
   for $key in $p.close
     if not contains(["old", "rest"], $key) and not withdraw($key) then return end
@@ -120,8 +129,18 @@ fn halt($id, $why)
   end
   state($id, $why)
 end
+-- What is under way belongs to the old login. Nobody learns any more whether
+-- a mark arrived, so its card comes back.
+fn forget($id)
+  $S.accounts[$id].busy = nil
+  $S.accounts[$id].jobs = []
+  for $pair in keys(($S.live[$id] ?? {}).shown ?? {})
+    if $S.live[$id].shown[$pair] == "marking" then $S.live[$id].shown[$pair] = "failed" end
+  end
+end
 fn start_child($id)
   halt($id, "connecting")
+  forget($id)
   $c = $S.accounts[$id].conf
   $public = {id: $id, email: $c.email, url: $c.url, ca_path: $c.ca_path}
   $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix", json_encode($public)],
@@ -195,6 +214,18 @@ on alarms.request
 end
 on timer.tick
   if not internal() then return end
+  if $event.args.id == $S.again then
+    $S.again = nil
+    render()
+    return
+  end
+  $id = $S.restarts[$event.args.id]
+  if $id != nil then
+    $S.restarts = delete($S.restarts, $event.args.id)
+    $a = $S.accounts[$id]
+    if $a != nil and $a.conf.enabled and $a.watch == nil and $a.state == "connecting" then start_child($id) end
+    return
+  end
   $id = $S.timers[$event.args.id]
   if $id == nil then return end
   $S.timers = delete($S.timers, $event.args.id)
@@ -207,6 +238,7 @@ on proc.line
   $id = $e.tag
   if starts_with($e.line, "open ") then
     $S.accounts[$id].account = substr($e.line, 5)
+    $S.accounts[$id].wait = nil
     state($id, "open")
     enqueue($id)
   elif $e.line == "look" then
@@ -219,7 +251,12 @@ on proc.watch_exited
   $e = $event.args
   if not internal() or ($S.accounts[$e.tag] ?? {}).watch != $e.watch then return end
   $S.accounts[$e.tag].watch = nil
-  if not contains(["waiting", "refused"], $S.accounts[$e.tag].state) then start_child($e.tag) end
+  if contains(["waiting", "refused"], $S.accounts[$e.tag].state) then return end
+  -- The child should never end by itself. If it does, not in a circle.
+  $wait = $S.accounts[$e.tag].wait ?? 0.5
+  $S.accounts[$e.tag].wait = min(30, $wait * 2)
+  state($e.tag, "connecting")
+  $S.restarts[timer_once($wait, "alarms")] = $e.tag
 end
 
 -- Treat the topic only as a hint. Verify the recorded request and outcome
@@ -227,7 +264,12 @@ end
 fn settled($key)
   $v = $S.open[$key]
   $r = notify_call("notify.get", {id: $v.id})
-  if not contains([0, 14], $r.rc) then return end
+  if not contains([0, 14], $r.rc) then
+    -- No answer: still unsure, so render asks again.
+    $S.open[$key].unsure = true
+    return
+  end
+  $S.open[$key] = delete($S.open[$key], "unsure")
   $same = $r.rc == 0 and $r.value.request_id == $v.request
   if $same and $r.value.status == "open" then return end
   $S.open = delete($S.open, $key)
@@ -245,7 +287,7 @@ end
 fn changed($number = nil)
   if not $S.ready then return end
   for $key in keys($S.open)
-    if $number == nil or $S.open[$key].id == $number then settled($key) end
+    if $number == nil or $S.open[$key].id == $number then $S.open[$key].unsure = true end
   end
   render()
 end
@@ -269,22 +311,34 @@ fn settings()
       $S.live = delete($S.live, $id)
     end
   end
+  for $id in keys($S.saved)
+    if not contains($ids, $id) then $S.saved = delete($S.saved, $id) end
+  end
   for $c in $entries
     $id = $c.id
     $before = $S.accounts[$id]
     if $before != nil and deep_eq($before.conf, $c) then continue end
     $same = $before != nil and $before.conf.enabled and $before.conf.url == $c.url and $before.conf.email == $c.email
     if $before != nil then halt($id, "off") end
+    if $before != nil and ($before.conf.url != $c.url or $before.conf.email != $c.email) then
+      $S.saved = delete($S.saved, $id)
+    end
     $S.accounts[$id] = {conf: $c, jobs: []}
+    if $same and not $c.enabled then
+      forget($id)
+      $S.saved[$id] = $S.live[$id].shown
+    end
     if not $same or not $c.enabled then $S.live[$id] = $cards.fresh() end
     if $c.enabled then
-      if not $S.ready then $S.live[$id] = $cards.fresh($S.saved[$id] ?? {}) end
+      if $S.saved[$id] != nil then
+        $S.live[$id] = $cards.fresh($S.saved[$id])
+        $S.saved = delete($S.saved, $id)
+      end
       start_child($id)
     else
       state($id, "off")
     end
   end
-  $S.saved = {}
   $S.ready = true
   changed()
 end
@@ -345,11 +399,14 @@ end
 on alarms.list desc "Ringing alarms by account for the local owner"
   $h = $event.headers ?? {}
   $peer = if $h.broker_principal == nil then {} else json_parse($h.broker_principal) end
-  if $h.broker_origin != "local" or starts_with($h.from ?? "", "mcp-s-") or ($peer.unix_uid ?? uid()) != uid() then
+  if $h.broker_origin != "local" or starts_with($h.from ?? "", "mcp-s-") or $peer.unix_uid != uid() then
     reply(10, json_encode({error_code: "NOT_ALLOWED"}))
     return
   end
   $out = {}
-  for $id in keys($S.live) $out[$id] = values($S.live[$id].rows) end
+  for $id in keys($S.live)
+    $out[$id] = map(values($S.live[$id].rows), fn($r) = merge($r, {title: $cards.plain($r.title, 120),
+      place: $cards.plain($r.place, 240), text: $cards.plain($r.text, 1000)}))
+  end
   reply(0, json_encode({accounts: $out}))
 end

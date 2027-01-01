@@ -189,6 +189,18 @@ try
   control({mode: "updated"})
   set_accounts([merge($account, {name: "Changed"})])
   until_ok(fn() = status().state == "open", "change restarts stream")
+  until_ok(fn() = status().ringing == 4, "rings on after off and on")
+  cards(8)
+  check(not any(notes(), fn($n) = $n.summary == "a"), "a dismissed card stays away after off and on")
+  $opens = control().opens
+  for $path in glob("/proc/" .. to_string($pid) .. "/task/*/children")
+    for $child in split(trim(read_file($path)), " ")
+      if $child != "" then $stopped = kill(to_number($child), 9) end
+    end
+  end
+  sleep(0.3)
+  check(control().opens == $opens, "a lost child waits before the next")
+  until_ok(fn() = control().opens == $opens + 1 and status().state == "open", "a lost child comes back")
   set_accounts([])
   until_ok(fn() = status().id == nil and control({check: true}).closed, "removed")
   $file = $home .. "/mix/alarms/state.json"
