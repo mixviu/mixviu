@@ -63,6 +63,8 @@ pub struct Routing<'a> {
     pub state: &'a crate::smtp::SmtpState,
     pub ingress: &'a crate::smtp::inbound::IngressAuth,
     pub verify: &'a maild_auth::VerifyResult,
+    /// Use the policy result when a script inspects Authentication-Results.
+    pub use_policy_results: bool,
     pub mx_verified_from: Option<&'a crate::mailstore::VerifiedFrom>,
     pub raw_data: &'a [u8],
     pub remote_ip: std::net::IpAddr,
@@ -150,7 +152,14 @@ pub async fn plan(
     let Some(script) = store::active(db, delivery.account.id).await? else {
         return Ok(None);
     };
-    let data = delivery.data.to_vec();
+    let data = if let Some(routing) = delivery.routing.filter(|route| route.use_policy_results) {
+        let results = &routing.verify.authentication_results_header;
+        let (clean, _) =
+            crate::smtp::headers::strip_own_results(delivery.data, &results.host_identity);
+        [results.rendered.as_bytes(), &clean].concat()
+    } else {
+        delivery.data.to_vec()
+    };
     let from = delivery.from.to_string();
     let to = delivery.to.to_string();
     let ms = ms.clone();

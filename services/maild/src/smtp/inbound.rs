@@ -251,7 +251,10 @@ pub async fn deliver(
     // Preserve the old policy inputs for deadlines that used to abort the
     // whole check. The stored results and verifiedFrom use the surviving checks.
     let policy_fallback = verify_result.first_non_spf_timeout.map(|check| {
-        tracing::warn!(check, "mail-auth deadline exceeded; using existing delivery policy");
+        tracing::warn!(
+            check,
+            "mail-auth deadline exceeded; using existing delivery policy"
+        );
         synthesize_temperror_verify(hostname, remote_ip, mail_from, ehlo_host)
     });
     let policy_verify = policy_fallback.as_ref().unwrap_or(&verify_result);
@@ -757,6 +760,7 @@ pub async fn deliver(
             state,
             ingress,
             verify: policy_verify,
+            use_policy_results: !ingress.is_local_auth() && policy_fallback.is_some(),
             mx_verified_from: mx_verified_from.as_ref(),
             raw_data: data,
             remote_ip,
@@ -1141,7 +1145,8 @@ pub(crate) fn reply_sender_verified(verify: &VerifyResult, from: &str) -> bool {
     from.rsplit_once('@')
         .and_then(|(_, domain)| spf_domain(domain))
         .is_some_and(|domain| {
-            exact_dkim_passes(verify, &domain).next().is_some() || mail_from_spf_pass(verify, &domain)
+            exact_dkim_passes(verify, &domain).next().is_some()
+                || mail_from_spf_pass(verify, &domain)
         })
 }
 
@@ -1192,7 +1197,10 @@ pub(crate) async fn verified_from(
     let address = verified_address(&message)?;
     crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
         .await
-        .then_some(VerifiedFrom { address, how: VerificationMethod::Local })
+        .then_some(VerifiedFrom {
+            address,
+            how: VerificationMethod::Local,
+        })
 }
 
 fn verified_address(message: &mail_parser::Message<'_>) -> Option<String> {
@@ -1248,7 +1256,11 @@ fn warn_uncounted_dkim(domain: &str, rejection: DkimRejection) {
         DkimRejection::UnsignedHeader(name) => format!("a shown line not signed ({name})"),
         DkimRejection::NoSingleFrom => "no single From address".into(),
     };
-    tracing::warn!(domain, reason, "passing DKIM signature did not establish verifiedFrom");
+    tracing::warn!(
+        domain,
+        reason,
+        "passing DKIM signature did not establish verifiedFrom"
+    );
 }
 
 fn required_dkim_headers(
@@ -1268,10 +1280,15 @@ fn required_dkim_headers(
     }
     // Require absent displayed fields too so they cannot be inserted later.
     // The other fields affect how the body or people are displayed when present.
-    let shown = ["From", "To", "Cc", "Subject", "Date"]
-        .map(|name| (name, raw.count(name).max(1)));
-    let read = ["Content-Type", "Content-Transfer-Encoding", "Content-Disposition", "Sender", "Bcc"]
-        .map(|name| (name, raw.count(name)));
+    let shown = ["From", "To", "Cc", "Subject", "Date"].map(|name| (name, raw.count(name).max(1)));
+    let read = [
+        "Content-Type",
+        "Content-Transfer-Encoding",
+        "Content-Disposition",
+        "Sender",
+        "Bcc",
+    ]
+    .map(|name| (name, raw.count(name)));
     Ok(shown.into_iter().chain(read).collect())
 }
 
@@ -1291,15 +1308,23 @@ fn external_method(
                 for signature in passes {
                     // Each h= occurrence signs one field, from the bottom up.
                     let missing = fields.iter().find(|&&(name, count)| {
-                        signature.signed_headers.iter().filter(|h| h.eq_ignore_ascii_case(name)).count()
+                        signature
+                            .signed_headers
+                            .iter()
+                            .filter(|h| h.eq_ignore_ascii_case(name))
+                            .count()
                             < count
                     });
                     match missing {
                         None => return Some(VerificationMethod::Dkim),
-                        Some(&(name, _)) => { first_missing.get_or_insert(name); }
+                        Some(&(name, _)) => {
+                            first_missing.get_or_insert(name);
+                        }
                     }
                 }
-                DkimRejection::UnsignedHeader(first_missing.expect("at least one passing signature"))
+                DkimRejection::UnsignedHeader(
+                    first_missing.expect("at least one passing signature"),
+                )
             }
         };
         warn_uncounted_dkim(&domain, rejection);
@@ -1779,7 +1804,8 @@ mod doorway_tests {
                     }
                 }
                 assert_eq!(
-                    mx_verified_from(&verify, envelope, &data, &data, ARRIVED).map(|proof| proof.how),
+                    mx_verified_from(&verify, envelope, &data, &data, ARRIVED)
+                        .map(|proof| proof.how),
                     matches!(label, "untouched" | "folded with trace fields")
                         .then_some(VerificationMethod::Dkim),
                     "{label}",
@@ -2177,6 +2203,31 @@ mod lane_a_tests {
         .await
         .unwrap_err();
         assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn token_preflight_defers_on_a_previously_aborting_deadline() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let raw = b"From: a@example.org\r\n\r\nx";
+        let external = IngressAuth::ExternalUnverified;
+        let mut result = pass_for("example.org");
+        enforce_own_dmarc(&runtime, &external, raw, &result).await?;
+        result.first_non_spf_timeout = Some("arc");
+        let error = token_spf_preflight(
+            &runtime,
+            &external,
+            "a@example.org",
+            "example.org",
+            raw,
+            || async { Ok(result) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            super::super::session::auth_policy_reply(&error),
+            "451 4.3.0 Authentication policy unavailable"
+        );
         Ok(())
     }
 

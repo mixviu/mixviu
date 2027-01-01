@@ -302,7 +302,10 @@ impl Verifier for MailAuthVerifier {
 
         let dmarc_fields = Some(DmarcFields {
             result: dmarc_mapped.outcome.clone(),
-            header_from: dmarc_out.as_ref().map_or("", |out| out.domain()).to_string(),
+            header_from: dmarc_out
+                .as_ref()
+                .map_or("", |out| out.domain())
+                .to_string(),
         });
 
         let arc_fields = Some(ArcFields {

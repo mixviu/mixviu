@@ -3,11 +3,16 @@
 use super::*;
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode, ResponseCode},
-    rr::{RData, Record, rdata::{A, PTR, TXT}},
+    rr::{
+        RData, Record,
+        rdata::{A, PTR, TXT},
+    },
 };
 use mail_auth::{
-    AuthenticatedMessage, AuthenticationResults, arc::ArcSealer,
-    crypto::{RsaKey, Sha256}, headers::HeaderWriter,
+    AuthenticatedMessage, AuthenticationResults,
+    arc::ArcSealer,
+    crypto::{RsaKey, Sha256},
+    headers::HeaderWriter,
 };
 use maild_auth::{
     Canon, DkimAlgorithm, DkimSignatureOutcome, DkimSignerConfig, Domain, HeaderSpec,
@@ -22,12 +27,18 @@ const HOST: &str = "mx.example.com";
 const ARRIVED: i64 = 1_798_797_600;
 const DATE: &str = "Fri, 1 Jan 2027 09:59:00 +0000";
 const SIGNED_HEADERS: [&str; 9] = [
-    "From", "To", "Cc", "Subject", "Date", "Message-ID", "MIME-Version",
-    "Content-Type", "List-Unsubscribe",
+    "From",
+    "To",
+    "Cc",
+    "Subject",
+    "Date",
+    "Message-ID",
+    "MIME-Version",
+    "Content-Type",
+    "List-Unsubscribe",
 ];
-const KEY_PEM: &[u8] = include_bytes!(
-    "../../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt"
-);
+const KEY_PEM: &[u8] =
+    include_bytes!("../../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
 const KEY_TXT: &str = include_str!("../../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt");
 
 async fn signed_message() -> Vec<u8> {
@@ -58,14 +69,18 @@ async fn signed_message() -> Vec<u8> {
     }]);
     signer.sign_dkim(&mut bytes, &domain).await.unwrap();
 
-    let key = RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(KEY_PEM).unwrap())
-        .unwrap();
+    let key =
+        RsaKey::<Sha256>::from_key_der(PrivateKeyDer::from_pem_slice(KEY_PEM).unwrap()).unwrap();
     let parsed = AuthenticatedMessage::parse(&bytes).unwrap();
     let arc = ArcSealer::from_key(key)
         .domain("example.com")
         .selector("arc")
         .headers(["From", "To", "Subject", "DKIM-Signature"])
-        .seal(&parsed, &AuthenticationResults::new("relay.example.com"), &Default::default())
+        .seal(
+            &parsed,
+            &AuthenticationResults::new("relay.example.com"),
+            &Default::default(),
+        )
         .unwrap()
         .to_header();
     let trace = b"Received: from relay.example.com ([192.0.2.10]) by mx.example.com; Fri, 1 Jan 2027 10:00:00 +0000\r\n\
@@ -75,7 +90,9 @@ async fn signed_message() -> Vec<u8> {
 
 fn txt(value: &str) -> RData {
     RData::TXT(TXT::new(
-        value.as_bytes().chunks(200)
+        value
+            .as_bytes()
+            .chunks(200)
             .map(|chunk| String::from_utf8(chunk.to_vec()).unwrap())
             .collect(),
     ))
@@ -89,7 +106,10 @@ async fn serve_dns(socket: UdpSocket, stalled: &[&str]) {
         let query = &request.queries.as_slice()[0];
         let name = query.name().to_utf8();
         let record = match name.as_str() {
-            "1.2.0.192.in-addr.arpa." => Some(("iprev", RData::PTR(PTR("sender.example.com.".parse().unwrap())))),
+            "1.2.0.192.in-addr.arpa." => Some((
+                "iprev",
+                RData::PTR(PTR("sender.example.com.".parse().unwrap())),
+            )),
             "sender.example.com." => Some(("iprev", RData::A(A("192.0.2.1".parse().unwrap())))),
             "dkim._domainkey.example.com." => Some(("dkim", txt(KEY_TXT.trim_end()))),
             "example.com." => Some(("spf", txt("v=spf1 ip4:192.0.2.1 -all"))),
@@ -108,7 +128,10 @@ async fn serve_dns(socket: UdpSocket, stalled: &[&str]) {
         } else {
             reply.metadata.response_code = ResponseCode::NXDomain;
         }
-        socket.send_to(&reply.to_vec().unwrap(), peer).await.unwrap();
+        socket
+            .send_to(&reply.to_vec().unwrap(), peer)
+            .await
+            .unwrap();
     }
 }
 
@@ -116,31 +139,67 @@ async fn serve_dns(socket: UdpSocket, stalled: &[&str]) {
 async fn check_deadlines_are_independent() {
     const CHECKS: [&str; 5] = ["iprev", "dkim", "spf", "dmarc", "arc"];
     let bytes = signed_message().await;
-    for stalled in [&[][..], &["iprev"], &["dkim"], &["spf"], &["dmarc"], &["arc"], &CHECKS] {
+    for stalled in [
+        &[][..],
+        &["iprev"],
+        &["dkim"],
+        &["spf"],
+        &["dmarc"],
+        &["arc"],
+        &CHECKS,
+    ] {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let resolver = Arc::new(DnsResolver::with_test_resolver(socket.local_addr().unwrap()).unwrap());
+        let resolver =
+            Arc::new(DnsResolver::with_test_resolver(socket.local_addr().unwrap()).unwrap());
         let server = tokio::spawn(serve_dns(socket, stalled));
         let deadline = Duration::from_millis(100);
-        let verifier = maild_auth::MailAuthVerifier::new(resolver, VerifierConfig {
-            host_identity: HOST.into(),
-            iprev_timeout: deadline,
-            dkim_timeout: deadline,
-            spf_timeout: deadline,
-            dmarc_timeout: deadline,
-            arc_timeout: deadline,
-            ..Default::default()
-        });
-        let verify = verifier.verify("192.0.2.1".parse().unwrap(), ENVELOPE, "sender.example.com", &bytes)
-            .await.unwrap();
+        let verifier = maild_auth::MailAuthVerifier::new(
+            resolver,
+            VerifierConfig {
+                host_identity: HOST.into(),
+                iprev_timeout: deadline,
+                dkim_timeout: deadline,
+                spf_timeout: deadline,
+                dmarc_timeout: deadline,
+                arc_timeout: deadline,
+                ..Default::default()
+            },
+        );
+        let verify = verifier
+            .verify(
+                "192.0.2.1".parse().unwrap(),
+                ENVELOPE,
+                "sender.example.com",
+                &bytes,
+            )
+            .await
+            .unwrap();
         server.abort();
         let header = &verify.authentication_results_header;
         for check in CHECKS {
-            let expected = if stalled.contains(&check) { "temperror" } else { "pass" };
-            assert!(header.rendered.contains(&format!("\r\n\t{check}={expected}")), "{stalled:?}: {}", header.rendered);
+            let expected = if stalled.contains(&check) {
+                "temperror"
+            } else {
+                "pass"
+            };
+            assert!(
+                header
+                    .rendered
+                    .contains(&format!("\r\n\t{check}={expected}")),
+                "{stalled:?}: {}",
+                header.rendered
+            );
         }
-        assert_eq!(verify.first_non_spf_timeout, stalled.iter().copied().find(|&s| s != "spf"));
+        assert_eq!(
+            verify.first_non_spf_timeout,
+            stalled.iter().copied().find(|&s| s != "spf")
+        );
 
-        let iprev = if stalled.contains(&"iprev") { IprevOutcome::TempError } else { IprevOutcome::Pass };
+        let iprev = if stalled.contains(&"iprev") {
+            IprevOutcome::TempError
+        } else {
+            IprevOutcome::Pass
+        };
         assert_eq!(verify.iprev.result, iprev);
         assert_eq!(header.iprev.as_ref().unwrap().result, iprev);
         let (dkim, signature) = if stalled.contains(&"dkim") {
@@ -152,15 +211,30 @@ async fn check_deadlines_are_independent() {
         assert_eq!(verify.dkim.signatures.len(), 1);
         assert_eq!(verify.dkim.signatures[0].result, signature);
         assert_eq!(header.dkim[0].result, signature);
-        let spf = if stalled.contains(&"spf") { SpfResult::TempError } else { SpfResult::Pass };
+        let spf = if stalled.contains(&"spf") {
+            SpfResult::TempError
+        } else {
+            SpfResult::Pass
+        };
         assert!(matches!(verify.spf, SpfCheck::MailFrom { result, .. } if result == spf));
         assert_eq!(header.spf.as_ref().unwrap().result, spf);
-        let dmarc = if stalled.contains(&"dmarc") { "temperror" } else { "pass" };
+        let dmarc = if stalled.contains(&"dmarc") {
+            "temperror"
+        } else {
+            "pass"
+        };
         assert_eq!(verify.dmarc.outcome.result_word(), dmarc);
         assert_eq!(header.dmarc.as_ref().unwrap().result.result_word(), dmarc);
-        let arc = if stalled.contains(&"arc") { ArcChainValidation::TempError } else { ArcChainValidation::Pass };
+        let arc = if stalled.contains(&"arc") {
+            ArcChainValidation::TempError
+        } else {
+            ArcChainValidation::Pass
+        };
         assert_eq!(verify.arc.chain_validation, arc);
-        assert_eq!(verify.arc.oldest_pass_chain, arc == ArcChainValidation::Pass);
+        assert_eq!(
+            verify.arc.oldest_pass_chain,
+            arc == ArcChainValidation::Pass
+        );
         assert_eq!(header.arc.as_ref().unwrap().result, arc);
 
         let expected = match stalled {
@@ -176,7 +250,10 @@ async fn check_deadlines_are_independent() {
         let received = ingress_message(&IngressAuth::ExternalUnverified, HOST, &bytes, &verify);
         assert_eq!(
             mx_verified_from(&verify, ENVELOPE, &received, &bytes, ARRIVED),
-            expected.map(|how| VerifiedFrom { address: ENVELOPE.into(), how }),
+            expected.map(|how| VerifiedFrom {
+                address: ENVELOPE.into(),
+                how
+            }),
             "{stalled:?}",
         );
     }
@@ -217,7 +294,8 @@ impl tracing::Subscriber for Warnings {
 
 #[test]
 fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
-    let mut verify = synthesize_temperror_verify(HOST, "192.0.2.1".parse().unwrap(), ENVELOPE, HOST);
+    let mut verify =
+        synthesize_temperror_verify(HOST, "192.0.2.1".parse().unwrap(), ENVELOPE, HOST);
     verify.dkim.overall = DkimOutcome::Pass;
     let signature = maild_auth::DkimSignatureResult {
         d: "example.com".into(),
@@ -226,27 +304,69 @@ fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
         result: DkimSignatureOutcome::Pass,
     };
     verify.dkim.signatures = vec![signature.clone(), signature.clone()];
-    verify.spf = SpfCheck::MailFrom { result: SpfResult::Pass, domain: "example.com".into() };
+    verify.spf = SpfCheck::MailFrom {
+        result: SpfResult::Pass,
+        domain: "example.com".into(),
+    };
     let warnings = Warnings::default();
     tracing::subscriber::with_default(warnings.clone(), || {
         for (from, date, extra, reason, expected) in [
-            (ENVELOPE, DATE, "Cc : bob@example.com\r\n", "header lines read in two ways", Some(VerificationMethod::Spf)),
-            (ENVELOPE, "soon", "", "no readable date", Some(VerificationMethod::Spf)),
-            (ENVELOPE, "Fri, 25 Dec 2026 09:59:00 +0000", "", "date out of range", Some(VerificationMethod::Spf)),
-            (ENVELOPE, DATE, "Content-Type: text/plain\r\n", "a shown line not signed (Content-Type)", Some(VerificationMethod::Spf)),
-            ("alice@example.com, bob@example.com", DATE, "", "no single From address", None),
+            (
+                ENVELOPE,
+                DATE,
+                "Cc : bob@example.com\r\n",
+                "header lines read in two ways",
+                Some(VerificationMethod::Spf),
+            ),
+            (
+                ENVELOPE,
+                "soon",
+                "",
+                "no readable date",
+                Some(VerificationMethod::Spf),
+            ),
+            (
+                ENVELOPE,
+                "Fri, 25 Dec 2026 09:59:00 +0000",
+                "",
+                "date out of range",
+                Some(VerificationMethod::Spf),
+            ),
+            (
+                ENVELOPE,
+                DATE,
+                "Content-Type: text/plain\r\n",
+                "a shown line not signed (Content-Type)",
+                Some(VerificationMethod::Spf),
+            ),
+            (
+                "alice@example.com, bob@example.com",
+                DATE,
+                "",
+                "no single From address",
+                None,
+            ),
         ] {
-            let mail = format!("From: {from}\r\nSubject: Fixture\r\nDate: {date}\r\n{extra}\r\nBody");
+            let mail =
+                format!("From: {from}\r\nSubject: Fixture\r\nDate: {date}\r\n{extra}\r\nBody");
             assert_eq!(
                 mx_verified_from(&verify, ENVELOPE, mail.as_bytes(), mail.as_bytes(), ARRIVED)
                     .map(|proof| proof.how),
                 expected,
             );
             let mut events = warnings.0.lock().unwrap();
-            let [event] = events.as_slice() else { panic!("{reason}: {events:?}") };
+            let [event] = events.as_slice() else {
+                panic!("{reason}: {events:?}")
+            };
             assert_eq!(event.len(), 3, "{event:?}");
-            assert!(event.contains(&("domain".into(), "\"example.com\"".into())), "{event:?}");
-            assert!(event.contains(&("reason".into(), format!("\"{reason}\""))), "{event:?}");
+            assert!(
+                event.contains(&("domain".into(), "\"example.com\"".into())),
+                "{event:?}"
+            );
+            assert!(
+                event.contains(&("reason".into(), format!("\"{reason}\""))),
+                "{event:?}"
+            );
             assert_eq!(
                 event.iter().find(|(name, _)| name == "message").unwrap().1,
                 "passing DKIM signature did not establish verifiedFrom",
