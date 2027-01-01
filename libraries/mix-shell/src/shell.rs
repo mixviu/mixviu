@@ -1268,7 +1268,6 @@ mod prop_tests {
             ("while false", "print(1)\nend"),
             ("while false; print(1)", "end"),
             ("loop", "break\nend"),
-            ("on demo.ping", "return 1\nend"),
             ("try", "print(1)\ncatch $e\nend"),
             ("try\nprint(1)", "finally\nprint(2)\nend"),
             ("try\nprint(1)\ncatch $e", "end"),

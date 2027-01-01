@@ -344,7 +344,7 @@ fn the_text_of_a_bash_heredoc_never_runs() {
 }
 
 #[test]
-fn an_unclosed_mix_loop_with_a_semicolon_keeps_its_parse_error() {
+fn an_unclosed_mix_loop_with_a_semicolon_is_unfinished_input() {
     let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f); print(len(read_lines($f))) end"#;
     let (code, out, err) = run(&["-c", source]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");

@@ -336,6 +336,9 @@ impl Parser {
         false
     }
 
+    /// Close a loop or handler block. At the end of the input the block is only
+    /// unfinished, so the error is typed: the prompt waits for the next line.
+    ///
     /// v0.2.2 block-terminator acceptor: accept `end` universally
     /// for any block, with the construct's legacy terminator
     /// (`done` / `next`) still parsing but emitting a deprecation
@@ -347,8 +350,6 @@ impl Parser {
     /// usual "expected X, got Y" parse error. Keeps the warning
     /// side-channel in one place — callers shouldn't try to
     /// eprintln! their own deprecations.
-    /// Close a loop or handler block. At the end of the input the block is only
-    /// unfinished, so the error is typed: the prompt waits for the next line.
     fn expect_end_or_legacy(
         &mut self,
         construct: &str,
