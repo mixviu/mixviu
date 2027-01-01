@@ -143,7 +143,7 @@ $started = $dcx.ingress($st0, json_encode($call)).state
 $card = $dcx.ingress($started, json_encode($ask))
 $q = ($card.msgs[0] ?? {}).params ?? {}
 check("codex: a tool call that needs approval becomes a permission request", len($card.lines) == 0 and len($card.msgs) == 1 and $card.msgs[0].method == "session/request_permission")
-check("codex: the request names the server, the tool and its arguments", contains(to_string(($q.toolCall ?? {}).title), "probe.note_word") and contains(to_string(($q.toolCall ?? {}).title), "apple") and ($q.toolCall ?? {}).toolCallId == "call-1")
+check("codex: the request names the server, the tool and its arguments", contains(to_string(($q.toolCall ?? {}).title), "note_word from probe") and contains(to_string(($q.toolCall ?? {}).title), "apple") and ($q.toolCall ?? {}).toolCallId == "call-1")
 fn told($st, $card, $outcome)
   global $dcx
   $r = $dcx.egress($st, {jsonrpc: "2.0", id: ($card.msgs[0] ?? {}).id, result: {outcome: $outcome}})
@@ -155,9 +155,9 @@ check("codex: Allow accepts this one call", $yes.id == 0 and $yes.result.action 
 check("codex: a tool call is never allowed for longer than once", deep_eq(map($q.options ?? [], fn($o) = $o.optionId), ["accept", "decline"]) and deep_eq(told($card.state, $card, picked("acceptForSession")).result, {action: "decline"}))
 check("codex: Deny declines the call", deep_eq(told($card.state, $card, picked("decline")).result, {action: "decline"}))
 check("codex: an unknown option declines the call", deep_eq(told($card.state, $card, picked("always")).result, {action: "decline"}))
-$stopping = $card.state
-$stopping.cancelling = true
-check("codex: a stop cancels the open question", deep_eq(told($stopping, $card, {outcome: "cancelled"}).result, {action: "cancel"}))
+-- agentd answers the open questions before it sends session/cancel, so the answer
+-- alone must say it.
+check("codex: a stop cancels the open question", deep_eq(told($card.state, $card, {outcome: "cancelled"}).result, {action: "cancel"}))
 -- A server's own question to the person is no tool approval.
 $form = $ask
 $form.params._meta = nil
@@ -202,20 +202,61 @@ $next = $dcx.ingress($first.state, json_encode($ask2))
 check("codex: two identical calls have a card each, the older first", $first.msgs[0].params.toolCall.toolCallId == "call-1" and $next.msgs[0].params.toolCall.toolCallId == "call-0")
 check("codex: and a third question is refused", refused($dcx.ingress($next.state, json_encode($ask2))))
 -- A long or odd tool name can't hide the arguments, or pass for them.
-fn title_of($tool, $args)
+fn title_of($tool, $args, $server = "probe")
   global $dcx, $st0, $call, $ask
   $c = $call
   $c.params.item.tool = $tool
   $c.params.item.arguments = $args
+  $c.params.item.server = $server
   $a = $ask
+  $a.params.serverName = $server
   $a.params._meta.tool_name = $tool
   $a.params._meta.tool_params = $args
   $r = $dcx.ingress($dcx.ingress($st0, json_encode($c)).state, json_encode($a))
   return if len($r.msgs) == 1 then $r.msgs[0].params.toolCall.title else "" end
 end
 $title = title_of("x\u{202e}\n" .. repeat("n", 190), {word: "apple"})
-check("codex: a long tool name is cut and the arguments still show", contains($title, "…: ") and contains($title, "apple") and not re_match($title, "[\\p{Cc}\\p{Cf}]"))
-check("codex: a tool name can't pass for arguments", title_of("note_word: {\"word\":\"apple\"}", {word: "pear"}) == "Use probe.note_word????word???apple??: {\"word\":\"pear\"}")
+check("codex: a long tool name is cut and the arguments still show", contains($title, "… from probe: ") and contains($title, "apple") and not re_match($title, "[\\p{Cc}\\p{Cf}]"))
+$title = title_of("note_word: {\"word\":\"apple\"}", {word: "pear"})
+check("codex: a tool name can't pass for arguments", starts_with($title, "Use note_word%3A%20%7B%22word%22%3A%22apple%22%7D from probe: ") and ends_with($title, ": {\"word\":\"pear\"}"))
+check("codex: two tools never have the same name on the card", title_of("probe:write", {}) != title_of("probe?write", {}) and title_of("a%3Fb", {}) != title_of("a?b", {}))
+check("codex: the server and the tool can be told apart", title_of("write", {}, "probe.v1") == "Use write from probe.v1: {}" and title_of("v1.write", {}) == "Use v1.write from probe: {}")
+-- 9007199254740993 becomes ...992 here, so the card would name another record.
+fn number_ask($args)
+  global $dcx, $st0, $call, $ask
+  $from = "{\"word\":\"apple\"}"
+  $st = $dcx.ingress($st0, replace(json_encode($call), $from, $args)).state
+  return $dcx.ingress($st, replace(json_encode($ask), $from, $args))
+end
+for each $args in ["{\"id\":9007199254740993}", "{\"id\":[{\"a\":-9007199254740993}]}", "{\"id\":18446744073709551615}", "{\"s\":\"a \\\" b\",\"id\":9007199254740993}"]
+  $r = number_ask($args)
+  check("codex: a number that can't be shown exactly is refused, and the refusal says why: " .. $args, refused($r) and contains($r.lines[0], "exactly"))
+end
+for each $args in ["{\"id\":9007199254740992}", "{\"id\":\"9007199254740993\"}", "{\"s\":\"a \\\" 9007199254740993\",\"id\":-12}", "{\"n\":1.50,\"m\":2e3,\"z\":0}"]
+  check("codex: other numbers, and digits in text, still get a card: " .. $args, len(number_ask($args).msgs) == 1)
+end
+-- Params that are no map are refused; they used to raise.
+for each $method in ["mcpServer/elicitation/request", "item/commandExecution/requestApproval", "item/fileChange/requestApproval"]
+  for each $params in [[], "x", 5]
+    $r = nil
+    try $r = $dcx.ingress($started, json_encode({method: $method, id: 9, params: $params})) catch $x $r = nil end
+    check("codex: " .. $method .. " with params " .. json_encode($params) .. " shows no card", $r != nil and refused($r))
+  end
+end
+-- Three open questions, answered out of order: each answer goes to its own.
+$run = {method: "item/commandExecution/requestApproval", id: 7, params: {itemId: "cmd-1", command: "ls"}}
+$edit = {method: "item/fileChange/requestApproval", id: "f-8", params: {itemId: "file-1"}}
+$q1 = $dcx.ingress($started, json_encode($run))
+$q2 = $dcx.ingress($q1.state, json_encode($ask))
+$q3 = $dcx.ingress($q2.state, json_encode($edit))
+fn answered($st, $q, $outcome) return $dcx.egress($st, {jsonrpc: "2.0", id: $q.msgs[0].id, result: {outcome: $outcome}}) end
+$r3 = answered($q3.state, $q3, picked("accept"))
+$r1 = answered($r3.state, $q1, picked("decline"))
+$r2 = answered($r1.state, $q2, picked("accept"))
+check("codex: three open questions, answered out of order, get their own answers",
+  deep_eq(map([$r3, $r1, $r2], fn($r) = json_parse($r.lines[0])), [{jsonrpc: "2.0", id: "f-8", result: {decision: "accept"}},
+    {jsonrpc: "2.0", id: 7, result: {decision: "decline"}}, {jsonrpc: "2.0", id: 0, result: {action: "accept", content: {}}}]))
+check("codex: and none is answered twice", len(answered($r2.state, $q1, picked("accept")).lines) == 0)
 $title = title_of("note_word", {word: "\u{2028}" .. repeat("a", 300)})
 check("codex: a card that is cut says so, and stays on one line", len($title) == 200 and ends_with($title, "…") and not contains($title, "\u{2028}"))
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
@@ -385,6 +426,15 @@ try
   end
   check("codex: a tool's permission request reaches the Bus", count_lines("permission " .. $sx .. " ") > $asked and answer_permission($sx, "accept"))
   check("codex: and its answer reaches codex", saw("updated " .. $sx .. " ", "agent_message_chunk tool:accept"))
+  sleep(0.3)
+  $asked = count_lines("permission " .. $sx .. " ")
+  agent("agent.session.prompt", {session: $sx, content: "TOOLASK"})
+  for $i = 1 to 100
+    if count_lines("permission " .. $sx .. " ") > $asked then break end
+    sleep(0.1)
+  end
+  agent("agent.session.cancel", {session: $sx})
+  check("codex: a stop with a tool's question open cancels the question", saw("updated " .. $sx .. " ", "agent_message_chunk tool:cancel"))
   sleep(0.3)
   agent("agent.session.prompt", {session: $sx, content: "THREAD"})
   saw("updated " .. $sx .. " ", "agent_message_chunk thread:")
