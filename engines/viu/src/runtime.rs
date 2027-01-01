@@ -262,6 +262,7 @@ struct State {
     autofocus: BTreeMap<Key, PanelAutofocus>,
     keyboard_requested: BTreeSet<Key>,
     keyboard_releases: BTreeSet<Key>,
+    page_keyboard_returns: BTreeSet<Key>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
     visible_toast_cards: BTreeSet<String>,
@@ -536,6 +537,7 @@ impl State {
             autofocus: BTreeMap::new(),
             keyboard_requested: BTreeSet::new(),
             keyboard_releases: BTreeSet::new(),
+            page_keyboard_returns: BTreeSet::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
             visible_toast_cards: BTreeSet::new(),
@@ -1566,7 +1568,9 @@ impl LayerProgram for Program {
                 acquire = Some(request.ticket);
             }
         }
-        if state.keyboard_releases.remove(&key) {
+        let return_page_keyboard =
+            state.page_keyboard_returns.remove(&key) && toolkit::layer::has_human_keyboard(ctx);
+        if state.keyboard_releases.remove(&key) || return_page_keyboard {
             let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), None));
         }
         if let Some(ticket) = acquire {
@@ -1881,6 +1885,7 @@ impl LayerProgram for Program {
         state.autofocus.remove(&key);
         state.keyboard_requested.remove(&key);
         state.keyboard_releases.remove(&key);
+        state.page_keyboard_returns.remove(&key);
         state.layouts.visibility(&key, None);
         state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
@@ -3795,6 +3800,11 @@ fn dispatch_inner(
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
                 let page = page.and_then(Value::as_str);
+                if page.is_some() {
+                    shared
+                        .page_keyboard_returns
+                        .retain(|(target_output, _)| target_output != &output);
+                }
                 let new_page = !shared
                     .holds
                     .get(&key)
@@ -3866,6 +3876,20 @@ fn dispatch_inner(
                 shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
+                    // Only the scene loader's own close may move the keyboard.
+                    if command.from == mode::loader_service()
+                        && command.header("broker_origin") == Some("local")
+                        && args["successor"] != true
+                        && !shared.holds.iter().any(|((target_output, _), hold)| {
+                            target_output == &output && hold.page.is_some()
+                        })
+                    {
+                        shared.page_keyboard_returns.extend([
+                            key,
+                            (output.clone(), "top".into()),
+                            (output.clone(), "bottom".into()),
+                        ]);
+                    }
                     let now = shared.started.elapsed();
                     // A popup only borrows visibility. Dismiss the panel live,
                     // even under the pointer. Keep docks and pinned bars.
@@ -4782,6 +4806,198 @@ mod idle_tests {
         wanted["release_serial"] = json!(5);
         assert_eq!(launch_from_top(None, false).await, wanted);
         assert_eq!(launch_from_top(None, true).await, wanted);
+    }
+
+    fn page_hold(state: &mut State, args: Value) {
+        page_hold_from(state, mode::loader_service(), args);
+    }
+
+    fn page_hold_from(state: &mut State, from: String, args: Value) {
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from,
+            command: "shell.panel.hold".into(),
+            id: None,
+            args: json!({}),
+            body: "{}".into(),
+            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+        };
+        let mut body = json!({"output":"o_example","edge":"right","owner":command.from});
+        body.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let (rc, reply) = dispatch_inner(state, "shell", &command, &body);
+        assert_eq!(rc, 0, "{reply}");
+    }
+
+    fn bar_with_calendar() -> (Program, tokio::sync::mpsc::UnboundedReceiver<Outgoing>) {
+        let mut state = State::new();
+        state.outputs = json!({"o_example":{"name":"example","width":1280,"height":864}});
+        for source in [
+            include_str!("../../../share/scenes/topbar/scene.mix"),
+            include_str!("../../../share/scenes/calendar/scene.mix"),
+        ] {
+            state
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    source,
+                    &Value::Null,
+                    Some(&SceneMount {
+                        output: "o_example",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+        }
+        page_hold(&mut state, json!({"held":true,"page":"scene-calendar"}));
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Program {
+                edge: "top".into(),
+                state: Arc::new(Mutex::new(state)),
+                send,
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                surface_origins: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
+            },
+            receive,
+        )
+    }
+
+    fn paint_bar(bar: &mut Program, human: bool, agent: bool) {
+        let ctx = egui::Context::default();
+        bar.setup(&ctx);
+        ctx.run_ui(
+            egui::RawInput {
+                focused: human || agent,
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .drop_without_applying_deltas();
+        toolkit::layer::set_human_keyboard(&ctx, human);
+        bar.presentation(
+            &ctx,
+            &SurfaceInfo {
+                output: Some("example".into()),
+                width: 1280,
+                height: 36,
+                scale: 1.0,
+            },
+        );
+    }
+
+    #[test]
+    fn the_last_page_returns_the_persons_keyboard_from_the_bar_at_paint() {
+        let (mut bar, mut receive) = bar_with_calendar();
+        let top = ("example".into(), "top".into());
+        {
+            let mut state = bar.state.lock().unwrap();
+            page_hold(&mut state, json!({"held":false}));
+            assert_eq!(
+                state.page_keyboard_returns,
+                BTreeSet::from([
+                    top.clone(),
+                    ("example".into(), "bottom".into()),
+                    ("example".into(), "right".into()),
+                ])
+            );
+        }
+        assert!(receive.try_recv().is_err());
+        paint_bar(&mut bar, true, false);
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::PanelKeyboard(key, None) if key == top
+        ));
+        paint_bar(&mut bar, true, false);
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_page_with_a_successor_queues_no_keyboard_return() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        page_hold(&mut state, json!({"held":false,"successor":true}));
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn a_page_closed_by_another_service_queues_no_keyboard_return() {
+        let mut state = State::new();
+        state.outputs = json!({"o_example":{"name":"example","width":1280,"height":864}});
+        state.holds.insert(
+            ("example".into(), "right".into()),
+            PanelHold {
+                owner: "example".into(),
+                page: Some("scene-calendar".into()),
+                anchor: None,
+                opened_at: 1,
+            },
+        );
+        page_hold_from(&mut state, "example".into(), json!({"held":false}));
+        assert!(state.holds.is_empty());
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn another_page_held_on_the_output_prevents_the_keyboard_return() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        let other = ("example".into(), "left".into());
+        state.holds.insert(
+            other.clone(),
+            PanelHold {
+                owner: "scenes".into(),
+                page: Some("scene-launcher".into()),
+                anchor: None,
+                opened_at: 2,
+            },
+        );
+        page_hold(&mut state, json!({"held":false}));
+        assert!(state.holds.contains_key(&other));
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn a_bar_with_only_agent_focus_or_no_focus_drops_the_keyboard_return() {
+        for agent in [false, true] {
+            let (mut bar, mut receive) = bar_with_calendar();
+            page_hold(&mut bar.state.lock().unwrap(), json!({"held":false}));
+            paint_bar(&mut bar, false, agent);
+            assert!(matches!(
+                receive.try_recv().unwrap(),
+                Outgoing::Register(..)
+            ));
+            assert!(receive.try_recv().is_err());
+            paint_bar(&mut bar, true, agent);
+            assert!(receive.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_page_opened_before_paint_cancels_the_keyboard_return() {
+        let (mut bar, mut receive) = bar_with_calendar();
+        {
+            let mut state = bar.state.lock().unwrap();
+            page_hold(&mut state, json!({"held":false}));
+            assert!(!state.page_keyboard_returns.is_empty());
+            page_hold(&mut state, json!({"held":true,"page":"scene-calendar"}));
+            assert!(state.page_keyboard_returns.is_empty());
+        }
+        paint_bar(&mut bar, true, false);
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
+        assert!(receive.try_recv().is_err());
     }
 
     async fn comp_failure_backoff(command: &str) {

@@ -29,7 +29,9 @@ mod scale;
 mod state;
 mod timing;
 
-pub use origin::{other_seat_input, press_serial, set_other_seat_input};
+pub use origin::{
+    has_human_keyboard, other_seat_input, press_serial, set_human_keyboard, set_other_seat_input,
+};
 pub use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 /// Which surfaces the program gets.

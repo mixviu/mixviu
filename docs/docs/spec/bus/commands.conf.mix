@@ -1119,7 +1119,7 @@
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.hold": {
-    "params": {"edge":"left|right|top|bottom","output?":"string","owner":"string","held":"boolean","page?":"string"},
+    "params": {"edge":"left|right|top|bottom","output?":"string","owner":"string","held":"boolean","page?":"string","successor?":"boolean; true on release when a replacement page is expected"},
     "reply": "panel snapshot and row including held:boolean, hold_owner:string|null",
     "source": "engines/viu/src/runtime.rs"
   },
