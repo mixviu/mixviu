@@ -466,7 +466,13 @@ fn look_walk_workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
     );
     assert!(switch.left() >= services.right());
     assert!((switch.center().y - toggle.center().y).abs() <= 0.5);
-    assert!((services.bottom() - inspector.bottom()).abs() <= 0.5);
+    // Compare the card to the footer. The inspector includes its dock margin.
+    let margin = f32::from(toolkit::bars::dock_frame(&ctx).inner_margin.bottom);
+    let footer = view.geometry["gold-status"];
+    assert!(
+        (footer.top() - services.bottom() - margin).abs() <= 0.5,
+        "{services:?} {footer:?} {margin}"
+    );
 }
 
 #[test]
