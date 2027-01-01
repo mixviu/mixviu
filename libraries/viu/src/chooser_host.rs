@@ -121,7 +121,16 @@ impl Window {
                 citizen: "files-window".into(),
             })
             .map_err(|e| format!("{e:?}"))?;
-        let sequence=worker.event("chooser.open".into(),json!({"id":id,"caller":open.open.caller,"request":open.open.request.body().map_err(|e|e.message)?,"home":home,"profile":profile})).map_err(|e|format!("{e:?}"))?;
+        let mut request = open.open.request.body().map_err(|e| e.message)?;
+        if let Some(body) = request.as_object_mut() {
+            body.remove("parent_window");
+        }
+        let sequence = worker
+            .event(
+                "chooser.open".into(),
+                json!({"id":id,"caller":open.open.caller,"request":request,"home":home,"profile":profile}),
+            )
+            .map_err(|e| format!("{e:?}"))?;
         let captures = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_default()
@@ -540,6 +549,21 @@ const MAX_VIEWERS: usize = 8;
 /// Bus commands one chooser window holds until its next frame.
 const MAX_REQUESTS: usize = 32;
 
+/// The options of `files.view`. The viewer checks their values; its own list in
+/// `apps/dopus/viewer/core.mix` is the same.
+const VIEW_OPTIONS: [&str; 6] = ["path", "paths", "index", "fullscreen", "autoplay", "at_ms"];
+
+/// The refusal of an option that `files.view` does not have, before a window opens for it.
+fn unknown_view_option(args: &Value) -> Option<Value> {
+    let name = args
+        .as_object()?
+        .keys()
+        .find(|name| !VIEW_OPTIONS.contains(&name.as_str()))?;
+    Some(
+        json!({"error_code":"INVALID_ARGUMENT","message":format!("files.view has no option {name:?}"),"hint":format!("Its options are {}, e.g. files.view {{\"path\":\"/home/user/picture.png\"}}", VIEW_OPTIONS.join(", "))}),
+    )
+}
+
 fn unknown_command(command: &str) -> Value {
     json!({"error_code":"UNKNOWN_COMMAND","message":format!("The file requester has no command {command}"),"hint":"HELP lists the commands"})
 }
@@ -629,6 +653,8 @@ impl Shell {
             if prepared.contains_key(id) || window.lock().unwrap().engine_pending {
                 return true;
             }
+            #[cfg(target_os = "linux")]
+            toolkit::window_parent::clear_parent(ctx, viewport(id));
             ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
             false
         });
@@ -721,19 +747,31 @@ impl Shell {
                     let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.view takes a JSON object","hint":"files.view {\"path\":\"/home/user/picture.png\"}"})));
                     return;
                 }
+                if let Some(refusal) = unknown_view_option(&request.args) {
+                    let _ = request.reply.send((10, refusal));
+                    return;
+                }
                 if self.viewers.len() >= MAX_VIEWERS {
                     let _ = request.reply.send((10, json!({"error_code":"BUSY","message":format!("{MAX_VIEWERS} viewers are open, the most there can be"),"hint":"Close one with files.view.close {\"viewport\":\"view-1\"}, giving the id its files.view reply had"})));
                     return;
                 }
                 self.next_viewer += 1;
                 let id = format!("view-{}", self.next_viewer);
+                let host_meta = json!({
+                    "viewport": id,
+                    "topic_prefix": format!("{}.view", self.bus.service()),
+                });
                 match crate::bundle::Bundle::load(
                     &self.app_dir.join("viewer"),
-                    &[request.args.to_string()],
+                    &[request.args.to_string(), host_meta.to_string()],
                 ) {
                     Ok(bundle) => {
-                        let mut window =
-                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        let mut window = crate::app_host::ProviderWindow::new_with_bus(
+                            bundle,
+                            ctx,
+                            viewport(&id),
+                            Some((self.bus.backend(), self.bus.backend_maker())),
+                        );
                         window.follow_session(&self.session.snapshot);
                         self.viewers
                             .insert(id.clone(), Arc::new(Mutex::new(window)));
@@ -966,7 +1004,7 @@ impl eframe::App for Shell {
                 true
             }
         });
-        while let Ok(notice) = self.bus.notices.try_recv() {
+        while let Some(notice) = self.bus.notices.try_recv() {
             self.session.hint(&notice.command, &notice.args);
         }
         if let Some(snapshot) = self.session.poll() {
@@ -1057,6 +1095,12 @@ impl eframe::App for Shell {
             if !self.windows.lock().unwrap().contains_key(&id) {
                 match Window::new(&open, &self.app_dir, &self.profile, &self.home, ctx) {
                     Ok(window) => {
+                        #[cfg(target_os = "linux")]
+                        toolkit::window_parent::set_parent(
+                            ctx,
+                            viewport(&id),
+                            &open.open.request.parent_window,
+                        );
                         self.windows
                             .lock()
                             .unwrap()
@@ -1245,7 +1289,18 @@ pub fn run(
         Box::new(move |cc| {
             crate::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
+            #[cfg(target_os = "linux")]
+            if let Some(window) = cc.winit_window().cloned() {
+                toolkit::window_parent::install_importer(&cc.egui_ctx, window);
+            }
             crate::appearance::install(&cc.egui_ctx);
+            if let Some(state) = cc.wgpu_render_state.as_ref() {
+                state
+                    .renderer
+                    .write()
+                    .callback_resources
+                    .insert(state.target_format);
+            }
             cc.egui_ctx.set_embed_viewports(false);
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -1540,6 +1595,34 @@ mod tests {
             json!({"viewport":"view-1"}),
         );
         assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+
+    #[test]
+    fn an_unknown_view_option_opens_no_window() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let body = refused(
+            &mut shell,
+            &ctx,
+            "files.view",
+            json!({"path":"/home/user/picture.png","new_window":true}),
+        );
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+        assert!(body["message"].as_str().unwrap().contains("new_window"));
+        for name in VIEW_OPTIONS {
+            assert!(body["hint"].as_str().unwrap().contains(name), "{name}");
+        }
+        assert!(shell.viewers.is_empty());
+        for name in VIEW_OPTIONS {
+            assert_eq!(unknown_view_option(&json!({name: null})), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_viewer_has_the_same_options() {
+        let core = include_str!("../../../apps/dopus/viewer/core.mix");
+        let list = format!("reject_unknown($r,{},\"files.view\")", json!(VIEW_OPTIONS));
+        assert!(core.contains(&list), "{list}");
     }
 
     #[test]

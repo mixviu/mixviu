@@ -163,6 +163,7 @@ end
 
 fn resume($sid, $ref)
   if $S.sessions[$sid].setup == nil then raise("ACP_SESSION", "resume requires a pending load") end
+  fail_settings($sid, "the agent that had this setting has ended")
   $r = native("agent.session.resume", {session: $sid, mcp_ref: $ref, id: effect_id($S.sessions[$sid].setup)})
   $S.sessions[$sid].replay = false
   $v = catch_up($sid)
@@ -180,6 +181,13 @@ fn load_session($m)
     if $v.status != "ready" then raise("ACP_BUSY", "cannot replace MCP attachments during a native turn") end
     $S.sessions[$sid].reopen = $ref
     $r = native("agent.session.close", {session: $sid, id: effect_id($m.id) .. ":close"})
+    -- The agent may have answered a setting while it closed. A failed read says no more.
+    try
+      $v = catch_up($sid)
+    catch $message
+      note($message)
+    end
+    fail_settings($sid, "the agent closes to change its MCP servers")
   elif contains(["ready", "running"], $v.status) then
     if $ref != $v.mcp_ref then $a.remove_mcp($ref) end
     setup_done($sid)
@@ -279,6 +287,11 @@ fn session_failed($sid, $message)
   for $key in keys($S.permissions)
     if $S.permissions[$key].session == $sid then retire_permission($key) end
   end
+  fail_settings($sid, $message)
+end
+
+-- A setting ends with the agent that it was given to.
+fn fail_settings($sid, $message)
   for $request in keys($S.sets)
     if $S.sets[$request].session == $sid then
       fail($S.sets[$request].id, $message)
@@ -309,6 +322,7 @@ fn accept_input($input)
     if $m.params.mcp_ref != nil and starts_with($m.params.mcp_ref, "acp-" .. $CONNECTION .. "-") then $a.remove_mcp($m.params.mcp_ref) end
     if $S.sessions[$m.params.sessionId] != nil and $S.sessions[$m.params.sessionId].setup == $m.id then
       $S.sessions[$m.params.sessionId].setup = nil
+      $S.sessions[$m.params.sessionId].reopen = nil
     end
   end
 end
@@ -360,6 +374,17 @@ fn recover($sid)
   end
 end
 
+-- Read the history at an event. If the read is refused, answer the requests
+-- that wait; otherwise they stay open until some later event.
+fn follow($sid)
+  try
+    return catch_up($sid)
+  catch $message
+    session_failed($sid, $message)
+  end
+  return nil
+end
+
 on bus.gap async
   if not contains(["agent.session.updated", "agent.permission.requested", "agent.session.ended", "agent.session.suspended"], $event.headers.topic) then return nil end
   if gap_pending() then return nil end
@@ -394,18 +419,12 @@ end
 
 on agent.session.updated
   $sid = body().session
-  if $S.sessions[$sid] != nil and not gap_pending() then
-    try
-      $v = catch_up($sid)
-    catch $message
-      session_failed($sid, $message)
-    end
-  end
+  if $S.sessions[$sid] != nil and not gap_pending() then $v = follow($sid) end
 end
 
 on agent.permission.requested
   $sid = body().session
-  if $S.sessions[$sid] != nil and not gap_pending() then $v = catch_up($sid) end
+  if $S.sessions[$sid] != nil and not gap_pending() then $v = follow($sid) end
 end
 
 on agent.session.ended
@@ -419,20 +438,14 @@ end
 on agent.session.suspended
   $sid = body().session
   if $S.sessions[$sid] != nil and not gap_pending() then
-    $v = catch_up($sid)
-    if $v.status == "waiting" then session_failed($sid, "native session suspended") end
+    $v = follow($sid)
+    if $v != nil and $v.status == "waiting" then session_failed($sid, "native session suspended") end
   end
 end
 
 on bus.connected
   if gap_pending() then return nil end
-  for $sid in keys($S.sessions)
-    try
-      $v = catch_up($sid)
-    catch $message
-      session_failed($sid, $message)
-    end
-  end
+  for $sid in keys($S.sessions) $v = follow($sid) end
 end
 
 subscribe("agent.session.updated")

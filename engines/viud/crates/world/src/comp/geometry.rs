@@ -1031,7 +1031,7 @@ pub(crate) fn restore_bounds(
 
 /// The output a floating box is on, and its usable area figured fresh: never
 /// the map a pass refreshes, since an exit may run between passes.
-fn usable_around(
+pub(super) fn usable_around(
     comp: &CompState,
     space: &Space<Window>,
     bbox: Rectangle<i32, Logical>,

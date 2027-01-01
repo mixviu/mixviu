@@ -27,6 +27,8 @@ pub mod resolver;
 pub mod signer;
 #[cfg(test)]
 mod test_dns;
+#[cfg(feature = "test-support")]
+pub use dkim_verify::verify_dkim_fixture;
 pub mod types;
 pub mod verifier;
 
