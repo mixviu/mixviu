@@ -455,7 +455,12 @@ mod focus_ring_tests {
                 .shapes
                 .iter()
                 .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some((text.galley.text(), text.galley.elided)),
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text(),
+                        text.galley.elided,
+                        shape.clip_rect.width(),
+                        text.galley.size().x,
+                    )),
                     _ => None,
                 })
                 .collect::<Vec<_>>();

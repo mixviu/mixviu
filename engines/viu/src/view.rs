@@ -606,9 +606,7 @@ impl SceneUi {
         true
     }
 
-    /// The text metrics layout and paint use: the design's ui and mono roles
-    /// at the look's text scale, with the interface size applied to UI text
-    /// (Quoin's 13 px where the design names none).
+    /// The resolved body and mono roles used by scene layout and paint.
     pub(crate) fn text_styles(&self) -> flex::TextStyles {
         let theme = self.theme();
         let scale = self.text_scale();

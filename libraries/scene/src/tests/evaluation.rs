@@ -278,6 +278,12 @@ fn coalesce_default_works() {
 }
 
 #[test]
+fn implicit_text_size_is_left_to_the_host() {
+    let d = doc(r#"root: {widget: "text", text: "Body"}"#);
+    assert!(!resolve(&d).unwrap().nodes["root"].ports.contains_key("size"));
+}
+
+#[test]
 fn failed_binding_at_load_takes_default() {
     let d = doc(r#"root: {widget: "text", text: "= 1 / 0", size: "= 1 / 0"}"#);
     let ds = lint(&d);

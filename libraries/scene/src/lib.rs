@@ -1048,7 +1048,12 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
         };
         let mut ports: IndexMap<String, JsonValue> = ps
             .iter()
-            .filter(|p| !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit")))
+            // Let the host supply its body size when the author omits it.
+            .filter(|p| {
+                !(r.widget == "text"
+                    && p.name == "size"
+                    && (r.ports.contains_key("fit") || !r.ports.contains_key("size")))
+            })
             .filter_map(|p| {
                 r.ports
                     .get(p.name)

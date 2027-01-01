@@ -1939,8 +1939,10 @@ fn shipped_bars_keep_large_text_inside() {
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
             let (minimum, normal) = if bottom { (15., 18.) } else { (13., 17.) };
+            let authored_max = if bottom { 19. } else { 17. };
+            let limit = authored_max * scale as f32 * look.theme.interface_size_scale();
             assert!(
-                time.1 >= minimum && time.1 <= normal * scale as f32,
+                time.1 >= minimum && time.1 <= limit.ceil(),
                 "{case}: {time:?}"
             );
             assert!(rects["clock"].expand(0.5).contains_rect(time.2), "{case}");
