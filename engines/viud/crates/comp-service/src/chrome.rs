@@ -58,11 +58,12 @@ pub fn install_emitters(fires: FireSender) {
             menu_args(viewport, side.name(), x),
         )
     });
-    decor::window::action_emitter(move |service, viewport, command| {
-        fires.fire(
+    decor::window::action_emitter(move |service, viewport, command, caller| {
+        fires.fire_for(
             service,
             &format!("{service}.execute"),
             action_args(viewport, command),
+            caller,
         )
     });
 }

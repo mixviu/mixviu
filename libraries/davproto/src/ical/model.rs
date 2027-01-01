@@ -415,14 +415,16 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     );
     let mut changes = Map::new();
     let master_start = time_property(master, "DTSTART");
-    if document.components[0]
-        .properties
+    // The calendar's display name says nothing about the item; our own writer adds it.
+    if document.components[0].properties.iter().any(|p| {
+        !matches!(
+            p.name.as_str(),
+            "VERSION" | "PRODID" | "CALSCALE" | "NAME" | "X-WR-CALNAME"
+        )
+    }) || document
+        .components
         .iter()
-        .any(|p| !matches!(p.name.as_str(), "VERSION" | "PRODID" | "CALSCALE"))
-        || document
-            .components
-            .iter()
-            .any(|c| c.parent == Some(0) && component_kind(&c.kind).is_none())
+        .any(|c| c.parent == Some(0) && component_kind(&c.kind).is_none())
     {
         item["more"] = json!(true);
     }
@@ -1397,6 +1399,17 @@ mod tests {
         }}}});
         let error = patch_item(&series(""), &patch).unwrap_err();
         assert!(error.to_string().contains("alarms on one occurrence"));
+    }
+
+    #[test]
+    fn calendar_more_is_false_for_an_event_we_wrote() {
+        let at = |hour: i64| datetime::DateTime::from_timestamp(1_799_107_200 + hour * 3600, 0);
+        let raw = crate::ical::event_to_ics("meet", Some("Meet"), at(0), at(1), None, &json!({}))
+            .unwrap();
+        assert!(raw.contains("X-WR-CALNAME:"));
+        assert_eq!(item_model(&raw).unwrap()["more"], false);
+        let raw = raw.replacen("BEGIN:VEVENT", "X-WR-CALDESC:Team\r\nBEGIN:VEVENT", 1);
+        assert_eq!(item_model(&raw).unwrap()["more"], true);
     }
 
     #[test]

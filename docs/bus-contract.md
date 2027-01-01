@@ -38,6 +38,11 @@ A connected service also publishes its command names to the broker with
 `noded.commands.set` (`mix --serve` does this for you). Bus history prints
 only names the broker can vouch for this way.
 
+`noded.commands.owner {command}` answers `{command, services}`: the local
+services that declare this exact command, by name. The list is empty when none
+does, and has several names when more than one does. Only a program on the same
+machine may ask, through the local Unix socket.
+
 Discovery grants nothing. Being able to see a command does not authorise a
 call to it.
 

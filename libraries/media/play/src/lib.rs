@@ -1,6 +1,7 @@
 //! Incremental video input and AV1/Opus decoding.
 mod decoder;
 pub mod hint;
+pub mod player;
 mod source;
 
 pub use decoder::{MAX_PICTURES, OpusDecoder, OpusInfo, VideoDecoder};

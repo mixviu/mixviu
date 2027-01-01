@@ -29,6 +29,7 @@ const LOCAL_ONLY: &[&str] = &[
     "noded.actions",
     "noded.execute",
     "noded.remote.status",
+    "noded.commands.owner",
     "noded.history.identities",
     "noded.observe.start",
     "noded.observe.stop",

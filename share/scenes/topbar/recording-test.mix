@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$dir=dirname(realpath(script_path()))
+$source=read_file($dir.."/behaviour.mix")
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/topbar-recording-XXXXXXXX"]))
+try
+  $read="fn read_recording()"..before(after($source,"fn read_recording()"),"\n-- This desk")
+  $stop="fn stop_click()"..before(after($source,"on stop_recording"),"\non screenshot.recording")
+  $event='fn recording_event($event)'..before(after($source,"on screenshot.recording"),"\non launch.waiting")
+  $props='fn props($event)'..before(after($source,"on props.changed"),"\non bus.connected")
+  $reconnect='fn connected($event)'..before(after($source,"on bus.connected"),"\non bus.disconnected")
+  $script='
+$SCREENSHOT="screenshot";$NODED="noded";$APPS="apps";$ctx={}
+$state={ready:true,draws:0,stops:0,reads:0,current:false}
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+fn rpc($target,$command,$args)
+  check($target=="screenshot","wrong service")
+  if $command=="screenshot.record.stop" then $state.stops=$state.stops+1;return {ok:true} end
+  check($command=="screenshot.recording","wrong read")
+  $state.reads=$state.reads+1
+  return {ok:true,value:{recording:$state.current}}
+end
+$r={call:fn($t,$c,$a)=rpc($t,$c,$a),respond:fn($x)=$x,failure:fn($code,$msg)={ok:false},event_args:fn($event)=$event.args,arrived:fn($a,$n)=false,ready:fn($ctx)={ok:true}}
+fn schedule_update($draw=true) $state.draws=$state.draws+1 end
+fn apps_here() end
+fn retry_clicks() end
+fn renew_inventory() end
+fn read_bus_activity() end
+fn read_setting() end
+fn sync_popup_inventory() end
+fn push_model() end
+'..$read..$stop..$event..$props..$reconnect..'
+read_recording()
+check($state.reads==1 and not $state.recording,"initial read")
+$notice={headers:{topic:"screenshot.recording"},args:{recording:true}}
+recording_event($notice)
+check($state.recording and $state.draws==1,"recording event shows Stop")
+$notice.args.recording=false
+recording_event($notice)
+check(not $state.recording and $state.draws==2,"stopped event hides Stop")
+$state.current=true
+connected({headers:{},args:{generation:1}})
+check(not $state.recording and $state.reads==1,"initial connection does not repeat the startup read")
+connected({headers:{},args:{generation:2}})
+check($state.recording and $state.reads==2,"reconnect reads once")
+stop_click();stop_click()
+check($state.stops==1 and not $state.recording,"Stop is sent once")
+$notice.args.recording=true
+recording_event($notice)
+props({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["screenshot"],new:[]}})
+check(not $state.recording and $state.reads==2,"Screenshot leaving hides Stop without a read")
+print("PASS top bar recording event, reconnect, departure and Stop")
+'
+  $path=$tmp.."/case.mix"
+  write_new($path,$script,0o600)
+  $out=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),$path],{timeout:15})
+  if not $out.ok then raise("TEST",$out.stderr) end
+  print($out.stdout)
+finally
+  remove_dir($tmp)
+end

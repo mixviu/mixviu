@@ -27,7 +27,7 @@ fn check_default_chord($text,$path)
   if canonical_chord($text)==nil then raise("INVALID_DEFAULT_KEY",$path..": invalid default chord "..$text) end
   if reserved_chord($text) then raise("RESERVED_KEY",$path..": reserved default binding "..$text) end
 end
-fn inspect_bindings($v,$path,$binding=false)
+fn inspect_bindings($v,$path,$binding=false,$fields=[])
   if type($v)=="map" then
     $command=has_key($v,"id") or has_key($v,"command") or has_key($v,"action")
     if type($v.key)=="string" and $command then
@@ -39,10 +39,12 @@ fn inspect_bindings($v,$path,$binding=false)
     end
     for $k in keys($v)
       if $binding then check_default_chord($k,$path) end
-      inspect_bindings($v[$k],$path.."."..$k,contains(["shortcut","shortcut_binding","shortcuts","bindings","keymap"],$k) or ($k=="keys" and $command))
+      -- A Bus command's args map describes its wire arguments.
+      if $k=="args" and deep_eq($fields,["host","bus_surface","commands"]) then continue end
+      inspect_bindings($v[$k],$path.."."..$k,contains(["shortcut","shortcut_binding","shortcuts","bindings","keymap"],$k) or ($k=="keys" and $command),concat($fields,[$k]))
     end
   elif type($v)=="list" then
-    for $item in $v inspect_bindings($item,$path,$binding) end
+    for $item in $v inspect_bindings($item,$path,$binding,$fields) end
   elif $binding and type($v)=="string" then check_default_chord($v,$path)
   end
 end

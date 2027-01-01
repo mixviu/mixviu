@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- A verb when settings change under it or don't answer, and what it does before the settings topic lands.
+$t = require("fixtures/case.mix")
+
+fn ask($verb, $id)
+  return $t.request("scout", "scout.execute", {id: "scout." .. $verb, params: {scout: $id}}, 9)
+end
+
+fn writes()
+  return $t.call("settingsd", "stub.seen").writes
+end
+
+fn in_between($ctx)
+  $_ = $t.call("settingsd", "stub.set", {steps: ["edit old", "edit old"]})
+  $r = ask("resume", "mail")
+  $w = writes()
+  $t.check($r.rc == 0 and len($w) == 3, "edits of another Scout in between cost the caller nothing " .. json_encode($r))
+  $t.check(all($w, fn($x) = deep_eq($x.changes, {"scouts.mail.enabled": true}) and len($x.reset) == 0), "each try writes the one field")
+  $t.check($t.call("settingsd", "stub.seen").values["scouts.old.title"] == "Edited", "and nothing is written over")
+
+  $_ = $t.call("settingsd", "stub.set", {steps: ["edit mail"]})
+  $r = ask("pause", "mail")
+  $t.check($r.rc != 0 and $r.value.error_code == "CONFLICT" and contains($r.value.hint, "try again") and len(writes()) == 1, "an edit of the same Scout is a conflict " .. json_encode($r))
+  $t.check($t.summary("mail").state == "watching", "which pauses nothing")
+
+  $_ = $t.call("settingsd", "stub.set", {steps: ["edit old", "edit old", "edit old", "edit old", "edit old"]})
+  $r = ask("pause", "mail")
+  $t.check($r.value.error_code == "CONFLICT" and len(writes()) == 4, "it does not try for ever")
+end
+
+fn lost($ctx)
+  $_ = $t.call("settingsd", "stub.set", {steps: ["lost"]})
+  $r = ask("pause", "old")
+  $w = writes()
+  $t.check($r.rc == 0 and len($w) == 2 and deep_eq($w[0], $w[1]), "a lost answer is asked for again with the same request and operation id " .. json_encode($r))
+
+  $_ = $t.call("settingsd", "stub.set", {steps: ["lost", "refuse"]})
+  $r = ask("resume", "old")
+  $t.check($r.rc != 0 and $r.value.error_code == "UNCERTAIN" and len(writes()) == 2, "a refusal after a lost answer is not the last word on the first try " .. json_encode($r))
+  $t.check($t.call("settingsd", "stub.seen").values["scouts.old.enabled"] == true, "which did go in")
+end
+
+-- The stub publishes no topic, so all of this is scoutd's own doing.
+fn early($ctx)
+  $t.check($t.next_run("mail", fn() $t.event("example.mail.arrived", {folder: "outbox"}) end) == "No match", "it watches")
+  $run = $t.summary("mail").last_run
+  $t.check(ask("pause", "mail").rc == 0 and $t.summary("mail").state == "paused", "paused before the topic lands")
+  $t.event("example.mail.arrived", {folder: "outbox"})
+  $t.flush()
+  $t.check(deep_eq($t.summary("mail").last_run, $run), "no wake after the answer")
+  $t.check(ask("resume", "mail").rc == 0 and $t.summary("mail").state == "paused", "a resume waits for the topic")
+  $t.check(ask("delete", "mail").rc == 0 and $t.summary("mail").last_run == nil, "a delete forgets at once")
+end
+
+fn stubbed($ctx)
+  $t.define([$t.scout("control", ["example.control"])], 3)
+  $values = $t.current().values
+  $t.stop_scout($ctx.scout)
+  $t.stop_authority($ctx)
+  $stub = $t.serve($ctx, "settingsd", "fixtures/settings_stub.mix")
+  try
+    $_ = $t.call("settingsd", "stub.set", {values: $values})
+    $ctx.scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+    $t.until(fn() = $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "scoutd reads the stub")
+    in_between($ctx)
+    lost($ctx)
+    early($ctx)
+  finally
+    kill($stub, 9)
+  end
+end
+
+$t.run_case(fn($ctx) stubbed($ctx) end)

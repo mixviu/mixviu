@@ -35,13 +35,15 @@ fn every_app_mix_test_runs_with_real_host_bindings() {
     }
     scripts.sort();
     assert!(!scripts.is_empty());
-    // Scripts that start mix fall back to /proc/self/exe, which here is this
-    // Rust test binary. Use the documented default instead (etc/env.conf.mix).
+    // Pass the native interpreter to scripts that start Mix. A script worker
+    // runs inside this test binary. See the default in etc/env.conf.mix.
     let mix_exe = std::env::var_os("MIX_TEST_MIX_EXE")
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| "/opt/mix/bin/mix".into());
+    let test_exe = std::env::current_exe().unwrap();
+    let mut failures = Vec::new();
     for path in &scripts {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(&test_exe)
             .args([
                 "--exact",
                 "every_app_mix_test_runs_with_real_host_bindings",
@@ -49,18 +51,28 @@ fn every_app_mix_test_runs_with_real_host_bindings() {
             ])
             .env("MIX_TEST_VIU_APP_SCRIPT", path)
             .env("MIX_TEST_MIX_EXE", &mix_exe)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}:\n{}\n{}",
-            path.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        print!("{}", String::from_utf8_lossy(&output.stdout));
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+            }
+            Ok(output) => failures.push(format!(
+                "{} ({}):\n{}\n{}",
+                path.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Err(error) => failures.push(format!("{}: {error}", path.display())),
+        }
     }
     println!("APP_MIX_TESTS={}", scripts.len());
+    assert!(
+        failures.is_empty(),
+        "{} app Mix scripts failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 fn run_script(path: &std::path::Path) {
