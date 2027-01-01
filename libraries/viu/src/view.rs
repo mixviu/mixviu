@@ -2228,10 +2228,9 @@ impl SceneView {
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = if let Some((list_id, _, item)) = route.filter(|_| is_list_row) {
+                            let hit = if is_list_row {
                                 let cell = Cell { rect: response.rect, clip: ui.clip_rect() };
-                                let target = Cell::id(ui, &self.tree.name, list_id, item["id"].as_str().unwrap_or_default());
-                                cell.interact(ui, target, list_row_hit)
+                                cell.interact(ui, response.id.with("click"), list_row_hit)
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), Sense::click())
                             };

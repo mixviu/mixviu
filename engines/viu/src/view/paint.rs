@@ -271,7 +271,6 @@ pub(crate) fn paint(
     let mut disabled = std::collections::BTreeSet::new();
     let mut inactive = std::collections::BTreeSet::new();
     let mut hover_surfaces = std::collections::BTreeSet::new();
-    let mut row_hit = None;
     for item in placed {
         let Some(node) = node_of(scene, item) else {
             continue;
@@ -392,23 +391,19 @@ pub(crate) fn paint(
             let Source::Row { list, item: row } = &item.source else {
                 continue;
             };
-            let nodes = &scene.content.lists[list].instances[row];
-            let root = &nodes[crate::templates::text(&node, "row")];
-            let target = viu::list_cells::Cell::id(ui, &scene.content.tree.name, list, row);
-            let response = cell.interact(ui, target, None);
-            if node.ports.contains_key("on_click") {
+            // Flat cells retain their native focus order and accessibility
+            // identity. Their child containers have separate press actions.
+            let data = &scene.content.lists[list];
+            let response = cell.interact(ui, id, None);
+            if data.parent.is_some() && node.ports.contains_key("on_click") {
+                let nodes = &data.instances[row];
+                let root = &nodes[crate::templates::text(&node, "row")];
                 viu::list_cells::label(&response, root, nodes);
             }
-            // The root follows its cell in paint order. Forward the single
-            // response so press timing and hover use the same clipped box.
-            if matches!(root.family.as_str(), "row" | "column") {
-                row_hit = Some((item.key.as_str(), response));
-            } else {
-                if response.clicked() {
-                    emit.push(SceneMessage::Click(route_of(scene, item, &node)));
-                }
-                emit.extend(secondary(scene, item, &node, &response));
+            if response.clicked() {
+                emit.push(SceneMessage::Click(route_of(scene, item, &node)));
             }
+            emit.extend(secondary(scene, item, &node, &response));
             motion.painted(ui, capture, rect);
             if let Some(readback) = readback.as_deref_mut() {
                 let transform = ui
@@ -432,30 +427,22 @@ pub(crate) fn paint(
                         panel_colour(&scene.panel, role)
                     });
                     let radius = number(&node, "radius").unwrap_or(0.0);
-                    let inherited = row_hit
-                        .take()
-                        .filter(|(key, _)| item.parent.as_deref() == Some(*key));
-                    let clickable = inherited.is_some()
-                        || node.ports.contains_key("on_click")
+                    let clickable = node.ports.contains_key("on_click")
                         || node.ports.contains_key("on_hover")
                         || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
-                        || node.ports.contains_key("context_menu");
+                        || node.ports.contains_key("context_menu")
+                        || item.source != Source::Tree;
                     let tip = node
                         .ports
                         .get("tooltip")
                         .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
                     let hovered = if clickable || selected || hover != normal || tip.is_some() {
-                        let response = if let Some((_, response)) = inherited {
-                            response
+                        let response = if clickable {
+                            cell.interact(ui, id, None)
                         } else {
-                            let sense = if clickable {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            };
-                            ui.interact(visible, id, sense)
+                            ui.interact(visible, id, Sense::hover())
                         };
                         let on_press =
                             node.ports.get("activate_on_press") == Some(&Value::Bool(true));
