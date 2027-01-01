@@ -167,10 +167,14 @@ impl Db {
             let mut conn = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            let had_pim_index = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='calendar_item_pim')",
+                [], |row| row.get::<_, bool>(0),
+            )?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
-            calendar::migrate_item_index(&mut conn)?;
+            calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
@@ -656,6 +660,12 @@ CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
     calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
     kinds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_default_item_list (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    PRIMARY KEY(account_id, kind)
+) WITHOUT ROWID;
 
 -- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
 CREATE TABLE IF NOT EXISTS calendar_item_window (
@@ -706,6 +716,18 @@ CREATE TABLE IF NOT EXISTS calendar_item_person (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_person
     ON calendar_item_person(account_id, address, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_pim (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ahead INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    original TEXT,
+    PRIMARY KEY(event_id, ahead)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_pim_page
+    ON calendar_item_pim(account_id, generation, ahead, at, kind, event_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks

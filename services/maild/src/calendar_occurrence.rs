@@ -76,6 +76,21 @@ pub fn expand_until(
     limit: usize,
     deadline: Instant,
 ) -> Expanded {
+    expand_schedule(schedule, after, before, limit, deadline, false)
+}
+
+pub(crate) fn first_open(schedule: &Schedule, deadline: Instant) -> Expanded {
+    expand_schedule(schedule, i64::MIN, i64::MAX, 1, deadline, true)
+}
+
+fn expand_schedule(
+    schedule: &Schedule,
+    after: i64,
+    before: i64,
+    limit: usize,
+    deadline: Instant,
+    first_only: bool,
+) -> Expanded {
     let mut result = Expanded {
         occurrences: Vec::new(),
         status: status(schedule),
@@ -107,11 +122,11 @@ pub fn expand_until(
                    generated: bool,
                    exclude: bool| {
         if !seen.insert(original.clone()) || exclude && excluded.contains(&original) {
-            return;
+            return false;
         }
-        let Some(time) = time else { return };
+        let Some(time) = time else { return false };
         let Some(instant) = zones.instant(time, generated) else {
-            return;
+            return false;
         };
         let end = duration
             .and_then(|duration| zones.end_after(time, duration, generated))
@@ -131,9 +146,11 @@ pub fn expand_until(
             if occurrences.len() > MAX_OCCURRENCES + 1 {
                 occurrences.pop_last();
             }
+            return true;
         }
+        false
     };
-    if result.status == ExpansionStatus::UnsupportedRule {
+    if result.status == ExpansionStatus::UnsupportedRule && !first_only {
         add(
             start.key(),
             Some(start),
@@ -155,13 +172,13 @@ pub fn expand_until(
             // and any RDATE cannot produce it again.
             add(
                 original,
-                (!change.cancelled).then_some(time),
+                (!change.cancelled && !(first_only && change.finished)).then_some(time),
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
                 false,
             );
         }
-        add(
+        let anchored = add(
             start.key(),
             Some(start),
             schedule.duration.as_deref(),
@@ -183,7 +200,7 @@ pub fn expand_until(
                 );
             }
         }
-        if let Some(rule) = schedule
+        if (!first_only || !anchored) && let Some(rule) = schedule
             .rule
             .as_deref()
             .and_then(|raw| rule::Rule::parse(raw, start))
@@ -230,13 +247,17 @@ pub fn expand_until(
                     };
                     if selected && zones.instant(&candidate, true).is_some() {
                         counted += 1;
-                        add(
+                        let added = add(
                             candidate.key(),
                             Some(&candidate),
                             schedule.duration.as_deref(),
                             true,
                             true,
                         );
+                        if first_only && added {
+                            completed = true;
+                            break;
+                        }
                     }
                 }
                 let Ok(next) = day.tomorrow() else {
@@ -251,7 +272,7 @@ pub fn expand_until(
         }
     }
     let limit = limit.min(MAX_OCCURRENCES);
-    if occurrences.len() > limit {
+    if !first_only && occurrences.len() > limit {
         result.status = ExpansionStatus::Limit;
     }
     result.occurrences = occurrences.into_values().take(limit).collect();

@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
 pub(crate) mod item;
+pub(crate) mod pim;
 mod rebuild;
 
-pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
+pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bool) -> Result<()> {
     let tx = conn.transaction()?;
     let has_ends: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name='first_end')",
@@ -29,6 +30,12 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
              ALTER TABLE calendar_item_index ADD COLUMN span INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_start TEXT;
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
+        )?;
+    }
+    if !had_pim_index {
+        tx.execute(
+            "UPDATE calendar_item_window SET ready=0, scan_after='', generation=generation+1, max_duration=0",
+            [],
         )?;
     }
     tx.commit()?;
@@ -102,7 +109,7 @@ pub struct Page {
 
 fn index_version() -> String {
     format!(
-        "7/{}/{}",
+        "8/{}/{}",
         zone_data_version(),
         davproto::ical::system_zone_name().unwrap_or("")
     )
@@ -135,7 +142,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6" | "7", _))
+        Some(("3" | "4" | "5" | "6" | "7" | "8", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -213,23 +220,31 @@ const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
 struct Prepared {
     expanded: Option<(bool, Expanded)>,
+    pim: Option<pim::Projection>,
     /// `None` when the item's guests could not be read.
     people: Option<Vec<String>>,
 }
 
 fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
     let people = item_addresses(raw).ok();
+    let mut pim = None;
     let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
-        let expanded = expand_until(
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
+        let (projection, status) = pim::project(&schedule, deadline);
+        pim = projection;
+        let mut expanded = expand_until(
             &schedule,
             window.after,
             window.before,
             MAX_OCCURRENCES,
-            deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME),
+            deadline,
         );
+        if status != ExpansionStatus::Complete {
+            expanded.status = status;
+        }
         (schedule.event, expanded)
     });
-    Prepared { expanded, people }
+    Prepared { expanded, people, pim }
 }
 
 fn write_prepared(
@@ -249,6 +264,7 @@ fn write_prepared(
         [id],
     )?;
     tx.execute("DELETE FROM calendar_item_person WHERE event_id = ?1", [id])?;
+    pim::write(tx, account, id, window.generation, built.pim)?;
     let mut duration = 0;
     let mut ends: Option<(i64, i64)> = None;
     if let Some((event, expanded)) = built.expanded {

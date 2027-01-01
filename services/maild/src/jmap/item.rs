@@ -15,6 +15,7 @@ use crate::mailstore::{
 };
 
 mod page;
+mod pim;
 use page::{Row, page, past_rows};
 
 pub(super) const MAX_ROWS: usize = 200;
@@ -35,6 +36,8 @@ enum Kind {
     Chat,
     Event,
     Mail,
+    Note,
+    Todo,
 }
 
 impl Kind {
@@ -43,6 +46,8 @@ impl Kind {
             Self::Chat => "chat",
             Self::Event => "event",
             Self::Mail => "mail",
+            Self::Note => "note",
+            Self::Todo => "todo",
         }
     }
 }
@@ -71,6 +76,10 @@ struct Filter {
 impl Filter {
     fn shows(&self, kind: Kind) -> bool {
         self.show.as_ref().is_none_or(|show| show.contains(&kind))
+    }
+
+    fn names(&self, kind: Kind) -> bool {
+        self.show.as_ref().is_some_and(|show| show.contains(&kind))
     }
 
     fn past_events(&self) -> bool {
@@ -247,6 +256,8 @@ struct AccountPage {
     window: calendar::EventWindow,
     ahead: Option<calendar::EventPage>,
     past: Option<calendar::EventPage>,
+    pim_ahead: calendar::PimPage,
+    pim_past: calendar::PimPage,
     held: Vec<store::HeldRow>,
     held_total: Option<i64>,
     calendars_state: String,
@@ -298,6 +309,17 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     };
     let ahead = events(ahead_events, true)?;
     let past = events(past_events, false)?;
+    let filter = &query.filter;
+    let calendar_items = |ahead: bool, todos, notes| {
+        calendar::pim_page(conn, account, &window, calendar::PimScope {
+            people: &person, ahead, todos, notes, undated: filter.names(Kind::Todo), cursor, take,
+        })
+    };
+    let calendar_data = filter.text.is_none();
+    let pim_ahead = calendar_items(true, calendar_data && query.ahead && filter.shows(Kind::Todo), false)?;
+    let past_kind = |kind| calendar_data && query.past && filter.shows(kind)
+        && (!filter.person.is_empty() || filter.names(kind));
+    let pim_past = calendar_items(false, past_kind(Kind::Todo), past_kind(Kind::Note))?;
     let past_chats = chat_scope(conn, query)?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
         store::held_ids(conn, account)?
@@ -308,6 +330,8 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
         window,
         ahead,
         past,
+        pim_ahead,
+        pim_past,
         held,
         held_total,
         past_chats,
@@ -337,7 +361,21 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     {
         start["zone"] = json!(zone);
     }
-    let who: Vec<_> = std::iter::once(field("organiser"))
+    let who = people(&field);
+    let mut value = json!({
+        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
+        "start": start, "duration": row.duration, "repeats": repeats,
+        "place": field("place"), "calendarId": row.calendar
+    });
+    if repeats {
+        value["occurrence"] = json!(row.original);
+    }
+    pim::links(&mut value, &field);
+    Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
+}
+
+fn people<'a>(field: impl Fn(&str) -> &'a Value) -> Vec<Value> {
+    let mut who: Vec<_> = std::iter::once(field("organiser"))
         .filter(|p| !p.is_null())
         .chain(field("guests").as_array().into_iter().flatten())
         .filter_map(|p| {
@@ -353,15 +391,9 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
             Some(json!({"email":email,"name":p["name"]}))
         })
         .collect();
-    let mut value = json!({
-        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
-        "start": start, "duration": row.duration, "repeats": repeats,
-        "place": field("place"), "calendarId": row.calendar
-    });
-    if repeats {
-        value["occurrence"] = json!(row.original);
-    }
-    Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
+    who.extend(field("contacts").as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|address| json!({"email": address})));
+    who
 }
 
 fn held_value(row: store::HeldRow) -> Row {
@@ -437,11 +469,16 @@ async fn query_with_past_reader(
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             read_accounts(&conn, &query)?
         };
+        // Open to-dos change sides on a document edit, never as their due time passes.
         let next_change = accounts.ahead.as_ref().and_then(|page| page.next_end);
         let mut limited = accounts.window.limited;
         let (mut ahead, ahead_total) = event_rows(accounts.ahead, &mut limited);
         ahead.extend(accounts.held.into_iter().map(held_value));
         let (mut past, past_total) = event_rows(accounts.past, &mut limited);
+        let ahead_total = ahead_total + accounts.pim_ahead.total;
+        let past_total = past_total + accounts.pim_past.total;
+        ahead.extend(pim::rows(accounts.pim_ahead, &mut limited));
+        past.extend(pim::rows(accounts.pim_past, &mut limited));
         let read_past = |scope: &super::chat::item::ChatScope| {
             read_past_items(
                 &mailstore,
@@ -503,6 +540,7 @@ async fn query_with_past_reader(
                 row.with_preview(&mailstore)
             })?;
         }
+        pim::resolve(&mailstore, account, &mut reply)?;
         Ok::<_, anyhow::Error>((reply, accounts.window.pending))
     })
     .await??;

@@ -40,7 +40,7 @@ pub use types::{
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Result, anyhow};
 use mds::{
@@ -59,6 +59,10 @@ pub use setid::{MAILD_SET_NAMESPACE, account_id_to_setid};
 /// Local alias for clarity at call sites — accounts are identified by
 /// their integer PK from the `accounts` table.
 pub type AccountId = i32;
+
+pub(crate) fn bare_message_id(value: &str) -> &str {
+    value.trim().trim_start_matches('<').trim_end_matches('>')
+}
 
 /// JMAP-visible blob identifier — one entry per `blob_refs` row.
 ///
@@ -2157,11 +2161,7 @@ impl SqliteMailStore {
         account: AccountId,
         message_id: &str,
     ) -> Result<Vec<ItemId>> {
-        let bare = message_id
-            .trim()
-            .trim_start_matches('<')
-            .trim_end_matches('>')
-            .to_string();
+        let bare = bare_message_id(message_id);
         let bracketed = format!("<{bare}>");
         let set = account_id_to_setid(account);
         let found = self.mds.with_set_tx(&set, |tx| {
@@ -2190,6 +2190,43 @@ impl SqliteMailStore {
                     .map_err(|e| anyhow!("mail_envelopes.item_id {s:?} is not a UUID: {e}"))
             })
             .collect()
+    }
+
+    pub(crate) fn linked_mail(
+        &self,
+        account: AccountId,
+        ids: &std::collections::BTreeSet<String>,
+    ) -> Result<HashMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let wanted = serde_json::to_string(ids)?;
+        let set = account_id_to_setid(account);
+        match self.mds.with_set_read(&set, |db| {
+            let read = || -> rusqlite::Result<_> {
+                let mut stmt = db.prepare_cached(
+                    "WITH ranked AS (
+                       SELECT trim(e.message_id,'<>') AS mid,i.id,
+                         row_number() OVER(PARTITION BY trim(e.message_id,'<>')
+                             ORDER BY i.received_at DESC,i.id DESC) AS ordinal
+                       FROM mail_envelopes e JOIN item i ON i.id=e.item_id
+                       WHERE trim(e.message_id,'<>') IN (SELECT value FROM json_each(?1))
+                         AND EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                                    WHERE m.item_id=i.id AND c.name<>?2)
+                         AND NOT EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                                    WHERE m.item_id=i.id AND json_extract(c.attrs,'$.special_use')=?3)
+                     ) SELECT mid,id FROM ranked WHERE ordinal=1",
+                )?;
+                stmt.query_map(params![wanted, UPLOAD_STAGING_NAME, SPECIAL_USE_TRASH], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?.collect::<rusqlite::Result<HashMap<_, _>>>()
+            };
+            read().map_err(|e| mds::Error::Other(format!("linked mail lookup: {e}")))
+        }) {
+            Ok(rows) => Ok(rows),
+            Err(mds::Error::SetNotFound(_)) => Ok(HashMap::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Account-wide rollup for `maild.stats.account` (the doveadm

@@ -187,6 +187,7 @@ fn write_row(
                 Prepared {
                     expanded: None,
                     people: None,
+                    pim: None,
                 },
             );
         }

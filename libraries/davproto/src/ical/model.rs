@@ -30,8 +30,14 @@ const ALARM_FIELDS: [&str; 6] = [
 
 pub struct Schedule {
     pub event: bool,
+    pub kind: &'static str,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
+    pub due: Option<WrittenTime>,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub stamp: Option<i64>,
     pub duration: Option<String>,
     pub rule: Option<String>,
     pub excluded: Vec<WrittenTime>,
@@ -47,6 +53,10 @@ pub struct Change {
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub cancelled: bool,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub due: Option<WrittenTime>,
 }
 
 impl Schedule {
@@ -55,6 +65,9 @@ impl Schedule {
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
+        let timestamp = |component, name| {
+            time_property(component, name).and_then(|time| zones.instant(&time, false))
+        };
         let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
         let rule = master.value("RRULE").map(str::to_owned);
         let mut unsupported = master
@@ -102,6 +115,11 @@ impl Schedule {
                     start: time_property(component, "DTSTART"),
                     duration: duration(component, &zones),
                     cancelled: cancelled(component),
+                    finished: finished(component),
+                    completed_at: timestamp(component, "COMPLETED"),
+                    modified_at: timestamp(component, "LAST-MODIFIED")
+                        .or_else(|| timestamp(component, "DTSTAMP")),
+                    due: time_property(component, "DUE"),
                 });
             } else {
                 unsupported = true;
@@ -110,8 +128,14 @@ impl Schedule {
         let duration = duration(master, &zones);
         Ok(Self {
             event: master.kind == "VEVENT",
-            zones,
+            kind: kind(master),
             start,
+            due: time_property(master, "DUE"),
+            finished: finished(master),
+            completed_at: timestamp(master, "COMPLETED"),
+            modified_at: timestamp(master, "LAST-MODIFIED"),
+            stamp: timestamp(master, "DTSTAMP"),
+            zones,
             duration,
             rule,
             excluded,
@@ -122,6 +146,12 @@ impl Schedule {
             unknown_zone,
         })
     }
+}
+
+fn finished(component: &Component) -> bool {
+    component.kind == "VTODO"
+        && (cancelled(component)
+            || component.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("COMPLETED")))
 }
 
 fn cancelled(component: &Component) -> bool {
@@ -314,9 +344,13 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
         for property in item
             .properties
             .iter()
-            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE"))
+            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE" | "CONTACT"))
         {
-            addresses.push(property.value.clone());
+            addresses.push(if property.name == "CONTACT" {
+                unescape_text(&property.value)
+            } else {
+                property.value.clone()
+            });
         }
     }
     Ok(addresses)
@@ -465,6 +499,14 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
     if !guests.is_empty() {
         item["guests"] = json!(guests);
     }
+    for (key, name) in [("contacts", "CONTACT"), ("links", "LINK"), ("relatedTo", "RELATED-TO")] {
+        let values: Vec<_> = component.properties.iter().filter(|p| p.name == name)
+            .map(|p| if name == "LINK" { p.value.clone() } else { unescape_text(&p.value) })
+            .collect();
+        if !values.is_empty() {
+            item[key] = json!(values);
+        }
+    }
     let index = document
         .components
         .iter()
@@ -527,6 +569,9 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         "RDATE",
         "ORGANIZER",
         "ATTENDEE",
+        "CONTACT",
+        "LINK",
+        "RELATED-TO",
         "RECURRENCE-ID",
     ];
     let mut seen = HashSet::new();
@@ -541,7 +586,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         };
         !known.contains(&name)
             || extra_parameters(p, allowed)
-            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE") && !seen.insert(name)
+            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO") && !seen.insert(name)
     });
     item["more"] = json!(more);
     item
@@ -632,6 +677,9 @@ fn edit_fields(
             "added" => "RDATE",
             "organiser" => "ORGANIZER",
             "guests" => "ATTENDEE",
+            "contacts" => "CONTACT",
+            "links" => "LINK",
+            "relatedTo" => "RELATED-TO",
             "kind" | "uid" | "more" | "changes" | "alarms" | "recurrenceStatus" => continue,
             key => TEXT
                 .iter()
@@ -685,6 +733,17 @@ fn edit_fields(
                     }
                     for value in guests {
                         lines.push(person_line(property, value)?);
+                    }
+                }
+                "contacts" | "links" | "relatedTo" => {
+                    for entry in value.as_array().context("expected calendar property list")? {
+                        let entry = token(entry)?;
+                        ensure!(!entry.is_empty(), "empty calendar property");
+                        if key == "contacts" {
+                            ensure!(entry.contains('@') && !entry.chars().any(char::is_whitespace), "expected a contact address");
+                        }
+                        let value = if key == "links" { entry.to_owned() } else { esc_text(entry) };
+                        lines.push(format!("{property}:{value}"));
                     }
                 }
                 _ => lines.push(format!(

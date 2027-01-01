@@ -460,9 +460,14 @@ pub async fn event_set(
                 .get("calendarId")
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<Uuid>().ok());
-            let Some(calendar_id) = calendar_id else {
-                continue;
-            };
+            if calendar_id.is_none() {
+                let kind = obj["item"]["kind"].as_str().or_else(|| {
+                    ical::raw_ical(obj).ok().flatten().and_then(|raw| ical::read_kind(raw).ok())
+                });
+                if !obj["calendarId"].is_null() || !matches!(kind, Some("todo" | "note")) {
+                    continue;
+                }
+            }
 
             let uid = obj
                 .get("uid")
@@ -488,10 +493,14 @@ pub async fn event_set(
             )
             .await
             {
-                Ok(id) => {
+                Ok((id, calendar)) => {
+                    let mut result = serde_json::json!({ "id": id.to_string(), "uid": uid });
+                    if calendar_id.is_none() {
+                        result["calendarId"] = calendar.into();
+                    }
                     created_map.insert(
                         client_id.clone(),
-                        serde_json::json!({ "id": id.to_string(), "uid": uid }),
+                        result,
                     );
                 }
                 Err(error) => {
@@ -532,11 +541,12 @@ pub async fn event_set(
                         {
                             ical::patch_item_in(&raw, &fields, zone)?
                         } else {
-                            raw
+                            raw.clone()
                         };
                         let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
                         ical::patch_item_in(&raw, &fields, zone)?
                     };
+                    let patched = ical::stamp_item_edit(&raw, patched, datetime::Utc::now())?;
                     let parsed = ical::parse_ics_in(&patched, zone)?;
                     for key in [
                         "title",
