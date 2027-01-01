@@ -164,7 +164,10 @@ fn begin_exit($s)
   $ced_session=require("session.mix")
   $s=refresh_tabs($s)
   $s.exit_after_save=true
-  $s=$ced_session.save_session($ced_session.session_changed($s))
+  $s=$ced_session.session_changed($s)
+  -- One try for one Close. Were the next pump to try again and succeed, the
+  -- window would stay open with the reason gone.
+  $s.exit_refused=$s.session_error!=nil
   -- After a late key the tab is an ordinary one while its close is still running.
   $closing=any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.placeholder==true)
   if $s.exit_after_save and ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
@@ -304,7 +307,9 @@ fn pump($s)
     if $rc!=0 then $s.queue=concat([$job],$s.queue);viu_timer("drain",25,{kind:"drain"});break end
     $s.running[$job.id]=$job
   end
-  $s=$ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
+  $s=refresh_tabs($s)
+  if $s.exit_refused ?? false then $s.exit_refused=false else $s=$ced_session.session_changed($s) end
+  $s=$ced_bus.check_calls($s)
   if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
   return $s
 end
