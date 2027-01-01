@@ -19,7 +19,7 @@ try
   $sizes=layout_read("settingsd","settings.get",{binding:$bus.binding(),view:"sizes",keys:$rules.size_keys()})
   if type($sizes.sizes)!="map" or $sizes.stale==true then raise("SIZES","No current resolved sizes") end
   $exceptions=json_parse(read_file(path_join(dirname(realpath(script_path())),"layout_exceptions.json")))
-  $report=$rules.report($widgets,$sizes,$exceptions)
+  $report=$rules.report($widgets,$sizes,$exceptions,$app)
   $found=$report.findings
   $partial=filter($widgets,fn($w)=$w.truncated==true)
   if len($partial)>0 then

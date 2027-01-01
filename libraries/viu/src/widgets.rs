@@ -1989,7 +1989,12 @@ impl Widgets {
         ui.push_id(&definition.id, |ui| {
             ui.add_enabled_ui(definition.properties["enabled"] != false, |ui| {
                 if definition.properties["frame"] == "dock" {
-                    toolkit::bars::dock_frame(ui.ctx()).show(ui, |ui| {
+                    let mut frame = toolkit::bars::dock_frame(ui.ctx());
+                    if definition.kind == "tree-table" && definition.properties["style"] == "grid" {
+                        // The table reserves its own scrollbar gutter.
+                        frame.inner_margin.right = 0;
+                    }
+                    frame.show(ui, |ui| {
                         self.draw(ui, definition, value, model, &mut intents);
                     });
                 } else {
@@ -2163,6 +2168,8 @@ impl Widgets {
                 };
                 if widget.properties["chrome"] == "options" {
                     toolkit::bars::options(ui, |ui| {
+                        ui.spacing_mut().interact_size.y =
+                            toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32;
                         if let Some(threshold) = widget.properties["scroll_below"]
                             .as_f64()
                             .filter(|n| ui.available_width() < *n as f32)

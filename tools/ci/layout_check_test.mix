@@ -86,6 +86,26 @@ $gap=$rules.findings($uneven,$sizes)[0]
 expect_layout(len($rules.findings($uneven,$sizes,[merge($gap,{reason:"intentional spacing"})]))==0,"exception")
 expect_layout(len($rules.findings($uneven,$sizes,[$gap]))==1,"reason required")
 
+$desk={sizes:merge($sizes.sizes,{control:32,row:30,pane_header:44,tool_bar:50})}
+$rail={id:"rail",kind:"command-bar",window:$window,rect:{x:0,y:44,w:32,h:570},parts:[
+  {part:"first",rect:{x:0,y:44,w:32,h:32}},
+  {part:"second",rect:{x:0,y:82,w:32,h:32}}]}
+$table={id:"messages",kind:"tree-table",window:$window,rect:{x:32,y:44,w:200,h:510},parts:[
+  {part:"header",rect:{x:32,y:44,w:200,h:30},text_rect:{x:40,y:52,w:40,h:14},text_size:13},
+  {part:"header",rect:{x:32,y:74,w:200,h:480},text_rect:{x:40,y:80,w:40,h:14},text_size:11.5},
+  {part:"message",rect:{x:32,y:74,w:200,h:30},selected:false}]}
+$control={id:"controls",kind:"command-bar",window:$window,rect:{x:32,y:12,w:32,h:32},parts:[
+  {part:"toggle",rect:{x:32,y:12,w:32,h:32}}]}
+$desk_widgets=[$rail,$table,$control]
+expect_layout(len($rules.findings($desk_widgets,$desk))==0,"collection clip, vertical rail and control band")
+$desk_widgets[0].bar_layout="vertical"
+$desk_widgets[2].rect.h=30
+$wrong=$rules.findings($desk_widgets,$desk)
+expect_layout(len($wrong)==1 and $wrong[0].a=="controls" and $wrong[0].b=="design.control",$wrong)
+$scoped=[{app:"fixture",rule:"height",a_pattern:"^controls$",b_pattern:"^design\\.control$",reason:"Test app scope"}]
+expect_layout(len($rules.report($desk_widgets,$desk,$scoped,"fixture").findings)==0,"scoped exception")
+expect_layout(len($rules.report($desk_widgets,$desk,$scoped,"other").findings)==1,"exception cannot affect other apps")
+
 -- Run the unmodified entry script. Only its Bus module is replaced.
 $mix=realpath("/proc/self/exe")
 $dir=dirname(script_path())
