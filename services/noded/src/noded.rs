@@ -6925,6 +6925,10 @@ async fn handle_noded_command(
             let services: Vec<serde_json::Value> = {
                 let mut reg = state.registry.write().await.unchanged();
                 let mut sessions = state.sessions.lock().await;
+                #[cfg(test)]
+                if msg.get("id") == Some("test-panic-while-listing") {
+                    panic!("test-only list failure");
+                }
                 let now = match reg.maintain_now(&mut sessions) {
                     Ok(now) => now,
                     Err(error) => {
@@ -9604,6 +9608,83 @@ pub(crate) mod tests {
             "register {name} failed: {:?}",
             resp.get("error")
         );
+    }
+
+    #[tokio::test]
+    async fn panicked_connection_program() {
+        check_panicked_connection("example", "local").await;
+    }
+
+    #[tokio::test]
+    async fn panicked_connection_bridge() {
+        check_panicked_connection("bridge-beta", "mesh").await;
+    }
+
+    async fn check_panicked_connection(name: &str, path: &str) {
+        use axum::extract::{Path, WebSocketUpgrade};
+
+        let state = mesh_delivery_test_state().await;
+        let shared = state.clone();
+        let app = axum::Router::new().route(
+            "/{path}",
+            axum::routing::get(move |Path(path): Path<String>, upgrade: WebSocketUpgrade| {
+                let state = shared.clone();
+                async move {
+                    let transport = if path == "mesh" {
+                        state.peer_context.transport.clone().unwrap()
+                    } else {
+                        super::TransportIdentity::LocalUnix {
+                            uid: 1000,
+                            gid: 1000,
+                            peer_pid: 1,
+                        }
+                    };
+                    upgrade.on_upgrade(move |socket| super::handle_socket(socket, state, transport))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (mut other, mut replies) = raw_connect(&format!("{base}/local")).await;
+        raw_register(&mut other, &mut replies, "observer").await;
+        let url = format!("{base}/{path}");
+        let (mut sink, mut stream) = raw_connect(&url).await;
+        raw_register(&mut sink, &mut stream, name).await;
+        let request = |command: &str, id: &str| {
+            BusMessage::new()
+                .with_header("type", "request")
+                .with_header("to", "noded")
+                .with_header("command", command)
+                .with_header("id", id)
+        };
+        let topic = "example.changed";
+        let subscribe = request("topic.subscribe", "sub").with_header("name", topic);
+        let reply = raw_call(&mut sink, &mut stream, subscribe, "sub").await;
+        assert_eq!(reply.rc(), Some(0), "{reply:?}");
+        assert_eq!(state.broker.subscriber_count(topic).await, 1);
+        assert_eq!(state.live_sessions.read().await.len(), usize::from(path == "mesh"));
+
+        let fail = request("noded.list", "test-panic-while-listing");
+        sink.send(WsMessage::Text(fail.to_wire().into())).await.unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("panicked handler left the socket open");
+        assert!(matches!(end, None | Some(Err(_) | Ok(WsMessage::Close(_)))), "{end:?}");
+
+        let list = request("noded.list", "list");
+        let reply = raw_call(&mut other, &mut replies, list, "list").await;
+        assert_eq!(reply.rc(), Some(0));
+        let services: Vec<bus::ServiceInfo> = serde_json::from_str(&reply.body).unwrap();
+        assert!(services.iter().any(|s| s.name == "observer"));
+        assert!(!services.iter().any(|s| s.name == name));
+        assert_eq!(state.broker.subscriber_count(topic).await, 0);
+        assert!(state.live_sessions.read().await.is_empty());
+        let (mut replacement, mut responses) = raw_connect(&url).await;
+        raw_register(&mut replacement, &mut responses, name).await;
+        server.abort();
     }
 
     /// Spawn the broker on a free loopback port and return the ws URL.
