@@ -1,0 +1,12 @@
+---
+scene: 1
+name: shared
+citizen: test
+---
+```mix
+root: {widget:"column",children:["button","list","hidden"],gap:6}
+button: {widget:"button",label:"Open",on_click:"open"}
+list: {widget:"list",rows:"= $model.rows",row:"label",row_height:28}
+label: {widget:"text",text:"= $item.cells[0]"}
+hidden: {widget:"text",text:"= $model.title",hidden:true}
+```
