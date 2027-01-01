@@ -268,6 +268,23 @@ $escaped = $a.ask_card("c", {title: "note: " .. json_encode({key: "a\"b\\c"})}, 
 check("a secret leaves JSON text too", ends_with($escaped.body, "note: {\"key\":\"[redacted]\"}"))
 $escaped = $a.permission_topic("s1", "1", {toolCall: {title: json_encode({key: "a\"b"})}}, ["a\"b"])
 check("and the Bus event", $escaped.title == "{\"key\":\"[redacted]\"}")
+-- The card marks each line of a change or a reason, so a secret of several short lines has the marks in it.
+for each $mark in ["|", "|+", "|-", "| "]
+  $title = "Edit files:\n" .. $mark .. "ab\n" .. $mark .. "cd\n" .. $mark .. "ef"
+  for $s in ["ab\ncd\nef", "ab\ncd\nef\n"]
+    check("a secret of several lines leaves a marked text: " .. json_encode([$mark, $s]), ends_with($a.ask_card("c", {title: $title}, "s1", "/w", [$s]).body, "Edit files:\n" .. $mark .. "[redacted]") and $a.permission_topic("s1", "1", {toolCall: {title: $title}}, [$s]).title == "Edit files:\n" .. $mark .. "[redacted]")
+  end
+end
+-- A diff can have another mark on each line, and a secret can hold what a pattern gives a meaning.
+for $s in ["ab\ncd\nef", "a.b+\n$c(d\n[e]\\f", "-a-\n\n^&~#", "{a}\n*|?\né 🔑"]
+  $l = split($s, "\n")
+  for $m in [["| ", "|+", "| "], ["|-", "| ", "|+"], ["|", "|", "|"], ["", "", ""]]
+    $text = $m[0] .. $l[0] .. "\n" .. $m[1] .. $l[1] .. (if len($l) > 2 then "\n" .. $m[2] .. $l[2] else "" end)
+    $card = $a.ask_card("c", {title: "Edit:\n" .. $text .. "\nend"}, "s1", "/w", [$s]).body
+    check("a secret leaves a text with mixed marks: " .. json_encode([$s, $m]), ends_with($card, "Edit:\n" .. $m[0] .. "[redacted]\nend"))
+  end
+end
+check("a secret's characters stand for themselves in a marked text", ends_with($a.ask_card("c", {title: "axb\n|cd"}, "s1", "/w", ["a.b\ncd"]).body, "axb\n|cd"))
 $named = [{optionId: "a", name: "Allow a\\\"b", kind: "allow_once"}]
 check("a secret leaves an option's name in JSON form too", $a.permission_buttons($named, ["a\"b"])[0].label == "Allow [redacted]" and $a.permission_topic("s1", "1", {options: $named}, ["a\"b"]).options[0].name == "Allow [redacted]")
 $odd = $a.permission_buttons([{optionId: "a", name: "Allow\u{202e}x", kind: "allow_once"}, {optionId: "b", name: repeat("red", 30), kind: "reject_once"}, {optionId: "c", name: " ", kind: "reject_once"}], ["red"])

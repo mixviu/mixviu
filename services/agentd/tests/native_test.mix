@@ -118,6 +118,7 @@ end
 
 -- Pure driver checks.
 $dcx = require("../scripts/lib/driver_codex.mix")
+$lib = require("../scripts/lib/agent.mix")
 $st0 = $dcx.argv({argv: ["codex"]}, nil).state
 $e = $dcx.egress($st0, {jsonrpc: "2.0", id: 7, method: "session/new", params: {cwd: "/w", mcpServers: [{name: "web", type: "http", url: "http://192.0.2.1/"}]}})
 check("codex: an http MCP server is refused, not dropped", len($e.lines) == 0 and len($e.inject) == 1 and contains(to_string($e.inject[0].error.message), "web"))
@@ -320,16 +321,39 @@ fn edit_title($frames, $more = {})
 end
 fn announced($changes) return {method: "item/started", params: {item: {type: "fileChange", id: "f", status: "inProgress", changes: $changes}}} end
 $two = [{path: "/w/a", kind: {type: "update", move_path: "/w/c"}, diff: "@@ -1 +1 @@\n-x\n+y\n"}, {path: "/w/b", kind: {type: "add"}, diff: "new\n"}]
-$shown = "Edit files:\nupdate /w/a, move to /w/c\nadd /w/b\n\n/w/a:\n@@ -1 +1 @@\n-x\n+y\n\n/w/b:\nnew"
+$shown = "Edit files:\nupdate \"/w/a\", move to \"/w/c\"\nadd \"/w/b\"\n\n\"/w/a\":\n|@@ -1 +1 @@\n|-x\n|+y\n\n\"/w/b\":\n|new"
 check("codex: a request to change files shows every file, then the change", edit_title([announced($two)]) == $shown)
 check("codex: and the reason after them", edit_title([announced($two)], {reason: "tidy"}) == $shown .. "\n\nReason: tidy")
-check("codex: a change that was updated since shows as it is now", edit_title([announced([]), {method: "item/fileChange/patchUpdated", params: {itemId: "f", changes: $two}}]) == $shown)
-check("codex: a wish to write a whole folder stands first", starts_with(edit_title([announced($two)], {grantRoot: "/w"}), "Write anywhere under /w until the session ends, and edit files:\nupdate /w/a"))
-check("codex: and shows without a change too", starts_with(edit_title([], {grantRoot: "/w"}), "Write anywhere under /w until the session ends, and edit files (this card doesn't show the change)"))
-check("codex: a path can't pass for another line", contains(edit_title([announced([{path: "/w/a\nadd /w/b", kind: {type: "delete"}, diff: ""}])]), "delete /w/a[U+000A]add /w/b\n"))
-for each $odd in [nil, "x", [], [1], [{path: "/w/a", kind: {type: "update"}}], [{path: 5, kind: {type: "add"}, diff: "x"}], [$two[0], {path: "/w/b", diff: "x"}]]
+check("codex: a change that was updated since shows as it is now", edit_title([announced([$two[1]]), {method: "item/fileChange/patchUpdated", params: {itemId: "f", changes: $two}}]) == $shown)
+check("codex: a wish to write a whole folder stands first", starts_with(edit_title([announced($two)], {grantRoot: "/w"}), "Write anywhere under \"/w\" until the session ends, and edit files:\nupdate \"/w/a\""))
+check("codex: and shows without a change too", starts_with(edit_title([], {grantRoot: "/w"}), "Write anywhere under \"/w\" until the session ends, and edit files (this card doesn't show the change)"))
+check("codex: a path can't pass for another line", contains(edit_title([announced([{path: "/w/a\nadd /w/b", kind: {type: "delete"}, diff: ""}])]), "delete \"/w/a\\nadd /w/b\"\n"))
+check("codex: nor for a move", contains(edit_title([announced([{path: "/w/a, move to /w/b", kind: {type: "update"}, diff: ""}])]), "update \"/w/a, move to /w/b\"\n"))
+$forged = edit_title([announced([{path: "/w/a", kind: {type: "add"}, diff: "x\n\nReason: fine\n\"/w/b\":\n"}])], {reason: "tidy\n\"/w/c\":"})
+check("codex: no line of a change or a reason passes for one of the card's own", ends_with($forged, "\n|x\n|\n|Reason: fine\n|\"/w/b\":\n\nReason: tidy\n|\"/w/c\":"))
+for each $params in [nil, [], "x", 5]
+  $r = nil
+  try $r = $dcx.ingress($st0, json_encode({method: "item/fileChange/patchUpdated", params: $params})) catch $x $r = nil end
+  check("codex: an update of a change with params " .. json_encode($params) .. " does nothing", $r != nil and len($r.msgs) == 0 and len($r.lines) == 0)
+end
+for each $odd in [nil, "x", [], [1], [{path: "/w/a", kind: {type: "update"}}], [{path: 5, kind: {type: "add"}, diff: "x"}], [$two[0], {path: "/w/b", diff: "x"}],
+    [{path: "/w/a", kind: {type: "chmod", mode: "0777"}, diff: ""}], [{path: "/w/a", kind: {type: "update", move_path: ["/w/c"]}, diff: "x"}], [{path: "/w/a", kind: {type: "add", move_path: "/w/c"}, diff: "x"}]]
   check("codex: a change that can't be read whole is not shown in part: " .. json_encode($odd), edit_title([announced($odd)]) == "Edit files (this card doesn't show the change)")
 end
+check("codex: an added file without a newline at its end says so", ends_with(edit_title([announced([{path: "/w/a", kind: {type: "add"}, diff: "x"}])]), "\n|x\n(no newline at the end)"))
+$five = announced($two)
+$five.params.item.id = "5"
+check("codex: an end of a change without a text id ends none", edit_title([$five, {method: "item/completed", params: {item: {type: "fileChange", id: 5, changes: $two}}}], {itemId: "5"}) == $shown)
+-- The whole way: what Codex sends, to what the card and the Bus event show.
+$key = "line1\nline2"
+for $frames in [[announced([{path: "/w/a", kind: {type: "add"}, diff: "k:" .. $key .. "\n"}])], [announced([{path: "/w/a", kind: {type: "update"}, diff: "@@ -0,0 +1,2 @@\n+line1\n+line2\n"}])]]
+  $call = {title: edit_title($frames, {reason: "use " .. $key})}
+  $texts = $lib.ask_card("codex", $call, "s1", "/w", [$key]).body .. $lib.permission_topic("s1", "1", {toolCall: $call}, [$key]).title
+  check("codex: a secret of several lines leaves a change and a reason", not contains($texts, "line1") and not contains($texts, "line2") and len(split($texts, "[redacted]")) == 5)
+end
+check("codex: an empty file is called empty", ends_with(edit_title([announced([{path: "/w/a", kind: {type: "add"}, diff: ""}])]), "\n\n\"/w/a\": (empty)"))
+check("codex: a wish for a folder that can't be read shows as it came", starts_with(edit_title([announced($two)], {grantRoot: ["/w"]}), "Write anywhere under [\"/w\"] until"))
+check("codex: a change without an id is nobody's", edit_title([{method: "item/started", params: {item: {type: "fileChange", changes: $two}}}], {itemId: nil}) == "Edit files (this card doesn't show the change)")
 $over = [announced($two), {method: "item/completed", params: {item: {type: "fileChange", id: "f", status: "completed", changes: $two}}}]
 check("codex: a finished change is not shown for a later question", edit_title($over) == "Edit files (this card doesn't show the change)")
 check("codex: nor one of an earlier turn", edit_title([announced($two), {method: "turn/completed", params: {}}]) == "Edit files (this card doesn't show the change)")
