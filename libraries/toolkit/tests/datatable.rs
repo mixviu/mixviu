@@ -452,32 +452,121 @@ fn multi_selection_takes_ctrl_a_shift_clicks_and_escape() {
 
 struct DividerRows {
     rows: TextRows,
-    divider: bool,
+    /// Its place among the rows.
+    divider: Option<usize>,
+}
+
+impl DividerRows {
+    /// The message at `row`; `None` for the divider.
+    fn message(&self, row: usize) -> Option<usize> {
+        match self.divider {
+            Some(at) if row == at => None,
+            Some(at) if row > at => Some(row - 1),
+            _ => Some(row),
+        }
+    }
 }
 
 impl Rows for DividerRows {
     fn len(&self) -> usize {
-        self.rows.len() + usize::from(self.divider)
+        self.rows.len() + usize::from(self.divider.is_some())
     }
 
     fn key(&self, row: usize) -> String {
-        if row == self.rows.len() {
-            "divider".into()
-        } else {
-            self.rows.key(row)
-        }
+        self.message(row)
+            .map_or_else(|| "divider".into(), |row| self.rows.key(row))
     }
 
     fn form(&self, row: usize) -> RowForm<'_> {
-        if row == self.rows.len() {
-            RowForm::Divider("Now")
-        } else {
-            RowForm::Item
+        match self.message(row) {
+            None => RowForm::Divider("Now"),
+            Some(_) => RowForm::Item,
         }
     }
 
     fn cell(&self, row: usize, column: &str) -> Cell {
-        self.rows.cell(row, column)
+        self.rows
+            .cell(self.message(row).expect("a message"), column)
+    }
+}
+
+/// One gesture after the other, with a divider among the rows that goes and
+/// comes back. `kept`: the app keeps the state's anchor; else it passes the
+/// state in anew each pass, as a scene does.
+#[test]
+fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
+    for kept in [true, false] {
+        let mut h = Harness::builder()
+            .with_size(vec2(720.0, 360.0))
+            .with_step_dt(0.05)
+            .build_ui_state(
+                move |ui, (sample, divider): &mut (Sample, Option<usize>)| {
+                    let rows = DividerRows {
+                        rows: sample.rows(),
+                        divider: *divider,
+                    };
+                    for event in DataTable::new("messages", &sample.columns, &sample.state)
+                        .selection(SelectionMode::Multi)
+                        .viewport("inbox", None, false)
+                        .show(ui, &rows)
+                    {
+                        sample.state.apply(&event, SelectionMode::Multi);
+                    }
+                    if !kept {
+                        sample.state.anchor = None;
+                    }
+                },
+                (Sample::new(10), Some(2)),
+            );
+        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+        h.run();
+        let selected =
+            |h: &Harness<'_, (Sample, Option<usize>)>| h.state().0.state.selection.clone();
+        let click = |h: &mut Harness<'_, (Sample, Option<usize>)>, label: &str, modifiers| {
+            h.get_by_label_contains(label).click_modifiers(modifiers);
+            h.run();
+        };
+        let press = |h: &mut Harness<'_, (Sample, Option<usize>)>, modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+        };
+        click(&mut h, "Re: build cluster", egui::Modifiers::NONE);
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        assert_eq!(selected(&h), ["m3", "m4"], "kept {kept}");
+
+        // The divider goes: the focus is still on m3.
+        h.state_mut().1 = None;
+        h.state_mut().0.state.focus = Some(2);
+        h.run();
+        click(&mut h, "Lunch on Friday", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m1", "m2", "m3", "m4"], "kept {kept}");
+
+        // It comes back, below the focus; the range runs across it.
+        h.state_mut().1 = Some(2);
+        h.run();
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        assert_eq!(selected(&h), ["m2", "m3", "m4"], "kept {kept}");
+
+        // Ctrl+click starts anew, though m4 is still selected.
+        click(&mut h, "Photos", egui::Modifiers::COMMAND);
+        assert_eq!(selected(&h), ["m2", "m3", "m4", "m5"], "kept {kept}");
+        click(&mut h, "Minutes", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m3", "m4", "m5"], "kept {kept}");
+
+        // So does Escape, from the row with the focus.
+        press(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert_eq!(selected(&h), ["m3"], "kept {kept}");
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        assert_eq!(selected(&h), ["m3", "m4", "m5"], "kept {kept}");
+
+        // The app picks a row: the next range starts there.
+        h.state_mut().0.state.selection = vec!["m1".into()];
+        h.state_mut().0.state.focus = Some(0);
+        h.state_mut().0.state.anchor = None;
+        h.run();
+        click(&mut h, "Quarterly report", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m1", "m2"], "kept {kept}");
     }
 }
 
@@ -490,7 +579,7 @@ fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
             |ui, (sample, divider): &mut (Sample, bool)| {
                 let rows = DividerRows {
                     rows: sample.rows(),
-                    divider: *divider,
+                    divider: divider.then_some(7),
                 };
                 for event in DataTable::new("messages", &sample.columns, &sample.state)
                     .selection(SelectionMode::Multi)
