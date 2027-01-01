@@ -241,6 +241,10 @@ pub(crate) struct Batch {
 }
 
 pub(crate) async fn batch(db: &Db, now: i64) -> Result<Batch> {
+    batch_with_budget(db, now, Duration::from_millis(100)).await
+}
+
+pub(crate) async fn batch_with_budget(db: &Db, now: i64, budget: Duration) -> Result<Batch> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<Batch> {
         let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -258,7 +262,7 @@ pub(crate) async fn batch(db: &Db, now: i64) -> Result<Batch> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         result.full = expired + docs.len() == 64;
         for doc in docs {
-            let deadline = Instant::now() + Duration::from_millis(100);
+            let deadline = Instant::now() + budget;
             let found = alarms(&doc.raw()?, doc.zone.as_deref(), now, deadline)?;
             if found.timed_out {
                 tx.execute(

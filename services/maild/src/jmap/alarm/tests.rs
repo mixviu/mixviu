@@ -14,6 +14,44 @@ struct Fixture {
 
 const TODO: &str = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Call\r\nTRIGGER;VALUE=DATE-TIME:20010101T000000Z\r\nEND:VALARM\r\n";
 
+#[tokio::test]
+async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
+    let f = Fixture::new().await;
+    let start = Utc::now() - datetime::Duration::minutes(5);
+    let body = format!(
+        "DTSTART:{}\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n",
+        start.format("%Y%m%dT%H%M%SZ")
+    );
+    f.put("VEVENT", "daily", &body).await;
+    let now = Utc::now().timestamp_millis();
+    let batch = alarm::batch_with_budget(&f.db, now, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(batch.states.is_empty());
+    assert_eq!(alarm::next(&f.db).await.unwrap(), Some(now + 60_000));
+    let retry = alarm::batch(&f.db, now + 60_000).await.unwrap();
+    assert!(retry.states.contains_key(&1));
+    assert!(alarm::next(&f.db).await.unwrap().unwrap() > now + 60_000);
+}
+
+#[tokio::test]
+async fn guessed_dates_are_marked_and_unrelated_documents_are_never_read() {
+    let f = Fixture::new().await;
+    assert_eq!(crate::jmap::push_filter(Some("Alarm")).unwrap(), ["Alarm"]);
+    let body = "DUE;TZID=Nowhere/Lost:20010105T000000\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n";
+    f.put("VTODO", "lost", body).await;
+    f.put("VTODO", "future", &TODO.replace("2001", "2150")).await;
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE calendar_events SET data='bad' WHERE uid='future'", [])
+        .unwrap();
+    let page = f.page().await;
+    assert_eq!(page["list"].as_array().unwrap().len(), 1);
+    assert_eq!(page["list"][0]["limited"], true);
+    assert_eq!(page["list"][0]["due"], "2001-01-04T00:00:00Z");
+}
+
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
