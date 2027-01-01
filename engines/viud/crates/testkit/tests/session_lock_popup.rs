@@ -1245,6 +1245,7 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 
     let mut d = desk();
+    let mut method = Peer::connect(&mut d);
     let surface = d.h.client.create_surface();
     let role = d.h.client.layer(&surface, "launcher");
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
@@ -1273,7 +1274,6 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
         panel::service(lp, Instant::now());
         assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
     });
-    let mut method = Peer::connect(&mut d);
     method.input_method(&mut d.h);
     method.grab_keyboard(&mut d.h);
     let window = d.server_window.clone();
@@ -1292,8 +1292,7 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());
     });
-    d.h.press(&surface, BTN_LEFT);
-    d.h.focus_keyboard(&surface);
+    d.h.focus_and_press(&surface, BTN_LEFT);
     d.h.release(&surface, BTN_LEFT);
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());

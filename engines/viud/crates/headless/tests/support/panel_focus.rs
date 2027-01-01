@@ -457,6 +457,8 @@ fn a_sibling_release_under_lock_survives_the_panels_menu() {
     menu_role.destroy();
     menu.destroy();
     f.bottom.roundtrip();
+    f.prior.roundtrip();
+    assert_ne!(f.bottom.state.keyboard_focus.as_ref(), Some(&left));
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"a"}));
     f.prior.roundtrip();
