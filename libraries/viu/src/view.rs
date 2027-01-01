@@ -2228,9 +2228,9 @@ impl SceneView {
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = if is_list_row {
+                            let hit = if let Some((list_id, _, item)) = route.filter(|_| is_list_row) {
                                 let cell = Cell { rect: response.rect, clip: ui.clip_rect() };
-                                let target = ui.make_persistent_id(("list-cell", &self.tree.name, &key));
+                                let target = Cell::id(ui, &self.tree.name, list_id, item["id"].as_str().unwrap_or_default());
                                 cell.interact(ui, target, list_row_hit)
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), Sense::click())
@@ -2313,6 +2313,22 @@ impl SceneView {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        if let Some((list_id, list, item)) = row_context
+            && matches!(node.family.as_str(), "text" | "image" | "spacer")
+            && list.ports.contains_key("on_click")
+        {
+            let cell = Cell {
+                rect: response.rect,
+                clip: ui.clip_rect(),
+            };
+            let item_id = item["id"].as_str().unwrap_or_default();
+            let target = Cell::id(ui, &self.tree.name, list_id, item_id);
+            let hit = cell.interact(ui, target, None);
+            crate::list_cells::label(&hit, node, nodes);
+            if hit.clicked() {
+                route_event(&self.tree.name, id, node, route, events);
+            }
+        }
         let own_context =
             crate::native_menu::has_context_menu(node) || node.ports.contains_key("on_context");
         let (owner, source) = if !own_context {

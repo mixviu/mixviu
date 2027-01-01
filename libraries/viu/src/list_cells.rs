@@ -109,6 +109,10 @@ pub struct Cell {
 }
 
 impl Cell {
+    pub fn id(ui: &Ui, scene: &str, list: &str, item: &str) -> Id {
+        Id::unique(("scene-cell", ui.ctx().viewport_id(), scene, list, item))
+    }
+
     pub fn visible(self) -> Rect {
         self.rect.intersect(self.clip)
     }
