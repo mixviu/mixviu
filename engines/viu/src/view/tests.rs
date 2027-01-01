@@ -1859,10 +1859,13 @@ fn shipped_bars_keep_large_text_inside() {
         let look =
             Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for bottom in [true, false] {
-            let case = format!("bottom={bottom}, density={density}, scale={scale}, font={interface:?}");
+            let case =
+                format!("bottom={bottom}, density={density}, scale={scale}, font={interface:?}");
             let content = shipped_bar(bottom);
             let mut window = content.tree.window.clone().unwrap();
-            viu::lengths::Lengths::new(&look.length_style).window(&mut window).unwrap();
+            viu::lengths::Lengths::new(&look.length_style)
+                .window(&mut window)
+                .unwrap();
             let bar = egui::vec2(1920., window["h"].as_f64().unwrap() as f32);
             let mut scene = SceneUi::with_look(content, look.clone());
             let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());

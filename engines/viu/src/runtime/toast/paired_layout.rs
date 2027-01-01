@@ -464,7 +464,10 @@ fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
 
 #[test]
 fn shell_button_ok_follows_text_size_on_both_cards() {
-    let body = crate::appearance::fixture("dark", 1.).theme.style().body_size;
+    let body = crate::appearance::fixture("dark", 1.)
+        .theme
+        .style()
+        .body_size;
     for scale in [0.5, 1., 1.25, 1.5, 2., 2.5, 3.] {
         let mut fixture = PairFixture::new(scale);
         let note = Notification {

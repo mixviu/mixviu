@@ -2214,17 +2214,17 @@ impl SceneView {
                                     let show=|ui: &mut egui::Ui| {
                                         toolkit::pane_scroll::show_viewport(ui,scroll,gutter,|ui,_| { ui.vertical(|ui| draw(ui)); })
                                     };
-                                    let overflow=shown.content_size.y>shown.inner_rect.height().ceil();
-                                    if overflow!=overflow_before {
-                                        ui.data_mut(|d| d.insert_temp(overflow_key,overflow));
-                                        ui.ctx().request_discard("scene scroll gutter");
-                                    }
                                     let shown=if background==Color32::TRANSPARENT {
                                         show(ui)
                                     } else {
                                         ui.scope_builder(egui::UiBuilder::new().scope_id(ui.scope_id())
                                             .ui_stack_info(toolkit::pane_scroll::surface(background)),show).inner
                                     };
+                                    let overflow=shown.content_size.y>shown.inner_rect.height().ceil();
+                                    if overflow!=overflow_before {
+                                        ui.data_mut(|d| d.insert_temp(overflow_key,overflow));
+                                        ui.ctx().request_discard("scene scroll gutter");
+                                    }
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }
