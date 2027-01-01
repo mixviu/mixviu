@@ -458,6 +458,11 @@ mod tests {
             };
             assert!(marked, "{name}");
         }
+        // Every corner radius is painted as well as laid out.
+        for name in ["control_radius", "radius_sm", "radius", "radius_lg"] {
+            let entry = registry::tunable(&format!("style.{name}")).unwrap();
+            assert_eq!(entry.domains, ["layout", "paint"], "{name}");
+        }
     }
 
     /// A tunable's non-graphical domains survive into the plan (no shipped

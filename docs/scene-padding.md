@@ -41,9 +41,9 @@ spacious ×1.2):
 ### Layout roles
 
 These roles also scale with density (compact ×0.85, comfortable ×1,
-spacious ×1.2): `row` (28), `row_tall` (36), `row_double` (44), `control` (28),
-`control_small` (24), `pane_header` (44), `pane_control` (32),
-`pane_footer` (30), `pane_inset` (8) and `section_gap` (16). The pane header
+spacious ×1.2): `row` (30), `row_tall` (36), `row_double` (48), `control` (32),
+`control_small` (24), `pane_header` (44), `pane_footer` (30),
+`pane_inset` (8) and `section_gap` (16). The pane header
 and its square control round to even pixels (38/28, 44/32, 52/38), `pane_inset`
 rounds to whole pixels, and the control uses `icon_small` at all three
 densities.
@@ -68,7 +68,7 @@ panel-specific lengths.
 ### Icons and text steps
 
 Density leaves `icon_small` (16), `icon_medium` (24), `icon_large` (32) and
-the text steps unchanged: `text_caption` (11), `text_small` (12),
+the text steps unchanged: `text_caption` (11.5), `text_small` (12),
 `text_label` (13), `text_title` (14), `text_subheading` (16),
 `text_heading` (18) and `text_display` (24).
 
