@@ -2436,10 +2436,9 @@ pub async fn set(
     if let Some(destroy) = args.get("destroy").and_then(|v| v.as_array()) {
         // Carry the sequence checked at entry through missing ids. The first
         // successful delete advances it, so later deletes must not recheck it.
-        let mut expected = (args["ifInState"].is_string()
-            && created_map.is_empty()
-            && updated_map.is_empty())
-        .then_some(old_state_seq);
+        let mut expected =
+            (args["ifInState"].is_string() && created_map.is_empty() && updated_map.is_empty())
+                .then_some(old_state_seq);
         #[cfg(test)]
         {
             use super::state_write::{Point, pause};

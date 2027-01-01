@@ -103,26 +103,29 @@ async fn intervening_edit(point: Point, work: impl FnOnce(&str) -> Value) {
 
 #[tokio::test]
 async fn single_create_rejects_intervening_write() {
-    intervening_edit(Point::BeforeWrite, |_| {
-        json!({"create":{"a":{"item":{"kind":"todo","title":"Ours"}}}})
-    })
+    intervening_edit(
+        Point::BeforeWrite,
+        |_| json!({"create":{"a":{"item":{"kind":"todo","title":"Ours"}}}}),
+    )
     .await;
 }
 
 #[tokio::test]
 async fn update_rejects_intervening_write() {
-    intervening_edit(Point::BeforeWrite, |id| {
-        json!({"update":{id:{"title":"Ours"}}})
-    })
+    intervening_edit(
+        Point::BeforeWrite,
+        |id| json!({"update":{id:{"title":"Ours"}}}),
+    )
     .await;
 }
 
 #[tokio::test]
 async fn refused_first_update_keeps_state_check_for_second() {
     // The malformed key comes first in both insertion and lexical order.
-    intervening_edit(Point::InvalidEventId, |id| {
-        json!({"update":{"!bad":{},id:{"title":"Ours"}}})
-    })
+    intervening_edit(
+        Point::InvalidEventId,
+        |id| json!({"update":{"!bad":{},id:{"title":"Ours"}}}),
+    )
     .await;
 }
 
