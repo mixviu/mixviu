@@ -5,6 +5,7 @@ $presentation=require("presentation.mix")
 $places=require("places.mix")
 $nav=require("chooser-nav.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$fmt=require("../../libraries/viu/mix/format.mix")
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 
 fn ch_item($id,$label,$style)
@@ -29,7 +30,7 @@ fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
     $row.path=$row.key;$row.expanded=$s.expanded[$row.key] ?? false
-    push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $files.dp_size($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
+    push($rows,{key:$row.key,path:$row.key,cells:[$row.name,if $row.dir then $files.dp_count($row.child_count) else $fmt.bytes($row.size) end,$files.dp_date($row.modified)],depth:$row.depth,branch:$row.dir,expanded:$row.expanded,selected:contains($s.selected,$row.key),focused:$s.cursor==$row.key,icon:$presentation.dp_icon($row)})
   end
   $options=[]
   if $s.request.mode=="save_files" then push($options,{id:"save-files",type:"label",label:"",value:"Files: "..join(map($s.request.files,fn($name)=$file_op("name",{name:$name})),", "),read_only:true}) end
@@ -69,7 +70,6 @@ fn ch_project($file_op,$s)
   $model.up={id:"up",kind:"button",label:"Up to parent folder",initial:"",properties:{style:"icon",icon:"arrow-up",enabled:$nav.ch_parent($file_op,$s.folder)!=nil}}
   $model.places_control=$places.places_control
   $model.places_background=$places.places_background
-  $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
   $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
   $title=ch_display_text($s.request.title,256)
   $claim=ch_display_text($s.request.on_behalf_of,128)

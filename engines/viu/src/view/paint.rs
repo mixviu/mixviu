@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex,
-    linear, number,
+    Route, SceneMessage, SceneUi, button_key, colour, field_id, field_rows, flag, hex, linear,
+    number,
 };
 use crate::templates::text as port_text;
 
@@ -681,12 +681,13 @@ pub(crate) fn paint(
                         });
                     }
                     let panel = port_text(&node, "button_style") == "panel";
+                    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
                     let rect = if panel {
                         let travel = toolkit::scene_motion::scalar(
                             ui.ctx(),
                             id.with("press"),
                             if interaction == InteractionState::Pressed {
-                                button_tokens::PANEL_PRESS_TRAVEL
+                                sizes.panel_button_travel
                             } else {
                                 0.0
                             },
@@ -702,14 +703,14 @@ pub(crate) fn paint(
                     key.focus_visible = enabled && !panel && response.has_focus();
                     let theme = scene.theme();
                     let cell = theme.design().tables().button.cell(key);
-                    let geometry = button_tokens::ButtonGeometry::for_size(key.size);
+                    let geometry = button_tokens::ButtonGeometry::for_size(&sizes, key.size);
                     let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
-                    let size = styles.button_size(panel);
+                    let size = styles.button_size(panel, &sizes);
                     let icon = icon.map(|icon| {
                         let side = if panel {
-                            button_tokens::PANEL_ICON_SIZE
+                            sizes.icon_small as f32
                         } else if icon_only {
                             geometry.glyph
                         } else {
@@ -722,17 +723,18 @@ pub(crate) fn paint(
                             label,
                             size,
                             icon.map(|(_, side)| side),
+                            sizes.space_snug as f32,
                             rect.width(),
                         )
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     toolkit::button::Face::for_scene(
+                        &sizes,
                         cell,
                         key.variant,
                         panel,
                         icon_only,
-                        rect.height(),
-                        button_tokens::ICON_GAP,
+                        sizes.space_snug as f32,
                     )
                     .paint(ui, rect, label, icon);
                     if response.clicked() {
@@ -780,13 +782,17 @@ pub(crate) fn paint(
                         };
                         child.put(rect, edit)
                     } else {
+                        let sizes = toolkit::chrome::Chrome::of(child.ctx()).style;
                         let edit = egui::TextEdit::singleline(&mut text)
                             .id(field)
                             .interactive(child.is_enabled())
                             .hint_text(hint)
                             .password(flag(&node, "password"))
                             .font(font(styles.ui.size, false, false))
-                            .margin(egui::Margin::symmetric(7, 4));
+                            .margin(egui::Margin::symmetric(
+                                sizes.space_md.round() as i8,
+                                sizes.space_sm.round() as i8,
+                            ));
                         child.put(rect, edit)
                     };
                     let route = route_of(scene, item, &node);
@@ -1093,14 +1099,15 @@ fn paint_frame(
     emit: &mut Vec<SceneMessage>,
 ) {
     let bar = scene.palette().secondary;
-    let rect = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
+    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    let rect = Rect::from_min_size(full.min, vec2(full.width(), sizes.title_bar_height as f32));
     ui.painter().rect_filled(rect, 0.0, colour(bar.surface));
     let theme = scene.theme();
     let display =
         design::active_typography(Some(theme.typography()), design::TypographyRole::UiDisplay);
     let size = display.font_size as f32 * theme.interface_size_scale() * scene.text_scale();
     ui.painter().text(
-        pos2(rect.left() + 12.0, rect.center().y),
+        pos2(rect.left() + sizes.space_roomy as f32, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         font(
@@ -1123,8 +1130,11 @@ fn paint_frame(
         Sense::click(),
     );
     if response.hovered() {
-        ui.painter()
-            .rect_filled(close, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        ui.painter().rect_filled(
+            close,
+            sizes.control_radius,
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
     }
     ui.painter().text(
         close.center(),

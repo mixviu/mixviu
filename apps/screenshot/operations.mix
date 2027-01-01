@@ -1,7 +1,9 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
-$state=require("state.mix");$core=require("core.mix");$store=require("storage.mix");$registry=require("registry.mix");$model=require("model.mix")
+$state=require("state.mix");$core=require("core.mix");$store=require("storage.mix");$registry=require("registry.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
+$io=require("../../libraries/viu/mix/action-io.mix");$model=require("model.mix")
 $journal=require("journal.mix")
 $record=require("recording.mix")
 fn refresh($s)
@@ -60,9 +62,9 @@ fn edited($s,$op,$params)
   $history=if $op=="undo" or $op=="redo" then $s.document[$op] else 1 end
   $body=$params ?? {}
   if $op=="annotate" then $params=$core.anchored($params,$s.document.original_width,$s.document.original_height);$body={shape:$params}
-  elif $op=="move" then $state.check_fields($body,["id","dx","dy"])
-  elif $op=="delete" then $state.check_fields($body,["id"])
-  elif $op=="crop" then $state.check_fields($body,["crop"])
+  elif $op=="move" then $io.check_fields($body,["id","dx","dy"])
+  elif $op=="delete" then $io.check_fields($body,["id"])
+  elif $op=="crop" then $io.check_fields($body,["crop"])
   end
   $body.handle=$s.handle
   try
@@ -442,9 +444,11 @@ fn execute($s,$id,$params,$alias)
       $mode=$reply.mode
     end
     $s.look.mode=if $mode=="light" then "dark" else "light" end
-  elif starts_with($id,"view.") then
-    for $p in [{prefix:"view.theme.",axis:"scheme"},{prefix:"view.mode.",axis:"mode"},{prefix:"view.style.",axis:"style"},{prefix:"view.decorations.",axis:"decorations"},{prefix:"view.captions.",axis:"captions"}]
-      if starts_with($id,$p.prefix) then $name=slice($id,len($p.prefix));$s.look[$p.axis]=if contains(["session","auto"],$name) then nil else $name end end
+  elif $theme.is_theme_action($id) then
+    $edit=$theme.action_edit($id)
+    for $key in keys($edit)
+      $field=if $key=="caption_side" then "captions" else $key end
+      $s.look[$field]=if $edit[$key]=="auto" then nil else $edit[$key] end
     end
   elif $id=="help.macros" then $s.ui.macros_open=not $s.ui.macros_open
   elif $id=="help.about" then $s=open_dialog($s,"about")
@@ -454,7 +458,7 @@ fn execute($s,$id,$params,$alias)
   return {state:$s,result:$action_result}
 end
 fn select_ui($s,$a)
-  $state.check_fields($a,["tool","mode","window","output"])
+  $io.check_fields($a,["tool","mode","window","output"])
   if has_key($a,"tool") and not contains($registry.tools,$a.tool) then raise("ARGUMENT","tool must be select, crop or an annotation kind") end
   if has_key($a,"mode") and not contains(["region","screen","window"],$a.mode) then raise("ARGUMENT","unknown capture mode") end
   if $a.window!=nil then $core.target($a.window) end
@@ -470,7 +474,7 @@ fn dispatch($s,$command,$a)
   $s.origin="bus"
   $body=nil;$deferred=false;$rc=0
   try
-    $state.check_fields($a,keys($a))
+    $io.check_fields($a,keys($a))
     if contains(["screenshot.ping","screenshot.info","screenshot.recording","screenshot.record.stop","screenshot.cancel","screenshot.undo","screenshot.redo","screenshot.save","screenshot.actions","screenshot.show","screenshot.quit"],$command) and len(keys($a))>0 then raise("ARGUMENT","this command takes an empty object") end
     if $command=="HELP" then $body=surface($s).commands
     elif $command=="app.describe" then $body=surface($s)
@@ -491,18 +495,18 @@ fn dispatch($s,$command,$a)
       $body={folder:$s.folder,shots:$store.recent($s.state_dir,$limit)}
     elif $command=="screenshot.cancel" then $body={cancelling:$s.busy and contains(["capture","record-start","record-video"],$s.job)};$s=cancel($s);if $body.cancelling then $s=$journal.record_action($s,"capture.cancel",nil,nil) end
     elif $command=="screenshot.theme" then
-      for $key in ["scheme","mode"]
-        if has_key($a,$key) and $a[$key]!=nil and not any($registry.definitions,fn($r)=$r.id==(if $key=="scheme" then "view.theme." else "view.mode." end)..to_string($a[$key])) then raise("ARGUMENT","unknown "..$key.." "..json_encode($a[$key])) end
-      end
-      for $key in ["scheme","mode"] if has_key($a,$key) then $s.look[$key]=$a[$key] end end
+      $edit=$theme.theme_edit($s.look,$a)
+      if not $edit.ok then raise($edit.error_code,$edit.message,{hint:$edit.hint}) end
+      for $key in ["scheme","mode","style","decorations"] if has_key($a,$key) then $s.look[$key]=$edit.choice[$key] end end
+      if has_key($a,"caption_side") then $s.look.captions=$edit.choice.caption_side end
       $body={scheme:$s.look.scheme,mode:$s.look.mode}
     elif $command=="screenshot.execute" then
-      $state.check_fields($a,["id","params"])
+      $io.check_fields($a,["id","params"])
       if type($a.id)!="string" then raise("ARGUMENT","expected command id") end
       if ($s.headless ?? false) and contains(["file.open","file.save_as","help.about","help.shortcuts","help.macros"],$a.id) then raise("HEADLESS","A headless instance has no window") end
       $r=execute($s,$a.id,$a.params,false);$s=$r.state;$body={executed:$a.id,result:$r.result,status:$s.status,dialog:$s.ui.dialog,job:$s.job}
     elif $command=="screenshot.take" then
-      $state.check_fields($a,["mode","window","comp","region"])
+      $io.check_fields($a,["mode","window","comp","region"])
       if has_key($a,"comp") and type($a.comp)!="string" then raise("ARGUMENT","comp must be a string") end
       if has_key($a,"comp") and $a.comp!=$s.comp then raise("COMPOSITOR","this instance captures through compositor "..json_encode($s.comp)..", not "..json_encode($a.comp)) end
       if has_key($a,"mode") and not contains(["screen","window","region"],$a.mode) then raise("ARGUMENT","mode must be screen, window or region") end
@@ -526,7 +530,7 @@ fn dispatch($s,$command,$a)
         $body={state:if $s.busy then "capturing" else "asking" end}
       end
     elif $command=="screenshot.dialog" then
-      $state.check_fields($a,["open","answer","path"])
+      $io.check_fields($a,["open","answer","path"])
       if has_key($a,"open") and has_key($a,"answer") then raise("ARGUMENT","give open or answer, not both") end
       if has_key($a,"open") then
         if has_key($a,"path") then raise("ARGUMENT","path goes with answer") end
@@ -554,11 +558,11 @@ fn dispatch($s,$command,$a)
         try $r=$core.request($a) catch $m raise("ARGUMENT",$m) end
         $state.clean($s);$s=record_start($s,$r,true);$deferred=true
       elif $command=="screenshot.open" then
-        $state.check_fields($a,["path"]);$path=$state.path($a.path);$state.clean($s)
+        $io.check_fields($a,["path"]);$path=$state.path($a.path);$state.clean($s)
         $s=work($s,{op:"open",path:$path},true);$deferred=true
       elif $command=="screenshot.export" or $command=="screenshot.save" then
         $path=nil
-        if $command=="screenshot.export" then $state.check_fields($a,["path"]);$path=$state.export_path($a.path,$s.raw) end
+        if $command=="screenshot.export" then $io.check_fields($a,["path"]);$path=$state.export_path($a.path,$s.raw) end
         $s=save($s,$path,true);$deferred=true
         if $command=="screenshot.save" then $s=$journal.record_action($s,"file.save",nil,nil) end
       elif $command=="screenshot.select" then $s=select_ui($s,$a);$body={ui:$s.ui}

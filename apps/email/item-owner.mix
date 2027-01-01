@@ -80,6 +80,14 @@ fn item_open_key()
   if $message==nil then return nil end
   return $data.open_key ?? $owner_key.make($active,"mail",$message.id)
 end
+fn item_forget_mail($account,$id)
+  global $message,$selected,$wire_data
+  if ($wire_data[$account].message ?? {}).id!=$id then return end
+  $wire_data[$account].message=nil
+  $wire_data[$account].open_ticket=nil
+  if $wire_data[$account].open_item==nil then $wire_data[$account].open_key=nil end
+  if $account==$active and ($message ?? {}).id==$id then $message=nil;$selected=nil end
+end
 fn mail_reader_actions($enabled)
   $by={}
   for $a in $owner_kinds.catalogue("mail")

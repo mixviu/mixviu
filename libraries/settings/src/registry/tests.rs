@@ -988,6 +988,62 @@ fn tunables_are_the_design_catalogue_with_r4_codes() {
 }
 
 #[test]
+fn widget_ranges_refuse_collapsed_and_unbounded_sizes() {
+    for (name, bad, range) in [
+        ("control", 0, "22..72"),
+        ("settings_swatch_size", 0, "16..96"),
+        ("dialog_button_min", 0, "32..320"),
+        ("tooltip_min_height", 1000, "16..64"),
+        ("settings_page_width", -1, "320..1600"),
+    ] {
+        let path = format!("tune.style.{name}");
+        let errors = set(&[(&path, json!(bad))]).unwrap_err();
+        assert!(errors[0].message.contains(range), "{errors:?}");
+    }
+}
+
+#[test]
+fn sizes_migrate_once_in_declared_order() {
+    let mut values = Values::from([
+        ("tune.style.button_height".into(), json!(34)),
+        ("tune.style.icon_button".into(), json!(36)),
+    ]);
+    let table = transitions::declared();
+    let steps = transitions::chain(13, 14, &table).unwrap();
+    let entries = transitions::apply(&mut values, &steps);
+    assert_eq!(values["tune.style.control"], 36);
+    assert_eq!(entries[1].code, "size_conflict");
+    assert_eq!(entries[1].old, 34);
+    assert!(transitions::apply(&mut values, &steps).is_empty());
+}
+
+#[test]
+fn usable_tunes_keeps_valid_entries_and_skips_unknown_or_invalid_alone() {
+    let entries = [
+        ("tune.style.radius", json!(5)),
+        ("chrome.accent", json!("#336699")),
+        ("tune.style.no_such_token", json!(32)),
+        ("chrome.no_such_role", json!("#112233")),
+        ("style.space_md", json!(9999)),
+    ];
+    let usable = usable_tunes(entries.iter().map(|(k, v)| (*k, v)));
+    assert_eq!(usable.accepted.get("style.radius"), Some(&json!(5)));
+    assert_eq!(
+        usable.accepted.get("chrome.accent"),
+        Some(&json!("#336699"))
+    );
+    assert_eq!(usable.accepted.len(), 2);
+    let skipped: BTreeMap<&str, &str> = usable
+        .skipped
+        .iter()
+        .map(|(name, diag)| (name.as_str(), diag.code.as_str()))
+        .collect();
+    assert_eq!(skipped.get("style.no_such_token"), Some(&"unknown_tunable"));
+    assert_eq!(skipped.get("chrome.no_such_role"), Some(&"unknown_tunable"));
+    assert_eq!(skipped.get("style.space_md"), Some(&"out_of_range"));
+}
+
+#[test]
 fn describe_lists_every_key_and_filters_by_prefix() {
     let all = describe(None);
     assert_eq!(all["keys"].as_array().unwrap().len(), keys().len());

@@ -5,7 +5,15 @@ use super::*;
 #[cfg(test)]
 mod paired_layout;
 
+#[cfg(test)]
 const MARGIN: i32 = 16;
+
+fn toast_margin(state: &State) -> i32 {
+    state.look.as_ref().map_or_else(
+        || toolkit::Theme::embedded().style().space_lg.round() as i32,
+        |look| look.length_style.space_lg.round() as i32,
+    )
+}
 /// Narrower than this beside a panel, the card keeps its resting place.
 const MIN_BESIDE: f32 = 240.0;
 const NOTES_FADE: Duration = Duration::from_millis(200);
@@ -287,9 +295,10 @@ fn beside_page(state: &State, output: &str, width: u32, resting: i32) -> Option<
     }
     snap.visible_fraction = 1.0;
     let panel = state.panel_layout(output, edges::Edge::Right, &snap, true);
-    let beside = panel.margin.1 as f32 + snap.thickness_px + MARGIN as f32;
+    let margin = toast_margin(state) as f32;
+    let beside = panel.margin.1 as f32 + snap.thickness_px + margin;
     // One width for the whole ride, so that the text wraps once.
-    let room = state.output_geometry(output)?.width() - beside - MARGIN as f32;
+    let room = state.output_geometry(output)?.width() - beside - margin;
     if room < MIN_BESIDE {
         return None;
     }
@@ -314,7 +323,10 @@ fn content(state: &State, output: &str) -> Option<Card> {
     } else {
         None
     }
-    .unwrap_or((w as u32, (MARGIN, MARGIN, MARGIN, MARGIN)));
+    .unwrap_or_else(|| {
+        let m = toast_margin(state);
+        (w as u32, (m, m, m, m))
+    });
     let beside = beside_page(state, output, w, margin.1);
     if let Some((width, right)) = beside {
         w = width;
@@ -733,7 +745,15 @@ pub(super) mod tests {
     }
 
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
-        let notes = notes_source(&json!({"rows":[{"id":row_id}],"place":""}));
+        let notes = notes_source(&json!({
+            "rows":[{
+                "id":row_id,
+                "cells":["","",""],
+                "labels":["","","",""],
+                "shown":[false,false,false,false]
+            }],
+            "place":""
+        }));
         load(state, &notes);
         show_question(state, 7);
     }
@@ -1197,8 +1217,8 @@ pub(super) mod tests {
         let shared = program.state.clone();
         let mut state = shared.lock().unwrap();
         let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
-        look.length_style.menu_row_height *= density;
-        look.length_style.interact *= density;
+        look.length_style.row *= density;
+        look.length_style.control_small *= density;
         let look = Arc::new(look);
         state.look = Some(look.clone());
         let model = json!({
@@ -1438,9 +1458,11 @@ pub(super) mod tests {
     #[test]
     fn toast_content_grows_and_shrinks_with_the_layout() {
         let mut program = program(768);
-        present(&mut program, &source(LONG_BODY, true), 160, true);
-        present(&mut program, &source("", false), 70, false);
-        present(&mut program, &source("Some details", true), 124, true);
+        // Two 8 px insets, 24 px header, 6 px gap and 20 px summary.
+        // Details add a gap and 18 px per line, actions a gap and 24 px.
+        present(&mut program, &source(LONG_BODY, true), 156, true);
+        present(&mut program, &source("", false), 66, false);
+        present(&mut program, &source("Some details", true), 120, true);
     }
 
     #[test]
@@ -1458,7 +1480,7 @@ pub(super) mod tests {
     #[test]
     fn toast_content_uses_live_design_cap_on_show_and_reload() {
         let source = source(LONG_BODY, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
-        for (cap, expected) in [(300., 160), (148., 148)] {
+        for (cap, expected) in [(300., 156), (148., 148)] {
             let mut program = program(768);
             let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
             look.length_style.tool_bar = cap;

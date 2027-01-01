@@ -48,11 +48,11 @@ pub struct Face {
 
 impl Face {
     pub fn for_scene(
+        style: &design::ResolvedStyle,
         cell: &ResolvedButtonCell,
         variant: ButtonVariant,
         panel: bool,
         icon_only: bool,
-        height: f32,
         icon_gap: f32,
     ) -> Self {
         let colour = |c: design::LinearRgba| {
@@ -66,16 +66,14 @@ impl Face {
         };
         let radius = if panel {
             cell.radius as f32
-        } else if icon_only {
-            tokens::ICON_RADIUS
         } else {
-            height / 2.0
+            style.control_radius as f32
         };
         let border = if panel || (variant == ButtonVariant::Default && !icon_only) {
             let line = if panel {
                 cell.border_width as f32
             } else {
-                tokens::BORDER_WIDTH
+                style.hairline_width as f32
             };
             cell.border
                 .map_or(Stroke::NONE, |ink| Stroke::new(line, colour(ink)))
@@ -87,7 +85,7 @@ impl Face {
             fill: Some(colour(cell.pair.surface)),
             border,
             focus: cell.ring.map_or(Stroke::NONE, |ink| {
-                Stroke::new(tokens::FOCUS_WIDTH, colour(ink))
+                Stroke::new(style.focus_ring as f32, colour(ink))
             }),
             ink: colour(cell.pair.foreground),
             icon_gap,
@@ -140,17 +138,19 @@ impl Face {
 }
 
 struct SceneStyle {
+    sizes: Arc<design::ResolvedStyle>,
     table: ResolvedButtonTable,
     font_size: f32,
     line_height: Option<f32>,
 }
 
 impl SceneStyle {
-    fn for_theme(theme: &crate::Theme) -> Self {
+    fn for_theme(theme: &crate::Theme, sizes: Arc<design::ResolvedStyle>) -> Self {
         let record =
             design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
         let scale = theme.interface_size_scale() * theme.ui().text_scale as f32;
         Self {
+            sizes,
             table: theme.design().tables().button.clone(),
             font_size: record.font_size as f32 * scale,
             line_height: record.line_height.map(|height| height as f32 * scale),
@@ -162,14 +162,17 @@ impl SceneStyle {
             .unwrap_or_else(|| {
                 static DEFAULT: std::sync::OnceLock<Arc<SceneStyle>> = std::sync::OnceLock::new();
                 DEFAULT
-                    .get_or_init(|| Arc::new(Self::for_theme(&crate::Theme::embedded())))
+                    .get_or_init(|| {
+                        let theme = crate::Theme::embedded();
+                        Arc::new(Self::for_theme(&theme, Arc::new(theme.style())))
+                    })
                     .clone()
             })
     }
 }
 
 pub(crate) fn install_scene_style(ctx: &egui::Context, theme: &crate::Theme) {
-    let style = Arc::new(SceneStyle::for_theme(theme));
+    let style = Arc::new(SceneStyle::for_theme(theme, Chrome::of(ctx).style));
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit.scene-button"), style));
 }
 
@@ -192,11 +195,11 @@ impl SceneButton<'_> {
         self.icon.is_some() && self.label.is_empty()
     }
 
-    fn icon(&self) -> Option<(Icon, f32)> {
+    fn icon(&self, sizes: &design::ResolvedStyle) -> Option<(Icon, f32)> {
         self.icon.map(|icon| {
-            let geometry = tokens::ButtonGeometry::for_size(self.size);
+            let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
             let side = self.icon_size.unwrap_or(if self.panel {
-                tokens::PANEL_ICON_SIZE
+                sizes.icon_small as f32
             } else if self.icon_only() {
                 geometry.glyph
             } else {
@@ -206,8 +209,8 @@ impl SceneButton<'_> {
         })
     }
 
-    fn gap(&self, ctx: &egui::Context) -> f32 {
-        tokens::ICON_GAP * if self.panel { 1.0 } else { density(ctx) }
+    fn gap(&self, _ctx: &egui::Context, sizes: &design::ResolvedStyle) -> f32 {
+        sizes.space_snug as f32
     }
 
     fn layout(&self, ui: &Ui, style: &SceneStyle) -> (Option<Arc<egui::Galley>>, Vec2) {
@@ -221,26 +224,26 @@ impl SceneButton<'_> {
                 .layout_no_wrap(self.label.to_owned(), font.clone(), Color32::PLACEHOLDER)
         });
         let text = label.as_ref().map_or(Vec2::ZERO, |text| text.size());
-        let icon = self.icon().map_or(0.0, |(_, side)| side);
+        let sizes = &style.sizes;
+        let icon = self.icon(sizes).map_or(0.0, |(_, side)| side);
         let size = if self.panel {
             let line = style
                 .line_height
                 .unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font)));
             vec2(
-                (text.x + tokens::PANEL_PADDING_X).ceil(),
-                line + tokens::PANEL_PADDING_Y,
+                (text.x + sizes.space_wide as f32).ceil(),
+                design::geometry::even_min(line + sizes.space_md as f32),
             )
         } else {
-            let scale = density(ui.ctx());
-            let geometry = tokens::ButtonGeometry::for_size(self.size);
-            let height = geometry.height * scale;
+            let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
+            let height = geometry.height;
             if self.icon_only() {
-                Vec2::splat(height.max(icon))
+                Vec2::splat(design::geometry::even_min(height.max(icon)))
             } else {
-                let icon_room = self.icon.map_or(0.0, |_| icon + self.gap(ui.ctx()));
+                let icon_room = self.icon.map_or(0.0, |_| icon + self.gap(ui.ctx(), sizes));
                 vec2(
-                    (text.x + icon_room + 2.0 * geometry.padding() * scale).ceil(),
-                    height.max(text.y),
+                    (text.x + icon_room + 2.0 * geometry.padding(sizes)).ceil(),
+                    design::geometry::even_min(height.max(text.y)),
                 )
             }
         };
@@ -282,7 +285,7 @@ impl Widget for SceneButton<'_> {
                     ui.ctx(),
                     response.id.with("press"),
                     if interaction == InteractionState::Pressed {
-                        tokens::PANEL_PRESS_TRAVEL
+                        style.sizes.panel_button_travel
                     } else {
                         0.0
                     },
@@ -294,14 +297,14 @@ impl Widget for SceneButton<'_> {
                 rect
             };
             Face::for_scene(
+                &style.sizes,
                 cell,
                 self.variant,
                 self.panel,
                 self.icon_only(),
-                rect.height(),
-                self.gap(ui.ctx()),
+                self.gap(ui.ctx(), &style.sizes),
             )
-            .paint(ui, rect, label, self.icon());
+            .paint(ui, rect, label, self.icon(&style.sizes));
         }
         response
     }
@@ -322,6 +325,7 @@ pub enum IconKind {
 pub struct IconButton {
     icon: Icon,
     size: Option<f32>,
+    glyph: Option<f32>,
     selected: bool,
     kind: IconKind,
     tooltip: Option<String>,
@@ -335,6 +339,7 @@ impl IconButton {
         Self {
             icon,
             size: None,
+            glyph: None,
             selected: false,
             kind: IconKind::Bar,
             tooltip: None,
@@ -347,7 +352,21 @@ impl IconButton {
     /// The side of a plain icon button of `size`, for a caller that has to
     /// know its room before drawing it.
     pub fn side_of(ctx: &egui::Context, size: ButtonSize) -> f32 {
-        tokens::ButtonGeometry::for_size(size).height * density(ctx)
+        tokens::ButtonGeometry::for_size(&Chrome::of(ctx).style, size).height
+    }
+
+    /// A pane button scales its target with density and keeps the small icon.
+    pub fn toolbar(ui: &Ui, icon: Icon) -> Self {
+        let style = &Chrome::of(ui.ctx()).style;
+        Self {
+            size: Some(style.control as f32),
+            glyph: Some(style.icon_small as f32),
+            ..Self::new(icon)
+        }
+    }
+
+    pub fn toolbar_side(ui: &Ui) -> f32 {
+        Chrome::of(ui.ctx()).style.control as f32
     }
 
     /// The box's side; the icon is 52% of it.
@@ -398,6 +417,7 @@ impl Widget for IconButton {
         let Self {
             icon,
             size,
+            glyph,
             selected,
             kind,
             tooltip,
@@ -406,11 +426,11 @@ impl Widget for IconButton {
             control_size,
         } = self;
         let chrome = Chrome::of(ui.ctx());
-        let geometry = tokens::ButtonGeometry::for_size(control_size);
+        let geometry = tokens::ButtonGeometry::for_size(&chrome.style, control_size);
         let chrome_button = chrome_states || titlebar || kind == IconKind::Rail;
         let custom_glyph = size.is_some() || chrome_button;
         let size = size.unwrap_or(if chrome_button {
-            chrome.style.icon_button as f32
+            chrome.style.control as f32
         } else {
             Self::side_of(ui.ctx(), control_size)
         });
@@ -438,7 +458,9 @@ impl Widget for IconButton {
                 IconKind::Rail => (None, None, p.text_faint),
             };
             let tint = if titlebar { p.text_dim } else { tint };
-            let glyph = if custom_glyph {
+            let glyph = if let Some(side) = glyph {
+                side.min(size)
+            } else if custom_glyph {
                 let glyph = size / crate::ui_scale::of(ui.ctx()).density as f32
                     * chrome.style.button_icon_share as f32;
                 glyph.round()
@@ -451,7 +473,10 @@ impl Widget for IconButton {
                     chrome.style.hairline_width as f32,
                 )
             } else {
-                (tokens::ICON_RADIUS, tokens::BORDER_WIDTH)
+                (
+                    chrome.style.control_radius as f32,
+                    chrome.style.hairline_width as f32,
+                )
             };
             Face {
                 radius,
@@ -460,12 +485,12 @@ impl Widget for IconButton {
                     .filter(|_| chrome.high_contrast)
                     .map_or(Stroke::NONE, |ink| Stroke::new(line, ink)),
                 focus: if !chrome_button && response.has_focus() {
-                    Stroke::new(tokens::FOCUS_WIDTH, p.accent)
+                    Stroke::new(chrome.style.focus_ring as f32, p.accent)
                 } else {
                     Stroke::NONE
                 },
                 ink: tint,
-                icon_gap: tokens::ICON_GAP,
+                icon_gap: chrome.style.space_snug as f32,
             }
             .paint(ui, rect, None, Some((icon, glyph)));
         }
@@ -573,9 +598,9 @@ impl PushButton {
     }
 
     fn layout(&self, ui: &Ui) -> (Option<Arc<egui::Galley>>, Vec2) {
-        let geometry = tokens::ButtonGeometry::for_size(self.size);
-        let density = density(ui.ctx());
-        let height = geometry.height * density;
+        let style = &Chrome::of(ui.ctx()).style;
+        let geometry = tokens::ButtonGeometry::for_size(style, self.size);
+        let height = geometry.height;
         if self.icon_only() {
             return (
                 None,
@@ -593,17 +618,18 @@ impl PushButton {
         let text = galley.as_ref().map_or(Vec2::ZERO, |galley| galley.size());
         let icon_width = self
             .icon
-            .map_or(0.0, |_| geometry.icon + tokens::ICON_GAP * density);
+            .map_or(0.0, |_| geometry.icon + style.space_snug as f32);
         // Keep existing live padding edits relative to the shipped face.
         let default_padding = crate::style::default_tokens().button_push_padding as f32;
-        let live_padding = Chrome::of(ui.ctx()).style.button_push_padding as f32;
-        let padding =
-            ((2.0 * geometry.padding() - default_padding) * density + live_padding).max(0.0);
+        let live_padding = style.button_push_padding as f32;
+        let padding = (2.0 * geometry.padding(style) + live_padding
+            - default_padding * density(ui.ctx()))
+        .max(0.0);
         let size = vec2(
             (text.x + icon_width + padding)
                 .max(self.min_width)
                 .min(self.max_width),
-            height.max(text.y),
+            design::geometry::even_min(height.max(text.y)),
         );
         (galley, size)
     }
@@ -614,8 +640,10 @@ pub(crate) fn density(ctx: &egui::Context) -> f32 {
 }
 
 pub fn label_font(ctx: &egui::Context) -> FontId {
-    let scale = crate::ui_scale::of(ctx).text_scale as f32 * Chrome::of(ctx).interface_size_scale;
-    crate::fonts::bound(ctx, FontId::proportional(tokens::LABEL_SIZE * scale))
+    let chrome = Chrome::of(ctx);
+    let scale = crate::ui_scale::of(ctx).text_scale as f32 * chrome.interface_size_scale;
+    let size = chrome.style.text_label as f32 * scale;
+    crate::fonts::bound(ctx, FontId::proportional(size))
 }
 
 impl Widget for PushButton {
@@ -634,7 +662,7 @@ impl Widget for PushButton {
         // The fill marks the button; high contrast adds the outline.
         let edge = |ink| {
             if chrome.high_contrast {
-                Stroke::new(tokens::BORDER_WIDTH, ink)
+                Stroke::new(style.hairline_width as f32, ink)
             } else {
                 Stroke::NONE
             }
@@ -685,27 +713,23 @@ impl Widget for PushButton {
             }
         };
         Face {
-            radius: if self.icon_only() && !self.hide_label {
-                tokens::ICON_RADIUS
-            } else {
-                size.y / 2.0
-            },
+            radius: style.control_radius as f32,
             fill,
             border,
             focus: if response.has_focus() {
-                Stroke::new(tokens::FOCUS_WIDTH, p.accent)
+                Stroke::new(style.focus_ring as f32, p.accent)
             } else {
                 Stroke::NONE
             },
             ink,
-            icon_gap: tokens::ICON_GAP * density(ui.ctx()),
+            icon_gap: style.space_snug as f32,
         }
         .paint(
             ui,
             rect,
             galley,
             self.icon.map(|icon| {
-                let geometry = tokens::ButtonGeometry::for_size(self.size);
+                let geometry = tokens::ButtonGeometry::for_size(style, self.size);
                 (
                     icon,
                     if self.icon_only() {
@@ -744,6 +768,7 @@ pub fn focus_ring(ui: &Ui, rect: Rect, radius: f32, chrome: &Chrome) {
 pub struct Link {
     icon: Icon,
     label: String,
+    pane: bool,
 }
 
 impl Link {
@@ -751,37 +776,60 @@ impl Link {
         Self {
             icon,
             label: label.into(),
+            pane: false,
         }
+    }
+
+    pub fn pane(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            pane: true,
+            ..Self::new(icon, label)
+        }
+    }
+
+    fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32, f32) {
+        let chrome = Chrome::of(ui.ctx());
+        let style = &chrome.style;
+        let (icon, gap, height) = if pane {
+            (
+                style.icon_small,
+                style.space_sm.round(),
+                style.control as f32,
+            )
+        } else {
+            (
+                style.icon_minor,
+                style.space_sm,
+                ui.spacing().interact_size.y,
+            )
+        };
+        let font = egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+        // Snap each advance before placing its neighbour. Rounding only
+        // when painting lets fractional label widths accumulate in the row.
+        let lead = (icon + gap) as f32;
+        let mut width = lead + galley.size().x;
+        if pane {
+            width = width.round_to_pixels(ui.pixels_per_point());
+        }
+        (galley, vec2(width, height), icon as f32, lead)
+    }
+
+    pub fn pane_width(ui: &Ui, label: &str) -> f32 {
+        Self::layout(ui, label, true).1.x
     }
 
     /// The width it takes in a row.
     pub fn width(ui: &Ui, label: &str) -> f32 {
-        let font = egui::FontId::proportional(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_size as f32,
-        );
-        crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-            + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32
-            + ui.painter()
-                .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
-                .size()
-                .x
+        Self::layout(ui, label, false).1.x
     }
 }
 
 impl Widget for Link {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_size as f32,
-        );
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.label.clone(), font, Color32::PLACEHOLDER);
-        let size = vec2(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32
-                + galley.size().x,
-            ui.spacing().interact_size.y,
-        );
+        let (galley, size, icon, lead) = Self::layout(ui, &self.label, self.pane);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
@@ -795,20 +843,11 @@ impl Widget for Link {
             paint_icon(
                 ui,
                 self.icon,
-                pos2(
-                    rect.left()
-                        + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32 / 2.0,
-                    rect.center().y,
-                ),
-                crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32,
+                pos2(rect.left() + icon / 2.0, rect.center().y),
+                icon,
                 ink,
             );
-            let at = pos2(
-                rect.left()
-                    + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                    + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32,
-                rect.center().y - galley.size().y / 2.0,
-            );
+            let at = pos2(rect.left() + lead, rect.center().y - galley.size().y / 2.0);
             ui.painter()
                 .galley(at.round_to_pixels(ui.pixels_per_point()), galley, ink);
         }
@@ -845,12 +884,12 @@ pub fn selectable(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>
 
 /// The installed value of the former `ICON_BUTTON` constant.
 pub fn icon_button_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.icon_button as f32
+    crate::chrome::Chrome::of(ctx).style.control as f32
 }
 
 /// The installed value of the former `PUSH_SIZE` constant.
 pub fn push_size_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.push_label_size as f32
+    crate::chrome::Chrome::of(ctx).style.text_label as f32
 }
 
 /// The installed value of the former `FOCUS_RING` constant.
@@ -923,7 +962,8 @@ mod tests {
     fn an_empty_label_with_an_icon_is_square_and_paints_the_icon_in_the_centre() {
         let ctx = styled(design::DesignContext::default());
         let mut rect = Rect::NOTHING;
-        let geometry = tokens::ButtonGeometry::for_size(ButtonSize::Md);
+        let style = Chrome::of(&ctx).style;
+        let geometry = tokens::ButtonGeometry::for_size(&style, ButtonSize::Md);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let button = PushButton::primary("").icon(Icon::Check);
             let (label, size) = button.layout(ui);
@@ -944,12 +984,12 @@ mod tests {
                     None
                 };
                 Face {
-                    radius: tokens::ICON_RADIUS,
+                    radius: style.control_radius as f32,
                     fill: None,
                     border: Stroke::NONE,
                     focus: Stroke::NONE,
                     ink: Chrome::of(&ctx).palette.primary_text,
-                    icon_gap: tokens::ICON_GAP,
+                    icon_gap: style.space_snug as f32,
                 }
                 .paint(ui, rect, label, Some((Icon::Check, geometry.glyph)));
             })
@@ -1070,17 +1110,17 @@ mod tests {
                 height(Scheme::Forest),
                 height(Scheme::Mono)
             ),
-            (30.0, 30.0, 30.0)
+            (32.0, 32.0, 32.0)
         );
     }
 
     #[test]
     fn the_icon_is_about_half_the_box() {
         assert_eq!(
-            (crate::style::default_tokens().icon_button as f32
+            (crate::style::default_tokens().control as f32
                 * crate::style::default_tokens().button_icon_share as f32)
                 .round(),
-            15.0
+            16.0
         );
         assert_eq!(
             (22.0 * crate::style::default_tokens().button_icon_share as f32).round(),

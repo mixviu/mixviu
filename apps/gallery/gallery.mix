@@ -3,6 +3,7 @@
 -- version: 0.1.0
 -- Mix application composition and behaviour. No Rust gallery controller called.
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $errors=require("errors.mix")
 $colours=require("colours.mix")
@@ -320,8 +321,7 @@ on viu.frame.intent
   $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
 end
 on viu.theme.changed
-  $effective=$event.args
-  $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
+  $effective=$theme.apply_theme_changed($event.args);$state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
 end
 on viu.frame.close
   $state.window_close=true;publish_gallery($ctx,$state)

@@ -1,7 +1,7 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$dopus=require("../core.mix")
+$fmt=require("../../../libraries/viu/mix/format.mix")
 fn initial()
   return {path:nil,files:[],index:0,kind:"image",image:nil,file_bytes:nil,media:nil,busy:false,serial:0,video_token:0,video_autoplay:false,video_pending_at_ms:nil,video_pending_autoplay:false,video_error:nil,sound_note:nil,sound_noticed:nil,video_note:nil,seek_target_ms:nil,last_bus_edge:nil,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or video, or drop a file or folder here."}
 end
@@ -9,7 +9,7 @@ end
 fn details($im)
   if $im==nil then return "" end
   $format=if $im.format=="WebP" then "WebP" else upper($im.format) end
-  return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$dopus.dp_size($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
+  return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$fmt.bytes($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
 end
 fn pad2($n)
   return if $n<10 then "0"..to_string($n) else to_string($n) end
@@ -26,17 +26,12 @@ fn video_details($media,$file_bytes,$sound_note,$video_note)
   if $media!=nil and $media.width!=nil and $media.height!=nil then
     push($parts,to_string($media.width).." × "..to_string($media.height))
   end
-  if $file_bytes!=nil then push($parts,$dopus.dp_size($file_bytes)) end
+  if $file_bytes!=nil then push($parts,$fmt.bytes($file_bytes)) end
   if len($parts)>0 then push($parts,"WebM") end
   if $media!=nil and $media.duration_ms!=nil then push($parts,format_duration($media.duration_ms)) end
   if type($sound_note)=="string" and $sound_note!="" then push($parts,$sound_note) end
   if type($video_note)=="string" and $video_note!="" then push($parts,$video_note) end
   return join($parts," · ")
-end
--- Leading dots are part of the name, not an extension (.hidden has none).
-fn extension($path)
-  $name=re_replace(basename($path),"^\\.+","")
-  return if contains($name,".") then lower(split($name,".")[-1]) else "" end
 end
 $IMAGE_EXTS=["png","jpg","jpeg","webp","gif","svg","avif"]
 -- Video extensions Viewer opens. Adding MP4 later is adding "mp4" here.
@@ -44,13 +39,13 @@ $VIDEO_EXTS=["webm"]
 $HEVC_EXTS=["hevc","h265","265"]
 $REFUSED_VIDEO_EXTS=["mp4","m4v","mkv","mov","avi","flv","wmv","ts","mts","m2ts","ogv","mpg","mpeg","3gp","3g2"]
 fn is_image($path)
-  return contains($IMAGE_EXTS,extension($path))
+  return contains($IMAGE_EXTS,$fmt.extension($path))
 end
 fn is_video($path)
-  return contains($VIDEO_EXTS,extension($path))
+  return contains($VIDEO_EXTS,$fmt.extension($path))
 end
 fn is_refused_video($path)
-  $ext=extension($path)
+  $ext=$fmt.extension($path)
   return not is_video($path) and (contains($HEVC_EXTS,$ext) or contains($REFUSED_VIDEO_EXTS,$ext))
 end
 fn supported($path)
@@ -95,7 +90,7 @@ end
 -- nil for a format the viewer handles, so its own decode error stands.
 fn refusal($path,$exists)
   if supported($path) then return nil end
-  $ext=extension($path)
+  $ext=$fmt.extension($path)
   $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM"
   if $ext=="" then
     $command="file "..shell_quote($path)

@@ -22,7 +22,7 @@ fn rpc($target,$command,$args)
   $state.reads=$state.reads+1
   return {ok:true,value:{recording:$state.current}}
 end
-$r={call:fn($t,$c,$a)=rpc($t,$c,$a),respond:fn($x)=$x,failure:fn($code,$msg)={ok:false},event_args:fn($event)=$event.args,arrived:fn($a,$n)=false,ready:fn($ctx)={ok:true}}
+$r={event_gap:fn($e)=false,call:fn($t,$c,$a)=rpc($t,$c,$a),respond:fn($x)=$x,failure:fn($code,$msg)={ok:false},event_args:fn($event)=$event.args,arrived:fn($a,$n)=false,ready:fn($ctx)={ok:true}}
 fn schedule_update($draw=true) $state.draws=$state.draws+1 end
 fn apps_here() end
 fn retry_clicks() end

@@ -39,7 +39,7 @@ pub const SUBMENU_ARROW: &str = "⏵";
 
 /// The command-menu frame. egui's default radius is shared with other popups.
 pub fn frame(ui: &Ui) -> Frame {
-    Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.menu_radius)
+    Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.control_radius)
 }
 
 /// A command menu anchored to a button.
@@ -55,7 +55,7 @@ pub fn button<'a, R>(
 ) -> egui::InnerResponse<Option<R>> {
     use egui::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu, menu_style};
 
-    let radius = Chrome::of(ui.ctx()).style.menu_radius;
+    let radius = Chrome::of(ui.ctx()).style.control_radius;
     let config = MenuConfig::find(ui).style(move |style: &mut egui::Style| {
         menu_style(style);
         style.visuals.menu_corner_radius = egui::CornerRadius::same(radius);
@@ -2277,7 +2277,6 @@ fn render_picked(
                 0.0
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
-            let layout = Layout::new(ui, &chrome, entries, min_width);
             let height = if has_search {
                 let header = previous_header.unwrap_or_else(|| SearchHeader::estimate(&ctx));
                 if entries.is_empty() && !st.query.trim().is_empty() {
@@ -2288,6 +2287,19 @@ fn render_picked(
             } else {
                 0.0
             };
+            // A short output can still fit the window commands. Reduce
+            // vertical slack before resorting to a scrolling menu.
+            let mut row = metrics.menu_row_height;
+            if standalone.is_some() && level == 0 {
+                let rows = entries.iter().filter_map(Entry::row).count();
+                if rows > 0 {
+                    let separators = (entries.len() - rows) as f32 * metrics.menu_separator_height;
+                    let room = screen.height() - margin.sum().y - height - separators;
+                    let fit = (room / rows as f32 / 2.0).floor() * 2.0;
+                    row = row.min(fit.max(chrome.style.control_small as f32));
+                }
+            }
+            let layout = Layout::with_row_height(ui, &chrome, entries, min_width, row);
             (layout, height)
         };
         // A level taller than its room scrolls, and its bar takes width too.
@@ -2617,6 +2629,22 @@ impl Layout {
     /// `min_width` applies to the top level only: a submenu is as wide as
     /// its rows (measured, §3.5).
     fn new(ui: &Ui, chrome: &Chrome, entries: &[Entry], min_width: f32) -> Self {
+        Self::with_row_height(
+            ui,
+            chrome,
+            entries,
+            min_width,
+            chrome.metrics.menu_row_height,
+        )
+    }
+
+    fn with_row_height(
+        ui: &Ui,
+        chrome: &Chrome,
+        entries: &[Entry],
+        min_width: f32,
+        row_height: f32,
+    ) -> Self {
         let m = &chrome.metrics;
         let font = Chrome::menu_font(ui.style());
         let arrow_side = font.size;
@@ -2664,10 +2692,7 @@ impl Layout {
                         .y
                         .max(right.as_ref().map_or(0.0, |g| g.size().y));
                     lines.push(Some((label, right)));
-                    heights.push(
-                        m.menu_row_height
-                            .max(text_height + 2.0 * m.menu_row_padding.y),
-                    );
+                    heights.push(row_height.max(text_height + 2.0 * m.menu_row_padding.y));
                 }
             }
         }
@@ -2936,7 +2961,7 @@ impl SearchHeader {
         let style = ctx.global_style();
         let gap = style.spacing.item_spacing.y;
         let body = egui::TextStyle::Body.resolve(&style);
-        let field = field::text_height(body.size, 1).max(style.spacing.interact_size.y);
+        let field = field::text_height(ctx, body.size, 1).max(style.spacing.interact_size.y);
         Self {
             height: field + gap + 6.0 + gap, // egui's 6 pt separator
             gap,
@@ -3409,7 +3434,7 @@ mod tests {
             }
             let mut chrome = Chrome::of(&ctx);
             chrome.metrics.menu_min_width = 160.0;
-            chrome.style.menu_search_width = 220.0;
+            std::sync::Arc::make_mut(&mut chrome.style).menu_search_width = 220.0;
             crate::chrome::install(&ctx, &chrome);
             let menu = if cached {
                 draw_help(&ctx, false, vec2(800.0, 600.0)).unwrap()
@@ -3423,19 +3448,19 @@ mod tests {
     }
 
     #[test]
-    fn command_menu_corners_are_independent_of_other_surfaces() {
+    fn menus_and_popups_share_control_corners() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
         ctx.run_ui(Default::default(), |ui| {
             let chrome = Chrome::of(ui.ctx());
             let point = egui::CornerRadius::same;
-            assert_eq!(frame(ui).corner_radius, point(4));
-            assert_eq!(frame(ui).corner_radius, point(chrome.style.menu_radius));
+            assert_eq!(frame(ui).corner_radius, point(5));
+            assert_eq!(frame(ui).corner_radius, point(chrome.style.control_radius));
             assert_eq!(chrome.metrics.menu_highlight_radius, 0);
-            assert_ne!(chrome.metrics.radius, chrome.style.menu_radius);
+            assert_ne!(chrome.metrics.radius, chrome.style.control_radius);
             assert_eq!(
                 Frame::popup(ui.style()).corner_radius,
-                point(chrome.metrics.radius)
+                point(chrome.style.control_radius)
             );
             assert_eq!(
                 Frame::window(ui.style()).corner_radius,

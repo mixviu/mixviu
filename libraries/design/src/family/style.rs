@@ -35,7 +35,7 @@ const PATH: &str = "design.v1.families.style";
 
 /// The original vocabulary. Later tokens default through the compatibility
 /// table; these names remain required in every authored style.
-pub const REQUIRED: [&str; 40] = [
+pub const REQUIRED: [&str; 33] = [
     "widgets",
     "faces",
     "body_size",
@@ -50,26 +50,19 @@ pub const REQUIRED: [&str; 40] = [
     "slider_fill",
     "push_shape",
     "secondary_button",
-    "push_height",
     "primary_hover_alpha",
     "primary_press_alpha",
     "panel_groups",
     "document_tabs",
     "tool_bar_rule",
     "dock_width",
-    "dock_margin",
-    "options_bar",
-    "status_bar",
     "tool_bar",
-    "tool_button",
     "tool_margin",
     "rail",
     "rail_button",
     "title_bar_height",
     "mark",
     "menu_title_height",
-    "menu_row_height",
-    "menu_row_padding_x",
     "menu_row_padding_y",
     "menu_min_width",
     "menu_highlight_radius",
@@ -421,11 +414,17 @@ macro_rules! style {
                 -> Result<Self, Vec<DesignDiagnostic>>
             {
                 let mut tokens = self.values();
-                tokens.extend(values.clone());
+                let mut overrides = values.clone();
+                crate::size_names::migrate(&mut overrides, "", |old, new, value, chosen| {
+                    if value != chosen {
+                        eprintln!("ignoring conflicting {old}, keeping {new}");
+                    }
+                });
+                tokens.extend(overrides);
                 let mut reader = Reader { tokens: &tokens, path: "style".into(), errors: Vec::new() };
                 let value = read(&mut reader);
                 validate_constraints(&value, "style", &mut reader.errors);
-                for name in values.keys().filter(|name| !TOKENS.contains(&name.as_str())) {
+                for name in tokens.keys().filter(|name| !TOKENS.contains(&name.as_str())) {
                     reader.errors.push(DesignDiagnostic::error("unknown-style-token", format!("style.{name}"), "unknown style token"));
                 }
                 if reader.errors.is_empty() { Ok(value) } else { Err(reader.errors) }
@@ -463,7 +462,6 @@ style! {
     slider_fill: SliderFill = NONE,
     push_shape: PushShape = NONE,
     secondary_button: SecondaryButton = NONE,
-    push_height: f64 = LENGTH,
     /// A primary push button's opacity when hovered and when pressed.
     primary_hover_alpha: f64 = ALPHA,
     primary_press_alpha: f64 = ALPHA,
@@ -473,12 +471,8 @@ style! {
     /// A rule down the tool bar's right edge.
     tool_bar_rule: bool = NONE,
     dock_width: f64 = LENGTH,
-    dock_margin: f64 = LENGTH,
     /// Bar sizes along their short side.
-    options_bar: f64 = LENGTH,
-    status_bar: f64 = LENGTH,
     tool_bar: f64 = LENGTH,
-    tool_button: f64 = LENGTH,
     tool_margin: f64 = LENGTH,
     rail: f64 = LENGTH,
     rail_button: f64 = LENGTH,
@@ -487,8 +481,6 @@ style! {
     /// The app mark's square size.
     mark: f64 = LENGTH,
     menu_title_height: f64 = LENGTH,
-    menu_row_height: f64 = LENGTH,
-    menu_row_padding_x: f64 = LENGTH,
     menu_row_padding_y: f64 = LENGTH,
     menu_min_width: f64 = LENGTH,
     menu_highlight_radius: u8 = RADIUS,
@@ -497,14 +489,8 @@ style! {
     radius: u8 = RADIUS,
     radius_lg: u8 = RADIUS,
     animation_time: f64 = LENGTH,
-    bar_row_gap: f64 = LENGTH,
-    bars_bar_inset: f64 = LENGTH,
     bars_rail_rule: f64 = LENGTH,
     button_icon_share: f64 = LENGTH,
-    button_link_icon: f64 = LENGTH,
-    button_link_size: f64 = LENGTH,
-    button_padding_x: f64 = LENGTH,
-    button_padding_y: f64 = LENGTH,
     button_pro_outline: f64 = LENGTH,
     button_push_padding: f64 = LENGTH,
     canvas_bar: f64 = LENGTH,
@@ -512,7 +498,6 @@ style! {
     canvas_dot_size: f64 = LENGTH,
     canvas_thumb_inset: f64 = LENGTH,
     canvas_thumb_min: f64 = LENGTH,
-    caption_gap: f64 = LENGTH,
     caption_glyph: f64 = LENGTH,
     caption_width: f64 = LENGTH,
     checkbox_box: f64 = LENGTH,
@@ -523,41 +508,24 @@ style! {
     combo_chevron_stroke: f64 = LENGTH,
     combo_list_height: f64 = LENGTH,
     combo_width: f64 = LENGTH,
-    dialog_above_buttons: f64 = LENGTH,
-    dialog_above_rule: f64 = LENGTH,
-    dialog_below_rule: f64 = LENGTH,
-    dialog_button_gap: f64 = LENGTH,
     dialog_button_min: f64 = LENGTH,
     dialog_centre_drop: f64 = LENGTH,
     dialog_max_width: f64 = LENGTH,
     dialog_min_width: f64 = LENGTH,
     dialog_resize_max_share: f64 = LENGTH,
-    dialog_title_size: f64 = LENGTH,
     disabled_alpha: f64 = ALPHA,
     divider_height: f64 = LENGTH,
     divider_slot: f64 = LENGTH,
     double_click_time: f64 = Range(0.1, 1.5),
-    edge_gap: f64 = LENGTH,
     field_focus_role: FieldFocusRole = NONE,
-    field_focus_width: f64 = Range(0.0, 3.0),
-    field_height: f64 = LENGTH,
-    field_padding_x: f64 = Range(0.0, 127.0),
-    field_padding_y: f64 = Range(0.0, 127.0),
-    field_radius: u8 = RADIUS,
     fine_scrub_rate: f64 = Range(0.001, 0.5),
     fine_span: f64 = Range(0.0, 1000.0),
     focus_offset: f64 = LENGTH,
     focus_ring: f64 = LENGTH,
     hairline_width: f64 = LENGTH,
-    heading_size: f64 = LENGTH,
     hot_distance: f64 = Range(0.0, 12.0),
-    icon_button: f64 = LENGTH,
     icon_mask: StyleColour = Range(0.1, 1.0),
     icon_width: f64 = LENGTH,
-    interact: f64 = LENGTH,
-    item_spacing_x: f64 = LENGTH,
-    item_spacing_y: f64 = LENGTH,
-    link_gap: f64 = LENGTH,
     mark_gap: f64 = LENGTH,
     md_bullet: f64 = LENGTH,
     md_code_padding_x: f64 = LENGTH,
@@ -579,42 +547,22 @@ style! {
     md_measure: f64 = LENGTH,
     md_quote_indent: f64 = LENGTH,
     md_quote_rule: f64 = LENGTH,
-    menu_margin: f64 = Range(0.0, 127.0),
-    menu_radius: u8 = RADIUS,
     menu_scroll_speed: f64 = Range(100.0, 3000.0),
     menu_search_width: f64 = LENGTH,
     menu_separator_height: f64 = LENGTH,
-    menu_title_padding_x: f64 = LENGTH,
     menu_title_padding_y: f64 = LENGTH,
     mono_size: f64 = LENGTH,
     pair_active_mix: f64 = ALPHA,
     pair_hover_mix: f64 = ALPHA,
-    panel_card_after: f64 = LENGTH,
-    panel_card_margin_bottom: f64 = Range(0.0, 127.0),
-    panel_card_margin_collapsed: f64 = Range(0.0, 127.0),
-    panel_card_margin_left: f64 = Range(0.0, 127.0),
-    panel_card_margin_right: f64 = Range(0.0, 127.0),
-    panel_card_margin_top: f64 = Range(0.0, 127.0),
     panel_drag_band: f64 = LENGTH,
-    panel_drop_inset_horizontal: f64 = LENGTH,
-    panel_drop_inset_vertical: f64 = LENGTH,
     panel_drop_line: f64 = LENGTH,
     panel_ellipsis: f64 = LENGTH,
-    panel_ellipsis_gap: f64 = LENGTH,
-    panel_header: f64 = LENGTH,
-    panel_header_after: f64 = LENGTH,
-    panel_pill_gap: f64 = LENGTH,
     panel_pill_min: f64 = LENGTH,
-    panel_pill_pad: f64 = LENGTH,
-    panel_pill_size: f64 = LENGTH,
-    panel_section_size: f64 = LENGTH,
-    panel_strip: f64 = LENGTH,
     popup_shadow_alpha: f64 = ALPHA,
     popup_shadow_blur: f64 = Range(0.0, 255.0),
     popup_shadow_offset_x: f64 = Range(-128.0, 127.0),
     popup_shadow_offset_y: f64 = Range(-128.0, 127.0),
     popup_shadow_spread: f64 = Range(0.0, 255.0),
-    push_label_size: f64 = LENGTH,
     resize_corner: f64 = Range(2.0, 32.0),
     resize_edge: f64 = Range(2.0, 16.0),
     scroll_allocated: f64 = LENGTH,
@@ -630,17 +578,71 @@ style! {
     scroll_width: f64 = LENGTH,
     scroll_width_hot: f64 = LENGTH,
     scrub_rate: f64 = Range(0.05, 5.0),
-    search_icon: f64 = LENGTH,
     search_lead: f64 = Range(0.0, 127.0),
-    shortcut_gap: f64 = LENGTH,
+    settings_label_room: f64 = LENGTH,
+    settings_item_height: f64 = LENGTH,
+    settings_alert_icon: f64 = LENGTH,
+    settings_append_button_slot: f64 = LENGTH,
+    settings_card_row_gap: f64 = LENGTH,
+    settings_card_row_height: f64 = LENGTH,
+    settings_child_height: f64 = LENGTH,
+    settings_child_icon_inset: f64 = LENGTH,
+    settings_child_icon_size: f64 = LENGTH,
+    settings_child_title_inset: f64 = LENGTH,
+    settings_child_trailing_inset: f64 = LENGTH,
+    settings_colour_chip_padding: f64 = LENGTH,
+    settings_colour_chip_radius: f64 = LENGTH,
+    settings_colour_width: f64 = LENGTH,
+    settings_condensed_width: f64 = LENGTH,
+    settings_control_width: f64 = LENGTH,
+    settings_drawer_title_size: f64 = LENGTH,
+    settings_drawer_width: f64 = LENGTH,
+    settings_form_label_width: f64 = LENGTH,
+    settings_hex_width: f64 = LENGTH,
+    settings_image_sample_height: f64 = LENGTH,
+    settings_image_sample_left: f64 = LENGTH,
+    settings_image_sample_top: f64 = LENGTH,
+    settings_image_sample_width: f64 = LENGTH,
+    settings_image_window_height: f64 = LENGTH,
+    settings_image_window_top: f64 = LENGTH,
+    settings_label_min_width: f64 = LENGTH,
+    settings_number_width: f64 = LENGTH,
+    settings_order_menu_width: f64 = LENGTH,
+    settings_page_action_reserve: f64 = LENGTH,
+    settings_page_heading_height: f64 = LENGTH,
+    settings_page_width: f64 = LENGTH,
+    settings_picker_height: f64 = LENGTH,
+    settings_preview_caption_height: f64 = LENGTH,
+    settings_preview_height: f64 = LENGTH,
+    settings_preview_inset: f64 = LENGTH,
+    settings_preview_sample_height: f64 = LENGTH,
+    settings_preview_sample_inset: f64 = LENGTH,
+    settings_preview_sample_radius: f64 = LENGTH,
+    settings_preview_sample_width: f64 = LENGTH,
+    settings_preview_top: f64 = LENGTH,
+    settings_preview_width: f64 = LENGTH,
+    settings_preview_window_height: f64 = LENGTH,
+    settings_records_width: f64 = LENGTH,
+    settings_round_preview_radius: f64 = LENGTH,
+    settings_scheme_chip_size: f64 = LENGTH,
+    settings_scheme_label_inset: f64 = LENGTH,
+    settings_scheme_width_padding: f64 = LENGTH,
+    settings_section_heading_height: f64 = LENGTH,
+    settings_sidebar_width: f64 = LENGTH,
+    settings_slider_slot_width: f64 = LENGTH,
+    settings_slider_width: f64 = LENGTH,
+    settings_soft_preview_radius: f64 = LENGTH,
+    settings_swatch_check_inset: f64 = LENGTH,
+    settings_swatch_size: f64 = LENGTH,
+    settings_table_gap_x: f64 = LENGTH,
+    settings_text_width: f64 = LENGTH,
+    settings_toggle_width: f64 = LENGTH,
     slider_big_step: f64 = LENGTH,
     slider_double_click: f64 = LENGTH,
     slider_double_click_distance: f64 = LENGTH,
     slider_gradient_track: f64 = LENGTH,
     slider_halo_radius: f64 = LENGTH,
     slider_halo_width: f64 = LENGTH,
-    slider_height: f64 = LENGTH,
-    slider_inset: f64 = LENGTH,
     slider_key_step_share: f64 = LENGTH,
     slider_knob_classic_h: f64 = LENGTH,
     slider_knob_classic_w: f64 = LENGTH,
@@ -652,11 +654,9 @@ style! {
     slider_long_press: f64 = LENGTH,
     slider_min_width: f64 = LENGTH,
     slider_plain_track: f64 = LENGTH,
-    slider_row_gap: f64 = LENGTH,
     slider_shadow: StyleColour = ALPHA,
     slider_track_radius: f64 = LENGTH,
     slider_width: f64 = LENGTH,
-    small_size: f64 = LENGTH,
     space_lg: f64 = LENGTH,
     space_md: f64 = LENGTH,
     space_sm: f64 = LENGTH,
@@ -667,7 +667,6 @@ style! {
     switch_track_w: f64 = LENGTH,
     tabs_chevron: f64 = LENGTH,
     tabs_chevron_hover_alpha: f64 = ALPHA,
-    tabs_chevron_icon: f64 = LENGTH,
     tabs_chevron_inset_x: f64 = LENGTH,
     tabs_chevron_inset_y: f64 = LENGTH,
     tabs_chevron_menu_width: f64 = LENGTH,
@@ -676,55 +675,30 @@ style! {
     tabs_marker_gap: f64 = LENGTH,
     tabs_pro_close: f64 = LENGTH,
     tabs_pro_close_from_right: f64 = LENGTH,
-    tabs_pro_close_icon: f64 = LENGTH,
     tabs_pro_hover_alpha: f64 = ALPHA,
     tabs_pro_min: f64 = LENGTH,
     tabs_pro_pad: f64 = LENGTH,
-    tabs_pro_size: f64 = LENGTH,
-    tabs_pro_title_left: f64 = LENGTH,
     tabs_progress: f64 = LENGTH,
-    tabs_strip: f64 = LENGTH,
     tabs_studio_close: f64 = LENGTH,
     tabs_studio_close_from_right: f64 = LENGTH,
-    tabs_studio_close_icon: f64 = LENGTH,
-    tabs_studio_close_radius: f64 = LENGTH,
-    tabs_studio_gap: f64 = LENGTH,
     tabs_studio_hover_alpha: f64 = ALPHA,
-    tabs_studio_margin_bottom: f64 = Range(0.0, 127.0),
-    tabs_studio_margin_left: f64 = Range(0.0, 127.0),
-    tabs_studio_margin_right: f64 = Range(0.0, 127.0),
-    tabs_studio_margin_top: f64 = Range(0.0, 127.0),
-    tabs_studio_meta_gap: f64 = LENGTH,
-    tabs_studio_meta_size: f64 = LENGTH,
-    tabs_studio_name_left: f64 = LENGTH,
-    tabs_studio_name_size: f64 = LENGTH,
     tabs_studio_pad: f64 = LENGTH,
-    title_bar_margin: f64 = LENGTH,
     title_combo_max_width: f64 = LENGTH,
     title_combo_min_width: f64 = LENGTH,
-    title_control_spacing: f64 = LENGTH,
-    title_gap: f64 = LENGTH,
     title_link_room: f64 = LENGTH,
     title_min_room: f64 = LENGTH,
-    title_size: f64 = LENGTH,
     toggle_box_radius: f64 = LENGTH,
     toggle_knob: f64 = LENGTH,
     toggle_knob_inset: f64 = LENGTH,
-    toggle_label_gap: f64 = LENGTH,
     toggle_mark: StyleColour = ALPHA,
     toggle_outline: f64 = LENGTH,
     toggle_tick: f64 = LENGTH,
     tooltip_delay: f64 = LENGTH,
     tooltip_grace: f64 = LENGTH,
     tooltip_width: f64 = LENGTH,
-    value_number_size: f64 = LENGTH,
-    value_unit_gap: f64 = LENGTH,
-    value_unit_inset: f64 = LENGTH,
     value_unit_reserve: f64 = LENGTH,
-    value_unit_size: f64 = LENGTH,
     value_width: f64 = LENGTH,
     weak_alpha: f64 = ALPHA,
-    window_margin: f64 = Range(0.0, 127.0),
     window_shadow_blur: f64 = Range(0.0, 255.0),
     window_shadow_offset_x: f64 = Range(-128.0, 127.0),
     window_shadow_offset_y: f64 = Range(-128.0, 127.0),
@@ -760,14 +734,53 @@ style! {
     header_padding_right: f64 = LENGTH,
     header_padding_bottom: f64 = LENGTH,
     header_padding_left: f64 = LENGTH,
+    /// Shared scene sizes. Older themes that omit them inherit the live
+    /// house form; text steps are scaled by the renderer like typed numbers.
+    space_snug: f64 = LENGTH,
+    space_roomy: f64 = LENGTH,
+    text_caption: f64 = LENGTH,
+    text_small: f64 = LENGTH,
+    text_label: f64 = LENGTH,
+    text_title: f64 = LENGTH,
+    text_window_title: f64 = LENGTH,
+    text_subheading: f64 = LENGTH,
+    text_heading: f64 = LENGTH,
+    text_display: f64 = LENGTH,
+    icon_small: f64 = LENGTH,
+    icon_medium: f64 = LENGTH,
+    icon_large: f64 = LENGTH,
+    row: f64 = LENGTH,
+    row_tall: f64 = LENGTH,
+    row_double: f64 = LENGTH,
+    control: f64 = LENGTH,
+    control_small: f64 = LENGTH,
+    pane_header: f64 = LENGTH,
+    pane_footer: f64 = LENGTH,
+    pane_inset: f64 = LENGTH,
+    line_height: f64 = LENGTH,
+    control_radius: u8 = RADIUS,
+    icon_tiny: f64 = LENGTH,
+    icon_minor: f64 = LENGTH,
+    space_mid: f64 = LENGTH,
+    space_wide: f64 = LENGTH,
+    // Buttons
+    panel_button_travel: f64 = LENGTH,
+    // Text fields
+    field_clear_height: f64 = LENGTH,
+    field_caret_width: f64 = LENGTH,
+    field_clear_icon: f64 = LENGTH,
+    // Tooltips
+    tooltip_min_height: f64 = LENGTH,
+    tooltip_preview_width: f64 = LENGTH,
+    tooltip_preview_height: f64 = LENGTH,
+    tooltip_shadow_margin: f64 = LENGTH,
+    tooltip_menu_side_room: f64 = LENGTH,
+    // Fixed panel lengths
+    notification_line_height: f64 = LENGTH,
+    notification_summary_height: f64 = LENGTH,
+    calendar_column_min: f64 = LENGTH,
+    calendar_week_height: f64 = LENGTH,
 }
-
-/// Flat dialog title strip and corner action extent in logical points.
-pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
-/// Regular dialog copy in the compact type scale.
-pub const DIALOG_BODY_SIZE: f32 = 12.0;
-/// Compact height of a dock header containing more than one panel tab.
-pub const PANEL_TAB_HEIGHT: f32 = 28.0;
 
 impl ResolvedStyle {
     /// Maximum interval between clicks for client and server title bars.
@@ -953,6 +966,11 @@ fn filled_tokens(
     table: &crate::compat::Table,
 ) -> BTreeMap<String, StyleValueSource> {
     let mut filled = tokens.clone();
+    crate::size_names::migrate(&mut filled, "", |old, new, value, chosen| {
+        if value != chosen {
+            eprintln!("style {name}: ignoring conflicting {old}, keeping {new}");
+        }
+    });
     let base = match tokens.get("base") {
         Some(StyleValueSource::Name(base)) if Style::from_name(base).is_some() => {
             Some(base.as_str())
@@ -961,8 +979,13 @@ fn filled_tokens(
     };
     let scheme = default_scheme(family, name);
     for token in TOKENS.iter().filter(|token| !REQUIRED.contains(token)) {
+        // Older styles inherit new shared sizes from the house form. Keep
+        // frozen compatibility defaults ahead of it for historical tokens.
         if !filled.contains_key(*token)
-            && let Some((value, _)) = table.token(token, name, base, scheme)
+            && let Some(value) = table
+                .token(token, name, base, scheme)
+                .map(|(value, _)| value)
+                .or_else(|| crate::form::Form::Mixviu.tokens().get(*token))
         {
             filled.insert((*token).into(), value.clone());
         }
@@ -1026,11 +1049,20 @@ pub(crate) fn default_provenance(
             }
             _ => None,
         };
-        for token in filled.keys().filter(|token| !tokens.contains_key(*token)) {
+        let authored: BTreeSet<_> = tokens
+            .keys()
+            .map(|k| crate::size_names::canonical(k))
+            .collect();
+        for token in filled
+            .keys()
+            .filter(|token| !authored.contains(token.as_str()))
+        {
             if let Some((_, version)) =
                 table.token(token, name, base, default_scheme(&family, name))
             {
                 provenance.insert(format!("{PATH}.styles.{name}.{token}"), version.to_owned());
+            } else if crate::form::Form::Mixviu.tokens().contains_key(token) {
+                provenance.insert(format!("{PATH}.styles.{name}.{token}"), "house-form".into());
             }
         }
     }
@@ -1043,6 +1075,23 @@ mod tests {
     use crate::{DesignCompileResult, DesignContext, Mode, SourceIdentity};
 
     #[test]
+    fn old_style_sizes_resolve_before_defaults() {
+        let mut family = embedded().v1.families.style.unwrap();
+        let mut tokens = crate::form::Form::Mixviu.tokens().clone();
+        tokens.remove("control");
+        tokens.insert("button_height".into(), StyleValueSource::Number(52.));
+        tokens.insert("icon_button".into(), StyleValueSource::Number(46.));
+        family.styles.insert("custom".into(), tokens);
+        family.schemes.insert("studio".into(), "custom".into());
+        let style = compile_family(&family, Scheme::Studio).unwrap();
+        assert_eq!(style.control, 46.);
+        for &(old, new) in crate::size_names::ALIASES {
+            assert!(!TOKENS.contains(&old), "{old}");
+            assert!(TOKENS.contains(&new), "{new}");
+        }
+    }
+
+    #[test]
     fn required_names_match_the_frozen_source() {
         let old = crate::parse_design_source(
             SourceIdentity::new("frozen"),
@@ -1052,12 +1101,15 @@ mod tests {
         let family = old.v1.families.style.unwrap();
         let names = family.styles["studio"]
             .keys()
-            .filter(|name| !RETIRED.contains(&name.as_str()))
+            .filter(|name| {
+                !RETIRED.contains(&name.as_str())
+                    && crate::size_names::canonical(name) == name.as_str()
+            })
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
-        assert_eq!(REQUIRED.len(), 40);
+        assert_eq!(REQUIRED.len(), 33);
         assert_eq!(REQUIRED.into_iter().collect::<BTreeSet<_>>(), names);
-        assert_eq!(&TOKENS[..40], REQUIRED);
+        assert_eq!(&TOKENS[..REQUIRED.len()], REQUIRED);
     }
 
     #[test]
@@ -1239,7 +1291,7 @@ mod tests {
             "v4"
         );
         assert_eq!(
-            origins["design.v1.families.style.styles.all.field_radius"],
+            origins["design.v1.families.style.styles.all.focus_ring"],
             "v2"
         );
         let diagnostics = crate::compat::diagnostics(&origins);
@@ -1264,6 +1316,86 @@ mod tests {
             diagnostics
                 .iter()
                 .all(|d| d.severity == crate::DiagnosticSeverity::Info)
+        );
+    }
+
+    #[test]
+    fn older_themes_record_house_form_provenance_for_shared_scene_sizes() {
+        let source = crate::parse_design_source(
+            SourceIdentity::new("custom"),
+            include_str!("../../tests/fixtures/custom-named-style.theme.conf.mix"),
+        )
+        .unwrap();
+        let origins = default_provenance(&source.v1, crate::compat::table());
+        let DesignCompileResult::Success(compiled) = crate::compile_design(
+            &source,
+            DesignContext {
+                scheme: Scheme::Studio,
+                ..Default::default()
+            },
+        ) else {
+            panic!("custom style compiles");
+        };
+        let dictionary = compiled.candidate.dictionary();
+        let style = dictionary.style.unwrap();
+        assert_eq!(style.text_subheading, 16.0);
+        // These four values were supplied under their former names.
+        assert_eq!((style.row, style.control), (24., 30.));
+        assert_eq!((style.pane_header, style.pane_footer), (42., 30.));
+        for token in ["row", "control", "pane_header", "pane_footer"] {
+            assert!(!origins.contains_key(&format!("{PATH}.styles.custom.{token}")));
+        }
+        for token in [
+            "space_snug",
+            "space_roomy",
+            "text_caption",
+            "text_small",
+            "text_label",
+            "text_title",
+            "text_subheading",
+            "text_heading",
+            "text_display",
+            "icon_small",
+            "icon_medium",
+            "icon_large",
+            "row_tall",
+            "row_double",
+            "control_small",
+            "pane_inset",
+        ] {
+            let path = format!("{PATH}.styles.custom.{token}");
+            assert_eq!(
+                origins.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in default_provenance"
+            );
+            assert_eq!(
+                dictionary.defaulted.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in dictionary.defaulted"
+            );
+            assert!(
+                compiled.diagnostics.iter().any(|d| {
+                    d.code == "defaulted-style-token"
+                        && d.path == path
+                        && d.message == "defaulted from house form"
+                }),
+                "{path} diagnostic missing"
+            );
+        }
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.focus_ring"))
+                .map(String::as_str),
+            Some("v2")
+        );
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.control_radius"))
+                .map(String::as_str),
+            Some("house-form")
         );
     }
 

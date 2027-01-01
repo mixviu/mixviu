@@ -137,6 +137,8 @@ end')
   $operations=replace_must($operations,'send $s.comp "comp.record.start" body=$kept.request timeout=5','$owner=read_file(dirname($s.raw).."/comp-owner");write_file(dirname($s.raw).."/asked",json_encode($kept.request))
       $rc=if $owner=="other" then 10 else 0 end;$reply=if $owner=="other" then {error:"record_busy"} else {session:$owner,recovery_path:"take.vfl"} end')
   $events=replace_must(read_file($dir.."/events.mix"),'require("operations.mix")','require('..json_encode($tmp.."/operations.mix")..')')
+  $operations=replace($operations,'require("../../','require("'..dirname(dirname($dir)).."/")
+  $events=replace($events,'require("../../','require("'..dirname(dirname($dir)).."/")
   for $module in ["state","core","storage","registry","model","journal","macros","recording"]
     $before='require("'..$module..'.mix")'
     $after='require('..json_encode($dir.."/"..$module..".mix")..')'

@@ -191,7 +191,10 @@ fn number(v: &Value, key: &str, default: f32) -> f32 {
 }
 /// A cell's padding on both sides, at the wider of the two densities: a table
 /// may choose its own density, which is not known here.
-const CELL_ROOM: f32 = 2.0 * design::collection::COMFORTABLE.pad;
+fn cell_room(ui: &Ui) -> f32 {
+    let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    2.0 * style.space_md.max(style.space_md) as f32
+}
 
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
     let samples = column["samples"].as_array()?;
@@ -235,7 +238,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
                     .fold(0.0, f32::max)
             },
         );
-    Some(width + CELL_ROOM)
+    Some(width + cell_room(ui))
 }
 
 #[cfg(test)]
@@ -265,7 +268,7 @@ fn measure_sample_width(
                 .fold(0.0, f32::max)
         })
         .fold(0.0, f32::max);
-    width + CELL_ROOM
+    width + cell_room(ui)
 }
 fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, String> {
     if value.is_null() {
@@ -326,7 +329,7 @@ mod focus_ring_tests {
             ctx.set_pixels_per_point(scale);
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 for density in [datatable::Density::Compact, datatable::Density::Comfortable] {
-                    let metrics = datatable::metrics(density);
+                    let metrics = datatable::metrics(ui, density);
                     for weak in [false, true] {
                         for strong in [false, true] {
                             let column = json!({"id":"date","label":"Date","samples":["28/05/2025"]});
@@ -1158,11 +1161,9 @@ mod numeric_state_tests {
                             ui.visuals().text_color(),
                         );
                         // Table cells inset their padding on each side.
-                        for metrics in
-                            [design::collection::COMPACT, design::collection::COMFORTABLE]
-                        {
-                            assert!(galley.size().x <= width - 2.0 * metrics.pad);
-                        }
+                        let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+                        let metrics = design::collection::Metrics::of(&style);
+                        assert!(galley.size().x <= width - 2.0 * metrics.pad);
                     }
                 }
             })
@@ -1382,7 +1383,7 @@ fn focus_ring_shown(
     active && focused && !(is_selected && lone())
 }
 
-fn selected(value: &Value, row: &Value) -> bool {
+pub(crate) fn selected(value: &Value, row: &Value) -> bool {
     value
         .get("selected_keys")
         .map_or(row["selected"] == true, |keys| {
@@ -1697,31 +1698,27 @@ pub(crate) fn draw(
                 if value["busy"] == true {
                     ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
                 }
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt((id, "sides"))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let rows = table_rows(value);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for row in rows {
-                            let key = text(row, "key");
-                            ui.push_id(key, |ui| {
-                                let (response, _) = paint_outline_row(
-                                    ui,
-                                    row,
-                                    selected(value, row),
-                                    OutlineRow::Sides,
-                                );
-                                geometry.insert(format!("{id}.key.{key}"), response.rect);
-                                if response.clicked() {
-                                    emit(events, id, "select", json!({"key":key}));
-                                }
-                            });
-                        }
-                        if value["busy"] != true {
-                            outline_empty(ui, value, rows.is_empty(), "No items");
-                        }
-                    });
+                    .auto_shrink(false);
+                toolkit::pane_scroll::show(ui, scroll, |ui| {
+                    let rows = table_rows(value);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in rows {
+                        let key = text(row, "key");
+                        ui.push_id(key, |ui| {
+                            let (response, _) =
+                                paint_outline_row(ui, row, selected(value, row), OutlineRow::Sides);
+                            geometry.insert(format!("{id}.key.{key}"), response.rect);
+                            if response.clicked() {
+                                emit(events, id, "select", json!({"key":key}));
+                            }
+                        });
+                    }
+                    if value["busy"] != true {
+                        outline_empty(ui, value, rows.is_empty(), "No items");
+                    }
+                });
             })
             .response;
     }
@@ -2078,7 +2075,7 @@ fn gold_sample_width(
 ) -> Option<f32> {
     use toolkit::{collection, datatable};
     let samples = column["samples"].as_array()?;
-    let metrics = datatable::metrics(density);
+    let metrics = datatable::metrics(ui, density);
     let fonts = [
         datatable::cell_font(ui, metrics, false, false),
         datatable::cell_font(ui, metrics, true, false),
@@ -2172,14 +2169,45 @@ fn draw_gold(
     value: &Value,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
+    gold_rows(ui, widget, value, events, None)
+}
+
+pub(crate) fn gold_rows(
+    ui: &mut Ui,
+    widget: &Widget,
+    value: &Value,
+    events: &mut Vec<Intent>,
+    capture: Option<&crate::widget_rects::TableRows>,
+) -> egui::Response {
     use toolkit::datatable::{
         Align, Cell, Column, DataTable, Everything, Order, Pick, RowForm, RowStyle, Rows,
         SelectionMode, TableEvent, TableState, Total, Width,
     };
     struct Model<'a> {
         rows: &'a [Value],
+        capture: Option<&'a crate::widget_rects::TableRows>,
+        state: &'a TableState,
     }
     impl Rows for Model<'_> {
+        fn custom(&self, ui: &mut Ui, row: usize, column: &str) -> bool {
+            if let Some(capture) = self.capture {
+                // Gold has no implicit expander. Only a branch marker that
+                // paint_cell actually draws can be a disclosure.
+                let data = &self.rows[row];
+                let markers = (data["branch"] == true)
+                    .then(|| COLUMN_KEYS.iter().position(|key| *key == column))
+                    .flatten()
+                    .and_then(|i| data["markers"][i].as_array());
+                capture.cell(
+                    row,
+                    ui.max_rect(),
+                    ui.clip_rect(),
+                    self.state.is_selected(text(data, "key")),
+                    markers.map(Vec::as_slice).unwrap_or_default(),
+                );
+            }
+            false
+        }
         fn len(&self) -> usize {
             self.rows.len()
         }
@@ -2292,6 +2320,8 @@ fn draw_gold(
     };
     let rows = Model {
         rows: table_rows(value),
+        capture,
+        state: &state,
     };
     let label = |key: &str| {
         COLUMN_KEYS
@@ -2458,15 +2488,28 @@ fn paint_outline_row(
     let counted = kind == OutlineRow::Counted;
     use toolkit::collection;
     let metrics = collection::metrics(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), collection::height(ui, metrics)),
-        Sense::click(),
-    );
+    let sidebar = if counted {
+        crate::settings_browser::sidebar_look(ui)
+    } else {
+        None
+    };
+    let height = collection::height(ui, metrics);
+    let metrics = if sidebar.is_some() {
+        collection::sidebar_metrics(ui)
+    } else {
+        metrics
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let label = row["cells"][0].as_str().unwrap_or("");
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
-    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+    let mut content = if sidebar.is_some() {
+        collection::sidebar_content(rect, metrics)
+    } else {
+        rect.shrink2(vec2(metrics.pad, 0.0))
+    };
     let indent = (metrics.icon * number(row, "depth", 0.)).min(content.width());
     content.min.x += indent;
     let slot = |x| {
@@ -2475,7 +2518,6 @@ fn paint_outline_row(
             Vec2::splat(metrics.icon),
         )
     };
-    let secondary = collection::row_ink(ui, selected, true);
     let toggle = (kind != OutlineRow::Sides && row["branch"] == true).then(|| {
         let disclosure = slot(content.left()).intersect(content);
         let toggle = ui.interact(disclosure, response.id.with("expand"), Sense::click());
@@ -2487,7 +2529,17 @@ fn paint_outline_row(
         toggle.accessible_name(text(row, name))
     });
     let hovered = response.hovered() || toggle.as_ref().is_some_and(egui::Response::hovered);
-    collection::row_surface(ui, rect, selected, hovered);
+    let (ink, secondary, icon_ink) = if let Some(look) = sidebar {
+        crate::settings_browser::sidebar_row_inks(ui, rect, look, selected, hovered)
+    } else {
+        collection::row_surface(ui, rect, selected, hovered);
+        let secondary = collection::row_ink(ui, selected, true);
+        (
+            collection::row_ink(ui, selected, false),
+            secondary,
+            secondary,
+        )
+    };
     if let Some(toggle) = &toggle {
         collection::disclosure(ui, toggle.rect, row["expanded"] == true, secondary);
     }
@@ -2496,10 +2548,10 @@ fn paint_outline_row(
     }
     if let Some(glyph) = crate::icons::Icon::from_name(text(row, "icon")) {
         let icon_rect = slot(content.left()).intersect(content);
-        let ink = if row["error"] == true && counted && !selected {
+        let ink = if row["error"] == true && counted && (!selected || sidebar.is_some()) {
             ui.visuals().error_fg_color
         } else {
-            secondary
+            icon_ink
         };
         crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink).paint_at(ui, icon_rect);
         content.min.x = (content.left() + metrics.icon + metrics.gap).min(content.right());
@@ -2544,8 +2596,10 @@ fn paint_outline_row(
     }
     let ink = if row["error"] == true && !counted && !selected {
         ui.visuals().error_fg_color
+    } else if muted {
+        secondary
     } else {
-        collection::row_ink(ui, selected, muted)
+        ink
     };
     collection::label(ui, content, label, font, ink, false);
     if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
@@ -2605,41 +2659,39 @@ fn draw_counted_outline(
         }
     }
     ui.scope(|ui| {
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .id_salt((id, "outline"))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for row in rows {
-                    let key = text(row, "key");
-                    ui.push_id(key, |ui| {
-                        let (response, toggle) =
-                            paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
-                        geometry.insert(format!("{id}.key.{key}"), response.rect);
-                        if let Some(toggle) = toggle {
-                            geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
-                            if toggle.clicked() {
-                                if keyboard {
-                                    ui.memory_mut(|m| m.request_focus(focus_id));
-                                }
-                                emit(events, id, "expand", json!({"key":key}));
-                            }
-                        }
-                        if response.clicked() {
+            .auto_shrink(false);
+        toolkit::pane_scroll::show(ui, scroll, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in rows {
+                let key = text(row, "key");
+                ui.push_id(key, |ui| {
+                    let (response, toggle) =
+                        paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                    geometry.insert(format!("{id}.key.{key}"), response.rect);
+                    if let Some(toggle) = toggle {
+                        geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                        if toggle.clicked() {
                             if keyboard {
                                 ui.memory_mut(|m| m.request_focus(focus_id));
                             }
-                            emit(events, id, "select", json!({"key":key}));
+                            emit(events, id, "expand", json!({"key":key}));
                         }
-                        if focused(value, row)
-                            && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
-                        {
-                            toolkit::collection::row_focus(ui, response.rect);
+                    }
+                    if response.clicked() {
+                        if keyboard {
+                            ui.memory_mut(|m| m.request_focus(focus_id));
                         }
-                    });
-                }
-                outline_empty(ui, value, rows.is_empty(), "No items");
-            });
+                        emit(events, id, "select", json!({"key":key}));
+                    }
+                    if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
+                        toolkit::collection::row_focus(ui, response.rect);
+                    }
+                });
+            }
+            outline_empty(ui, value, rows.is_empty(), "No items");
+        });
     })
     .response
 }

@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scene parts are ordinary maps keyed by node id. Keep the children in
+-- caller order, independent of the order in which parts are supplied.
+fn options($part,$opts,$valid)
+  if type($opts)!="map" then raise("LAYOUT",$part.." expects options "..join($valid,", ")) end
+  for $key in keys($opts)
+    if not contains($valid,$key) then
+      raise("LAYOUT",$part.." unknown option "..$key..". Valid options are "..join($valid,", "))
+    end
+  end
+end
+
+fn variant($part,$key,$value,$valid)
+  if not contains($valid,$value) then
+    raise("LAYOUT",$part.." invalid "..$key.." "..to_string($value)..". Valid values are "..join($valid,", "))
+  end
+end
+
+fn part($id,$node,$opts={})
+  $out={}
+  if type($id)!="string" or trim($id)=="" then raise("LAYOUT","Expected a node id") end
+  $out[$id]=merge($node,$opts)
+  return $out
+end
+
+fn nodes($parts)
+  $out={}
+  for $group in $parts
+    for $id in keys($group)
+      if $out[$id]!=nil then raise("LAYOUT","Duplicate node id "..$id) end
+      $node=$group[$id]
+      if type($node)!="map" or $node.widget==nil then raise("LAYOUT","Expected a node for "..$id) end
+      if $node.widget=="control" and type($node.definition)=="map" and $node.definition.id!=$id then
+        raise("LAYOUT","Control id must match node "..$id)
+      end
+      $out[$id]=$node
+    end
+  end
+  return $out
+end
+
+fn document($name,$citizen,$parts)
+  $all=nodes($parts)
+  if $all.root==nil then raise("LAYOUT","Missing root") end
+  $rows=[]
+  for $id in sort(keys($all))
+    $node=$all[$id]
+    for $child in $node.children ?? []
+      if $all[$child]==nil then raise("LAYOUT",$id.." missing child "..$child) end
+    end
+    push($rows,json_encode($id)..":"..json_encode($node))
+  end
+  return "---\nscene: 1\nname: "..$name.."\ncitizen: "..$citizen.."\n---\n```mix\n{\n"..join($rows,",\n").."\n}\n```\n"
+end
+
+fn pane($id,$titles,$children,$opts={})
+  options("pane",$opts,["frame","focused","leading","actions","on_action","hidden"])
+  $frame=$opts.frame ?? "plain"
+  variant("pane","frame",$frame,["plain","dock","sidebar"])
+  if $opts.leading!=nil then $children=concat([$opts.leading],$children) end
+  return part($id,{widget:"section",frame:$frame,titles:$titles,children:$children},$opts)
+end
+
+fn side_list($id,$title,$list,$opts={})
+  options("side_list",$opts,["focused","hidden"])
+  return pane($id,[$title],[$list],merge($opts,{frame:"sidebar"}))
+end
+
+fn tool_row($id,$children,$opts={})
+  options("tool_row",$opts,["spacing","hidden","wrap","cross_align"])
+  if $opts.cross_align!=nil then variant("tool_row","cross_align",$opts.cross_align,["center"]) end
+  $style=$opts.spacing ?? "inline"
+  $gaps={inline:"design.space_md",compact:"design.space_snug",roomy:"design.spacing_xs",joined:"design.spacing_none"}
+  variant("tool_row","spacing",$style,concat(keys($gaps),["native","default"]))
+  $row={widget:"row",children:$children}
+  if $style=="native" then $row.native_spacing=true
+  elif $style!="default" then $row.gap=$gaps[$style] end
+  return part($id,$row,delete($opts,"spacing"))
+end
+
+-- A borderless group. The surface around it supplies the background.
+fn card($id,$children,$opts={})
+  options("card",$opts,["spacing","inset","hidden","scroll","expand"])
+  $style=$opts.spacing ?? "native"
+  $gaps={compact:"design.spacing_xxxs",joined:"design.spacing_none",snug:"design.space_snug"}
+  variant("card","spacing",$style,concat(keys($gaps),["native"]))
+  $node={widget:"column",children:$children}
+  if $style=="native" then $node.native_spacing=true else $node.gap=$gaps[$style] end
+  if $opts.expand then $node.grow=1 end
+  if $opts.inset!=nil then
+    variant("card","inset",$opts.inset,["body","top"])
+    if $opts.inset=="body" then $node.padding="design.space_md" else $node.padding_top="design.space_sm" end
+  end
+  return part($id,$node,delete(delete(delete($opts,"spacing"),"inset"),"expand"))
+end
+
+fn field_row($id,$field,$action,$opts={})
+  options("field_row",$opts,["hidden"])
+  return tool_row($id,[$field,$action],merge({cross_align:"center"},$opts))
+end
+
+fn label_node($id,$text,$properties,$opts)
+  return part($id,{widget:"control",definition:{id:$id,kind:"label",label:"",initial:$text,properties:$properties}},$opts)
+end
+
+fn empty_state($id,$text,$opts={})
+  options("empty_state",$opts,["hidden","wrap"])
+  return label_node($id,$text,if $opts.wrap then {wrap:true} else {weak:true} end,delete($opts,"wrap"))
+end
+
+fn notice($id,$text,$opts={})
+  options("notice",$opts,["tone","hidden"])
+  $tone=$opts.tone ?? "hint"
+  $styles={hint:{weak:true,small:true},quiet:{weak:true},body:{wrap:true},warning:{role:"warning",wrap:true},error:{role:"error",wrap:true}}
+  variant("notice","tone",$tone,keys($styles))
+  return label_node($id,$text,$styles[$tone],delete($opts,"tone"))
+end
+
+fn footer($id,$children,$opts={})
+  options("footer",$opts,["spacing","hidden"])
+  return card($id,$children,$opts)
+end
+
+fn rule($id)
+  return part($id,{widget:"control",definition:{id:$id,kind:"separator",label:"",initial:"",properties:{style:"hairline"}}})
+end
+
+-- These definitions belong in the model. The static controls bind to them.
+fn badge($id,$text)
+  return {id:$id,kind:"label",label:"",initial:$text,properties:{small:true}}
+end
+
+fn pane_toggle($id,$command,$label,$opts={})
+  options("pane_toggle",$opts,["in_section","enabled","selected"])
+  $enabled=$opts.enabled ?? true
+  $selected=$opts.selected ?? true
+  -- A command bar takes all available height outside a section header.
+  if $opts.in_section then
+    return {id:$id,kind:"command-bar",label:$label,initial:[
+      {id:$command,label:$label,icon:"panel-left",icon_only:true,enabled:$enabled,checked:$selected}
+    ],properties:{style:"gold",hostable:false,button_size:"toolbar"}}
+  end
+  return {id:$id,kind:"button",label:$label,initial:"",properties:{style:"icon",icon:"panel-left",
+    button_size:"toolbar",enabled:$enabled,selected:$selected}}
+end
+
+fn dialog($id,$command,$kind,$opts)
+  variant("dialog","kind",$kind,["about","shortcuts","confirm","prompt"])
+  $valid=["instance","title"]
+  if $kind=="about" then push($valid,"body")
+  elif $kind=="shortcuts" then push($valid,"grid")
+  else
+    $valid=concat($valid,["body","choices","error","details"])
+    if $kind=="prompt" then $valid=concat($valid,["fields","items","row_layout"]) end
+  end
+  options("dialog "..$kind,$opts,$valid)
+  $v=merge({open:true,body:""},$opts)
+  if $kind=="about" or $kind=="shortcuts" then
+    $v.choices=[{id:"close",label:"Done",enabled:true,default:true}]
+  end
+  return {command:$command,definition:{id:$id,kind:"dialog-form",label:"",initial:$v,properties:{style:"gold"}}}
+end

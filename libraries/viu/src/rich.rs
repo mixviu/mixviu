@@ -854,7 +854,7 @@ pub(crate) fn draw(
                         x = native_right - pad;
                     }
                 }
-                let width = chrome.style.icon_button as f32;
+                let width = chrome.style.control as f32;
                 for item in value.as_array().unwrap().iter().rev() {
                     // Keep the whole hit target in the assigned toolbar.
                     if x - width < bounds.left() - 0.001 {
@@ -899,13 +899,56 @@ pub(crate) fn draw(
                     if response.clicked() {
                         emit(events, id, "command", json!({"command":item["id"]}));
                     }
-                    x -= width + chrome.style.title_control_spacing as f32;
+                    x -= width + chrome.style.space_snug as f32;
                 }
                 ui.allocate_rect(bounds, egui::Sense::hover())
             } else {
+                let horizontal_height = if !hostable && widget.properties["vertical"] != true {
+                    let push = toolkit::button::IconButton::side_of(ui.ctx(), Default::default());
+                    let icon = if gold_icon_bar {
+                        toolkit::button::icon_button_of(ui.ctx())
+                    } else {
+                        push
+                    };
+                    let default = ui.spacing().interact_size.y;
+                    value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|item| {
+                            if item["separator"] == true {
+                                toolkit::bars::divider_height_of(ui.ctx())
+                            } else if item["primary"] == true
+                                || (gold
+                                    && item["icon_only"] == true
+                                    && item["framed_icon"] == true
+                                    && item["icon"]
+                                        .as_str()
+                                        .and_then(crate::icons::Icon::from_name)
+                                        .is_some())
+                            {
+                                push
+                            } else if gold && item["icon"].as_str().is_some() {
+                                icon
+                            } else if item["icon"]
+                                .as_str()
+                                .and_then(crate::icons::Icon::from_name)
+                                .is_some()
+                            {
+                                (16.0 + 2.0 * ui.spacing().button_padding.y).max(default)
+                            } else if gold {
+                                push
+                            } else {
+                                default
+                            }
+                        })
+                        .fold(0.0_f32, f32::max)
+                } else {
+                    0.0
+                };
                 ui.allocate_ui_with_layout(
                     if !hostable && widget.properties["vertical"] != true {
-                        egui::vec2(0.0, ui.available_height())
+                        egui::vec2(0.0, horizontal_height)
                     } else {
                         ui.available_size_before_wrap()
                     },
@@ -937,10 +980,15 @@ pub(crate) fn draw(
                                 };
                                 ui.add_space(pad);
                             }
-                            ui.spacing_mut().item_spacing.x = toolkit::chrome::Chrome::of(ui.ctx())
-                                .style
-                                .title_control_spacing
-                                as f32;
+                            ui.spacing_mut().item_spacing.x =
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32;
+                        } else {
+                            let gap = toolkit::panel::item_gap(ui);
+                            if widget.properties["vertical"] == true {
+                                ui.spacing_mut().item_spacing.y = gap;
+                            } else {
+                                ui.spacing_mut().item_spacing.x = gap;
+                            }
                         }
                         let mut items = value.as_array().into_iter().flatten().collect::<Vec<_>>();
                         if gold && hostable {
@@ -948,14 +996,7 @@ pub(crate) fn draw(
                         }
                         for item in items {
                             if item["separator"] == true {
-                                if widget.properties["vertical"] == true {
-                                    toolkit::bars::hairline(ui);
-                                } else {
-                                    toolkit::bars::divider(
-                                        ui,
-                                        toolkit::bars::divider_height_of(ui.ctx()),
-                                    );
-                                }
+                                ui.add_space(toolkit::panel::group_gap(ui));
                                 continue;
                             }
                             let response = if item["primary"] == true {
@@ -982,11 +1023,14 @@ pub(crate) fn draw(
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
                                         .expect("validated icon");
                                 let button = toolkit::button::IconButton::new(icon);
-                                let button = if gold_icon_bar && !hostable {
-                                    button.size(toolkit::button::icon_button_of(ui.ctx()))
-                                } else {
-                                    button
-                                };
+                                let button =
+                                    if !hostable && widget.properties["button_size"] == "toolbar" {
+                                        toolkit::button::IconButton::toolbar(ui, icon)
+                                    } else if gold_icon_bar && !hostable {
+                                        button.size(toolkit::button::icon_button_of(ui.ctx()))
+                                    } else {
+                                        button
+                                    };
                                 ui.add_enabled(
                                     item["enabled"] == true,
                                     button.selected(item["checked"] == true).tooltip(
@@ -1118,7 +1162,9 @@ pub(crate) fn draw(
                                 &format!("{id}.preview"),
                                 &widget.properties["preview"],
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32,
+                            );
                         }
                         let body_font =
                             toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
@@ -1144,7 +1190,9 @@ pub(crate) fn draw(
                                 }
                                 ui.add(egui::Label::new(text).wrap());
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
+                            );
                         }
                     });
             })

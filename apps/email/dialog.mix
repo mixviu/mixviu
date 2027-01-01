@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals compose_focused mail_form compose_restore compose_quitting
+-- lint: globals composer_target wire_refuse composer_close composer_restore_answer
 -- The pinned dialog Bus shape, shared by mailbox and compose windows.
 fn dialog_view($window=nil)
   $key=$window ?? $compose_focused;$c=$composers[$key]
@@ -9,7 +11,7 @@ fn dialog_view($window=nil)
   if $confirm then
     $v.kind=if $compose_quitting then "quit" else "close_compose" end
     $v.title=if $compose_quitting then "Quit with an unsent message?" else "Close this message?" end
-    $v.body="Your draft is kept on this computer and offered again when Email starts. Discard deletes it."
+    $v.body="Your draft is kept on this computer and offered again when email starts. Discard deletes it."
     $v.buttons=[{id:"keep",label:"Keep Draft",role:"default"},{id:"discard",label:"Discard",role:"other"},{id:"cancel",label:if $compose_quitting then "Cancel" else "Keep Editing" end,role:"cancel"}]
   elif $restore then
     $v.kind="draft_restore";$v.title="Restore a draft?";$v.body="A message you were writing was kept:";$v.draft=$compose_restore[0]

@@ -295,7 +295,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
 | button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
-| list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
+| list | rows:l!, row:s!, row_height:n?, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:257` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
@@ -305,7 +305,8 @@ widgets today. The ordinary app renderer has a separate implementation.
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
 
 For a vertical list with `scroll: false`, `row_fit: true` measures each row
-at its available width and uses `row_height` as a minimum. Wrapped text's
+at its available width and uses an authored `row_height` as a minimum.
+Fixed-height rows default to 24 px. Wrapped text's
 `max_lines` caps its measured height and elides the last line with `…`.
 Hidden templates take no space; gaps separate the remaining rows. The list
 expands to its content (ignoring `max_rows`) and an enclosing scrolling column
@@ -577,6 +578,15 @@ diagnostics, and watch exposes revision/digest/applied_revision/diagnostics.
 (`engines/viud/scripts/lib/scenes.mix:2231`,
 `engines/viud/scripts/lib/scenes_io.mix:50`, `engines/viu/src/store.rs:492`,
 `engines/viu/src/store.rs:547`.)
+
+## Behaviour refresh replies
+
+Launcher, Network, Volume, Notes and Toast share the `refresh` command.
+If a refresh is running, an overlapping request returns rc 0 with
+`{"coalesced":true}`. This means the scene will read again. It does not
+confirm that the read has finished or the model has been published.
+Several requests can share that next read. `launcher.refresh` follows
+the same rule.
 
 ## Reload and current limits
 

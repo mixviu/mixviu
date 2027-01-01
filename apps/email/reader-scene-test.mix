@@ -17,7 +17,7 @@ end
 verify_scene("no account",true)
 if $native then
   $bad_dock=$nodes
-  $bad_dock["message-list"].children=["old-past-list"]
+  $bad_dock["message-list"].children=["places-toggle","old-past-list"]
   $bad_dock["old-past-list"]={widget:"dock",children:["emails","old-past-more"],
     placements:{emails:{edge:"fill"},"old-past-more":{edge:"bottom",size:"content"}}}
   $bad_dock["old-past-more"]={widget:"row",children:[]}
@@ -30,6 +30,15 @@ $active="a";$wire_views.a={state:"connecting"}
 verify_scene("connecting",true)
 connect_mail_fixture()
 verify_scene("ordinary mail",true)
+verify_pane_button("email","reader-pane")
+$before_empty=$message;$message=nil
+verify_pane_button("empty reader","reader-pane")
+$message=$before_empty
+check_icon($nodes["held-stop"].definition,"held-stop","Stop","x",true)
+check_icon($nodes["held-time"].definition,"held-time","Change time","calendar-clock",true)
+$files=email_scene_model().attachment_tiles
+check($files.id=="reader-files" and $files.initial.save_all=="Save all" and $files.initial.items[0].enabled and
+  $nodes["reader-files"].on_intent=="email.intent","reader attachment action contract")
 $add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
 check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
 $inbound=$message

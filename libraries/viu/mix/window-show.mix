@@ -5,7 +5,7 @@ fn failure($message)
   return {rc:10,body:{error_code:"ACTIVATION",message:$message,reason:"show_failed"}}
 end
 fn unavailable()
-  return {rc:0,body:{shown:false,reason:"compositor_unavailable"}}
+  return {rc:10,body:{error_code:"ACTIVATION",message:"compositor is unavailable",reason:"compositor_unavailable",hint:{reason:"Wait for the compositor service to register, then retry"}}}
 end
 fn raw_body($body)
   return if type($body)=="string" then $body else json_encode($body) end
@@ -71,4 +71,11 @@ fn completion($done)
     if $done.rc==0 or ($done.rc==10 and $body.error_code=="ACTIVATION") then return {rc:$done.rc,body:$body} end
     return failure(raw_body($done.body))
   catch $message return failure($message) end
+end
+fn compositor($comp,$command,$args,$timeout=15)
+  send $comp $command body=$args timeout=$timeout
+  return {rc:$rc,body:$reply ?? $result}
+end
+fn activate($comp,$app_id,$pid,$timeout=15,$asks=nil)
+  return perform($app_id,$pid,fn($command,$args)=compositor($comp,$command,$args,$timeout),port_exists($comp),$asks)
 end

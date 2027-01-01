@@ -3,17 +3,11 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{Icon, image_of};
-use design::collection::{
-    COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET, ROW_RADIUS,
-};
+use design::collection::{DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics};
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 pub fn metrics(ui: &Ui) -> Metrics {
-    if crate::ui_scale::of(ui.ctx()).density > 1.0 {
-        COMFORTABLE
-    } else {
-        COMPACT
-    }
+    Metrics::of(&Chrome::of(ui.ctx()).style)
 }
 
 pub fn font(ui: &Ui, size: f32) -> FontId {
@@ -35,17 +29,16 @@ pub fn row_font(ui: &Ui, size: f32, selected: bool) -> FontId {
 
 pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
     let font = font(ui, metrics.body);
-    metrics
-        .row
-        .max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
+    let text = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    design::geometry::even_min(metrics.row.max(text))
 }
 
 /// The metrics of a sidebar list: a place or a page on each row.
 pub fn sidebar_metrics(ui: &Ui) -> Metrics {
     let metrics = metrics(ui);
     Metrics {
-        pad: metrics.pad + design::collection::SIDEBAR_SPACE,
-        gap: metrics.gap + design::collection::SIDEBAR_SPACE,
+        pad: metrics.pad + metrics.inset,
+        gap: metrics.gap + metrics.inset,
         ..metrics
     }
 }
@@ -54,7 +47,7 @@ pub fn sidebar_metrics(ui: &Ui) -> Metrics {
 /// the end of the row's shape than the icon sits from its start.
 pub fn sidebar_content(row: Rect, metrics: Metrics) -> Rect {
     let mut content = row.shrink2(vec2(metrics.pad, 0.0));
-    content.max.x = row.right() - 2.0 * ROW_INSET;
+    content.max.x = row.right() - 2.0 * metrics.inset;
     content
 }
 
@@ -88,14 +81,16 @@ pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
 }
 
 pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
-    let palette = Chrome::of(ui.ctx()).palette;
     if selected || hovered {
+        let chrome = Chrome::of(ui.ctx());
         let fill = if selected {
-            palette.menu_highlight
+            chrome.palette.menu_highlight
         } else {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
-        ui.painter().rect_filled(row_shape(rect), ROW_RADIUS, fill);
+        let radius = chrome.style.control_radius as f32;
+        ui.painter()
+            .rect_filled(row_shape(rect, &chrome), radius, fill);
     }
 }
 
@@ -106,13 +101,22 @@ pub fn row_surface_inactive(ui: &Ui, rect: Rect) {
 }
 
 /// Where a row's fill and focus ring are drawn inside the row.
-fn row_shape(rect: Rect) -> Rect {
-    rect.shrink2(vec2(ROW_INSET.min(rect.width() / 4.0), 0.0))
+fn row_shape(rect: Rect, chrome: &Chrome) -> Rect {
+    rect.shrink2(vec2(
+        (chrome.style.space_sm as f32).min(rect.width() / 4.0),
+        0.0,
+    ))
 }
 
 /// The focus ring round a row's fill.
 pub fn row_focus(ui: &Ui, rect: Rect) {
-    focus(ui, row_shape(rect), ROW_RADIUS);
+    let chrome = Chrome::of(ui.ctx());
+    focus_at(
+        ui.painter(),
+        row_shape(rect, &chrome),
+        chrome.style.control_radius as f32,
+        &chrome,
+    );
 }
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {

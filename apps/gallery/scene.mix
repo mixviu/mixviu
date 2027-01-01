@@ -112,9 +112,9 @@ citizen: gallery
 "motion-dialog": {"definition":"= {id: 'motion-dialog', kind: $model.widgets[17].kind, label: $model.widgets[17].label, initial: $model.widgets[17].initial, properties: $model.widgets[17].properties}","on_intent":"gallery.motion","widget":"control"}
 "motion-tabs": {"definition":"= {id: 'motion-tabs', kind: $model.widgets[7].kind, label: $model.widgets[7].label, initial: $model.widgets[7].initial, properties: $model.widgets[7].properties}","on_intent":"gallery.motion","widget":"control"}
 "motion-row-toggle": {"label":"Insert / remove a list row","on_click":"gallery.motion","widget":"button"}
-"motion-list": {"row":"motion-list-item","row_height":"design.collection_row","rows":"= $model.motion_rows ?? [{id:'a', cells:['First row']}, {id:'b', cells:['Second row']}]","widget":"list"}
-"motion-list-item": {"children":["motion-list-label"],"height":"design.collection_row","hover":"panel.hover","padding_x":"design.collection_padding","radius":"design.collection_radius","widget":"row"}
-"motion-list-label": {"size":"design.collection_text","text":"{cells[0]}","widget":"text"}
+"motion-list": {"row":"motion-list-item","row_height":"design.row","rows":"= $model.motion_rows ?? [{id:'a', cells:['First row']}, {id:'b', cells:['Second row']}]","widget":"list"}
+"motion-list-item": {"children":["motion-list-label"],"height":"design.row","hover":"panel.hover","padding_x":"design.space_md","radius":"design.control_radius","widget":"row"}
+"motion-list-label": {"size":"design.text_label","text":"{cells[0]}","widget":"text"}
 
 -- Colours
 "colours-page": {"children":["colours-heading","colours-status","colours-tint-note","colours-tint-controls","colours-write-status","colours-list"],"fill":true,"gap":8,"hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Colours'","widget":"column"}
@@ -140,7 +140,7 @@ citizen: gallery
 -- Icons
 "icons-page": {"children":["icons-heading","icons-grid"],"gap":"design.space_md","hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Icons'","widget":"column"}
 "icons-heading": {"text":"= $model.icons.heading","widget":"text"}
-"icons-grid": {"fill":true,"flow":"wrap","gap":"design.space_md","row":"icons-tile","row_height":"design.icon_button","rows":"= $model.icons.rows","scroll":false,"widget":"list"}
+"icons-grid": {"fill":true,"flow":"wrap","gap":"design.space_md","row":"icons-tile","row_height":"design.control","rows":"= $model.icons.rows","scroll":false,"widget":"list"}
 "icons-tile": {"children":["icons-button"],"widget":"column"}
 "icons-button": {"definition":"= {id: 'icons-button', kind: 'button', label: $item.tooltip, initial: '', properties: {style: 'icon', icon: $item.name}}","widget":"control"}
 

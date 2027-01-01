@@ -14,6 +14,14 @@ $fixtures = dirname(realpath($0)) .. "/fixtures/scenes"
 $old = require("fixtures/scenes/old_builders.mix")
 $models = require($root .. "/share/scenes/lib/models.mix")
 $runtime = require($root .. "/share/scenes/lib/runtime.mix")
+$literal_tool = require($root .. "/tools/ci/scene_literals.mix")
+$scene_length_keys = $literal_tool.length_keys()
+$exact_lengths = {}
+for each $role, $names in $literal_tool.name_table($root)
+  for each $size, $name in $names
+    $exact_lengths["design." .. $name] = to_number($size)
+  end
+end
 $record = contains(args(), "--record")
 -- The toast's height policy moved from behaviour.mix into the host's shared
 -- Notes layout (engines/viu/src/runtime/toast.rs, #836); its tests live there.
@@ -77,7 +85,8 @@ $tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"])
 try
   $source = read_file($root .. "/share/scenes/lib/runtime.mix")
   $clock_topic = before(after($source, "$CLOCK_TOPIC = \""), "\"")
-  $reader = "fn clock_format(" .. before(after($source, "fn clock_format("), "fn respond(") -- and what builds on it
+  $reader = "fn settings_get(" .. before(after($source, "fn settings_get("), "fn start_clock(") -- and what builds on it
+  $reader = $reader .. "\nfn arrived(" .. before(after($source, "fn arrived("), "fn mark_gap(")
   write_file($tmp_clock .. "/probe.mix", '
 $calls={rows:[],answers:[]}
 fn call($target,$command,$args)
@@ -160,7 +169,7 @@ fn read($clock)
   $seen.reads=$seen.reads+1
   return merge($clock,{show_date:not $seen.changed,changed:$seen.changed})
 end
-$r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
+$r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c),start_clock:fn()=nil}
 -- What the lifted reconnect handler reads: a second connection, and the
 -- notification cache where the panel has one.
 $event={headers:{},args:{generation:2}}
@@ -216,12 +225,12 @@ check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar(
 -- leaves one read of the clock setting to the next minute.
 $cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
 $cal_handler = 'fn delivered($event)' .. before(after($cal_source, "on props.changed"), "subscribe(")
-$cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
+$cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn clock_tick()")
 $cal_refresh = "fn marker_size(" .. before(after($cal_source, "fn marker_size("), "fn read_setting()")
 $cal_connect = 'fn connected($event)' .. before(after($cal_source, "on bus.connected"), 'on "settingsd.desktop.keys.default.time"')
 $cal_change = "fn changed()" .. before(after($cal_source, 'on "settingsd.desktop.keys.default.time"'), "on props.changed")
 $cal_start = after($cal_source, "subscribe($r.CLOCK_TOPIC)")
-$cal_minute = "fn minute()" .. before(after($cal_source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
+$cal_minute = "fn minute()" .. before(after($cal_source, "fn clock_tick()"), "\n-- One in-process task") .. "\n"
 $cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
 try
   write_file($cal_probe, '$ctx = {}
@@ -265,7 +274,7 @@ fn draw($model)
 end
 fn start_clock() end
 $m = {calendar: fn($now,$off,$h,$day) = {}}
-$r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = answer_clock($c, $again), ready: fn($c) = ask(),
+$r = {event_args: $real.event_args, arrived: $real.arrived, event_gap: $real.event_gap, start_clock: fn() = nil, read_clock: fn($c, $again = false) = answer_clock($c, $again), ready: fn($c) = ask(),
   clock_event: $real.clock_event, clock_minute: $real.clock_minute,
   ensure_ready: fn($c,$ready) = $ready or ask().ok, call: fn($t,$v,$a) = panel($v,$a), publish_model: fn($c,$model) = draw($model)}
 ' .. $cal_refresh .. $cal_read .. $cal_handler .. $cal_minute .. $cal_connect .. $cal_change .. '
@@ -450,7 +459,7 @@ end
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
-  $identity = "fn identity()" .. before(after($source, "fn identity()"), "fn apps_icon(")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- The launcher mark")
   $handler = 'fn power($key)' .. before(after($source, 'fn power($key)'), "on apps\n")
   $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
   check(contains($guard, "identity_unconfigured"), "guard fixture matches")
@@ -730,6 +739,9 @@ fn visible($id, $nodes, $values, $prefix, $click)
   for each $port, $value in $node
     if $port == "widget" or $port == "children" then continue end
     if bound($value) then $value = $values[$prefix .. $id .. "." .. $port] end
+    if contains($scene_length_keys, $port) and type($value) == "string" then
+      $value = $exact_lengths[$value] ?? $value
+    end
     if $value != nil then $ports[$port] = $value end
   end
   if $ports.hidden == true then return nil end
@@ -1146,7 +1158,8 @@ end
 fn capture_model($model)
   $calls.model = $model
 end
-$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a),event_args:fn($event)=$event.args,publish_model:fn($context,$model)=capture_model($model)}
+$real_r=require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a),settings_get:fn($b,$k)=$real_r.settings_get($b,$k,fn($t,$c,$a)=call_fixture($t,$c,$a)),event_args:fn($event)=$event.args,publish_model:fn($context,$model)=capture_model($model)}
 -- Simulate a deferred model refresh between clicks so stale caches cannot
 -- happen to carry the current fence.
 fn refresh() = publish_settings()
@@ -1320,9 +1333,11 @@ $ecmp = $net_lib.parse_routes([{dst: "default", metric: 50, flags: [], nexthops:
 check(deep_eq($ecmp, [{gateway: "192.0.2.1", dev: "eth0", metric: 50}, {gateway: "198.51.100.1", dev: "eth1", metric: 50}]), "routes: a multipath route is one route per nexthop")
 check($net_lib.sys_kind("no-such-link", "/nonexistent") == nil, "sysfs kind: a missing link is nil")
 -- Opening the popup re-reads (route and DNS changes raise no net_watch event).
-check($net_lib.popup_open({scenes: [{name: "calendar", open: true}, {name: "network", open: false}]}, "network") == false, "another popup open: not ours")
-check($net_lib.popup_open({scenes: [{name: "network", open: true}]}, "network") == true, "our popup open")
-check($net_lib.popup_open({}, "network") == nil and $net_lib.popup_open("x", "network") == nil, "an unreadable inventory is nil (treated as closed)")
+check($runtime.popup_open({scenes: [{name: "calendar", open: true}, {name: "network", open: false}]}, "network") == false, "another popup open: not ours")
+check($runtime.popup_open({scenes: [{name: "network", open: true}]}, "network") == true, "our popup open")
+check($runtime.popup_open({delta: true, scenes: [{name: "calendar", open: true}]}, "network") == nil, "delta without our popup leaves state untouched")
+check($runtime.popup_open({delta: true, removed: ["network"], scenes: []}, "network") == false, "removed popup closes")
+check($runtime.popup_open({}, "network") == nil and $runtime.popup_open("x", "network") == nil, "an unreadable inventory is nil (treated as closed)")
 $net_behaviour = read_file($net_dir .. "/behaviour.mix")
 check(contains($net_behaviour, "subscribe($r.scenes_topic($ctx))") and contains($net_behaviour, "$r.popup_event("), "the behaviour re-reads on open")
 
@@ -1730,4 +1745,11 @@ for each $id, $node in $vol_nodes
     if $node[$port] != nil then check(contains($on_names, $node[$port]), "the behaviour handles " .. $node[$port] .. " (" .. $id .. ")") end
   end
 end
+-- Generated scenes stay in step with their single source.
+$vol_view = require($root .. "/share/scenes/lib/volume-view.mix")
+check(read_file($root .. "/share/scenes/volume/scene.mix") == $vol_view.scene_source(), "volume/scene.mix matches lib/volume-nodes.mix")
+check(read_file($root .. "/services/sound/tests/volume-model.json") == json_encode($vol_view.model(require($root .. "/services/sound/tests/fixture.mix"))) .. "\n", "services/sound/tests/volume-model.json matches volume-view")
+$note_cards = require($root .. "/tools/notification-card.mix")
+check(read_file($root .. "/share/scenes/notes/scene.mix") == $note_cards.notes_scene_source(), "notes/scene.mix matches tools/notification-card.mix")
+check(read_file($root .. "/share/scenes/toast/scene.mix") == $note_cards.toast_scene_source(), "toast/scene.mix matches tools/notification-card.mix")
 print("scene-template-test: exact captures, models, caps, payloads and capabilities OK")

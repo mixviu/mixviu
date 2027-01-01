@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mp=require("macro-policy.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("MACRO_POLICY_TEST",$msg) end
+end
+
+-- Canonical 12 macro verbs and verb extraction.
+$cmds=$mp.macro_commands()
+check(len($cmds)==12 and contains($cmds,"list") and contains($cmds,"copy"),"canonical 12 macro commands")
+check($mp.macro_verb("ced.macros.list","ced")=="list","extracts ced verb")
+check($mp.macro_verb("screenshot.macros.put","screenshot")=="put","extracts screenshot verb")
+check($mp.macro_verb("ced.macros.bogus","ced")==nil,"rejects unknown verb")
+check($mp.macro_verb("other.macros.list","ced")==nil,"rejects wrong app prefix")
+
+-- Shared macro-job.mix path resolves to an existing file.
+$job=$mp.macro_job_path(path_join(dirname(script_path()),"../../../apps/screenshot"))
+check(is_file($job),"macro_job_path points to existing libraries/viu/mix/macro-job.mix: "..$job)
+
+-- Queued request + completion reply normalization.
+$s={}
+$s=$mp.macro_request($s,"test-macro-","list",{},"tok-1")
+check(len($s.macro_queue)==1 and $s.macro_queue[0].id=="test-macro-1" and $s.macro_queue[0].command=="list" and $s.macro_queue[0].reply=="tok-1","queues deferred macro request")
+
+$sent=[]
+fn rec_send($handle,$rc,$body)
+  global $sent;push($sent,{handle:$handle,rc:$rc,body:$body})
+  return nil
+end
+$s.macro_active={"test-macro-1":"tok-1","test-macro-2":"tok-2","test-macro-3":"tok-3","test-macro-4":"tok-4"}
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-1"},rc:0,body:{macro_reply:true,rc:0,body:{macros:[]}}},fn($h,$r,$b)=rec_send($h,$r,$b))
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-2"},rc:0,body:{macro_reply:true,rc:10,body:{error_code:"NOT_FOUND",message:"missing"}}},fn($h,$r,$b)=rec_send($h,$r,$b))
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-3"},rc:20,body:"worker crashed"},fn($h,$r,$b)=rec_send($h,$r,$b))
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-4"},rc:20,body:{error_code:"JOB_FAILED",message:"worker exited"}},fn($h,$r,$b)=rec_send($h,$r,$b))
+check(len(keys($s.macro_active))==0,"all completed entries removed")
+check(len($sent)==4,"all four replies sent")
+check($sent[0].rc==0 and deep_eq($sent[0].body,{macros:[]}),"wrapped macro success passed through")
+check($sent[1].rc==10 and $sent[1].body.error_code=="NOT_FOUND" and $sent[1].body.message=="missing","wrapped macro failure preserves code and body")
+check($sent[2].rc==10 and $sent[2].body.error_code=="INTERNAL","non-map worker crash normalized to INTERNAL")
+check($sent[3].rc==10 and $sent[3].body.error_code=="INTERNAL" and $sent[3].body.message=="worker exited","map-body worker failure normalized to rc 10 INTERNAL")
+
+-- Unknown macro verb refusal names the unknown verb and every valid verb.
+$unk=$mp.macro_unknown_verb("ced.macros.bogus","ced")
+check($unk.error_code=="UNKNOWN_COMMAND" and contains($unk.message,"ced.macros.bogus"),"unknown verb refusal names command")
+for $v in $cmds
+  check(contains($unk.message,$v),"unknown verb refusal lists valid verb "..$v)
+end
+
+-- DOpus owns macros natively via host.native_macros and does not use a local macro-job.mix.
+$dopus_dir=path_join(dirname(script_path()),"../../../apps/dopus")
+$dopus_contract=json_parse(read_file(path_join($dopus_dir,"contract.json")))
+check(not exists(path_join($dopus_dir,"macro-job.mix")),"apps/dopus/macro-job.mix removed")
+check($dopus_contract.host.native_macros==true and ($dopus_contract.host.macro_workflow ?? false)==false,"dopus uses native_macros without Mix macro_workflow")
+check(not any($dopus_contract.host.commands,fn($c)=starts_with($c,"dopus.macros.")),"dopus.macros.* stays on native Facilities, not Mix host.commands")
+
+print("macro-policy.mix tests passed")

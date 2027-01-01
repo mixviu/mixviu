@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$layout=require("../../libraries/viu/mix/layout.mix")
 $message_view=require("message-view.mix")
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
@@ -16,6 +17,9 @@ fn button($id,$text,$enabled=true)
 end
 fn icon_button($id,$label,$icon,$enabled=true)
   return control($id,"button",$label,"",{style:"icon",icon:$icon,enabled:$enabled})
+end
+fn toolbar_button($id,$label,$icon,$enabled=true)
+  return control($id,"button",$label,"",{style:"icon",icon:$icon,enabled:$enabled,button_size:"toolbar"})
 end
 fn heading($id,$text)
   return control($id,"label","",$text,{wrap:true})
@@ -301,9 +305,9 @@ fn model($state)
   $form_send=$message_view.send_row("chat-start",if $message then $send_label else "Start chat" end,
     if $message then $ready and (not $group or $f.group_ready==true) and
       (if $chat then $f.route!=nil and trim($f.text)!="" else trim($f.topic)!="" end)
-    else $f.ticket==nil and trim($f.to ?? "")!="" end,nil,
+    else $f.ticket==nil and trim($f.to ?? "")!="" end,"send",
     $message_view.action("chat-new-email",if $message then "Full editor" else "Write an email" end,
-      if $message then "external-link" else nil end,not $f.busy and not $f.unknown))
+      if $message then "external-link" else "mail" end,not $f.busy and not $f.unknown))
   $model={
     parent:button("chat-parent",link_text($p.parent)),has_parent:$state.groups==true and $p.parent!=nil,
     add_contact:icon_button("chat-save-contact","Add to contacts","contact"),
@@ -312,12 +316,13 @@ fn model($state)
     people:icon_button("chat-people",if $people then "Back to chat" else "People" end,"users"),has_people:$has_people,
     show_add_person:$people and $groups.can_change($p) and $p.question==nil,
     member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
-    member_add:button("chat-member-add","Add somebody"),
+    member_add:toolbar_button("chat-member-add","Add somebody","plus"),
     writing:not $people,
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
     route:heading("chat-route",$head.person),topic:heading("chat-topic",$head.title),has_topic:$head.title!="",
     lines:control("chat-lines","block-list",if $people then "Members" else "Chat lines" end,$rows,$scroll),
-    newer:button("chat-newer",if $n>99 then "New lines (99+)" elif $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
+    newer:toolbar_button("chat-newer",if $n>99 then "New lines (99+)" elif $n>0 then "New lines ("..to_string($n)..")" else "New lines" end,"arrow-down"),has_newer:$newer and not $people,
+    newer_count:$layout.badge("chat-newer-count",if $n>99 then "99+" elif $n>0 then to_string($n) else "" end),
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       submit_replies:$p.submit_replies ?? [],placeholder:"Message · Shift+Enter sends"}),
@@ -325,9 +330,9 @@ fn model($state)
     show_blocked:not $people and $why!="" and not $early and not contains($notice,$why) and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
-    retry:button("chat-retry","Retry",($p.available==true or $pending.membership==true) and $p.mutation==nil),
-    discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
-    email:button("chat-email","Write an email"),show_email:$email,show_actions:$trouble or $email,
+    retry:toolbar_button("chat-retry","Retry","rotate-cw",($p.available==true or $pending.membership==true) and $p.mutation==nil),
+    discard:toolbar_button("chat-discard","Discard","trash",$p.mutation==nil),trouble_actions:$trouble,
+    email:toolbar_button("chat-email","Write an email","mail"),show_email:$email,show_actions:$trouble or $email,
     add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:not $people and len($draft_blocks)>0,
     choosing:$state.picking!=nil and $has_pane and not $has_form,
     chooser:control("chat-chooser","header-form","Add files",{enabled:true,chooser_only:true,identity:"chat-files",fields:[],attachments:[],
@@ -355,6 +360,8 @@ fn model($state)
     $model[$item].properties.context=$context
   end
   $model.start.properties.context=send_context($f)
+  $model.start.properties.button_size="toolbar"
+  $model.new_email.properties.button_size="toolbar"
   $model.address_headers.properties.context=recipient_context($f)
   return $model
 end
@@ -455,24 +462,29 @@ fn node($item,$intent=false,$visible=nil)
   return $n
 end
 fn nodes()
-  return {
-    "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
-      placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
-    "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
-    -- The requester is not in the foot: that part is measured, which draws it twice.
-    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-parent","chat-chooser"]},
-    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-save-contact","chat-people","chat-add","chat-send"]},
-    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
-    "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
-      children:["chat-address","chat-address-headers","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
-    "chat-new-actions":{widget:"row",gap:"design.panel_inline_gap",children:["chat-start","chat-new-email"]},
-    "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
-    "chat-parent":node("parent",true,"has_parent"),
+  -- The chooser stays outside the measured foot, which draws twice.
+  return $layout.nodes([
+    {"chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
+      placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},
+        "chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}}},
+    $layout.tool_row("chat-head",["chat-list-toggle","chat-title","chat-tools"],{spacing:"roomy"}),
+    $layout.card("chat-title",["chat-route","chat-topic","chat-parent","chat-chooser"],{expand:true,spacing:"compact"}),
+    $layout.tool_row("chat-tools",["chat-mail","chat-save-contact","chat-people","chat-add","chat-send"]),
+    $layout.footer("chat-foot",["chat-newer-row","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member-row"],{spacing:"compact"}),
+    $layout.field_row("chat-member-row","chat-member","chat-member-add",{hidden:"= !$model.chat.show_add_person"}),
+    $layout.card("chat-new",["chat-new-head","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note"],
+      {spacing:"compact",hidden:"= !$model.chat.form"}),
+    $layout.tool_row("chat-new-head",["new-list-toggle","chat-new-recipients","chat-new-actions"],{spacing:"roomy"}),
+    $layout.card("chat-new-recipients",["chat-address","chat-address-headers"],{expand:true,spacing:"joined"}),
+    $layout.tool_row("chat-new-actions",["chat-new-email","chat-start"]),
+    $layout.tool_row("chat-actions",["chat-retry","chat-discard","chat-email"],{hidden:"= !$model.chat.show_actions"}),
+    $layout.tool_row("chat-newer-row",["chat-newer","chat-newer-count"],{spacing:"joined",cross_align:"center",hidden:"= !$model.chat.has_newer"}),
+    {"chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
-    "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
+    "chat-lines":node("lines",true),"chat-newer":node("newer",true),"chat-newer-count":node("newer_count"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
     "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true,"writing"),"chat-blocked":node("blocked",false,"show_blocked"),
-    "chat-save-contact":node("add_contact",true,"has_add_contact"),"chat-mail":node("mail_icon",true,"has_mail"),"chat-people":node("people",true,"has_people"),"chat-member":node("member",true,"show_add_person"),
+    "chat-save-contact":node("add_contact",true,"has_add_contact"),"chat-mail":node("mail_icon",true,"has_mail"),"chat-people":node("people",true,"has_people"),"chat-member":merge(node("member",true),{grow:1}),
     "chat-member-add":node("member_add",true,"show_add_person"),
     "chat-send":node("send",true,"writing"),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
@@ -480,5 +492,6 @@ fn nodes()
     "chat-suggestions":node("suggestions",true,"has_suggestions"),"chat-way":node("way",true,"has_way"),"chat-new-text":node("new_text",true,"has_text"),
     "chat-address":merge(node("address",true),{hidden:"= $model.chat.has_address_headers"}),"chat-address-headers":node("address_headers",true,"has_address_headers"),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")
-  }
+    }
+  ])
 end

@@ -189,14 +189,11 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         ..Default::default()
     };
     let spacing = &mut style.spacing;
-    spacing.item_spacing = egui::vec2(tokens.item_spacing_x as f32, tokens.item_spacing_y as f32);
-    spacing.button_padding = egui::vec2(
-        tokens.button_padding_x as f32,
-        tokens.button_padding_y as f32,
-    );
-    spacing.interact_size = egui::Vec2::splat(tokens.interact as f32);
-    spacing.window_margin = Margin::same(tokens.window_margin as i8);
-    spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
+    spacing.item_spacing = egui::vec2(tokens.space_md as f32, tokens.space_snug as f32);
+    spacing.button_padding = egui::vec2(tokens.space_md as f32, tokens.space_sm as f32);
+    spacing.interact_size = egui::Vec2::splat(tokens.control_small as f32);
+    spacing.window_margin = Margin::same(tokens.space_lg.round() as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug.round() as i8);
     spacing.slider_width = tokens.slider_width as f32;
     spacing.combo_width = tokens.combo_width as f32;
     spacing.icon_width = tokens.icon_width as f32;
@@ -211,8 +208,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     let sizes = if tokens.widgets == Widgets::Chrome {
         [
             tokens.body_size,
-            tokens.small_size,
-            tokens.heading_size,
+            tokens.text_small,
+            tokens.text_heading,
             tokens.mono_size,
         ]
     } else {
@@ -331,7 +328,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             height: tokens.title_bar_height as f32,
             caption_width: tokens.caption_width as f32,
             caption_glyph: tokens.caption_glyph as f32,
-            title_size: tokens.title_size as f32,
+            title_size: tokens.text_window_title as f32,
             resize_edge: tokens.resize_edge as f32,
             resize_corner: tokens.resize_corner as f32,
         },

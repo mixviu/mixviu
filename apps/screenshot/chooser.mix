@@ -6,6 +6,7 @@
 -- The app's own path dialog is drawn when no requester answers, or when its
 -- answer can't be used.
 $op=require("operations.mix")
+$fc=require("../../libraries/viu/mix/file-chooser.mix")
 fn body($s,$correlation,$parent=nil)
   $save=$s.ui.dialog=="save_as"
   $request={mode:if $save then "save" else "open" end,title:if $save then "Save PNG" else "Open image" end,correlation:$correlation}
@@ -15,18 +16,10 @@ fn body($s,$correlation,$parent=nil)
     $request.filters=[{name:"PNG images",patterns:["*.png"],mime_types:[]}]
   else $request.current_folder=$s.folder end
   if not is_dir($request.current_folder) then $request=delete($request,"current_folder") end
-  if $parent!=nil then $request.parent_window=$parent end
-  return $request
-end
-fn local_path($uri)
-  -- The requester encodes path bytes. url_decode treats a literal + as a space.
-  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
-  $path=url_decode(replace(slice($uri,7),"+","%2B"))
-  if len(split($path,"�"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
-  return $path
+  return $fc.request_body($request,$parent)
 end
 fn wait_for($id)
-  viu_timer("file-chooser",2000,{kind:"file-chooser",request:$id})
+  $fc.arm_poll(2000,{kind:"file-chooser",request:$id})
 end
 fn ask($s)
   $s.chooser_tried=$s.dialog_serial
@@ -35,18 +28,19 @@ fn ask($s)
     $request=body($s,"screenshot-"..uuid(),viu_window_handle())
     send "files" "files.choose" body=$request timeout=3
     if $rc==0 and type($reply?.request)=="string" then
-      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,window:{app_id:"mix.dopus.choose",title:$request.title}}
+      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,deadline:monotonic()+90,polls:0,missed:0,window:{app_id:"mix.dopus.choose",title:$request.title}}
       wait_for($reply.request)
+      $fc.arm_deadline(90000,{kind:"file-chooser-deadline",request:$reply.request})
     end
   catch $message
     eprint("Screenshot file requester: "..$message)
   end
   return $s
 end
-fn withdraw($s)
+fn withdraw($s,$set_timer=nil)
   $id=$s.chooser.id;$s.chooser=nil
-  viu_timer("file-chooser",nil,{})
-  try send "files" "files.choose.cancel" body={request:$id} timeout=2 catch $message end
+  $fc.disarm(true,$set_timer)
+  $fc.cancel($id,2)
   return $s
 end
 -- Run before every render: a dialog opened or closed anywhere is followed here.
@@ -62,36 +56,43 @@ fn failed($s,$message)
 end
 fn apply($s,$kind,$outcome)
   if $s.ui.dialog!=$kind then return $s end
-  if $outcome.response==1 then return $op.answer($s,{answer:"cancel"}) end
-  $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
-  $path=if $outcome.response==0 and len($uris)==1 then local_path($uris[0]) else nil end
-  if $path==nil then
-    return failed($s,$outcome.message ?? if $outcome.response==0 then "Choose a local file whose path is UTF-8" else "The file requester failed. Enter the full path." end)
-  end
-  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$path,exact:true,replace:$outcome.replace==true})
+  $decoded=$fc.decode_outcome($outcome,false)
+  if $decoded.status=="cancelled" then return $op.answer($s,{answer:"cancel"}) end
+  if $decoded.status=="invalid_path" then return failed($s,$decoded.message ?? "Choose a local file whose path is UTF-8") end
+  if $decoded.status!="ok" then return failed($s,$decoded.message ?? "The file requester failed. Enter the full path.") end
+  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$decoded.paths[0],exact:true,replace:$decoded.replace})
   catch $message return failed($s,$message) end
 end
 fn chosen($s,$outcome)
-  if $s.chooser==nil or $outcome?.request!=$s.chooser.id then return $s end
+  if not $fc.matches($s.chooser,$outcome) then return $s end
   $kind=$s.chooser.kind;$s.chooser=nil
-  viu_timer("file-chooser",nil,{})
+  $fc.disarm(true)
   return apply($s,$kind,$outcome)
+end
+fn expire($s,$id,$set_timer=nil)
+  if $s.chooser==nil or $s.chooser.id!=$id then return $s end
+  $s=withdraw($s,$set_timer)
+  return failed($s,"The file requester did not answer. Enter the full path.")
 end
 -- The answer comes as an event. This finds one that was missed, and gives up on
 -- a requester that stopped answering or whose answer is not ours.
-fn poll($s,$id)
+fn poll($s,$id,$set_timer=nil)
   if $s.chooser==nil or $s.chooser.id!=$id then return $s end
+  $polls=($s.chooser.polls ?? 0)+1
+  if ($s.chooser.deadline!=nil and monotonic()>=$s.chooser.deadline) or $polls>45 then
+    return expire($s,$id,$set_timer)
+  end
+  $s.chooser.polls=$polls
   try
     send "files" "files.choose.result" body={request:$id} timeout=2
-    if $rc==0 and $reply?.state=="done" then
-      $s=chosen($s,$reply.outcome)
+    $step=$fc.classify_poll($rc,$reply,$s.chooser.missed ?? 0,5)
+    if $step.action=="done" then
+      $s=chosen($s,$step.outcome)
       if $s.chooser==nil then return $s end
-    else
-      $waiting=$rc==0 and $reply?.state=="open"
-      $s.chooser.missed=if $waiting then 0 else ($s.chooser.missed ?? 0)+1 end
-      if $waiting or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
+    elif $step.action=="wait" then
+      $s.chooser.missed=$step.missed
+      $fc.arm_poll(2000,{kind:"file-chooser",request:$id},$set_timer);return $s
     end
   catch $message end
-  $s=withdraw($s)
-  return failed($s,"The file requester did not answer. Enter the full path.")
+  return expire($s,$id,$set_timer)
 end

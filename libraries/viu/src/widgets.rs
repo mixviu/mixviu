@@ -239,6 +239,221 @@ pub const KINDS: &[&str] = &[
     "settings-browser",
 ];
 
+/// The geometry paths a control accepts. An array or object is traversed
+/// only where its shape is declared, keeping other model data opaque.
+pub(crate) enum LengthPath {
+    Keys(&'static [&'static str]),
+    Whole(&'static str),
+    Field(&'static str, &'static [Self]),
+    Items(&'static [Self]),
+    When(&'static str, &'static [&'static str], &'static [Self]),
+    WhenString(&'static str, &'static [Self]),
+    Definition,
+    Nested(fn() -> &'static [Self]),
+}
+
+const TABLE_COLUMNS: &[LengthPath] = &[LengthPath::Field(
+    "columns",
+    &[LengthPath::Items(&[LengthPath::Keys(&[
+        "width",
+        "min_width",
+    ])])],
+)];
+
+fn dashboard_blocks() -> &'static [LengthPath] {
+    use LengthPath::*;
+    &[Items(&[
+        Keys(&["height", "size"]),
+        When("kind", &["chart"], &[Field("chart", &[Keys(&["height"])])]),
+        When(
+            "kind",
+            &["table"],
+            &[Keys(&["row_padding"]), Field("table", TABLE_COLUMNS)],
+        ),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("blocks", &[Nested(dashboard_blocks)])],
+        ),
+        When(
+            "kind",
+            &["figures", "sparklines", "meters", "chips"],
+            &[Field("items", &[Items(&[Keys(&["width"])])])],
+        ),
+    ])]
+}
+
+fn composition_nodes() -> &'static [LengthPath] {
+    use LengthPath::*;
+    &[Items(&[
+        When("kind", &["scroll"], &[Keys(&["max_height"])]),
+        When("kind", &["space"], &[Keys(&["height", "bottom"])]),
+        When(
+            "kind",
+            &["plot"],
+            &[
+                Keys(&["height", "height_available_minus"]),
+                Field(
+                    "series",
+                    &[Items(&[When("kind", &["points"], &[Keys(&["radius"])])])],
+                ),
+            ],
+        ),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("columns", &[Items(&[Nested(composition_nodes)])])],
+        ),
+        Field("children", &[Nested(composition_nodes)]),
+    ])]
+}
+
+const SETTINGS_ROW: &[LengthPath] = {
+    use LengthPath::*;
+    &[
+        Keys(&["space_after"]),
+        When("kind", &["scene-fragment"], &[Keys(&["height"])]),
+        When(
+            "kind",
+            &["choice"],
+            &[When(
+                "presentation",
+                &["colour-grid"],
+                &[Field(
+                    "grid",
+                    &[
+                        Field("chip", &[Keys(&["height", "width"])]),
+                        Field("name", &[Keys(&["size"])]),
+                        Field(
+                            "item",
+                            &[Keys(&["height", "padding", "radius", "outline_width"])],
+                        ),
+                        Field("layout", &[Keys(&["gap"])]),
+                        Field("column", &[Keys(&["gap"])]),
+                    ],
+                )],
+            )],
+        ),
+    ]
+};
+
+fn settings_row() -> &'static [LengthPath] {
+    SETTINGS_ROW
+}
+
+const SETTINGS_SECTIONS: &[LengthPath] = {
+    use LengthPath::*;
+    &[Field(
+        "sections",
+        &[Items(&[Field(
+            "rows",
+            &[Items(&[
+                Nested(settings_row),
+                Field("detail_rows", &[Items(SETTINGS_ROW)]),
+            ])],
+        )])],
+    )]
+};
+
+fn settings_sections() -> &'static [LengthPath] {
+    SETTINGS_SECTIONS
+}
+
+pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
+    use LengthPath::*;
+    match kind {
+        "label" | "mark" => &[Field("properties", &[Keys(&["size"])])],
+        "button" => &[Field("properties", &[Keys(&["width", "icon_size"])])],
+        "field" | "multiline" | "combo" => &[Field("properties", &[Keys(&["width"])])],
+        "editor" => &[Field(
+            "properties",
+            &[Keys(&["width", "font_size", "padding", "padding_bottom"])],
+        )],
+        "markdown" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "padding_bottom"])],
+        )],
+        "icon" => &[Field("initial", &[Whole("size")])],
+        "widget-row" => &[
+            Field("properties", &[Keys(&["scroll_below", "scroll_width"])]),
+            Field(
+                "initial",
+                &[
+                    Field("left", &[Items(&[Definition])]),
+                    Field("right", &[Items(&[Definition])]),
+                ],
+            ),
+        ],
+        "tree-table" => &[
+            Field("initial", TABLE_COLUMNS),
+            Field(
+                "properties",
+                &[Keys(&[
+                    "height",
+                    "row_height",
+                    "name_min",
+                    "row_padding",
+                    "compact_below_height",
+                    "reserve_bottom_padding",
+                ])],
+            ),
+        ],
+        "block-list" => &[
+            Field(
+                "properties",
+                &[Keys(&["space_before", "max_height", "reserve_height"])],
+            ),
+            Field(
+                "initial",
+                &[Items(&[
+                    Keys(&["space"]),
+                    When("kind", &["collapse"], &[Keys(&["body_max_width"])]),
+                ])],
+            ),
+        ],
+        "cell-grid" => &[Field(
+            "initial",
+            &[Items(&[Items(&[WhenString(
+                "collapse",
+                &[Keys(&["max_width"])],
+            )])])],
+        )],
+        "canvas" => &[Field(
+            "properties",
+            &[Field(
+                "shapes",
+                &[Items(&[When("kind", &["circle"], &[Keys(&["radius"])])])],
+            )],
+        )],
+        "dashboard" => &[Field(
+            "initial",
+            &[
+                Keys(&["sidebar_width", "compact_width"]),
+                Field("blocks", &[Nested(dashboard_blocks)]),
+            ],
+        )],
+        "composition" => &[Field(
+            "initial",
+            &[Field("nodes", &[Nested(composition_nodes)])],
+        )],
+        "settings-browser" => &[Field(
+            "initial",
+            &[
+                Nested(settings_sections),
+                Field("drawer", SETTINGS_SECTIONS),
+                Field("search_groups", &[Items(SETTINGS_SECTIONS)]),
+            ],
+        )],
+        "time-series" => &[Field("initial", &[Keys(&["height"])])],
+        "dialog-form" => &[Field("initial", &[Keys(&["width"])])],
+        "terminal" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "border_width"])],
+        )],
+        _ => &[],
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
     pub id: String,
@@ -434,8 +649,11 @@ impl Widget {
         if let Some(button) = self.scene_button() {
             button.width(ui)
         } else if self.text("style") == "icon" {
-            design::family::button::ButtonGeometry::for_size(self.button_size()).height
-                * toolkit::ui_scale::of(ui.ctx()).density as f32
+            if self.properties["button_size"] == "toolbar" {
+                toolkit::button::IconButton::toolbar_side(ui)
+            } else {
+                toolkit::button::IconButton::side_of(ui.ctx(), self.button_size())
+            }
         } else {
             self.push_button().width(ui)
         }
@@ -465,11 +683,26 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                let count = items
+                    .iter()
+                    .filter(|item| item["separator"] != true)
+                    .count();
                 return Ok(items
                     .iter()
-                    .map(|item| command_width(ui, &chrome, item))
+                    .map(|item| {
+                        if item["separator"] == true {
+                            toolkit::panel::group_gap(ui)
+                        } else if self.properties["button_size"] == "toolbar"
+                            && item["icon"].is_string()
+                            && item["primary"] != true
+                        {
+                            toolkit::button::IconButton::toolbar_side(ui)
+                        } else {
+                            command_width(ui, &chrome, item)
+                        }
+                    })
                     .sum::<f32>()
-                    + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
+                    + toolkit::panel::item_gap(ui) * count.saturating_sub(1) as f32);
             }
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);
@@ -482,7 +715,7 @@ impl Widget {
             let c = toolkit::chrome::Chrome::of(ui.ctx());
             return Ok(items
                 .iter()
-                .map(|item| command_width(ui, &c, item) + c.style.title_control_spacing as f32)
+                .map(|item| command_width(ui, &c, item) + c.style.space_snug as f32)
                 .sum::<f32>()
                 + if c.band.actions.alignment() == design::title_band::Alignment::Center {
                     0.0
@@ -519,7 +752,7 @@ impl Widget {
         if self.kind == "menubar" && self.properties["style"] == "gold" {
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
             if toolkit::menu::effective(ui.ctx()) != design::MenuStyle::Bar {
-                return Ok(chrome.style.icon_button as f32);
+                return Ok(chrome.style.control as f32);
             }
             return Ok(self
                 .value(model)
@@ -542,8 +775,8 @@ impl Widget {
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             let n = self.value(model).as_array().unwrap().len();
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            return Ok(n as f32 * chrome.style.icon_button as f32
-                + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
+            return Ok(n as f32 * chrome.style.control as f32
+                + n.saturating_sub(1) as f32 * chrome.style.space_snug as f32);
         }
         if self.kind == "button" {
             return Ok(self.button_width(ui));
@@ -575,7 +808,7 @@ impl Widget {
             + if self.properties["role"] == "status"
                 && self.value(model).as_str().is_some_and(|s| !s.is_empty())
             {
-                2.0 * toolkit::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as f32
+                2.0 * toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32
             } else {
                 0.0
             })
@@ -1624,9 +1857,13 @@ impl EditorEnter {
 
 #[derive(Default)]
 pub struct Widgets {
+    pub(crate) table_rows: Option<crate::widget_rects::TableRows>,
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
     text_contexts: BTreeMap<String, String>,
+    focused_text: Option<(String, Id)>,
+    remount_text_focus: Option<(String, Id)>,
+    remounted_text_focus: bool,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1649,6 +1886,29 @@ pub struct Widgets {
     videos: crate::video::play::Videos,
 }
 impl Widgets {
+    pub(crate) fn remount_text_from(
+        &mut self,
+        previous: &mut Self,
+        matches: impl Fn(&str) -> bool,
+        preserve_focus: bool,
+    ) {
+        self.edits = std::mem::take(&mut previous.edits);
+        self.edits.retain(|id, _| matches(id));
+        self.text_contexts = std::mem::take(&mut previous.text_contexts);
+        self.text_contexts.retain(|id, _| matches(id));
+        if preserve_focus {
+            self.remount_text_focus = previous
+                .remount_text_focus
+                .take()
+                .or_else(|| previous.focused_text.take())
+                .filter(|(id, _)| matches(id));
+        }
+    }
+
+    pub(crate) fn take_remounted_text_focus(&mut self) -> bool {
+        std::mem::take(&mut self.remounted_text_focus)
+    }
+
     pub fn set_terminals(&mut self, terminals: crate::terminal::sessions::Sessions) {
         self.terminals = terminals;
     }
@@ -1701,6 +1961,8 @@ impl Widgets {
         self.videos.begin_frame();
         self.geometry.clear();
         self.text_input_active = false;
+        self.focused_text = None;
+        self.remounted_text_focus = false;
         self.focus_error = None;
         self.images.begin();
         if let Some(images) = &mut self.canvases {
@@ -1778,6 +2040,7 @@ impl Widgets {
     /// Call once after drawing an application frame (including individual
     /// `widget` calls). A disappeared target must not latch future replies.
     pub fn finish_frame(&mut self) -> Result<(), String> {
+        self.remount_text_focus = None;
         let dialog_open = self.dialogs.finish_frame(&self.document_focus);
         self.text_input_active |= self.document_focus.finish_frame(dialog_open);
         self.compositions
@@ -2196,6 +2459,9 @@ impl Widgets {
                 events,
             ),
 
+            "tree-table" if self.table_rows.is_some() && widget.properties["style"] == "gold" => {
+                crate::tree_table::gold_rows(ui, widget, value, events, self.table_rows.as_ref())
+            }
             "tree-table" => crate::tree_table::draw(ui, widget, value, &mut self.geometry, events),
             "menubar" if self.gold_menus => self.native_menu.draw(ui, widget, value, events),
             "menubar" | "command-bar" | "property-grid" | "dialog-form" | "settings-browser" => {
@@ -2246,12 +2512,12 @@ impl Widgets {
                 if widget.properties["role"] == "panel-header" {
                     let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), chrome.style.panel_header as f32),
+                        egui::vec2(ui.available_width(), chrome.style.pane_header as f32),
                         Sense::hover(),
                     );
                     let font = toolkit::fonts::bound(
                         ui.ctx(),
-                        toolkit::fonts::medium(chrome.style.panel_pill_size as f32),
+                        toolkit::fonts::medium(chrome.metrics.title_size),
                     );
                     let galley = ui.painter().layout_no_wrap(
                         value.as_str().unwrap_or_default().into(),
@@ -2335,8 +2601,7 @@ impl Widgets {
                         |ui| {
                             if widget.properties["role"] == "status" {
                                 ui.add_space(
-                                    toolkit::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset
-                                        as f32,
+                                    toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32,
                                 );
                             }
                             ui.add(label);
@@ -2365,14 +2630,17 @@ impl Widgets {
                         response
                     }
                 } else if widget.properties["style"] == "icon" {
+                    let icon =
+                        crate::icons::Icon::from_name(widget.text("icon")).expect("validated icon");
+                    let button = if widget.properties["button_size"] == "toolbar" {
+                        IconButton::toolbar(ui, icon)
+                    } else {
+                        IconButton::new(icon).control_size(widget.button_size())
+                    };
                     ui.add(
-                        IconButton::new(
-                            crate::icons::Icon::from_name(widget.text("icon"))
-                                .expect("validated icon"),
-                        )
-                        .control_size(widget.button_size())
-                        .selected(widget.properties["selected"] == true)
-                        .tooltip(&widget.label),
+                        button
+                            .selected(widget.properties["selected"] == true)
+                            .tooltip(&widget.label),
                     )
                 } else {
                     ui.add(widget.push_button())
@@ -2437,7 +2705,8 @@ impl Widgets {
                 let height = if widget.properties["fill_height"] == true {
                     ui.available_height()
                 } else {
-                    rows * ui.text_style_height(&egui::TextStyle::Monospace) + 8.0
+                    rows * ui.text_style_height(&egui::TextStyle::Monospace)
+                        + toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32
                 };
                 let output = egui::ScrollArea::vertical()
                     .id_salt((id, "read-only"))
@@ -2536,6 +2805,20 @@ impl Widgets {
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
                 if !sizing
+                    && interactive
+                    && self
+                        .remount_text_focus
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == id)
+                    && let Some((_, old_id)) = self.remount_text_focus.take()
+                {
+                    if let Some(state) = egui::TextEdit::load_state(ui.ctx(), old_id) {
+                        state.store(ui.ctx(), edit_id);
+                    }
+                    ui.memory_mut(|memory| memory.request_focus(edit_id));
+                    self.remounted_text_focus = true;
+                }
+                if !sizing
                     && let Some(submit) = refused
                     && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
                 {
@@ -2621,10 +2904,9 @@ impl Widgets {
                         if !response.has_focus()
                             && let Some(section) = output.galley.job.sections.first()
                         {
-                            let padding = egui::vec2(
-                                design::text_field::PADDING_X.into(),
-                                design::text_field::BORDER_WIDTH,
-                            );
+                            let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+                            let border = style.hairline_width as f32;
+                            let padding = egui::vec2(style.space_md.round() as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;
@@ -2633,8 +2915,8 @@ impl Widgets {
                                 // Clear the native run across the entire field interior.
                                 // Its editor clip can extend beyond the display padding.
                                 ui.painter().rect_filled(
-                                    response.rect.shrink(design::text_field::BORDER_WIDTH),
-                                    design::text_field::CONTROL_RADIUS,
+                                    response.rect.shrink(border),
+                                    style.control_radius,
                                     palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(
@@ -2806,8 +3088,13 @@ impl Widgets {
                     ui.add(toolkit::field::ValueField::new(&mut number, range).step(step))
                         .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
-                    let (rect, r) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
+                    let (rect, r) = ui.allocate_exact_size(
+                        Vec2::new(
+                            ui.available_width(),
+                            toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
+                        ),
+                        Sense::drag(),
+                    );
                     if r.dragged()
                         && let Some(pos) = r.interact_pointer_pos()
                     {
@@ -2815,11 +3102,14 @@ impl Widgets {
                             ((pos.x - rect.left()) / rect.width() * 100.0).clamp(0.0, 100.0) as f64;
                     }
                     let x = rect.left() + rect.width() * number as f32 / 100.0;
-                    ui.painter()
-                        .rect_filled(rect, 2.0, Color32::from_rgb(35, 56, 78));
+                    ui.painter().rect_filled(
+                        rect,
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
+                        Color32::from_rgb(35, 56, 78),
+                    );
                     ui.painter().rect_filled(
                         Rect::from_min_max(egui::pos2(x, rect.top()), rect.max),
-                        2.0,
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
                         Color32::from_rgb(66, 46, 70),
                     );
                     ui.painter()
@@ -2936,7 +3226,10 @@ impl Widgets {
                     }
                     // The enclosing native control contributes the final
                     // item gap; retain the six-point trailing ink inset once.
-                    ui.add_space(6.0 - ui.spacing().item_spacing.x);
+                    ui.add_space(
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32
+                            - ui.spacing().item_spacing.x,
+                    );
                 })
                 .response
             }
@@ -3266,11 +3559,17 @@ impl Widgets {
             }
             "canvas" => {
                 let (rect, r) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 24.0),
+                    Vec2::new(
+                        ui.available_width(),
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
+                    ),
                     Sense::click_and_drag(),
                 );
-                ui.painter()
-                    .rect_filled(rect, 3.0, Color32::from_rgb(32, 48, 64));
+                ui.painter().rect_filled(
+                    rect,
+                    toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
+                    Color32::from_rgb(32, 48, 64),
+                );
                 for shape in widget.properties["shapes"].as_array().into_iter().flatten() {
                     let point = |v: &Value| {
                         rect.min
@@ -3393,6 +3692,12 @@ impl Widgets {
             _ => ui.colored_label(Color32::RED, "Unsupported widget"),
         };
         self.remember(ui, id, &response);
+        if !ui.is_sizing_pass()
+            && matches!(widget.kind.as_str(), "field" | "multiline" | "editor")
+            && ui.memory(|memory| memory.has_focus(response.id))
+        {
+            self.focused_text = Some((id.clone(), response.id));
+        }
         if let Some(value) = changed {
             events.push(Intent::set(id, value));
         }
@@ -3509,7 +3814,7 @@ fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) 
         return chrome.style.divider_slot as f32;
     }
     if item["icon"].is_string() && item["primary"] != true {
-        return chrome.style.icon_button as f32;
+        return chrome.style.control as f32;
     }
     toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)
 }

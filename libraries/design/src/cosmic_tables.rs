@@ -319,6 +319,16 @@ impl Density {
         }
     }
 
+    /// One-line settings row and standalone button heights, in logical px.
+    pub const fn settings_heights(self) -> SettingsHeights {
+        let (row, button) = match self {
+            Self::Compact => (40, 24),
+            Self::Standard => (48, 32),
+            Self::Spacious => (56, 48),
+        };
+        SettingsHeights { row, button }
+    }
+
     /// Reading a step back from a stored table: `space_m` 16 is compact, 24
     /// standard, anything else spacious.
     pub const fn from_spacing(spacing: &SpacingTokens) -> Self {
@@ -344,6 +354,12 @@ impl Density {
     pub const fn panel_spacing(self) -> u16 {
         self.spacing().space_none
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettingsHeights {
+    pub row: u16,
+    pub button: u16,
 }
 
 /// A server-decorated window's header padding, whatever the density.

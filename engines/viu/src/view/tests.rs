@@ -239,7 +239,7 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 
 #[test]
 fn length_tokens_relayout_live_density_but_not_colour() {
-    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
+    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\", padding: \"design.space_sm\"}\n```\n";
     let look = |density, mode: &str| {
         let mut desktop = settings::Desktop::default();
         desktop.ui.density = density;
@@ -271,6 +271,66 @@ fn length_tokens_relayout_live_density_but_not_colour() {
     rt.tick();
     for (id, node) in &dense.nodes {
         assert_eq!(*node, rt.program.layout.nodes[id], "{id}");
+    }
+}
+
+#[test]
+fn shipped_scenes_at_density_steps() {
+    let catalogue = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scenes");
+    let mut paths: Vec<_> = std::fs::read_dir(catalogue)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("scene.mix"))
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    let look = |density| {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+    };
+    let looks = [look(0.85), look(1.0), look(1.2)];
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let shell = content(&source, None, false);
+        let window = shell.tree.window.as_ref();
+        let kind = window.and_then(|w| w["kind"].as_str());
+        let length = |port, available| {
+            window
+                .and_then(|w| w.get(port))
+                .and_then(|value| {
+                    value
+                        .as_f64()
+                        .or_else(|| viu::lengths::defaults().token(value))
+                })
+                .filter(|value| *value > 0.0)
+                .map_or(available, |value| value.ceil() as u32)
+        };
+        let viewport = (length("w", 1280), length("h", 720));
+        let bound = egui::pos2(viewport.0 as f32, viewport.1 as f32);
+        let mut overflows = Vec::new();
+        for appearance in &looks {
+            let app = SceneUi::with_look(shell.clone(), appearance.clone());
+            let mut rt = UiRuntime::headless(app, viewport, 1.0);
+            rt.tick();
+            let outside = rt
+                .program
+                .layout()
+                .nodes
+                .iter()
+                .filter(|(_, rect)| rect.max.x > bound.x + 1.0 || rect.max.y > bound.y + 1.0)
+                .map(|(id, _)| id.clone())
+                .collect::<std::collections::BTreeSet<_>>();
+            overflows.push(outside);
+        }
+        for (index, density) in [(0, "compact"), (2, "spacious")] {
+            let extra: Vec<_> = overflows[index].difference(&overflows[1]).collect();
+            if !extra.is_empty() {
+                println!(
+                    "{} {kind:?} {density} exceeds {viewport:?}: {extra:?}",
+                    shell.tree.name
+                );
+            }
+        }
     }
 }
 
@@ -322,7 +382,7 @@ root: {widget:\"column\", children:[\"single\",\"multi\",\"next\"]}\n\
 single: {widget:\"field\", value:\"\", placeholder:\"Name\"}\n\
 multi: {widget:\"field\", rows:3, value:\"one\\ntwo\\nthree\"}\n\
 next: {widget:\"text\", text:\"Next row\"}\n```\n";
-    for (scale, single, multi) in [(1.0, 24.0, 56.0), (1.25, 28.0, 68.0), (1.5, 32.0, 80.0)] {
+    for (scale, single, multi) in [(1.0, 32.0, 64.0), (1.25, 32.0, 68.0), (1.5, 32.0, 80.0)] {
         let mut scene = SceneUi::new(content(source, None, false));
         scene.apply_appearance(crate::appearance::fixture("dark", scale));
         let ctx = egui::Context::default();
@@ -451,7 +511,7 @@ fn filled_field_grows_on_main_axis_and_stretches_with_parent_on_cross_axis() {
                 let rt = runtime(&source, (width, 200));
                 let column = rect_of(&rt, "root");
                 let field = rect_of(&rt, "child");
-                let expected = if fill == Some(true) {
+                let expected = if axis == "column" || fill == Some(true) {
                     column.width() - 24.0
                 } else {
                     160.0
@@ -678,7 +738,7 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
     let rows = || prefs.iter().filter(|(id, _)| id.ends_with("_row"));
     assert_eq!(rows().count(), 6);
     for (id, b) in rows() {
-        let height = if id.ends_with("vs_row") { 44. } else { 36. };
+        let height = if id.ends_with("vs_row") { 48. } else { 36. };
         if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
             wrong.push(format!("{id}: prefs {b:?}"));
         }
@@ -1057,6 +1117,88 @@ fn bar_frame(
 }
 
 #[test]
+fn scene_text_steps_paint_like_authored_numbers() {
+    let draw = |size: &str, look: &Arc<crate::appearance::Look>| {
+        let source = format!(
+            r#"---
+scene: 1
+name: text-size
+citizen: test
+---
+```mix
+root: {{widget: column, children: [sample, code, list]}}
+sample: {{widget: text, text: "Sample", size: {size}, height: 52, line_height: 48}}
+code: {{widget: text, text: "Mono", size: {size}, mono: true}}
+list: {{widget: list, rows: [{{id: one, cells: ["Row"]}}], row: item, row_height: 48}}
+item: {{widget: row, children: [row_text]}}
+row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
+```
+"#
+        );
+        let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+        let painted = bar_frame(
+            &mut scene,
+            egui::vec2(360., 220.),
+            &mut readback::Readback::default(),
+        );
+        assert_eq!(painted.len(), 3, "{painted:?}");
+        assert_eq!(painted[0].0, "Sample");
+        assert_eq!(painted[1].0, "Mono");
+        assert_eq!(painted[2].0, "Row");
+        (
+            [
+                scene.layout.nodes["sample"],
+                scene.layout.nodes["code"],
+                scene.layout.nodes["list"],
+            ],
+            painted,
+        )
+    };
+
+    for font_size in [None, Some(18.0)] {
+        let look_at = |scale| {
+            let mut desktop = settings::Desktop::default();
+            desktop.ui.text_scale = scale;
+            desktop.appearance.font_size = font_size;
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+        };
+        let look_one = look_at(1.0);
+        let look_big = look_at(1.5);
+        for (step, size) in [
+            ("caption", "11.5"),
+            ("small", "12"),
+            ("label", "13"),
+            ("title", "14"),
+            ("subheading", "16"),
+            ("heading", "18"),
+            ("display", "24"),
+        ] {
+            let token = format!(r#""design.text_{step}""#);
+            let one_token = draw(&token, &look_one);
+            let one_literal = draw(size, &look_one);
+            assert_eq!(
+                one_token, one_literal,
+                "{step} scale=1.0 font={font_size:?}"
+            );
+            let big_token = draw(&token, &look_big);
+            let big_literal = draw(size, &look_big);
+            assert_eq!(
+                big_token, big_literal,
+                "{step} scale=1.5 font={font_size:?}"
+            );
+            for i in 0..3 {
+                assert!(
+                    big_token.1[i].1 > one_token.1[i].1,
+                    "{step} item {i} did not grow at 1.5 ({} <= {})",
+                    big_token.1[i].1,
+                    one_token.1[i].1
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn fitted_clocks_keep_their_text_in_both_bars() {
     for (scale, interface, bottom_size, top_size) in [
         (1., None, 19., 17.),
@@ -1179,13 +1321,16 @@ fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
 
 #[test]
 fn shipped_bars_keep_large_text_inside() {
+    // The two-line clock has 52 - 2 * 4 px. Reserve a scaled 11.5 px
+    // caption while it fits. The top clock has a single 32 px control.
+    // Both use 1.2 lines and fit the time to whole pixels.
     for (scale, interface, bottom_size, top_size) in [
         (1., None, 19., 17.),
-        (1.25, None, 19., 21.),
-        (1.5, None, 28., 23.),
-        (2., None, 33., 23.),
-        (3., None, 33., 23.),
-        (3., Some(18.), 33., 23.),
+        (1.25, None, 22., 21.),
+        (1.5, None, 28., 25.),
+        (2., None, 36., 26.),
+        (3., None, 36., 26.),
+        (3., Some(18.), 36., 26.),
     ] {
         let mut desktop = settings::Desktop::default();
         desktop.ui.text_scale = scale;
@@ -1580,7 +1725,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
-        let padding = design::collection::COMPACT.pad;
+        let padding = toolkit::Theme::embedded().style().space_md as f32;
         // The shared line boxes, gaps and collection insets.
         let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 6 + 24;
         let rt = runtime(&source, (360, height as u32));
@@ -2767,8 +2912,8 @@ fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
         let rt = runtime(&source, (width, 700));
         let root = rect_of(&rt, "root");
         assert_eq!(root.width(), width as f32);
-        let left = root.left() + 18.0;
-        let right = root.right() - 18.0;
+        let left = root.left() + 16.0;
+        let right = root.right() - 16.0;
         let column_width = (right - left - 6.0 * 4.0) / 7.0;
         for col in 0..7 {
             let header = rect_of(&rt, &format!("wh_{col}"));
@@ -4209,10 +4354,10 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     };
     let layout = rt.program.layout();
     let close = layout.close.expect("a framed dialog has a close button");
-    assert_eq!((close.width(), close.height()), (28.0, 24.0));
-    assert!((close.right() - (720.0 - 11.0)).abs() < 0.1);
-    assert!(layout.placed.iter().all(|node| node.rect.top() >= TITLEBAR));
-    assert!(rect_of(&rt, "root").top() >= TITLEBAR);
+    assert_eq!((close.width(), close.height()), (32.0, 32.0));
+    assert!((close.right() - (720.0 - 8.0)).abs() < 0.1);
+    assert!(layout.placed.iter().all(|node| node.rect.top() >= 38.0));
+    assert!(rect_of(&rt, "root").top() >= 38.0);
     let _ = PreparedLists::new();
 }
 
@@ -4431,4 +4576,183 @@ fn a_launcher_search_or_tab_starts_at_the_first_match() {
             "{tab:?} {query:?} {status:?}"
         );
     }
+}
+
+#[test]
+fn design_tokens_resolve_in_text_fit_and_background_inset() {
+    let source = r##"---
+scene: 1
+name: fit-inset-tokens
+citizen: test
+---
+```mix
+root: {
+  widget: "column",
+  height: 120,
+  fill: true,
+  background: "#ff0000",
+  background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
+  children: ["title"]
+}
+title: {
+  widget: "text",
+  text: "Fit token check",
+  fit: {min: "design.text_caption", max: "design.text_display"}
+}
+```
+"##;
+    let mut scene = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(240.0, 120.0),
+            )),
+            ..Default::default()
+        },
+        |ui| scene.show(ui, &mut Vec::new()),
+    );
+    output.textures_delta.clear();
+    let root = scene.layout.nodes["root"];
+    let red = egui::Color32::from_rgb(0xff, 0x00, 0x00);
+    let inset_rect = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == red => Some(r.rect),
+            _ => None,
+        })
+        .expect("inset red rect drawn");
+    assert!(
+        (inset_rect.left() - root.left() - 8.0).abs() < 1.0
+            && (root.right() - inset_rect.right() - 8.0).abs() < 1.0
+            && (inset_rect.top() - root.top() - 4.0).abs() < 1.0
+            && (root.bottom() - inset_rect.bottom() - 4.0).abs() < 1.0,
+        "expected (8,4,8,4) inset from {root:?}, got {inset_rect:?}"
+    );
+    assert!(
+        scene.layout.nodes["title"].height() >= 11.0,
+        "fitted text should render with resolved design.text_* bounds"
+    );
+    let reversed = source.replace(
+        "min: \"design.text_caption\", max: \"design.text_display\"",
+        "min: \"design.text_display\", max: \"design.text_caption\"",
+    );
+    let tree = scene::resolve(&scene::parse(&reversed).unwrap()).unwrap();
+    assert!(viu::lengths::validate(&tree).is_err());
+}
+
+#[test]
+fn field_without_width_stretches_in_column_and_keeps_160_in_content_parent() {
+    let stretch_source = padding_scene(
+        "column",
+        json!({"padding": 12}),
+        json!({"widget": "field", "value": ""}),
+    );
+    let rt = runtime(&stretch_source, (360, 200));
+    let root = rect_of(&rt, "root");
+    let field = rect_of(&rt, "child");
+    assert!(
+        (field.width() - (root.width() - 24.0)).abs() < 0.5,
+        "field without width should stretch in column: root={root:?} field={field:?}"
+    );
+    assert!(
+        field.height() < 60.0,
+        "field without fill should keep natural single-line height: {field:?}"
+    );
+    let content_source = r#"---
+scene: 1
+name: content-field
+citizen: test
+---
+```mix
+root: {widget: "row", children: ["col", "row_field"]}
+col: {widget: "column", children: ["col_field"]}
+col_field: {widget: "field", value: ""}
+row_field: {widget: "field", value: ""}
+```
+"#;
+    let rt = runtime(content_source, (500, 200));
+    assert!(
+        (rect_of(&rt, "col_field").width() - 160.0).abs() < 0.5,
+        "field in content-sized column should keep 160 px: {:?}",
+        rect_of(&rt, "col_field")
+    );
+    assert!(
+        (rect_of(&rt, "row_field").width() - 160.0).abs() < 0.5,
+        "field in row should keep 160 px: {:?}",
+        rect_of(&rt, "row_field")
+    );
+}
+
+#[test]
+fn row_fit_without_row_height_and_rows_without_cells() {
+    let source = r#"---
+scene: 1
+name: fit-no-cells
+citizen: test
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {
+  widget: "list",
+  scroll: false,
+  row_fit: true,
+  gap: 4,
+  row: "item",
+  rows: [{id: "first", label: "One"}, {id: "second", label: "Two"}]
+}
+item: {widget: "row", height: 12, children: ["txt"]}
+txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
+```
+"#;
+    let rt = runtime(source, (240, 200));
+    let first = row_of(&rt, "list", "first");
+    let second = row_of(&rt, "list", "second");
+    assert!(
+        (first.height() - 12.0).abs() < 0.5,
+        "row_fit without row_height should fit 12 px row instead of 24 px default: {first:?}"
+    );
+    assert!(
+        (second.top() - (first.bottom() + 4.0)).abs() < 0.5,
+        "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
+    );
+}
+
+#[test]
+fn enabling_row_fit_live_matches_loading_it_enabled() {
+    let source = r#"---
+scene: 1
+name: live-fit
+citizen: test
+model: {"fit":false}
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {widget: "list", scroll: false, row_fit: "= $model.fit", row: "item", rows: [{id: "first", cells: []}]}
+item: {widget: "row", height: 10, children: []}
+```
+"#;
+    let mut live = runtime(source, (240, 200));
+    assert_eq!(row_of(&live, "list", "first").height(), 24.0);
+    let tree = &live.program.authored.tree;
+    let bindings = scene::bindings::BindingSet::from_resolved(tree);
+    let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
+    live.program.authored = Arc::new(Content {
+        lists: crate::templates::validate_templates(&edited.tree).unwrap(),
+        tree: edited.tree,
+        revision: 2,
+        frame: None,
+        dialog: false,
+    });
+    live.program.resolve_lengths();
+    live.tick();
+    let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
+    assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
+    assert_eq!(
+        row_of(&live, "list", "first"),
+        row_of(&loaded, "list", "first"),
+    );
 }

@@ -1,7 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
-$m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("theme.mix")
+$m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("../../libraries/viu/mix/theme.mix")
 $macros=require("macro.mix")
 $agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
@@ -11,7 +11,7 @@ fn refused($s,$code,$message) return {state:$s,rc:10,body:{error_code:$code,mess
 fn guard($s) return $s.dialog!=nil or $s.quitting end
 fn theme_edit($s,$args)
   $edit=$theme.theme_edit($s.theme_choice,$args)
-  if not $edit.ok then return refused($s,"ARGUMENT",$edit.message) end
+  if not $edit.ok then return {state:$s,rc:10,body:{error_code:$edit.error_code,message:$edit.message,hint:$edit.hint},deferred:false} end
   send "viu-local" "native.theme" body=$edit.choice
   if $rc!=0 then return {state:$s,rc:$rc,body:$reply,deferred:false} end
   if has_key($args,"mode") then $app_mode.save("workshop",$edit.choice.mode,true) end
@@ -77,10 +77,7 @@ fn execute($s,$id,$origin)
   elif $id=="bus.observe" then $s=$mesh_flow.queue($s,"observe",{on:$s.subscription==nil},nil)
   elif starts_with($id,"view.traffic.") then $s.dock_side=strip_prefix($id,"view.traffic.")
   else
-    $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
-    $parts=split($id,".");$value=$parts[len($parts)-1]
-    if $id=="view.mode" then $value=if ($s.theme_effective.mode ?? "dark")=="dark" then "light" else "dark" end end
-    $edit={};$edit[$axis]=if $value=="session" then nil else $value end
+    $edit=$theme.action_edit($id,$s.theme_effective.mode ?? "dark")
     $out=theme_edit($s,$edit);$s=$out.state;if $out.rc!=0 then return $out end
   end
   send "viu-local" "native.executed" body={id:$id,origin:$origin,params:nil,result:nil}

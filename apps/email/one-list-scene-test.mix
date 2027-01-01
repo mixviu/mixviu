@@ -14,6 +14,15 @@ check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"even
 check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
   ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
 verify_scene("mixed event reader")
+verify_pane_button("event","pim-reader","pim-list-toggle")
+$before_item=$wire_data.a.open_item;$before_key=$wire_data.a.open_key
+$wire_data.a.open_key=$surface_key.make("a","mail","waiting")
+$wire_data.a.open_item=one_list_fixture("a","mail",{}).ahead.rows[0]
+$wire_data.a.open_item.held.sendAt=0
+$wire_data.a.open_item.list_now=1
+check(email_scene_model().reader_kind=="held","fixture opens a held message")
+verify_pane_button("held message","pim-reader","pim-list-toggle")
+$wire_data.a.open_item=$before_item;$wire_data.a.open_key=$before_key
 $mail_key=$surface_key.make("a","mail","mail")
 push($rows,$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"",date:"",unread:false}))
 surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key],focus:0}})

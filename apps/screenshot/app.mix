@@ -4,10 +4,11 @@
 -- lint: globals app_args
 -- lint: ignore-file MIX-W2401
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $states=require("state.mix");$op=require("operations.mix");$events=require("events.mix");$model=require("model.mix")
 $journal=require("journal.mix")
 $record=require("recording.mix")
-$macros=require("macros.mix");$chooser=require("chooser.mix")
+$macros=require("../../libraries/viu/mix/macro-policy.mix");$chooser=require("chooser.mix")
 $ctx=viu_context()
 $launch={}
 if $app_args[1]=="--launch" then $launch=json_parse($app_args[2]) end
@@ -25,7 +26,7 @@ fn publish_model($s)
     catch $message eprint("Screenshot recording state: "..$message) end
   end
   $s=$chooser.sync($s)
-  $s=$macros.flush($s)
+  $s=$macros.macro_flush($s,dirname(script_path()))
   $s=$journal.flush($s,$ctx.citizen)
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$app_mode.project($model.render($s),"screenshot",$s.look,$s.headless)}
   return $s
@@ -84,16 +85,17 @@ on viu.key
   $state=$events.key($state,$event.args);$state=publish_model($state)
 end
 on viu.session.changed
-  $state.effective=$event.args.appearance;if $state.look.mode!=nil then $state.effective.mode=$state.look.mode end;$state.keymap=$event.args.keymap;$state=publish_model($state)
+  $state.effective=$theme.apply_theme_changed($event.args.appearance,{mode:$state.look.mode});$state.keymap=$event.args.keymap;$state=publish_model($state)
 end
 on viu.theme.changed
-  $state.effective=$event.args;if $state.look.mode!=nil then $state.effective.mode=$state.look.mode end;$state=publish_model($state)
+  $state.effective=$theme.apply_theme_changed($event.args,{mode:$state.look.mode});$state=publish_model($state)
 end
 on files.chosen
   if $state.chooser!=nil and $event.args?.request==$state.chooser.id then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end
 end
 on viu.timer
-  if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state) end
+  if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state)
+  elif $event.args.value?.kind=="file-chooser-deadline" then $state=$chooser.expire($state,$event.args.value.request);$state=publish_model($state) end
 end
 on bus.connected
   subscribe("files.chosen")
@@ -214,52 +216,46 @@ on screenshot.dialog
   $state=command($state,"screenshot.dialog",$event.args)
 end
 
+fn macro_call($suffix,$args)
+  global $state
+  $state=$macros.macro_request($state,"screenshot-macro-",$suffix,$args);$state=publish_model($state)
+end
+-- Mix forbids `on` inside a required module; keep one-line registrations here.
 on screenshot.macros.list
-  $state=$macros.request_macro($state,"list",$event.args);$state=publish_model($state)
+  macro_call("list",$event.args)
 end
-
 on screenshot.macros.reload
-  $state=$macros.request_macro($state,"reload",$event.args);$state=publish_model($state)
+  macro_call("reload",$event.args)
 end
-
 on screenshot.macros.run
-  $state=$macros.request_macro($state,"run",$event.args);$state=publish_model($state)
+  macro_call("run",$event.args)
 end
-
 on screenshot.macros.status
-  $state=$macros.request_macro($state,"status",$event.args);$state=publish_model($state)
+  macro_call("status",$event.args)
 end
-
 on screenshot.macros.output
-  $state=$macros.request_macro($state,"output",$event.args);$state=publish_model($state)
+  macro_call("output",$event.args)
 end
-
 on screenshot.macros.stop
-  $state=$macros.request_macro($state,"stop",$event.args);$state=publish_model($state)
+  macro_call("stop",$event.args)
 end
-
 on screenshot.macros.new
-  $state=$macros.request_macro($state,"new",$event.args);$state=publish_model($state)
+  macro_call("new",$event.args)
 end
-
 on screenshot.macros.get
-  $state=$macros.request_macro($state,"get",$event.args);$state=publish_model($state)
+  macro_call("get",$event.args)
 end
-
 on screenshot.macros.put
-  $state=$macros.request_macro($state,"put",$event.args);$state=publish_model($state)
+  macro_call("put",$event.args)
 end
-
 on screenshot.macros.remove
-  $state=$macros.request_macro($state,"remove",$event.args);$state=publish_model($state)
+  macro_call("remove",$event.args)
 end
-
 on screenshot.macros.move
-  $state=$macros.request_macro($state,"move",$event.args);$state=publish_model($state)
+  macro_call("move",$event.args)
 end
-
 on screenshot.macros.copy
-  $state=$macros.request_macro($state,"copy",$event.args);$state=publish_model($state)
+  macro_call("copy",$event.args)
 end
 
 on viu.macros.closed

@@ -138,16 +138,19 @@ impl Card {
         lines: impl IntoIterator<Item = Line<'a>>,
         preview: Option<Vec2>,
     ) -> Self {
-        let max_width = (viewport_width * tokens::WIDTH_SHARE - 2.0 * tokens::PAD_X).max(0.0);
-        let preview = preview.map(|size| size * (max_width / size.x).min(1.0));
+        let style = crate::chrome::Chrome::of(ctx).style;
+        let pad = style.space_snug as f32;
+        let gap = style.space_sm as f32;
+        let max_width = (viewport_width * tokens::WIDTH_SHARE - 2.0 * pad).max(0.0);
+        let preview = preview.map(|size| size * (max_width / size.x.max(1.)).min(1.0));
         let mut width = preview.map_or(0.0, |size| size.x);
-        let mut y = preview.map_or(0.0, |size| size.y + tokens::RICH_GAP);
+        let mut y = preview.map_or(0.0, |size| size.y + gap);
         let text: Vec<_> = lines
             .into_iter()
             .filter(|line| !line.text.is_empty())
             .map(|line| {
                 if line.gap_before {
-                    y += tokens::RICH_GAP;
+                    y += gap;
                 }
                 let family = if line.bold {
                     FontFamily::Name(crate::fonts::HEADING.into())
@@ -155,22 +158,22 @@ impl Card {
                     FontFamily::Proportional
                 };
                 let format = TextFormat {
-                    font_id: FontId::new(tokens::FONT_SIZE * scale, family),
-                    line_height: Some(tokens::LINE_HEIGHT * scale),
+                    font_id: FontId::new(style.text_caption as f32 * scale, family),
+                    line_height: Some(style.line_height.max(style.text_caption) as f32 * scale),
                     ..Default::default()
                 };
                 let mut job = LayoutJob::simple_format(line.text.to_owned(), format);
                 job.wrap.max_width = max_width;
                 let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
                 width = width.max(galley.size().x);
-                let at = vec2(tokens::PAD_X, y);
+                let at = vec2(pad, y);
                 y += galley.size().y;
                 (at, galley)
             })
             .collect();
         let size = vec2(
-            (width + 2.0 * tokens::PAD_X).ceil(),
-            y.max(tokens::MIN_HEIGHT).ceil(),
+            (width + 2.0 * pad).ceil(),
+            y.max(style.tooltip_min_height as f32).ceil(),
         );
         let top = (size.y - y) / 2.0;
         Self {
@@ -197,28 +200,31 @@ impl Card {
         ink: Color32,
         border: Color32,
     ) {
+        let style = crate::chrome::Chrome::of(painter.ctx()).style;
         painter.rect(
             rect,
-            tokens::RADIUS,
+            style.control_radius as f32,
             fill,
-            Stroke::new(tokens::BORDER, border),
+            Stroke::new(style.hairline_width as f32, border),
             StrokeKind::Inside,
         );
         let painter = painter.with_clip_rect(rect);
+        let offset = ((self.size.y - rect.height()) / 2.0).max(0.0);
         for (at, galley) in &self.text {
-            painter.galley_with_override_text_color(rect.min + *at, galley.clone(), ink);
+            let origin = rect.min + vec2(at.x, at.y - offset.min(self.text[0].0.y));
+            painter.galley_with_override_text_color(origin, galley.clone(), ink);
         }
     }
 }
 
 /// Place below the leading edge, flipping above if needed and keeping inside
 /// the viewport. A menu's help sits outside the whole menu.
-pub fn place(bounds: Rect, anchor: Rect, size: Vec2, menu: Option<Rect>) -> Rect {
+pub fn place(ctx: &Context, bounds: Rect, anchor: Rect, size: Vec2, menu: Option<Rect>) -> Rect {
     let size = size.min(bounds.size()).max(Vec2::ZERO);
     if let Some(menu) = menu {
         let left = menu.left() - bounds.left();
         let right = bounds.right() - menu.right();
-        if left.max(right) >= tokens::MENU_SIDE_ROOM {
+        if left.max(right) >= crate::chrome::Chrome::of(ctx).style.tooltip_menu_side_room as f32 {
             let x = if size.x > right && left > right {
                 menu.left() - size.x
             } else {
@@ -365,7 +371,7 @@ pub fn attach_lines(
                 }),
                 None,
             );
-            let rect = place(bounds, anchor, card.size, menu);
+            let rect = place(ctx, bounds, anchor, card.size, menu);
             let style = ctx.global_style();
             let visuals = &style.visuals;
             let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with(response.id)));
@@ -384,6 +390,44 @@ pub fn attach_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tall_tuned_card_keeps_ink_in_the_placed_rectangle() {
+        let ctx = Context::default();
+        let mut overlay = crate::theme::Overlay::default();
+        overlay.style.insert(
+            "tooltip_min_height".into(),
+            design::StyleValueSource::Number(60.),
+        );
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+        );
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(200., 26.));
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let line = Line {
+                text: "Hint",
+                bold: false,
+                gap_before: false,
+            };
+            let card = Card::layout(&ctx, bounds.width(), 1., [line], None);
+            assert_eq!(card.size.y, 60.);
+            let placed = place(&ctx, bounds, bounds, card.size, None);
+            card.paint(
+                ui.painter(),
+                placed,
+                Color32::BLACK,
+                Color32::WHITE,
+                Color32::BLACK,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|item| match &item.shape {
+            egui::Shape::Text(text) =>
+                bounds.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
+            _ => false,
+        }));
+    }
 
     fn tooltip_frame(
         ctx: &Context,
@@ -558,11 +602,15 @@ mod tests {
     #[test]
     fn placement_aligns_to_start_and_flips_at_the_bottom_edge() {
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 200.0));
-        let size = vec2(120.0, tokens::MIN_HEIGHT);
+        let ctx = Context::default();
+        let size = vec2(120.0, 24.0);
         let high = Rect::from_min_size(pos2(20.0, 10.0), vec2(30.0, 24.0));
-        assert_eq!(place(bounds, high, size, None).min, high.left_bottom());
+        assert_eq!(
+            place(&ctx, bounds, high, size, None).min,
+            high.left_bottom()
+        );
         let low = high.translate(vec2(390.0, 170.0));
-        let flipped = place(bounds, low, size, None);
+        let flipped = place(&ctx, bounds, low, size, None);
         assert_eq!(flipped.bottom(), low.top());
         assert_eq!(flipped.right(), bounds.right());
     }

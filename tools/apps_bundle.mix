@@ -89,6 +89,7 @@ for $f in tracked("apps")
   end
 end
 place($stage, "libraries/design/src/text-pane.json", "share/mixviu/libraries/design/src/text-pane.json")
+place($stage, "libraries/design/src/defaults/revision-1.theme.conf.mix", "share/mixviu/libraries/design/src/defaults/revision-1.theme.conf.mix")
 for $f in tracked("libraries/viu/mix") place($stage, $f, "share/mixviu/" .. $f) end
 place($stage, "libraries/settings/mix/scoped.mix", "share/mixviu/libraries/settings/mix/scoped.mix")
 place($stage, "libraries/settings/mix/default-profile.mix", "share/mixviu/libraries/settings/mix/default-profile.mix")

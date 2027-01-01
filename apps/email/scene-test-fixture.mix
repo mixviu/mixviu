@@ -38,6 +38,12 @@ end
 fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
 end
+fn check_icon($button,$id,$label,$icon,$enabled)
+  check(deep_eq([$button.id,$button.kind,$button.label,$button.properties.style,$button.properties.icon,$button.properties.enabled ?? true],
+    [$id,"button",$label,"icon",$icon,$enabled]),$id.." icon, label and eligibility")
+  check($button.properties.button_size=="toolbar",$id.." uses the reader toolbar size")
+  check($nodes[$id].on_intent=="chat.intent" or $nodes[$id].on_intent=="email.intent",$id.." intent route")
+end
 fn resolve_definition($value,$model)
   if type($value)=="map" then return $value end
   $parts=split($value," ?? ")
@@ -58,7 +64,9 @@ end
 fn verify_value($control,$value,$where)
   $p=$control.properties ?? {}
   $kind=$control.kind
-  if contains(["tabs","combo"],$kind) then
+  if $kind=="command-bar" then
+    check(type($value)=="list" and all($value,fn($a)=type($a.id)=="string" and type($a.enabled)=="bool"),$where.." needs command items")
+  elif contains(["tabs","combo"],$kind) then
     check(type($value)=="string" and type($p.choices)=="list" and contains($p.choices,$value),$where.." needs a valid choice")
   elif $kind=="block-list" then
     check(type($value)=="list" and all($value,fn($r)=type($r.id)=="string" and type($r.kind)=="string"),$where.." needs block ids and kinds")
@@ -169,6 +177,22 @@ fn verify_scene($case,$draw=false,$shows_now=false)
     $count=$count+1
   end
   check($count>=40,"the scene test must cover hidden controls")
+end
+fn verify_pane_button($case,$header,$id="list-toggle")
+  $model=email_scene_model()
+  $node=$nodes[$id]
+  $button=resolve_definition($node.definition,$model)
+  $icon=if $button.kind=="button" then $button.properties.icon else $button.initial[0].icon end
+  check($node.hidden!=true and $icon=="panel-left",$case.." has a list toggle")
+  check(($button.kind=="command-bar")==($nodes[$header].widget=="section"),$case.." uses a bar only in a fixed-height header")
+  check(($nodes[$header].leading ?? $nodes[$header].children[0])==$id,$case.." puts the list toggle first")
+  if $native then
+    $probe=$nodes
+    $probe[$id].definition={id:$id,kind:"label",label:"",initial:"Pane toggle probe",properties:{}}
+    $probe_source=before($source,"```mix\n").."```mix\n"..json_encode($probe).."\n```\n"
+    send "viu-local" "scene.validate" body={source:$probe_source,model:$model,draw:true,paint_text:"Pane toggle probe"}
+    check($rc==0 and $reply.painted,$case.." shows the toggle in the reader")
+  end
 end
 
 fn connect_mail_fixture()

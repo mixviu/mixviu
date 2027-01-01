@@ -2029,19 +2029,20 @@ impl LayerProgram for TooltipProgram {
         };
         // The shadow must fit as well: the compositor narrows a surface that
         // passes the output's far edge, and the card would lose that much text.
+        let style = toolkit::chrome::Chrome::of(&card.metrics).style;
+        let margin = style.tooltip_shadow_margin as f32;
         let bounds = egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(size.0, size.1) - egui::Vec2::splat(crate::tooltip::MARGIN),
+            egui::vec2(size.0, size.1) - egui::Vec2::splat(margin),
         );
         let layout = tip.layout(&card.metrics, size.0, card.view.scale());
-        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        let rect = toolkit::tooltip::place(&card.metrics, bounds, anchor, layout.size, None);
         if card.view.viewport_width != size.0 || card.view.tip != tip {
             card.view.viewport_width = size.0;
             card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
         let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
-        let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,
             input_passthrough: true,

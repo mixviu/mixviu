@@ -255,6 +255,57 @@ body:{widget:"text",text:"Body"}}
 }
 
 #[test]
+fn command_gaps_follow_groups_at_every_density_and_text_scale() {
+    let source = r#"---
+scene: 1
+name: tools
+citizen: tools
+---
+```mix
+{root:{widget:"control",definition:{id:"root",kind:"command-bar",label:"",
+properties:{style:"gold",hostable:false},initial:[
+  {id:"a",label:"Reply",enabled:true},{id:"b",label:"Chat",enabled:false},
+  {id:"c",label:"Reply All",enabled:true},{separator:true},
+  {id:"d",label:"Forward",enabled:true},{id:"e",label:"Delete",enabled:true}
+]}}}
+```
+"#;
+    for density in toolkit::ui_scale::DENSITY_STEPS {
+        for text_scale in [1.0, 1.5] {
+            let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                density,
+                text_scale,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            viu::appearance::install_theme(&ctx, &theme).unwrap();
+            let mut view = viu::view::SceneView::new(source).unwrap();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 100.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+            let style = &toolkit::chrome::Chrome::of(&ctx).style;
+            let gap = style.space_md.round() as f32;
+            let group = gap + style.divider_slot.round() as f32;
+            let buttons =
+                ["a", "b", "c", "d", "e"].map(|id| view.geometry[&format!("root.command.{id}")]);
+            for (pair, expected) in buttons.windows(2).zip([gap, gap, group, gap]) {
+                assert_eq!(pair[1].left() - pair[0].right(), expected, "{pair:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn gold_bars_preserve_authored_item_order() {
     for (layout, properties) in [
         ("plain", serde_json::json!({"style":"gold"})),

@@ -51,6 +51,27 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+-- Records were lost: the broker marks the delivery, a publisher its body.
+fn event_gap($event)
+  return $event.headers.gap == "true" or event_args($event).gap == true
+end
+
+-- Scoped settings.get with wrong_target retargeting inside the default profile.
+-- Accepts wrong_target in either context.reply or the top-level answer, so the
+-- clock path may also retry once with the redirected default-profile binding.
+fn settings_get($binding, $keys, $request = nil)
+  $want = {binding: $binding, view: "values", keys: $keys}
+  $out = $request == nil ? call("settingsd", "settings.get", $want) : $request("settingsd", "settings.get", $want)
+  $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
+  $answer = $context.reply ?? $out.value
+  if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and type($answer.binding) == "map" and $answer.binding.profile == "default" then
+    $binding = $answer.binding
+    $want.binding = $binding
+    $out = $request == nil ? call("settingsd", "settings.get", $want) : $request("settingsd", "settings.get", $want)
+  end
+  return {out: $out, binding: $binding}
+end
+
 fn launch($ctx, $apps, $id)
   $args = {id: $id}
   try
@@ -68,16 +89,10 @@ end
 -- existing time topic and read on startup, on its events and when arrived().
 $CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
 fn clock_format($panel = false)
-  $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h", "time.format.first_day"]}
-  if $panel then $want.keys = concat($want.keys, ["time.applet.show_date", "time.applet.show_weekday"]) end
+  $keys = ["time.format.24h", "time.format.first_day"]
+  if $panel then $keys = concat($keys, ["time.applet.show_date", "time.applet.show_weekday"]) end
   try
-    $out = call("settingsd", "settings.get", $want)
-    $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
-    $answer = $context.reply
-    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and type($answer.binding) == "map" and $answer.binding.profile == "default" then
-      $want.binding = $answer.binding
-      $out = call("settingsd", "settings.get", $want)
-    end
+    $out = settings_get({instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, $keys).out
     if not $out.ok or type($out.value) != "map" then return nil end
     $values = $out.value.values ?? {}
     $format = {h24: $values["time.format.24h"] == true, first_day: $values["time.format.first_day"] ?? "monday"}
@@ -138,6 +153,58 @@ fn clock_minute($read)
   end
 end
 
+fn start_clock($start = nil)
+  global $state
+  if $state.clock_armed then return end
+  $state.clock_armed = true
+  try
+    if $start == nil then task_start("clock.deadline", "{}") else $start("clock.deadline", "{}") end
+  catch $message, $error
+    $state.clock_armed = false
+    raise($error.code, $message, $error.details)
+  end
+end
+
+-- One in-process task for displayed wall-clock text. No recovery polling.
+fn run_clock($event, $label, $tick, $wait = nil)
+  global $state
+  if len(keys($event.headers)) != 0 then return end
+  $p = require("data.mix")
+  try
+    while true
+      if $wait == nil then sleep($p.seconds_to_next_minute(time())) else $wait() end
+      try
+        $tick()
+      catch $message
+        eprint($label .. " clock: " .. to_string($message))
+      end
+    end
+  finally
+    $state.clock_armed = false
+  end
+end
+
+-- The broker's full registration list, or nil when the snapshot failed.
+fn registered($noded, $request = nil)
+  $out = $request == nil ? call($noded, "noded.props.get", {}) : $request($noded, "noded.props.get", {})
+  if not $out.ok or type($out.value) != "map" or type($out.value.services) != "map" then return nil end
+  return $out.value.services.registered
+end
+
+-- The icon file, "" when apps has none (or empty name), nil when apps did not answer.
+fn apps_icon($service, $name, $size, $theme = "", $request = nil)
+  if $name == nil or $name == "" then return "" end
+  $req = {name: $name, size: $size}
+  if $theme != "" then $req.theme = $theme end
+  $hit = $request == nil ? call($service, "apps.icon", $req) : $request($service, "apps.icon", $req)
+  if not $hit.ok then
+    $why = type($hit.value) == "map" ? ($hit.value.context ?? {}) : {}
+    -- Mix hands a refusal over as its error text alone.
+    return $why.rc == 14 and $why.reply == "not_found" ? "" : nil
+  end
+  return type($hit.value) == "map" and type($hit.value.path) == "string" ? $hit.value.path : ""
+end
+
 -- Whether a props.changed delivery says that $name has just registered: it
 -- is in `new` and was not in `old`, or noded's `reregistered` lists it, so
 -- it registered again inside noded's cap and both lists hold it. Without
@@ -173,6 +240,103 @@ fn refresh_result($refresh)
   catch $message
     return failure("scene_refresh", to_string($message))
   end
+end
+
+-- A direct refresh can be waiting for readiness when an event starts a
+-- newer handshake. Only the newest caller can commit readiness or proceed.
+fn refresh_ready($ctx, $ready_fn = nil)
+  global $state
+  if $state.ready then return true end
+  $ticket = uuid()
+  $state.ready_ticket = $ticket
+  $out = $ready_fn == nil ? ready($ctx) : $ready_fn($ctx)
+  if $state.ready_ticket != $ticket then return false end
+  $state.ready = $out.ok
+  return $state.ready
+end
+
+-- Only requests advance sequence. A local wake owns its original ticket
+-- even when several later requests have joined it before dispatch.
+fn schedule_refresh($ctx, $ready = nil, $start = nil)
+  global $state
+  $state.sequence = $state.sequence + 1
+  $ok = $ready == nil ? refresh_ready($ctx) : $ready()
+  if not $ok or $state.owner != nil or $state.pending != nil then return end
+  $state.pending = $state.sequence
+  try
+    if $start == nil then task_start("refresh", json_encode({ticket:$state.pending}))
+    else $start($state.pending) end
+  catch $message, $error
+    $state.pending = nil
+    raise($error.code, $message, $error.details)
+  end
+end
+
+-- The generation-one notice follows init. Retire any undelivered wake.
+-- A running pass keeps exclusive access until its RPC returns. The new
+-- request supersedes its result and is drained before it can release.
+fn reconnect_refresh($event)
+  global $state
+  if len(keys($event.headers)) != 0 then return false end
+  if $event.args.generation == 1 and $state.ready then return false end
+  $state.pending = nil
+  $state.ready = false
+  $state.ready_ticket = nil
+  $state.popup_retry = nil
+  $state.popup_read = nil
+  return true
+end
+
+fn handle_refresh($ctx, $event, $refresh, $retry = false, $reply = nil)
+  global $state
+  $local = len(keys($event.headers)) == 0
+  $again = false
+  if $local then
+    $ticket = event_args($event).ticket
+    if $ticket == nil or $ticket != $state.pending then return end
+    $again = event_args($event).retry == true
+    if $again then
+      sleep(0.25)
+      if $ticket != $state.pending then return end
+      if $state.sequence != $ticket then $again = false end
+    end
+  else
+    $state.sequence = $state.sequence + 1
+  end
+  -- A direct call can consume a queued wake, but never enter a running pass.
+  $state.pending = nil
+  if $state.owner != nil then
+    $out = {ok:true, rc:0, value:{coalesced:true}}
+  else
+    try
+      while true
+        $state.owner = $state.sequence
+        $out = refresh_result($refresh)
+        if $state.owner == $state.sequence or not $state.ready then break end
+        $again = false
+      end
+      -- Only the notification scenes opt into one delayed recovery. Keep
+      -- failed reads dirty after exhaustion, until the next real request.
+      if $again and not $out.ok then
+        $reason = type($out.value) == "map" ? $out.value.message : nil
+        eprint($ctx.name .. " refresh retry exhausted: " .. ($reason ?? "request failed"))
+      elif $retry and not $out.ok and $state.ready then
+        $state.pending = $state.sequence
+        try
+          task_start("refresh", json_encode({ticket:$state.pending, retry:true}))
+        catch $message
+          $state.pending = nil
+          eprint($ctx.name .. " retry: " .. to_string($message))
+        end
+      end
+    finally
+      $state.owner = nil
+    end
+  end
+  if $event.headers.type == "request" then
+    if $reply == nil then respond($out) else $reply($out) end
+  end
+  return $out
 end
 
 fn ready($ctx)
@@ -300,30 +464,131 @@ fn popup_open($inventory, $name)
   if type($inventory) != "map" then return nil end
   if contains($inventory.removed ?? [], $name) then return false end
   for $row in $inventory.scenes ?? []
-    if type($row) == "map" and $row.name == $name and has_key($row,"open") then return $row.open == true end
+    if type($row) == "map" and $row.name == $name then return type($row.open) == "bool" ? $row.open : nil end
   end
   if $inventory.delta == true or type($inventory.scenes) != "list" then return nil end
   return false
 end
 
--- One scoped read after subscribing, replaying subscriptions or recovering a gap.
-fn popup_inventory($ctx, $names, $request = nil)
-  $args = {names: $names, fields: ["open"]}
-  $snapshot = $request == nil ? call($ctx.loader, "scenes.list", $args) : $request($ctx.loader, "scenes.list", $args)
-  return $snapshot.ok ? $snapshot.value : nil
+-- Keep a failed snapshot owed independently of the one sleeping retry.
+-- A newer successful read invalidates the sleeper. Its second failure waits
+-- for real activity instead of polling.
+fn popup_failed($retry)
+  global $state
+  $state.popup_owed = true
+  if $retry then
+    eprint("scenes.list retry exhausted, popup state still unknown")
+    return
+  end
+  if $state.popup_retry != nil then return end
+  $state.popup_retry = uuid()
+  try
+    task_start("popup.retry", json_encode({ticket:$state.popup_retry}))
+  catch $message
+    $state.popup_retry = nil
+    eprint("popup retry: " .. to_string($message))
+  end
 end
 
-fn popup_snapshot($ctx)
-  return popup_open(popup_inventory($ctx, [$ctx.name]), $ctx.name)
+fn popup_wait($event)
+  if len(keys($event.headers)) == 0 then sleep(0.25) end
+end
+
+fn popup_due($event)
+  global $state
+  if len(keys($event.headers)) != 0 or $state.popup_retry == nil or $state.popup_retry != $event.args.ticket then return false end
+  $state.popup_retry = nil
+  return $state.popup_owed
+end
+
+fn popup_inventory($ctx, $names, $request = nil)
+  $args = {names: $names, fields: ["open"]}
+  $out = $request == nil ? call($ctx.loader, "scenes.list", $args) : $request($ctx.loader, "scenes.list", $args)
+  if not $out.ok or type($out.value) != "map" or type($out.value.scenes) != "list" or $out.value.delta == true then return nil end
+  for $row in $out.value.scenes
+    if type($row) != "map" or type($row.name) != "string" or type($row.open) != "bool" then return nil end
+  end
+  return $out.value
+end
+
+fn read_popups($ctx, $names, $retry = false)
+  global $state
+  $ticket = uuid()
+  $state.popup_read = $ticket
+  try
+    $inventory = popup_inventory($ctx, $names)
+    if $ticket != $state.popup_read then return nil end
+    if $inventory != nil then
+      $state.popup_owed = false
+      $state.popup_retry = nil
+      return $inventory
+    end
+  catch $message
+    if not $retry then eprint("popup snapshot: " .. to_string($message)) end
+  end
+  if $ticket == $state.popup_read then popup_failed($retry) end
+  return nil
+end
+
+fn popup_snapshot($ctx, $retry = false)
+  return popup_open(read_popups($ctx, [$ctx.name], $retry), $ctx.name)
 end
 
 fn popup_event($ctx, $event)
-  if $event.headers.gap == "true" then return popup_snapshot($ctx) end
-  return popup_open(event_args($event),$ctx.name)
+  global $state
+  if event_gap($event) or $state.popup_owed then return popup_snapshot($ctx) end
+  return popup_open(event_args($event), $ctx.name)
 end
 
 fn popup($ctx, $command)
   return call($ctx.loader, "scenes." .. $command, {name: $ctx.name})
+end
+
+fn loader_registered($ctx, $ready_fn = nil, $snapshot_fn = nil, $schedule_fn = nil)
+  global $state
+  if $state.ready or not refresh_ready($ctx, $ready_fn) then return false end
+  $open = $snapshot_fn == nil ? popup_snapshot($ctx) : $snapshot_fn($ctx)
+  $state.open = $open ?? $state.open
+  if $schedule_fn == nil then schedule_refresh($ctx) else $schedule_fn() end
+  return $open != nil
+end
+
+fn popup_props_changed($ctx, $noded, $event, $loader_fn = nil)
+  if $event.headers.topic == $noded .. ".props.changed" and event_args($event).path == "services.registered" then
+    return $loader_fn == nil ? loader_registered($ctx) : $loader_fn()
+  end
+  return false
+end
+
+fn popup_gap_mark($ctx, $noded, $event)
+  if $event.headers.topic == $noded .. ".props.changed" then mark_gap("ready")
+  elif $event.headers.topic == scenes_topic($ctx) then mark_gap("popup") end
+end
+
+fn retry_popup($ctx, $event, $set_open)
+  global $state
+  if not popup_due($event) then return end
+  if not $state.ready then
+    loader_registered($ctx, nil, fn($c) = popup_snapshot($c, true))
+    if not $state.ready then popup_failed(true) end
+    return
+  end
+  $open = popup_snapshot($ctx, true)
+  if $open != nil then $set_open($open) end
+end
+
+fn popup_gap_recover($ctx, $set_open, $loader_fn = nil, $snapshot_fn = nil)
+  global $state
+  $pending = take_gaps()
+  -- A handshake attempts the snapshot too. On failure the remaining
+  -- obligation lives in popup_owed, separate from incoming gap markers.
+  if $pending.ready and not $state.ready then
+    if $loader_fn == nil then loader_registered($ctx) else $loader_fn() end
+    if not $state.ready then popup_failed(false) end
+  elif $pending.popup then
+    $open = $snapshot_fn == nil ? popup_snapshot($ctx) : $snapshot_fn($ctx)
+    if $open != nil then $set_open($open) end
+  end
 end
 
 fn event_args($event)

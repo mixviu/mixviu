@@ -7,6 +7,7 @@ connect_mail_fixture()
 $cap="https://mixviu.ai/jmap/chat"
 $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true,people:false}
+
 $slot=$chat.key("a","chat-a")
 $chat_state.active=$slot
 $chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
@@ -16,6 +17,7 @@ $chat_state.panes[$slot].lines=[$line]
 $mail_selection=[$slot]
 $mail_focus=$slot
 verify_scene("open chat, files off")
+verify_pane_button("chat","chat-head","chat-list-toggle")
 $chat_state.panes[$slot].draft=repeat("雪",21846)
 verify_scene("chat draft exceeds the send budget")
 check(byte_length($chat_state.panes[$slot].draft)>65536,"display bounds must preserve the draft")
@@ -25,6 +27,21 @@ check(byte_length($oversized.text)>65536,"the submitted text must retain the ful
 $chat_state.panes[$slot].draft="A draft"
 $chat_state.panes[$slot].pending=merge($line,{state:"failed"})
 verify_scene("chat in trouble")
+$failed=$chat_scene.model($chat_state)
+check_icon($failed.retry,"chat-retry","Retry","rotate-cw",true)
+check_icon($failed.discard,"chat-discard","Discard","trash",true)
+check_icon($failed.email,"chat-email","Write an email","mail",true)
+check_icon($failed.member_add,"chat-member-add","Add somebody","plus",true)
+check_icon($failed.newer,"chat-newer","New lines","arrow-down",true)
+check($failed.show_trouble or $failed.show_notice,"actions keep the failure explanation")
+$busy=$chat_state
+$busy.panes[$slot].mutation={kind:"retry"}
+check_icon($chat_scene.model($busy).retry,"chat-retry","Retry","rotate-cw",false)
+check_icon($chat_scene.model($busy).discard,"chat-discard","Discard","trash",false)
+$away=$chat_state
+$away.panes[$slot].available=false
+check_icon($chat_scene.model($away).retry,"chat-retry","Retry","rotate-cw",false)
+check_icon($chat_scene.model($away).discard,"chat-discard","Discard","trash",true)
 $chat_state.files_enabled=true
 $chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
 verify_scene("open chat, files on")
@@ -88,6 +105,14 @@ end
 
 $chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
 verify_scene("New Chat form")
+verify_pane_button("New Chat","chat-new-head","new-list-toggle")
+check_icon($chat_scene.model($chat_state).start,"chat-start","Start chat","send",false)
+check_icon($chat_scene.model($chat_state).new_email,"chat-new-email","Write an email","mail",true)
+$filled=$chat_state
+$filled.form.to="person@example.test"
+check_icon($chat_scene.model($filled).start,"chat-start","Start chat","send",true)
+$filled.form.busy=true
+check_icon($chat_scene.model($filled).new_email,"chat-new-email","Write an email","mail",false)
 $form_context=$chat_scene.model($chat_state).address.properties.context
 $forms=[
   {id:"chat-address",action:"set",value:"person@example.com"},

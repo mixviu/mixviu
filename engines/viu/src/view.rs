@@ -35,8 +35,6 @@ pub use tip::{Tip, TipAt};
 
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
-/// The dialog frame's title bar (the frozen layout puts `root` at y 32).
-pub const TITLEBAR: f32 = 32.0;
 /// The layout key of the frame's close button.
 pub const CLOSE_ID: &str = "chrome:close";
 
@@ -299,14 +297,14 @@ fn field_rows(node: &Node) -> Option<usize> {
 }
 
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
-pub fn list_height(node: &Node) -> f32 {
+pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
     let count = rows(node).len();
     let shown = if list_scrolls(node) {
         count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
     } else {
         count
     };
-    shown as f32 * number(node, "row_height").unwrap_or(24.0)
+    shown as f32 * fixed_height
         + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
 }
 
@@ -556,12 +554,17 @@ impl SceneUi {
 
     fn resolve_lengths(&mut self) {
         self.responsive_layouts = RefCell::default();
-        let style = self
+        let mut style = self
             .look
             .as_ref()
             .map_or_else(|| self.theme().style(), |look| look.length_style);
-        let lengths = viu::lengths::Lengths::new(&style);
         let text_scale = f64::from(self.text_scale());
+        // Text steps scale in TextStyle::node_size. Their line boxes are
+        // separate lengths shared by the toast and the fitted Notes row.
+        let scale = text_scale * f64::from(self.theme().interface_size_scale());
+        style.notification_line_height *= scale;
+        style.notification_summary_height *= scale;
+        let lengths = viu::lengths::Lengths::new(&style);
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {
             for node in content.tree.nodes.values_mut() {

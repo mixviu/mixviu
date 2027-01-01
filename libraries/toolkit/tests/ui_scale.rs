@@ -36,8 +36,8 @@ fn larger_text_scales_roles_buttons_and_content_without_spacing() {
         }
         assert_eq!(scaled.spacing, normal.spacing);
         close(
-            Chrome::for_theme(&larger).style.push_label_size as f32,
-            Chrome::for_theme(&base).style.push_label_size as f32 * 1.5,
+            Chrome::for_theme(&larger).metrics.title_size,
+            Chrome::for_theme(&base).metrics.title_size * 1.5,
         );
     }
     let ctx = Context::default();
@@ -75,11 +75,11 @@ fn density_scales_spacing_rows_and_buttons_without_text_or_icons() {
         );
         close(
             scaled_chrome.metrics.menu_row_height,
-            chrome.metrics.menu_row_height * density as f32,
+            design::geometry::even(f64::from(chrome.metrics.menu_row_height) * density) as f32,
         );
         close(
             scaled_chrome.metrics.push_height,
-            chrome.metrics.push_height * density as f32,
+            design::geometry::even(f64::from(chrome.metrics.push_height) * density) as f32,
         );
         assert_eq!(scaled.text_styles, normal.text_styles);
         assert_eq!(scaled.spacing.icon_width, normal.spacing.icon_width);

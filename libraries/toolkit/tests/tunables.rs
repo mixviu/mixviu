@@ -49,16 +49,17 @@ fn distinct_roles_under_the_house_renderer() {
             .insert(role.into(), design::family::style::StyleColour(value));
     }
     let mut h = test_harness::configure(Harness::builder())
-        .with_size(vec2(360.0, 300.0))
+        .with_size(vec2(360.0, 360.0))
         .wgpu()
         .build_ui_state(
             |ui, text| {
                 gallery(ui, text);
                 ui.add(toolkit::text::role("Canvas dots", "canvas_dot"));
-                ui.add(toolkit::text::role(
+                let last = ui.add(toolkit::text::role(
                     "Independent selected row",
                     "row_selected",
                 ));
+                assert!(ui.clip_rect().contains_rect(last.rect));
             },
             "Context colours".into(),
         );
@@ -229,7 +230,7 @@ fn field_focus_width_is_drawn_from_the_installed_style() {
         for width in [0.0, 2.0] {
             let mut overlay = toolkit::theme::Overlay::default();
             overlay.style.insert(
-                "field_focus_width".into(),
+                "hairline_width".into(),
                 design::StyleValueSource::Number(width),
             );
             let theme = Theme::for_context(design::DesignContext {

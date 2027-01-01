@@ -5,6 +5,7 @@
 -- lint: globals form_open contacts_home_set group_dialog_open wire_start selection_act push_rearm wire_refresh begin_mail
 -- lint: globals surface_mode reader_files_intent wire_entry surface_address
 -- lint: globals item_open_key
+-- lint: globals pane_toggle
 $execute_targets=require("item-arguments.mix")
 $execute_kinds=require("item-kinds.mix")
 fn execute_email($id,$origin,$args={})
@@ -32,6 +33,7 @@ fn apply_email($id,$origin,$args={})
     if $target!=nil then return $target end
   end
   if not $found[0].enabled then
+    if $found[0].pane!=nil then return {rc:10,body:{error_code:"DISABLED",message:$found[0].reason,hint:$found[0].hint}} end
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
@@ -48,6 +50,7 @@ fn apply_email($id,$origin,$args={})
   elif $id=="help.about" then $chrome.dialog="about"
   elif $id=="help.shortcuts" then $chrome.dialog="shortcuts"
   elif $id=="help.macros" then $chrome.macros_open=not $chrome.macros_open
+  elif $found[0].pane!=nil then pane_toggle($found[0].pane);return {rc:0,body:{}}
   elif $id=="view.search" then
     $chrome.search=true;$chrome.search_serial=($chrome.search_serial ?? 0)+1
   elif $id=="mail.compose" or $id=="compose.new" then

@@ -42,8 +42,7 @@ fn launcher($apps, $query, $category, $icons)
   $chips = {}
   for each $cat, $label in $p.CATEGORY_LABELS
     $id = "cat_" .. ($cat == "" ? "all" : lower($cat))
-    $on = $cat == $category
-    $chips[$id] = {background: $on ? $C.accent : $C.task_bg, bold: $on, color: $on ? "panel.selected-foreground" : $C.fg}
+    $chips[$id] = chip($cat == $category)
   end
   return {query: $query, category: $category, count: to_string(length($apps)) .. (length($apps) == 1 ? " application" : " applications"), rows: $rows, chips: $chips}
 end
@@ -72,31 +71,25 @@ end
 
 $NOTES_PAGE_SIZE = 50
 
--- A page with lookahead needs the open count from the whole history.
-fn notes($notes, $armed = nil, $offset = 0, $page = nil, $open = nil)
-  $rows = []
-  if $open == nil then $open = len(filter($notes, fn($n) = $n.outcome == nil)) end
-  for each $n in $page ?? slice($notes, 0, $NOTES_PAGE_SIZE)
-    $app = $n.app ?? ""
-    if $app == "" then $app = "Notification" end
-    if $n.outcome == nil then
-      if $n.read != true then $app = $app .. " · New" end
-    else
-      $outcome = $n.outcome.kind
-      if $outcome == "action" then
-        $outcome = $n.outcome.action
-        for $a in $n.actions
-          if $a.id == $n.outcome.action then $outcome = $a.label end
-        end
+fn note_app($n)
+  $app = $n.app ?? ""
+  if $app == "" then $app = "Notification" end
+  if $n.outcome == nil then
+    if $n.read != true then $app = $app .. " · New" end
+  else
+    $outcome = $n.outcome.kind
+    if $outcome == "action" then
+      $outcome = $n.outcome.action
+      for $a in $n.actions
+        if $a.id == $n.outcome.action then $outcome = $a.label end
       end
-      $app = $app .. " · " .. $outcome
     end
-    push($rows, note_row($n, $app, $armed))
+    $app = $app .. " · " .. $outcome
   end
-  return {rows: $rows, open: $open, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
+  return $app
 end
 
-fn note_row($n, $app, $armed)
+fn note_actions($n, $armed = nil)
   $labels = ["", "", "", ""]
   $shown = [false, false, false, false]
   if $n.outcome == nil then
@@ -109,11 +102,39 @@ fn note_row($n, $app, $armed)
       $i = $i + 1
     end
   end
-  -- A literal note shows its text as it is, and all of it (the toast does too).
-  $literal = $n.literal == true
-  $text = fn($s) = if $literal then $s else $plain.plain($s) end
-  return {id: to_string($n.id), cells: [$app, $text($n.summary ?? ""), $text($n.body ?? "")],
-    lines: if $literal then 1024 else 3 end, labels: $labels, shown: $shown, open: $n.outcome == nil}
+  return {labels: $labels, shown: $shown}
+end
+
+-- A page with lookahead needs the open count from the whole history.
+fn notes($notes, $armed = nil, $offset = 0, $page = nil, $open = nil)
+  $rows = []
+  if $open == nil then $open = len(filter($notes, fn($n) = $n.outcome == nil)) end
+  for each $n in $page ?? slice($notes, 0, $NOTES_PAGE_SIZE)
+    push($rows, note_row($n, note_app($n), $armed))
+  end
+  return {rows: $rows, open: $open, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
+end
+
+-- A literal note (an agent's request) shows its text as it is, and all of it: the host scrolls what
+-- doesn't fit. 1024 is the most lines a scene takes. The list and the toast share this.
+fn note_text($n)
+  if $n.literal == true then return {summary: $n.summary ?? "", body: $n.body ?? "", lines: 1024} end
+  return {summary: $plain.plain($n.summary ?? ""), body: $plain.plain($n.body ?? ""), lines: 3}
+end
+
+fn note_row($n, $app, $armed)
+  $act = note_actions($n, $armed)
+  $text = note_text($n)
+  return {id: to_string($n.id), cells: [$app, $text.summary, $text.body], lines: $text.lines,
+    labels: $act.labels, shown: $act.shown, open: $n.outcome == nil}
+end
+
+fn toast($note, $more)
+  $act = note_actions($note)
+  $text = note_text($note)
+  return {id: $note.id, app: note_app($note), summary: $text.summary, body: $text.body, lines: $text.lines,
+    labels: $act.labels, shown: $act.shown,
+    more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither
@@ -620,9 +641,9 @@ fn hostd_note($access)
   return ""
 end
 
--- A toggle-style button's colours.
+-- A toggle-style button's colours and weight.
 fn chip($on)
-  return {bg: $on ? $C.accent : $C.task_bg, color: $on ? "panel.selected-foreground" : $C.fg}
+  return {background: $on ? $C.accent : $C.task_bg, bold: $on, color: $on ? "panel.selected-foreground" : $C.fg}
 end
 
 -- The editor's model; every key is always present so the scene's default
@@ -662,7 +683,7 @@ fn editor($edit)
   return {shown: $on, kind: $kind, is_link: $on and $kind == "link", is_wg: $on and $kind == "wg", is_wifi: $on and $kind == "wifi",
     title: $on ? text($title_key, {link: $e.link}) : "",
     dhcp_label: text("net_dhcp"), static_label: text("net_static"),
-    dhcp_bg: $dhcp.bg, static_bg: $stat.bg, dhcp_color: $dhcp.color, static_color: $stat.color,
+    dhcp_bg: $dhcp.background, static_bg: $stat.background, dhcp_color: $dhcp.color, static_color: $stat.color,
     is_static: $static,
     addresses_label: text("net_addresses"), addresses_hint: text("net_addresses_hint"), addresses: to_string($e.addresses ?? ""),
     gateway_label: text("net_gateway"), gateway_hint: text("net_optional"), gateway: to_string($e.gateway ?? ""),
@@ -675,7 +696,7 @@ fn editor($edit)
     peer_endpoint_label: text("net_wg_endpoint"), peer_endpoint_hint: text("net_wg_endpoint_hint"), peer_endpoint: to_string($e.peer_endpoint ?? ""),
     peer_allowed_label: text("net_wg_allowed"), peer_allowed_hint: text("net_addresses_hint"), peer_allowed: to_string($e.peer_allowed ?? ""),
     peer_keepalive_label: text("net_wg_keepalive"), peer_keepalive_hint: text("net_optional"), peer_keepalive: to_string($e.peer_keepalive ?? ""),
-    handshake_label: text($hs ? "net_wg_handshake_on" : "net_wg_handshake_off"), handshake_bg: $hs_chip.bg, handshake_color: $hs_chip.color,
+    handshake_label: text($hs ? "net_wg_handshake_on" : "net_wg_handshake_off"), handshake_bg: $hs_chip.background, handshake_color: $hs_chip.color,
     scan_label: text($e.scanning == true ? "net_scanning" : "net_scan"),
     networks: $networks, has_networks: length($networks) > 0,
     no_networks: ($e.scanned == true and length($networks) == 0) ? text("net_wifi_none") : "",
@@ -694,6 +715,16 @@ fn editor($edit)
     close_label: text("net_close"), note: $note, has_note: $note != ""}
 end
 
+fn link_addresses($snap, $ifname)
+  $addrs = []
+  for each $a in ($snap ?? {}).addresses ?? []
+    if $a.ifname != $ifname then continue end
+    if $a.family == "inet6" and starts_with(lower($a.address), "fe80:") then continue end
+    push($addrs, $a.address .. "/" .. to_string($a.prefix))
+  end
+  return $addrs
+end
+
 -- A tunnel editor's starting values: the link's own addresses from the
 -- snapshot (none for a new tunnel). Port and peer are typed: hostd does
 -- not hand them back, and applying replaces the tunnel's whole setup.
@@ -701,13 +732,7 @@ fn wg_prefill($snap, $name, $last = nil)
   if $last != nil then
     return merge($last, {kind: "wg", link: $name, wg_pubkey: "", note: "", busy: false, receipt: nil, confirmed: false})
   end
-  $addrs = []
-  for each $a in ($snap ?? {}).addresses ?? []
-    if $a.ifname != $name then continue end
-    if $a.family == "inet6" and starts_with(lower($a.address), "fe80:") then continue end
-    push($addrs, $a.address .. "/" .. to_string($a.prefix))
-  end
-  return {kind: "wg", link: $name, wg_addresses: join($addrs, ", "), wg_port: "", wg_pubkey: "",
+  return {kind: "wg", link: $name, wg_addresses: join(link_addresses($snap, $name), ", "), wg_port: "", wg_pubkey: "",
     peer_key: "", peer_endpoint: "", peer_allowed: "", peer_keepalive: "", handshake: true,
     note: "", busy: false, receipt: nil, confirmed: false}
 end
@@ -730,12 +755,7 @@ end
 -- Static when it has an address, else DHCP; the user switches either way.
 fn edit_prefill($snap, $link)
   $snap = $snap ?? {}
-  $addrs = []
-  for each $a in $snap.addresses ?? []
-    if $a.ifname != $link then continue end
-    if $a.family == "inet6" and starts_with(lower($a.address), "fe80:") then continue end
-    push($addrs, $a.address .. "/" .. to_string($a.prefix))
-  end
+  $addrs = link_addresses($snap, $link)
   $gateway = ""
   for each $r in $snap.routes ?? []
     if $gateway == "" and $r.dev == $link and $r.gateway != "" and not contains($r.gateway, ":") then $gateway = $r.gateway end
@@ -799,7 +819,7 @@ fn vol_control($d, $name)
   end
   $chip = chip($d.muted)
   return {shown: true, name: $name, level_text: $d.muted ? text("muted") : text("level", {n: $d.level}),
-    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), mute_bg: $chip.bg, mute_color: $chip.color,
+    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), mute_bg: $chip.background, mute_color: $chip.color,
     bar: vol_bar($d.level, $d.muted)}
 end
 

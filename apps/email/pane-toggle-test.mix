@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2313
+fn viu_app_dirs($app)={config:"/nonexistent"}
+-- lint: ignore MIX-W2313
+fn viu_read_optional($path,$limit)={found:true,text:read_file($path)}
+-- lint: ignore MIX-W2313
+fn viu_private_directory($path)
+end
+-- lint: ignore MIX-W2313
+fn viu_atomic_replace($path,$text,$limit)=write_file($path,$text)
+-- lint: ignore MIX-W2401
+include "surface.mix"
+include "persistence.mix"
+include "action-owner.mix"
+$actions=require("actions.mix")
+$entries=[{id:"test"}];$active="test";$fixture=false;$chrome={};$mail_form=nil
+$wire_views={test:{state:"ready"}};$wire_data={test:{}};$wire_pending={};$wire_sessions={}
+$group_modes={};$mail_settings={};$message=nil
+$boxes=[{id:"inbox",name:"Inbox"}];$box="inbox";$wire_data.test={box:$box,boxes:$boxes}
+$wire_open_targets={};$wire_list_targets={};$selected=nil
+$rows=[];$revision=0;$offset=0;$total=0;$mail_everything=false
+
+fn check($passed,$message)
+  if not $passed then raise("PANE_TEST",$message) end
+end
+fn action_context()={panes:pane_context(),bindings:{},theme_choice:{}}
+fn item_open_key()=($message ?? {}).id
+fn wire_refuse($code,$message)={rc:10,body:{error_code:$code,message:$message}}
+fn wire_start($command,$args,$event,$purpose)={rc:0,body:{}}
+fn selection_cancel($account)
+end
+fn gold_rows($emails)=[]
+fn folder_pick()
+  return surface_mailbox($active,"inbox")
+end
+
+for $pair in [["places","view.toggle-places","Ctrl+B"],["list","view.toggle-list","Ctrl+Shift+B"]]
+  $id=$pair[1];$side=$pair[0]
+  $pane=if $side=="places" then "tree" else "list" end
+  for $open in [false,true]
+    check(apply_email($id,"bus").rc==0 and $pane_open[$side]==$open,$side.." action changes visibility")
+    $menu=filter($actions.menus(action_context()),fn($m)=$m.id=="View")[0]
+    $row=filter($menu.children,fn($a)=$a.id==$id)[0]
+    $button=$actions.pane_button($side.."-toggle",$id,action_context(),true).initial[0]
+    $plain=$actions.pane_button("chat-list-toggle",$id,action_context()).properties
+    check($plain.selected==$open and $plain.enabled and $plain.icon=="panel-left",$side.." plain button follows visibility")
+    check($row.checked==$open and $button.checked==$open and $button.icon=="panel-left",$side.." tick and icon follow visibility")
+    check($row.shortcut==$pair[2] and any($actions.palette(action_context()),fn($a)=$a.id==$id and $a.enabled),$side.." binding and command search")
+  end
+  check($pane==(if $side=="places" then "list" else "reader" end),$side.." moves focus on close")
+end
+
+$pane_open={places:false,list:false}
+$places_ratio=0.31;$list_ratio=0.42
+$entries=[]
+$config_path=path_join(env("TMPDIR","/tmp"),"email-panes-"..uuid()..".conf.mix")
+check(config_save(),"save the two closed panes")
+$pane_open={places:true,list:true};$places_ratio=0.2;$list_ratio=0.3
+config_load()
+check(not $pane_open.places and not $pane_open.list and $places_ratio==0.31 and abs($list_ratio-0.42)<0.001,"restore flags with widths")
+viu_atomic_replace($config_path,data_encode({schema_version:2,ui:{panes:{places:0.25,reader:0.5}}}),8388608)
+config_load()
+remove($config_path)
+check($pane_open.places and $pane_open.list,"old settings default to open panes")
+
+$entries=[{id:"test"}];$active="test";$pane_open.list=false
+check(folder_pick().rc==0 and $pane_open.list,"a folder choice opens the list")
+$pane_open.list=false;$message={id:"mail"};pane_reader_changed()
+$message={id:"next"};pane_reader_changed()
+check(not $pane_open.list,"a replacement keeps the list closed")
+$message=nil;pane_reader_changed()
+check($pane_open.list,"a vanished message with no replacement opens the list")
+
+$pane_open.list=false
+surface_intent({id:"workspace",value:{compact:true}})
+$refused=apply_email("view.toggle-list","bus")
+check($refused.rc!=0 and $refused.body.hint!=nil and not $pane_open.list,"compact mode keeps the saved state")
+print("Email pane commands, recovery and settings pass")

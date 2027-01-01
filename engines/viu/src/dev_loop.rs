@@ -121,7 +121,10 @@ fn compact_text(message: &str) -> String {
 pub fn error_strip(ui: &mut egui::Ui, message: &str, edge: egui::Align) -> bool {
     let area = ui.max_rect();
     let pivot = egui::Align2([egui::Align::Min, edge]);
-    let size = egui::vec2(area.width(), 22.0);
+    let size = egui::vec2(
+        area.width(),
+        toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
+    );
     let message = compact_text(message);
     let text: String = message.chars().take(240).collect();
     egui::Area::new(ui.scope_id().with("revision-error"))

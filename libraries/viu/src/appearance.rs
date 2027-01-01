@@ -30,6 +30,31 @@ pub fn root_surface(ctx: &egui::Context, visuals: &egui::Visuals) -> Color32 {
     colour(ctx, "dock").unwrap_or(visuals.panel_fill)
 }
 
+pub(crate) fn sidebar_geometry(ctx: &egui::Context) -> Value {
+    ctx.data(|d| d.get_temp(egui::Id::unique("viu-sidebar-geometry")))
+        .unwrap_or_default()
+}
+
+fn remember_sidebar_geometry(ctx: &egui::Context, snapshot: &Value) {
+    let state = &snapshot["state"];
+    let values = if state["lost"] == true && state["accepted_values"].is_object() {
+        &state["accepted_values"]
+    } else {
+        &state["values"]
+    };
+    if values.is_object() {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("viu-sidebar-geometry"),
+                serde_json::json!({
+                    "appearance.density": values["appearance.density"],
+                    "appearance.roundness": values["appearance.roundness"],
+                }),
+            );
+        });
+    }
+}
+
 #[cfg(test)]
 mod clear_tests {
     use super::*;
@@ -287,6 +312,7 @@ pub fn install_session(
 ) -> Result<settings::model::CommonUi, String> {
     let (theme, ui) = session_base(snapshot, app, file, last_ui)?;
     install_theme(ctx, &theme)?;
+    remember_sidebar_geometry(ctx, snapshot);
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique("viu-session-theme"), theme);
         d.remove::<Value>(local_choice_key());
@@ -360,6 +386,7 @@ pub(crate) fn checked_session_choice(
         .with_choice(&crate::native_theme::choice(choice).map_err(Failure::Argument)?)
         .map_err(Failure::from)?;
     install_theme(ctx, &theme).map_err(Failure::Adapter)?;
+    remember_sidebar_geometry(ctx, snapshot);
     ctx.data_mut(|d| {
         d.remove::<Value>(local_choice_key());
     });
@@ -573,8 +600,9 @@ pub fn apply(ctx: &egui::Context, description: &Value, accent: [u8; 3]) {
     ] {
         style.text_styles.insert(text, FontId::new(size, family));
     }
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.interact_size.y = 24.0;
+    let sizes = toolkit::chrome::Chrome::of(ctx).style;
+    style.spacing.item_spacing = egui::vec2(sizes.space_snug as f32, sizes.space_sm as f32);
+    style.spacing.interact_size.y = sizes.control_small as f32;
     style.visuals.selection.bg_fill = Color32::from_rgb(accent[0], accent[1], accent[2]);
     style.visuals.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
     let theme = if description["mode"] == "light" {

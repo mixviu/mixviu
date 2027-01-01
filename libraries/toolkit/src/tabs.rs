@@ -185,7 +185,7 @@ pub fn chevron(ui: &mut Ui, id: Id, rect: Rect, hidden: &[(usize, String)]) -> O
         ui,
         Icon::ChevronsRight,
         rect.center(),
-        crate::chrome::Chrome::of(ui.ctx()).style.tabs_chevron_icon as f32,
+        crate::chrome::Chrome::of(ui.ctx()).style.icon_tiny as f32,
         if hot { p.text } else { p.text_dim },
     );
     let mut chosen = None;
@@ -316,21 +316,13 @@ fn strip(
         Frame::new()
             .fill(chrome.palette.canvas)
             .inner_margin(Margin {
-                left: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .tabs_studio_margin_left as i8,
-                right: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .tabs_studio_margin_right as i8,
-                top: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .tabs_studio_margin_top as i8,
+                left: crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                right: crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                top: crate::chrome::Chrome::of(ui.ctx()).style.space_snug.round() as i8,
                 bottom: if attached {
                     0
                 } else {
-                    crate::chrome::Chrome::of(ui.ctx())
-                        .style
-                        .tabs_studio_margin_bottom as i8
+                    crate::chrome::Chrome::of(ui.ctx()).style.space_sm.round() as i8
                 },
             })
     };
@@ -339,7 +331,7 @@ fn strip(
             let (strip, _) = ui.allocate_exact_size(
                 vec2(
                     ui.available_width(),
-                    crate::chrome::Chrome::of(ui.ctx()).style.tabs_strip as f32,
+                    crate::chrome::Chrome::of(ui.ctx()).style.row as f32,
                 ),
                 Sense::hover(),
             );
@@ -414,28 +406,22 @@ fn strip_tabs(
         (
             crate::chrome::Chrome::of(ui.ctx()).style.tabs_studio_pad as f32,
             crate::chrome::Chrome::of(ui.ctx()).style.tabs_pro_min as f32,
-            crate::chrome::Chrome::of(ui.ctx()).style.tabs_studio_gap as f32,
+            crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
         )
     };
     let name_font = if pro {
         FontId::new(
-            crate::chrome::Chrome::of(ui.ctx()).style.tabs_pro_size as f32,
+            crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32,
             FontFamily::Proportional,
         )
     } else {
         crate::fonts::bound(
             ui.ctx(),
-            crate::fonts::medium(
-                crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .tabs_studio_name_size as f32,
-            ),
+            crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32),
         )
     };
     let meta_font = FontId::new(
-        crate::chrome::Chrome::of(ui.ctx())
-            .style
-            .tabs_studio_meta_size as f32,
+        crate::chrome::Chrome::of(ui.ctx()).style.text_caption as f32,
         FontFamily::Proportional,
     );
     let painter = ui.painter();
@@ -463,9 +449,7 @@ fn strip_tabs(
             let meta = if pro || t.meta.is_empty() {
                 0.0
             } else {
-                crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .tabs_studio_meta_gap as f32
+                crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32
                     + text_width(&t.meta, &meta_font)
             };
             text_width(name, &name_font) + meta + pad + gap + marker_room(ui, t)
@@ -566,9 +550,7 @@ fn doc_tab(
             crate::chrome::Chrome::of(ui.ctx())
                 .style
                 .tabs_pro_close_from_right as f32,
-            crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .tabs_pro_close_icon as f32,
+            crate::chrome::Chrome::of(ui.ctx()).style.icon_tiny as f32,
         )
     } else {
         (
@@ -576,9 +558,7 @@ fn doc_tab(
             crate::chrome::Chrome::of(ui.ctx())
                 .style
                 .tabs_studio_close_from_right as f32,
-            crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .tabs_studio_close_icon as f32,
+            crate::chrome::Chrome::of(ui.ctx()).style.icon_tiny as f32,
         )
     };
     let close_rect = Rect::from_center_size(
@@ -652,13 +632,9 @@ fn doc_tab(
         painter.rect_filled(rect, radius, p.hover.gamma_multiply(alpha));
     }
     let left = if pro {
-        crate::chrome::Chrome::of(ui.ctx())
-            .style
-            .tabs_pro_title_left as f32
+        crate::chrome::Chrome::of(ui.ctx()).style.space_roomy as f32
     } else {
-        crate::chrome::Chrome::of(ui.ctx())
-            .style
-            .tabs_studio_name_left as f32
+        crate::chrome::Chrome::of(ui.ctx()).style.space_roomy as f32
     };
     let lead = marker_room(ui, tab);
     let text_room = close_rect.left() - (rect.left() + left + lead);
@@ -700,18 +676,11 @@ fn doc_tab(
     if !pro && !tab.meta.is_empty() && !cut {
         let meta_ink = if selected { ink } else { p.text_faint };
         let meta = painter.layout_no_wrap(tab.meta.clone(), meta_font.clone(), meta_ink);
-        if name_right
-            + crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .tabs_studio_meta_gap as f32
-            + meta.size().x
+        if name_right + crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32 + meta.size().x
             <= close_rect.left()
         {
             let at = pos2(
-                name_right
-                    + crate::chrome::Chrome::of(ui.ctx())
-                        .style
-                        .tabs_studio_meta_gap as f32,
+                name_right + crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
                 rect.center().y - meta.size().y / 2.0,
             )
             .round_to_pixels(ppp);
@@ -721,9 +690,7 @@ fn doc_tab(
     if close_hovered && (!pro || selected) {
         painter.rect_filled(
             close_rect,
-            crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .tabs_studio_close_radius as f32,
+            crate::chrome::Chrome::of(ui.ctx()).style.control_radius as f32,
             p.hover,
         );
     }
@@ -769,8 +736,8 @@ pub fn segment(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     let chrome = crate::chrome::Chrome::of(ui.ctx());
     let style = &chrome.style;
     let pad = (style.space_md + style.space_xs) as f32;
-    let button =
-        egui::Button::selectable(selected, name).min_size(egui::vec2(0.0, style.interact as f32));
+    let button = egui::Button::selectable(selected, name)
+        .min_size(egui::vec2(0.0, style.control_small as f32));
     let response = ui
         .scope(|ui| {
             ui.spacing_mut().button_padding.x = pad;
@@ -778,7 +745,7 @@ pub fn segment(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         })
         .inner;
     if response.has_focus() && response.enabled() {
-        crate::chrome::control_focus_ring(ui, response.rect, style.field_radius as f32, &chrome);
+        crate::chrome::control_focus_ring(ui, response.rect, style.control_radius as f32, &chrome);
     }
     response
 }
@@ -792,8 +759,8 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
-    let pad = style.field_padding_x as f32;
-    let size = egui::vec2(galley.size().x + 2.0 * pad, style.tabs_strip as f32);
+    let pad = style.space_md as f32;
+    let size = egui::vec2(galley.size().x + 2.0 * pad, style.row as f32);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let ink = if selected || response.hovered() {
         p.text
@@ -802,7 +769,7 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     };
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, style.field_radius as f32, p.hover);
+            .rect_filled(rect, style.control_radius as f32, p.hover);
     }
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, ink);
@@ -818,7 +785,7 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name)
     });
     if response.has_focus() && response.enabled() {
-        crate::chrome::control_focus_ring(ui, rect, style.field_radius as f32, &chrome);
+        crate::chrome::control_focus_ring(ui, rect, style.control_radius as f32, &chrome);
     }
     response
 }
@@ -830,7 +797,7 @@ pub fn chevron_of(ctx: &egui::Context) -> f32 {
 
 /// The installed value of the former `STRIP` constant.
 pub fn strip_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.tabs_strip as f32
+    crate::chrome::Chrome::of(ctx).style.row as f32
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 13;
+pub const REGISTRY_VERSION: u32 = 14;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -762,6 +762,108 @@ fn check_leaf(m: &Matched, path: &str, value: &Value) -> Result<Value, Diagnosti
         return scouts::leaf(m.def.path, path, checked);
     }
     checked
+}
+
+/// The `tune.*` entries this build knows and accepts, normalised, alongside
+/// those it skipped with their diagnostics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsableTunes {
+    /// Known, valid tunables keyed by tunable name (`style.radius`,
+    /// `chrome.accent`), with normalised values.
+    pub accepted: BTreeMap<String, Value>,
+    /// Unknown, retired, or invalid tunables keyed by tunable name, with the
+    /// diagnostic explaining why each was skipped.
+    pub skipped: Vec<(String, Diagnostic)>,
+}
+
+/// Partition `tunes` into the tunables this build can use (`accepted`) and
+/// those it must skip (`skipped`). Each key may be a tunable name
+/// (`style.radius`, `chrome.accent`) or a full settings path
+/// (`tune.style.radius`, `tune.chrome.accent`).
+pub fn usable_tunes<'a>(tunes: impl IntoIterator<Item = (&'a str, &'a Value)>) -> UsableTunes {
+    let mut accepted = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let mut inputs: BTreeMap<_, _> = tunes
+        .into_iter()
+        .map(|(key, value)| (key.strip_prefix("tune.").unwrap_or(key).to_owned(), value))
+        .collect();
+    design::size_names::migrate(&mut inputs, "style.", |old, new, value, chosen| {
+        if value != chosen {
+            skipped.push((
+                old.to_owned(),
+                Diagnostic::new("conflicting_tune", old, format!("Keeping {new}")),
+            ));
+        }
+    });
+    for (name, value) in inputs {
+        let path = format!("tune.{name}");
+        match check_value(&path, value) {
+            Ok(normal) => {
+                accepted.insert(name.to_owned(), normal);
+            }
+            Err(error) => {
+                skipped.push((name.to_owned(), error));
+            }
+        }
+    }
+    UsableTunes { accepted, skipped }
+}
+
+impl UsableTunes {
+    /// Shared by the application overlay and settingsd's targeted size answer.
+    pub fn style(&self) -> BTreeMap<String, design::StyleValueSource> {
+        use design::StyleValueSource as Token;
+        self.accepted
+            .iter()
+            .filter_map(|(key, value)| {
+                let name = key.strip_prefix("style.")?;
+                let token = match value {
+                    Value::Bool(b) => Token::Flag(*b),
+                    Value::Number(n) => Token::Number(n.as_f64()?),
+                    Value::String(s) => Token::Name(s.clone()),
+                    _ => return None,
+                };
+                Some((name.to_owned(), token))
+            })
+            .collect()
+    }
+}
+
+/// Build the style overlay shared by native apps and the sizes reply.
+/// Apply related tunes together, isolating individual conflicts only on failure.
+/// Density scales legacy lengths after this step, once in each renderer.
+pub fn style_overlay(
+    raw: design::ResolvedStyle,
+    geometry: design::geometry::Geometry,
+    tunes: &UsableTunes,
+    mut skipped: impl FnMut(&str, &str),
+) -> BTreeMap<String, design::StyleValueSource> {
+    let shaped = design::geometry::spacing(
+        design::geometry::round(raw, geometry.roundness),
+        geometry.density,
+    );
+    let before = raw.values();
+    let mut overlay: BTreeMap<_, _> = shaped
+        .values()
+        .into_iter()
+        .filter(|(name, value)| before.get(name) != Some(value))
+        .collect();
+    let style = tunes.style();
+    if shaped.with_values(&style).is_ok() {
+        overlay.extend(style);
+    } else {
+        let mut current = shaped;
+        for (name, value) in style {
+            match current.with_values(&BTreeMap::from([(name.clone(), value.clone())])) {
+                Ok(next) => {
+                    overlay.insert(name, value);
+                    current = next;
+                }
+                Err(_) => skipped(&format!("style.{name}"), "incompatible style sizes"),
+            }
+        }
+    }
+    overlay
 }
 
 /// The value of a key: authored, else the registry default. None for live

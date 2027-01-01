@@ -35,7 +35,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-1": {
@@ -49,7 +49,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-2": {
@@ -63,7 +63,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-3": {
@@ -77,7 +77,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-4": {
@@ -91,7 +91,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-5": {
@@ -105,7 +105,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-6": {
@@ -119,7 +119,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-7": {
@@ -133,7 +133,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-8": {
@@ -147,7 +147,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-9": {
@@ -161,7 +161,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-add": {
@@ -175,7 +175,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-clear": {
@@ -189,7 +189,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-decimal": {
@@ -203,7 +203,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-divide": {
@@ -217,7 +217,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-equals": {
@@ -233,7 +233,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-multiply": {
@@ -247,7 +247,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-percent": {
@@ -261,7 +261,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-sign": {
@@ -275,7 +275,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "key-subtract": {
@@ -289,7 +289,7 @@ citizen: calc
     "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
-    "radius": 8,
+    "radius": "design.radius_s",
     "widget": "row"
   },
   "label-0": {
@@ -460,9 +460,9 @@ citizen: calc
       "display"
     ],
     "fill": true,
-    "gap": 8,
-    "padding": 16,
-    "radius": 12,
+    "gap": "design.space_md",
+    "padding": "design.space_lg",
+    "radius": "design.radius_m",
     "widget": "column"
   },
   "ring0": {
@@ -472,8 +472,8 @@ citizen: calc
       "key-0"
     ],
     "grow": 2,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring1": {
@@ -483,8 +483,8 @@ citizen: calc
       "key-1"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring2": {
@@ -494,8 +494,8 @@ citizen: calc
       "key-2"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring3": {
@@ -505,8 +505,8 @@ citizen: calc
       "key-3"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring4": {
@@ -516,8 +516,8 @@ citizen: calc
       "key-4"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring5": {
@@ -527,8 +527,8 @@ citizen: calc
       "key-5"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring6": {
@@ -538,8 +538,8 @@ citizen: calc
       "key-6"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring7": {
@@ -549,8 +549,8 @@ citizen: calc
       "key-7"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring8": {
@@ -560,8 +560,8 @@ citizen: calc
       "key-8"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring9": {
@@ -571,8 +571,8 @@ citizen: calc
       "key-9"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringadd": {
@@ -582,8 +582,8 @@ citizen: calc
       "key-add"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringclear": {
@@ -593,8 +593,8 @@ citizen: calc
       "key-clear"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringdecimal": {
@@ -604,8 +604,8 @@ citizen: calc
       "key-decimal"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringdivide": {
@@ -615,8 +615,8 @@ citizen: calc
       "key-divide"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringequals": {
@@ -626,8 +626,8 @@ citizen: calc
       "key-equals"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringmultiply": {
@@ -637,8 +637,8 @@ citizen: calc
       "key-multiply"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringpercent": {
@@ -648,8 +648,8 @@ citizen: calc
       "key-percent"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringsign": {
@@ -659,8 +659,8 @@ citizen: calc
       "key-sign"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringsubtract": {
@@ -670,13 +670,13 @@ citizen: calc
       "key-subtract"
     ],
     "grow": 1,
-    "padding": 2,
-    "radius": 10,
+    "padding": "design.space_xs",
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
   "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false,title:"Keyboard shortcuts",body:"",choices:[]},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
-  "body": {"widget": "column", "background": "design.canvas", "padding": 18, "reserve_height": 0, "children": ["layout"]},
+  "body": {"widget": "column", "background": "design.canvas", "padding": "design.space_lg", "reserve_height": 0, "children": ["layout"]},
   "layout": {"widget": "dock", "children": ["hint","readout","keypad"], "placements": {"hint": {"edge": "bottom","size": "content"}, "readout": {"edge": "top","size": "content"}, "keypad": {"edge": "fill"}}},
   "keypad": {
     "background": "design.canvas",
@@ -688,9 +688,9 @@ citizen: calc
       "row4"
     ],
     "fill": true,
-    "gap": 10,
-    "padding_top": 10,
-    "padding_bottom": 10,
+    "gap": "design.space_md",
+    "padding_top": "design.space_md",
+    "padding_bottom": "design.space_md",
     "widget": "column"
   },
   "row0": {
@@ -702,7 +702,7 @@ citizen: calc
     ],
     "align": "stretch",
     "basis": 0,
-    "gap": 8,
+    "gap": "design.space_md",
     "grow": 1,
     "min_height": 32,
     "widget": "row"
@@ -716,7 +716,7 @@ citizen: calc
     ],
     "align": "stretch",
     "basis": 0,
-    "gap": 8,
+    "gap": "design.space_md",
     "grow": 1,
     "min_height": 32,
     "widget": "row"
@@ -730,7 +730,7 @@ citizen: calc
     ],
     "align": "stretch",
     "basis": 0,
-    "gap": 8,
+    "gap": "design.space_md",
     "grow": 1,
     "min_height": 32,
     "widget": "row"
@@ -744,7 +744,7 @@ citizen: calc
     ],
     "align": "stretch",
     "basis": 0,
-    "gap": 8,
+    "gap": "design.space_md",
     "grow": 1,
     "min_height": 32,
     "widget": "row"
@@ -757,7 +757,7 @@ citizen: calc
     ],
     "align": "stretch",
     "basis": 0,
-    "gap": 8,
+    "gap": "design.space_md",
     "grow": 1,
     "min_height": 32,
     "widget": "row"

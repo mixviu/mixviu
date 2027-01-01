@@ -55,7 +55,7 @@ use taffy::prelude::{
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
-use super::{Content, Nodes, TITLEBAR, field_rows, flag, number};
+use super::{Content, Nodes, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
@@ -91,12 +91,12 @@ impl TextStyle {
 }
 
 impl TextStyles {
-    pub(super) fn button_size(self, panel: bool) -> f32 {
+    pub(super) fn button_size(self, panel: bool, style: &design::ResolvedStyle) -> f32 {
         // The UI scale already includes both text and interface size.
         if panel {
             self.ui.size
         } else {
-            self.ui.size(Some(button_tokens::LABEL_SIZE))
+            self.ui.size(Some(style.text_label as f32))
         }
     }
 
@@ -125,9 +125,10 @@ impl Measurer<'_> {
         label: &str,
         size: f32,
         icon: Option<f32>,
+        gap: f32,
         width: f32,
     ) -> std::sync::Arc<egui::Galley> {
-        let room = width - icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+        let room = width - icon.map_or(0.0, |side| side + gap);
         let font = super::paint::font(size, false, false);
         self.0.fonts_mut(|fonts| {
             fonts.layout(
@@ -492,7 +493,9 @@ impl<'a> Builder<'a> {
                     .map(|v| v.clamp(0.1, 4096.))
                     .unwrap_or_else(|| style.line(size))
             }
-            "image" => number(node, "h").unwrap_or(16.0),
+            "image" => number(node, "h").unwrap_or_else(|| {
+                toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32
+            }),
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
@@ -517,7 +520,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The node's own box: size, growth and bounds, against its parent.
-    fn sizing(node: &Node, parent: Parent) -> Style {
+    fn sizing(&self, node: &Node, parent: Parent) -> Style {
         let mut style = Style::default();
         let fill =
             flag(node, "fill") || (node.family == "spacer" && number(node, "size").is_none());
@@ -606,13 +609,11 @@ impl<'a> Builder<'a> {
                 }
             }
             "image" => {
+                let icon = toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32;
                 style.size = Size {
-                    width: len(number(node, "w").unwrap_or(16.0)),
-                    height: len(number(node, "h").unwrap_or(16.0)),
+                    width: len(number(node, "w").unwrap_or(icon)),
+                    height: len(number(node, "h").unwrap_or(icon)),
                 };
-            }
-            "field" if !node.ports.contains_key("width") && !flag(node, "fill") => {
-                style.size.width = len(160.0);
             }
             "text" if flag(node, "elide") || flag(node, "wrap") => {
                 // May shrink below its text; painting uses the assigned width.
@@ -771,7 +772,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let key = format!("{key}/{id}");
-        let style = Self::sizing(node, parent);
+        let style = self.sizing(node, parent);
         let meta = |leaf: Option<Leaf>| Meta {
             key: key.clone(),
             id: id.to_owned(),
@@ -826,8 +827,8 @@ impl<'a> Builder<'a> {
                         )],
                     )];
                     style.gap = Size {
-                        width: length(number(node, "column_gap").unwrap_or(12.0)),
-                        height: length(number(node, "row_gap").unwrap_or(3.0)),
+                        width: length(number(node, "column_gap").unwrap_or_default()),
+                        height: length(number(node, "row_gap").unwrap_or_default()),
                     };
                     style.align_content = AlignContent::START;
                     style.align_items = AlignItems::START;
@@ -902,7 +903,9 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
+                let sizes = toolkit::chrome::Chrome::of(self.measure.0).style;
                 let geometry = button_tokens::ButtonGeometry::for_size(
+                    &sizes,
                     super::button_key(node, design::InteractionState::Resting).size,
                 );
                 let icon = toolkit::Icon::from_name(port_text(node, "icon"));
@@ -928,7 +931,7 @@ impl<'a> Builder<'a> {
                 let leaf = Leaf::Button {
                     icon: icon.map(|_| {
                         number(node, "icon_size").unwrap_or(if panel {
-                            button_tokens::PANEL_ICON_SIZE
+                            sizes.icon_small as f32
                         } else if label.is_empty() {
                             geometry.glyph
                         } else {
@@ -988,7 +991,12 @@ impl<'a> Builder<'a> {
         let horizontal = wrap || port_text(node, "flow") == "horizontal";
         let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
         let template = port_text(node, "row").to_owned();
-        let row_height = number(node, "row_height").unwrap_or(24.0);
+        let row_height = number(node, "row_height");
+        let fixed_height = row_height.unwrap_or_else(|| {
+            toolkit::chrome::Chrome::of(self.measure.0)
+                .style
+                .control_small as f32
+        });
         let gap = number(node, "gap").unwrap_or(0.0);
         let mut cells = Vec::with_capacity(items.len());
         // The sum of the cells' floors (see below): the list's own minimum.
@@ -1049,7 +1057,9 @@ impl<'a> Builder<'a> {
                 inner_style.min_size.width = lpa(floor);
                 self.tree.set_style(content, inner_style).ok()?;
             } else if row_fit {
-                cell_style.min_size.height = lpa(row_height);
+                if let Some(row_height) = row_height {
+                    cell_style.min_size.height = lpa(row_height);
+                }
                 // The template owns its height even when authored with fill.
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.flex_grow = 0.0;
@@ -1057,7 +1067,7 @@ impl<'a> Builder<'a> {
                 inner_style.flex_basis = Dimension::auto();
                 self.tree.set_style(content, inner_style).ok()?;
             } else {
-                cell_style.size.height = len(row_height);
+                cell_style.size.height = len(fixed_height);
             }
             let cell = self.tree.new_with_children(cell_style, &[content]).ok()?;
             self.tree
@@ -1124,13 +1134,13 @@ impl<'a> Builder<'a> {
                 style.min_size.height = if row_fit {
                     lpa(0.0)
                 } else {
-                    lpa(super::list_height(node))
+                    lpa(super::list_height(node, fixed_height))
                 };
                 style.max_size.height = LengthPercentageAuto::auto();
                 style.size.height = Dimension::auto();
             }
             if !row_fit && style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
-                style.size.height = len(super::list_height(node));
+                style.size.height = len(super::list_height(node, fixed_height));
             }
         }
         let list = self.tree.new_with_children(style, &cells).ok()?;
@@ -1217,33 +1227,36 @@ fn leaf_size(
             panel,
             height,
         } => {
+            let sizes = toolkit::chrome::Chrome::of(measure.0).style;
             if *panel && label.is_empty() {
+                let natural = line(false, styles.ui.size) + sizes.space_md as f32;
                 Size {
-                    width: button_tokens::PANEL_PADDING_X,
-                    height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
+                    width: sizes.space_wide as f32,
+                    height: design::geometry::even_min(natural),
                 }
             } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
-                let side = geometry.height.max(icon);
+                let side = design::geometry::even_min(geometry.height.max(icon));
                 Size {
                     width: side,
                     height: side,
                 }
             } else {
-                let size = styles.button_size(*panel);
+                let size = styles.button_size(*panel, &sizes);
                 let width = known.width.unwrap_or(f32::INFINITY);
-                let text = measure.button(label, size, *icon, width).size();
-                let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                let gap = sizes.space_snug as f32;
+                let text = measure.button(label, size, *icon, gap, width).size();
+                let icon_room = icon.map_or(0.0, |side| side + gap);
                 let (padding, natural) = if *panel {
                     (
-                        button_tokens::PANEL_PADDING_X,
-                        line(false, size) + button_tokens::PANEL_PADDING_Y,
+                        sizes.space_wide as f32,
+                        line(false, size) + sizes.space_md as f32,
                     )
                 } else {
-                    (2.0 * geometry.padding(), geometry.height)
+                    (2.0 * geometry.padding(&sizes), geometry.height)
                 };
                 Size {
                     width: (text.x + icon_room + padding).ceil(),
-                    height: height.unwrap_or(natural).max(text.y),
+                    height: design::geometry::even_min(height.unwrap_or(natural).max(text.y)),
                 }
             }
         }
@@ -1251,7 +1264,7 @@ fn leaf_size(
             width: 160.0,
             height: rows.map_or_else(
                 || line(false, styles.ui.size) + 8.0,
-                |rows| toolkit::field::text_height(styles.ui.size, rows),
+                |rows| toolkit::field::text_height(measure.0, styles.ui.size, rows),
             ),
         },
         Leaf::Toggle { label } => {
@@ -1477,8 +1490,9 @@ pub(crate) fn layout(
     scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
+    let sizes = toolkit::chrome::Chrome::of(measure.0).style;
     let top = if content.frame.is_some() {
-        TITLEBAR
+        sizes.title_bar_height as f32
     } else {
         0.0
     };
@@ -1486,11 +1500,13 @@ pub(crate) fn layout(
         pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
         bounds.max,
     );
-    // The close button: 28 x 24, 11 in from the right of the title bar.
     let close = content.frame.is_some().then(|| {
         Rect::from_center_size(
-            pos2(bounds.right() - 11.0 - 14.0, bounds.top() + TITLEBAR / 2.0),
-            vec2(28.0, 24.0),
+            pos2(
+                bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32,
+                bounds.top() + top / 2.0,
+            ),
+            Vec2::splat(sizes.control as f32),
         )
     });
     let mut builder = Builder {

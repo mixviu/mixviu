@@ -192,11 +192,8 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-pub fn metrics(density: Density) -> design::collection::Metrics {
-    match density {
-        Density::Compact => design::collection::COMPACT,
-        Density::Comfortable => design::collection::COMFORTABLE,
-    }
+pub fn metrics(ui: &Ui, _density: Density) -> design::collection::Metrics {
+    collection::metrics(ui)
 }
 
 pub fn cell_font(
@@ -218,7 +215,7 @@ pub fn cell_insets(metrics: design::collection::Metrics, markers: usize) -> f32 
 }
 /// The height of one row, including any room needed by accessibility text scaling.
 pub fn row_height(ui: &Ui, density: Density) -> f32 {
-    collection::height(ui, metrics(density))
+    collection::height(ui, metrics(ui, density))
 }
 
 /// The keyboard focus target of the table with target id `id`.
@@ -622,7 +619,10 @@ impl<'a> DataTable<'a> {
                 action_focus,
                 viewport_id,
             };
-            let (offset, view_height) = self.table(ui, rows, &layout, &mut context, &mut events);
+            let available = ui.available_width();
+            let (offset, view_height) = crate::pane_scroll::table(ui, |ui| {
+                self.table(ui, available, rows, &layout, &mut context, &mut events)
+            });
             if inline {
                 let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
                 for event in &mut events {
@@ -668,6 +668,7 @@ impl<'a> DataTable<'a> {
     fn table(
         &self,
         ui: &mut Ui,
+        available: f32,
         rows: &dyn Rows,
         pass: &Pass,
         context: &mut Option<ContextMenu<'a>>,
@@ -686,7 +687,7 @@ impl<'a> DataTable<'a> {
             action_focus,
             viewport_id,
         } = *pass;
-        let metrics = metrics(self.state.density);
+        let metrics = metrics(ui, self.state.density);
         // TableBuilder owns the row backgrounds, including across cell gaps.
         let chrome = Chrome::of(ui.ctx());
         ui.visuals_mut().selection.bg_fill = chrome.palette.menu_highlight;
@@ -699,7 +700,6 @@ impl<'a> DataTable<'a> {
         let half_gap = ui.spacing().item_spacing.x / 2.0;
         ui.visuals_mut().widgets.noninteractive.bg_stroke.color = Color32::TRANSPARENT;
         let last = columns.len().saturating_sub(1);
-        let available = ui.available_width();
         let sense = if self.drag.is_some() {
             Sense::click_and_drag()
         } else {
@@ -1247,8 +1247,8 @@ fn inline_row(
     }
     let response = row.response();
     let painter = ui.painter().with_clip_rect(clip);
-    let metrics = design::collection::COMPACT;
     let chrome = Chrome::of(ui.ctx());
+    let metrics = design::collection::Metrics::of(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
     let left = rect.left() + metrics.pad;
     let galley = line(
@@ -1268,7 +1268,7 @@ fn inline_row(
             .ctx
             .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
         if focused {
-            collection::focus_at(&painter, rect, design::collection::ROW_RADIUS, &chrome);
+            collection::focus_at(&painter, rect, chrome.style.control_radius as f32, &chrome);
         }
         return response
             .clicked()

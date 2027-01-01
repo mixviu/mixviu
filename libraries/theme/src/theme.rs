@@ -667,17 +667,15 @@ impl Theme {
                     .copied()
             };
             if let (Some(xs), Some(sm)) = (step(1), step(2)) {
-                style.item_spacing_x = sm;
-                style.item_spacing_y = xs.max(sm * 0.75);
+                style.space_md = sm;
+                style.space_snug = xs.max(sm * 0.75);
             }
             if let (Some(sm), Some(md)) = (step(2), step(4)) {
-                style.button_padding_x = md + sm / 2.0;
-                style.button_padding_y = sm;
-                style.window_margin = md.round();
-                style.menu_margin = (md * 0.75).round();
+                style.space_sm = sm;
+                style.space_lg = md.round();
             }
             if let Some(xl) = step(9) {
-                style.interact = xl;
+                style.control_small = xl;
             }
             let px = |name: &str| {
                 dictionary
@@ -1113,7 +1111,7 @@ mod tests {
         assert_eq!(theme.dictionary().style, None);
         let style = theme.style();
         assert_eq!(style.radius, 4, "the source's six-pixel radius metric");
-        assert_eq!(style.window_margin, 8.0, "the source's spacing scale");
+        assert_eq!(style.space_lg, 8.0, "the source's spacing scale");
         assert_eq!(style.widgets, design::family::style::Widgets::Chrome);
         assert_eq!(
             style.scroll_bars,

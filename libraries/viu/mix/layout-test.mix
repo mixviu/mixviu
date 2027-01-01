@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$l=require("layout.mix")
+fn check($ok,$why)
+  if not $ok then raise("TEST",$why) end
+end
+fn refuses($build,$expected)
+  $message=""
+  try
+    $build()
+  catch $err
+    $message=$err
+  end
+  for $word in $expected
+    check(contains($message,$word),"Expected "..$word.." in "..$message)
+  end
+end
+
+$root=$l.card("root",["left","main"],{spacing:"joined"})
+$left=$l.side_list("left","Places","tree")
+$main=$l.pane("main",["Preview"],["tools","form","empty","line","bottom"],{leading:"toggle"})
+$parts=[$root,$left,$main,$l.tool_row("tools",["refresh"],{spacing:"compact"}),
+  $l.field_row("form","input","add"),$l.empty_state("empty","Choose an item"),
+  $l.rule("line"),$l.footer("bottom",["error"]),$l.notice("error","Check input",{tone:"error"}),
+  {tree:{widget:"text",text:"Places"},toggle:{widget:"text",text:"Hide"},refresh:{widget:"text",text:"Refresh"},
+    input:{widget:"text",text:"Name"},add:{widget:"text",text:"Add"}}]
+$source=$l.document("sample","sample",$parts)
+$n=data_parse(before(after($source,"```mix\n"),"\n```"))
+check(deep_eq($n,$l.nodes($parts)),"round trip")
+check($n.main.leading=="toggle" and $n.main.children[0]=="toggle" and $n.left.frame=="sidebar","headers")
+check($n.root.gap=="design.spacing_none" and $n.tools.gap=="design.space_snug","named spacing")
+check($n.form.cross_align=="center" and deep_eq($n.form.children,["input","add"]),"field order")
+check($n.empty.definition.properties.weak and $n.error.definition.properties.role=="error","text styles")
+check($n.line.definition.id=="line" and $n.bottom.native_spacing,"rule and footer")
+check($l.badge("count","3").properties.small,"count")
+$bar=$l.pane_toggle("folders","toggle","Folders",{in_section:true,selected:false})
+check($bar.kind=="command-bar" and $bar.initial[0].checked==false,"fixed header")
+$icon=$l.pane_toggle("folders","toggle","Folders",{enabled:false})
+check($icon.kind=="button" and $icon.properties.enabled==false,"content header")
+for $kind in ["about","shortcuts","confirm","prompt"]
+  $opts={title:"Sample",instance:$kind}
+  if $kind=="shortcuts" then $opts.grid=[] end
+  if $kind=="prompt" then $opts.fields=[{id:"name",label:"Name"}] end
+  if $kind=="confirm" or $kind=="prompt" then $opts.choices=[{id:"ok",label:"OK",default:true}] end
+  $overlay=$l.dialog("ask","sample.intent",$kind,$opts)
+  $v=$overlay.definition.initial
+  check($overlay.command=="sample.intent" and $overlay.definition.id=="ask" and $v.open and $v.instance==$kind,$kind)
+  check($v.choices[0].id==(if $opts.choices==nil then "close" else "ok" end),"choice for "..$kind)
+end
+refuses(fn()=$l.document("sample","sample",[$root,$root]),["Duplicate","root"])
+refuses(fn()=$l.document("sample","sample",[$root]),["missing child","left"])
+refuses(fn()=$l.card("body",[],{pixels:true}),["card","pixels","spacing","inset"])
+refuses(fn()=$l.tool_row("tools",[],{spacing:"wide"}),["tool_row","spacing","wide","compact"])
+refuses(fn()=$l.dialog("ask","sample.intent","about",{fields:[]}),["dialog","about","fields","body"])
+refuses(fn()=$l.nodes([{second:{widget:"control",definition:$l.badge("first","1")}}]),["Control id","second"])
+print("layout parts pass")

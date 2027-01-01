@@ -5,9 +5,9 @@ citizen: files
 ---
 ```mix
 {
- root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:\"content\",measure:true,separator:false,max_fraction:0.4},\"location-row\":{edge:\"top\",size:\"content\"},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\"}}"},
+ root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:\"content\",measure:true,separator:false,max_fraction:0.48},\"location-row\":{edge:\"top\",size:\"content\"},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\"}}"},
  form:{widget:"control",on_intent:"chooser.intent",definition:{id:"form",kind:"dialog-form",label:"",initial:{open:false,title:"",body:"",field:null,choices:[]},properties:{style:"gold"}}},
- "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["name-row","controls-scroll"],gap:"= $model.__viu_metrics.dialog_field_gap",padding_x:"= 3*$model.__viu_metrics.dialog_field_gap",padding_top:"design.space_md",padding_bottom:"design.space_md"},
+ "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["name-row","controls-scroll"],gap:"design.space_sm",padding_x:"design.space_roomy",padding_top:"design.space_md",padding_bottom:"design.space_md"},
  "controls-scroll":{widget:"column",hidden:"= $model.option_rows == 0",children:["options-row"],scroll:true},
  "options-row":{widget:"row",fill:true,children:["options"]},
  "name-row":{widget:"row",fill:true,cross_align:"center",children:["name-cell","filter","footer"],gap:"design.space_md",padding:0},
@@ -18,7 +18,7 @@ citizen: files
  cancel:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[0]"},
  accept:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[1]"},
  options:{widget:"control",on_intent:"chooser.intent",definition:{id:"options",kind:"form-fields",label:"",initial:[]}},
- "location-row":{widget:"row",fill:true,enabled:"= $model.values.form.open != true",children:["places-toggle","location-cell","up"],cross_align:"center",padding_x:"= 2*$model.__viu_metrics.dialog_field_gap",padding_top:"= $model.__viu_metrics.dialog_field_gap",gap:"= $model.__viu_metrics.dialog_field_gap"},
+ "location-row":{widget:"row",fill:true,enabled:"= $model.values.form.open != true",children:["places-toggle","location-cell","up"],cross_align:"center",padding_x:"design.space_md",padding_top:"design.space_sm",gap:"design.space_sm"},
  "places-toggle":{widget:"control",on_intent:"chooser.intent",definition:"= $model.places_toggle"},
  up:{widget:"control",on_intent:"chooser.intent",definition:"= $model.up"},
  "location-cell":{widget:"column",fill:true,children:["location"]},

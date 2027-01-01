@@ -1184,6 +1184,20 @@ pub fn validate_lengths(id: &str, node: &Node) -> Vec<Diagnostic> {
         {
             check_port_value(id, node.line, port, value, &mut out);
         }
+        if node.family == "text" && key == "fit" && !schema::valid_text_fit(value, false) {
+            out.push(Diagnostic::error(
+                "text-fit-range",
+                node.line,
+                format!("{id}: invalid text fit range. Use {{min, max}} with positive pixel sizes and min at most max"),
+            ));
+        }
+        if key == "background_inset" && !schema::valid_background_inset(value, false) {
+            out.push(Diagnostic::error(
+                "port-type",
+                node.line,
+                format!("background_inset on {id} requires four finite nonnegative lengths"),
+            ));
+        }
     }
     check_layout_bounds(id, node, &mut out);
     out
@@ -1228,7 +1242,11 @@ fn minimum_cells(n: &RawNode) -> usize {
         .and_then(JsonValue::as_array)
         .map(|rs| {
             rs.iter()
-                .filter_map(|r| r.get("cells").and_then(JsonValue::as_array).map(Vec::len))
+                .map(|r| {
+                    r.get("cells")
+                        .and_then(JsonValue::as_array)
+                        .map_or(0, Vec::len)
+                })
                 .min()
                 .unwrap_or(usize::MAX)
         })

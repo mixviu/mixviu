@@ -279,10 +279,10 @@ fn show_text_item(
     backing: Option<egui::Color32>,
     fill_box: bool,
 ) -> egui::Rect {
-    const PADDING: f32 = 12.;
+    let padding = toolkit::chrome::Chrome::of(ui.ctx()).style.space_roomy as f32;
     // Reserve the backing's place in the paint list before laying out the text.
     let index = ui.painter().add(egui::Shape::Noop);
-    let mut content = bounds.shrink(PADDING).intersect(bounds);
+    let mut content = bounds.shrink(padding).intersect(bounds);
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
     // Let the label emit all its rows so the backing can fit their ink.
     content_ui.set_clip_rect(egui::Rect::from_min_max(
@@ -306,13 +306,13 @@ fn show_text_item(
         if !ink.is_positive() {
             return egui::Rect::NOTHING;
         }
-        let needed_height = ink.height() + 2. * PADDING;
+        let needed_height = ink.height() + 2. * padding;
         let original_height = bounds.height();
         let height = original_height.max(needed_height.min(max_height));
         if height > original_height {
             bounds.max.y = bounds.top() + height;
         }
-        content = bounds.shrink(PADDING).intersect(bounds);
+        content = bounds.shrink(padding).intersect(bounds);
         let overflow = needed_height > height;
         let dy = if overflow {
             content.top() - ink.top()
@@ -340,7 +340,7 @@ fn show_text_item(
     });
     // Sized cards fill their box. The other backings hug the visible ink.
     let rect = if text_rect.is_positive() && !fill_box {
-        text_rect.expand(PADDING).intersect(bounds)
+        text_rect.expand(padding).intersect(bounds)
     } else {
         bounds
     };

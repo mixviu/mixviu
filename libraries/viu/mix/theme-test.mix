@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$theme=require("theme.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("THEME_TEST",$msg) end
+end
+
+-- Scheme list and labels come from the design source, in canonical order.
+$schemes=$theme.schemes()
+check(deep_eq($schemes,["ocean","crimson","stone","forest","sunset","mono"]),"schemes order and members: "..json_encode($schemes))
+$labels=$theme.scheme_labels()
+check(deep_eq($labels,[["ocean","Ocean"],["crimson","Crimson"],["stone","Stone"],["forest","Forest"],["sunset","Sunset"],["mono","Mono"]]),"scheme labels: "..json_encode($labels))
+
+-- Allowed map carries design schemes and the 5 axes.
+$allowed=$theme.allowed()
+check(deep_eq($allowed.scheme,$schemes),"allowed.scheme matches schemes()")
+check(deep_eq($allowed.mode,["light","dark"]),"allowed.mode")
+check(deep_eq($allowed.style,[]),"allowed.style is empty")
+check(deep_eq($allowed.decorations,["auto","csd","ssd"]),"allowed.decorations")
+check(deep_eq($allowed.caption_side,["auto","left","center","right"]),"allowed.caption_side")
+
+-- Atomic theme_edit: valid edits apply, invalid mixed-axis edits leave choice untouched.
+$choice={scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil}
+$bad=$theme.theme_edit($choice,{scheme:"ocean",style:"invalid"})
+check(not $bad.ok and $bad.error_code=="ARGUMENT" and $bad.hint!=nil,"invalid mixed-axis edit rejected with ARGUMENT and hint")
+check($choice.scheme==nil,"failed mixed-axis edit must not mutate choice")
+$bad_type=$theme.theme_edit($choice,{scheme:42})
+check(not $bad_type.ok and $bad_type.error_code=="ARGUMENT" and contains($bad_type.message,"must be a name or null"),"non-string rejected")
+$bad_retired=$theme.theme_edit($choice,{scheme:"studio"})
+check(not $bad_retired.ok and $bad_retired.error_code=="ARGUMENT" and contains($bad_retired.hint.reason,"ocean"),"retired scheme rejected with valid hint")
+$ok=$theme.theme_edit($choice,{scheme:"forest",mode:"light",decorations:"csd",caption_side:"left"})
+check($ok.ok and $ok.choice.scheme=="forest" and $ok.choice.mode=="light" and $ok.choice.decorations=="csd" and $ok.choice.caption_side=="left","valid multi-axis edit applies")
+$cleared=$theme.theme_edit($ok.choice,{scheme:nil,mode:nil})
+check($cleared.ok and $cleared.choice.scheme==nil and $cleared.choice.mode==nil and $cleared.choice.decorations=="csd","null clears axis while keeping others")
+
+-- Custom allowed override (used by prefs from settings.describe).
+$custom=$theme.theme_edit({mode:nil},{mode:"auto"},merge($allowed,{mode:["dark","light","auto"]}))
+check($custom.ok and $custom.choice.mode=="auto","custom allowed map honoured")
+
+-- 5-axis checked logic across standard and custom field names.
+check($theme.is_theme_action("view.theme.ocean"),"view.theme.ocean is theme action")
+check($theme.is_theme_action("view.captions.left"),"view.captions.left is theme action")
+check(not $theme.is_theme_action("view.mode"),"view.mode toggle is not a 3-part axis action")
+check(not $theme.is_theme_action("file.quit"),"file.quit is not theme action")
+
+$c={scheme:nil,mode:"light",style:nil,decorations:nil,caption_side:"right"}
+check($theme.axis_checked("view.theme.session",$c)==true,"nil scheme checks session")
+check($theme.axis_checked("view.theme.ocean",$c)==false,"nil scheme unchecks ocean")
+check($theme.axis_checked("view.mode.light",$c)==true,"light checks light")
+check($theme.axis_checked("view.mode.session",$c)==false,"light unchecks session")
+check($theme.axis_checked("view.decorations.auto",$c)==true,"nil decorations checks auto")
+check($theme.axis_checked("view.decorations.csd",$c)==false,"nil decorations unchecks csd")
+check($theme.axis_checked("view.captions.right",$c)==true,"right checks right")
+check($theme.axis_checked("view.captions.auto",$c)==false,"right unchecks auto")
+check($theme.axis_checked("view.mode",$c)==nil,"view.mode returns nil")
+check($theme.axis_checked("view.captions.left",{captions:"left"},{captions:"captions"})==true,"custom field map works for captions")
+check($theme.axis_checked("view.theme.mono",{theme:"mono"},{theme:"theme"})==true,"custom field map works for theme")
+
+-- action_edit maps view.<axis>.<value> and view.mode toggle.
+check(deep_eq($theme.action_edit("view.theme.ocean"),{scheme:"ocean"}),"action_edit scheme")
+check(deep_eq($theme.action_edit("view.theme.session"),{scheme:nil}),"action_edit session -> nil")
+check(deep_eq($theme.action_edit("view.captions.center"),{caption_side:"center"}),"action_edit caption_side")
+check(deep_eq($theme.action_edit("view.mode","dark"),{mode:"light"}),"action_edit view.mode flips dark->light")
+check(deep_eq($theme.action_edit("view.mode","light"),{mode:"dark"}),"action_edit view.mode flips light->dark")
+check($theme.action_edit("file.quit")==nil,"action_edit non-theme -> nil")
+
+-- theme_rows builds Ced-style Theme submenu from design schemes.
+$rows=$theme.theme_rows({theme:"stone",decorations:"csd",captions:nil},{theme:"theme",captions:"captions"})
+check(any($rows,fn($r)=$r.id=="view.theme.stone" and $r.checked==true and $r.label=="Stone"),"theme_rows checks stone")
+check(any($rows,fn($r)=$r.id=="view.theme.session" and $r.checked==false),"theme_rows unchecks session")
+check(any($rows,fn($r)=$r.id=="view.decorations.csd" and $r.checked==true),"theme_rows checks csd")
+check(any($rows,fn($r)=$r.id=="view.captions.auto" and $r.checked==true),"theme_rows checks captions auto")
+
+-- apply_theme_changed preserves app theme pins and ignores nil pins.
+$eff={scheme:"ocean",mode:"dark",style:"mixviu"}
+check(deep_eq($theme.apply_theme_changed($eff),$eff),"no pin passes effective theme through")
+check($theme.apply_theme_changed($eff,{mode:"light"}).mode=="light","map mode pin overrides effective mode")
+check($theme.apply_theme_changed($eff,{mode:nil,scheme:"forest"}).mode=="dark" and $theme.apply_theme_changed($eff,{mode:nil,scheme:"forest"}).scheme=="forest","nil pin preserves effective axis while non-nil pin overrides")
+check($theme.apply_theme_changed($eff,"light").mode=="light","string pin overrides effective mode")
+
+print("theme.mix tests passed")

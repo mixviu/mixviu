@@ -141,6 +141,63 @@ fn look_context(axes: &Axes) -> Result<design::DesignContext, Diagnostic> {
     })
 }
 
+/// The desktop's named lengths, in the order the toolkit applies them.
+/// Resolve only on an explicit sizes read. The sealed projection deliberately
+/// excludes geometry and cannot supply these values.
+pub fn sizes(
+    values: &Values,
+    embedded_source: &str,
+    keys: &[String],
+) -> Result<BTreeMap<String, f64>, Vec<Diagnostic>> {
+    let look = Look::of(values);
+    let appearance = &look.appearance;
+    let doc = parsed(appearance.source.as_deref().unwrap_or(embedded_source))?;
+    let context = look_context(&Axes {
+        look: &look,
+        scheme: appearance.scheme.clone(),
+        mode: look.mode().0,
+        contrast: appearance.contrast.clone(),
+        app: None,
+    })
+    .map_err(|e| vec![e])?;
+    let design::DesignCompileResult::Success(compiled) = design::compile_design(&doc, context)
+    else {
+        return Err(vec![error("appearance.source", "Cannot compile design")]);
+    };
+    let raw = compiled
+        .candidate
+        .dictionary()
+        .style
+        .ok_or_else(|| vec![error("appearance.source", "Design has no style family")])?;
+    let geometry = look.geometry();
+    let usable =
+        crate::registry::usable_tunes(look.tune.0.iter().map(|(key, value)| (key.as_str(), value)));
+    let overlay = crate::registry::style_overlay(raw, geometry, &usable, |_, _| {});
+    let mut tuned = raw
+        .with_values(&overlay)
+        .map_err(|_| vec![error("appearance.source", "Invalid style geometry")])?;
+    let ui = design::active_typography(
+        Some(compiled.candidate.typography()),
+        design::TypographyRole::Ui,
+    );
+    let interface = appearance
+        .font_size
+        .map_or(1.0, |size| size as f32 / ui.font_size as f32);
+    tuned.body_size *= look.text_scale;
+    tuned.body_size *= f64::from(interface);
+    tuned.mono_size *= look.text_scale;
+    let tokens = design::geometry::legacy_lengths(tuned, geometry.density).values();
+    keys.iter()
+        .map(|name| {
+            let size = match tokens.get(design::size_names::canonical(name)) {
+                Some(design::StyleValueSource::Number(n)) => *n,
+                _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
+            };
+            Ok((name.clone(), size))
+        })
+        .collect()
+}
+
 /// Every context's effective look, from `values` with the profile's pinned
 /// `embedded_source`. The values are validated first: an invalid record is
 /// refused, never resolved around.

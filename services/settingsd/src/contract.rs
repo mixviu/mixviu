@@ -160,6 +160,18 @@ impl Authority {
                 }
                 answer
             }
+            View::Sizes => {
+                let keys = request.keys.as_deref().filter(|keys| {
+                    !keys.is_empty() && request.prefix.is_none() && request.prefixes.is_none()
+                }).ok_or_else(|| json!({"status":"validation_failed","message":"sizes requires exact keys"}))?;
+                let sizes = settings::resolve::values::sizes(
+                    &self.accepted.values,
+                    &self.accepted.embedded_source,
+                    keys,
+                )
+                .map_err(|d| json!({"status":"validation_failed","diagnostics":d}))?;
+                json!({"sizes":sizes,"stale":self.stale})
+            }
             View::Look => json!({"look": self.look()}),
             View::Snapshot => json!({
                 "snapshot": self.snapshot_v3()?,
@@ -275,6 +287,32 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn targeted_sizes_are_resolved_and_require_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let authority = Authority::new(store, accepted).unwrap();
+        let read = |keys: Value| {
+            authority.read(
+                serde_json::from_value(json!({
+                    "binding":binding,"view":"sizes","keys":keys
+                }))
+                .unwrap(),
+            )
+        };
+        let reply = read(json!(["push_height", "collection_row"])).unwrap();
+        assert_eq!(reply["sizes"].as_object().unwrap().len(), 2);
+        assert_eq!(reply["sizes"]["push_height"], 32.0);
+        assert_eq!(reply["sizes"]["collection_row"], 30.0);
+        assert!(read(json!([])).is_err());
+        assert!(read(json!(["missing"])).is_err());
+    }
 
     #[test]
     fn legacy_topic_wire_golden() {

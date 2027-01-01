@@ -84,16 +84,6 @@ fn parse_routes($doc)
   return sort_by($out, function ($r) = $r.metric)
 end
 
--- Whether the loader's scenes.changed inventory shows scene $name open:
--- true or false, or nil when the inventory cannot be read.
-fn popup_open($inventory, $name)
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return nil end
-  for each $row in $inventory.scenes
-    if type($row) == "map" and $row.name == $name and $row.open == true then return true end
-  end
-  return false
-end
-
 -- One snapshot for models.network(). net_state() blocks for up to 2 s and
 -- each tool for up to 3 s: call this from an async handler only.
 fn snapshot()

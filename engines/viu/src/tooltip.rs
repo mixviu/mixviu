@@ -4,8 +4,6 @@
 use crate::view::tip::Tip;
 use std::sync::Arc;
 
-pub use design::tooltip::SHADOW_MARGIN as MARGIN;
-
 #[derive(Clone, Debug)]
 pub enum Message {
     Replace(Tip),
@@ -85,10 +83,11 @@ impl TooltipUi {
         let ink = crate::view::colour(palette.base.foreground);
         let border = crate::view::colour(palette.border);
         let full = ui.max_rect();
-        let card = full.shrink(MARGIN);
+        let style = theme.style();
+        let card = full.shrink(style.tooltip_shadow_margin as f32);
         let painter = ui.painter();
         let laid = self.tip.layout(&ctx, self.viewport_width, self.scale());
-        let radius = design::tooltip::RADIUS;
+        let radius = style.control_radius as f32;
         painter.add(ui.visuals().popup_shadow.as_shape(card, radius));
         laid.paint(painter, card, surface, ink, border);
         // The well stays visible until the bounded Bus capture supplies pixels.

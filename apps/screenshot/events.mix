@@ -3,7 +3,7 @@
 -- version: 0.2.0
 $op=require("operations.mix");$states=require("state.mix");$registry=require("registry.mix");$store=require("storage.mix")
 $journal=require("journal.mix")
-$macros=require("macros.mix")
+$macros=require("../../libraries/viu/mix/macro-policy.mix")
 $record=require("recording.mix")
 fn recording_completed($s,$d)
   $out=$d.body;$held=$s.pending_reply;$op_name=$s.job
@@ -85,9 +85,9 @@ fn recording_completed($s,$d)
   end
   return $s
 end
-fn completed($s,$d,$service)
+fn completed($s,$d,$service,$send_reply=nil)
   if $d.tag.id=="screenshot-raise" then return $s end
-  if starts_with($d.tag.id,"screenshot-macro-") then return $macros.completed($s,$d) end
+  if starts_with($d.tag.id,"screenshot-macro-") then return $macros.macro_completed($s,$d) end
   if $d.tag.id=="screenshot-events" then return $journal.completed($s,$d) end
   if $d.tag.id=="screenshot-preview" then
     if not ($s.rendering ?? false) or $d.tag.owner!=$s.render_revision then return $s end
@@ -127,13 +127,17 @@ fn completed($s,$d,$service)
     $message=$out.message ?? json_encode($out)
     $s.status=if $code=="CANCELLED" then "Screenshot cancelled" elif contains($message,"selection timeout") then "Nothing was selected" elif contains($message,"selection cancelled") then "Screenshot cancelled" else "Error: "..$message end
     $body={error_code:$code,message:$message}
+    if $out.reason!=nil then $body.reason=$out.reason end
+    if $out.hint!=nil then $body.hint=$out.hint end
     if $pending.op=="export" then $s.after=nil end
   end
   if $pending.op=="copy" then try remove($pending.path) catch $m end end
   if $out.restore_failed ?? false then
     $s.status="The window could not be brought back. Press Print or use the taskbar.";$body.restore_failed=true
   end
-  if $held!=nil then viu_reply("send",$held,$rc,$body) end
+  if $held!=nil then
+    if $send_reply!=nil then $send_reply($held,$rc,$body) else viu_reply("send",$held,$rc,$body) end
+  end
   if $pending.op=="capture" then $s=$op.refresh($s) end
   if $s.ui.dialog==nil and $s.after!=nil then
     $after=$s.after;$s.after=nil;$s=$op.request($s,$after)

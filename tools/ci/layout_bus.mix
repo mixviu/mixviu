@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$settings=require("../../libraries/settings/mix/scoped.mix")
+fn binding()
+  return $settings.binding(env("MIX_INSTANCE",nil))
+end
+fn query($service,$command,$body)
+  send $service $command body=$body timeout=10
+  return {code:$rc,body:$reply ?? $result}
+end

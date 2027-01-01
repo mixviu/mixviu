@@ -100,10 +100,10 @@ fn a_port_that_a_bound_control_does_not_have_is_an_error() {
         )
     };
     assert_eq!(errors(&scene("")), []);
-    let refused = errors(&scene(", fill: \"dock\""));
+    let refused = errors(&scene(", edge: \"dock\""));
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0].code, "unknown-port");
-    assert_eq!(refused[0].message, "unknown port fill on root");
+    assert_eq!(refused[0].message, "unknown port edge on root");
 }
 
 /// Two faults that a look at the authored nodes alone does not show.

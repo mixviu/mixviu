@@ -475,10 +475,7 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
         let (toast, notes) = fixture.paired_layout(380, 1.);
         for surface in [toast, notes] {
             let ink = surface.ink["action 1"];
-            assert_eq!(
-                surface.fonts["action 1"],
-                design::family::button::LABEL_SIZE * scale as f32
-            );
+            assert_eq!(surface.fonts["action 1"], 13.0 * scale as f32);
             for role in ["action 1", "card"] {
                 let rect = surface.rects[role];
                 assert!(

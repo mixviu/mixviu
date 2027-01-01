@@ -85,7 +85,7 @@ pub enum PairOverrideDisposition<'a> {
 pub struct ResolvedDictionary {
     /// Absent at the defaults so historical dictionaries remain exact.
     pub role_tint: Option<crate::role_tint::Recipe>,
-    /// Compatibility-filled names and the immutable version that supplied them.
+    /// Default-filled names and their supplier (a compatibility version or `house-form`).
     pub defaulted: BTreeMap<String, String>,
     pub terminal: Option<crate::compat::Terminal>,
     pub colours: ResolvedColours,
