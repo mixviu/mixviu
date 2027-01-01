@@ -370,14 +370,7 @@ fn switch_centre(
 }
 
 impl RoundSwitch {
-    pub fn paint(
-        self,
-        painter: &egui::Painter,
-        track: Rect,
-        id: egui::Id,
-        on: bool,
-        motion: bool,
-    ) {
+    pub fn paint(self, painter: &egui::Painter, track: Rect, id: egui::Id, on: bool, motion: bool) {
         let centre = switch_centre(painter, track, id, on, motion, self.inset);
         let radius = track.height() / 2.0;
         painter.rect_filled(track, radius, if on { self.on } else { self.off });
@@ -442,9 +435,9 @@ impl Widget for Switch<'_> {
                 RoundSwitch {
                     on: appearance.on,
                     off: appearance.off,
-                    hover: response.hovered().then(|| {
-                        Stroke::new(chrome.style.hairline_width as f32, appearance.hover)
-                    }),
+                    hover: response
+                        .hovered()
+                        .then(|| Stroke::new(chrome.style.hairline_width as f32, appearance.hover)),
                     thumb: appearance.thumb,
                     thumb_radius: chrome.style.toggle_knob as f32,
                     inset,

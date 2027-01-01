@@ -5426,9 +5426,8 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        let radius = num(node, "radius").unwrap_or_else(|| {
-            toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
-        });
+        let radius = num(node, "radius")
+            .unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32);
         row::outline(ui.painter(), node, rect.shrink(0.5), radius, outline);
     }
 }

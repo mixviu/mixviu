@@ -13,9 +13,7 @@ use serde_json::{Value, json};
 
 pub(crate) use super::flex::font;
 use super::flex::{Placed, Source};
-use super::{
-    Route, SceneMessage, SceneUi, colour, field_id, flag, hex, linear, number,
-};
+use super::{Route, SceneMessage, SceneUi, colour, field_id, flag, hex, linear, number};
 use crate::templates::text as port_text;
 
 #[cfg(test)]
@@ -427,8 +425,13 @@ pub(crate) fn paint(
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
-                    let viu::view::row::Colours { normal, hover, selected } =
-                        viu::view::row::Colours::panel(&node, |role| panel_colour(&scene.panel, role));
+                    let viu::view::row::Colours {
+                        normal,
+                        hover,
+                        selected,
+                    } = viu::view::row::Colours::panel(&node, |role| {
+                        panel_colour(&scene.panel, role)
+                    });
                     let radius = number(&node, "radius").unwrap_or(0.0);
                     let clickable = node.ports.contains_key("on_click")
                         || node.ports.contains_key("on_hover")
@@ -522,7 +525,13 @@ pub(crate) fn paint(
                             panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
-                            viu::view::row::outline(&painter, &node, background_rect, radius, border);
+                            viu::view::row::outline(
+                                &painter,
+                                &node,
+                                background_rect,
+                                radius,
+                                border,
+                            );
                         }
                     }
                 }

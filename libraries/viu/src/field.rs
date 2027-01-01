@@ -16,7 +16,9 @@ impl<'a> Field<'a> {
     pub fn read(get: impl Fn(&str) -> Option<&'a Value>) -> Self {
         let flag = |name| get(name).and_then(Value::as_bool).unwrap_or(false);
         Self {
-            hint: get("placeholder").and_then(Value::as_str).unwrap_or_default(),
+            hint: get("placeholder")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
             password: flag("password"),
             search: flag("search"),
             invalid: flag("invalid"),
