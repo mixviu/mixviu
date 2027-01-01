@@ -649,6 +649,8 @@ pub struct Mirror {
     /// `meta.saved_rev` came from the service (a save reply, a reload, an
     /// `edit.list` row), not the open-time guess.
     saved_known: bool,
+    /// The open reply had no text: what is known until the first snapshot.
+    opened_empty: bool,
     last_remote: Option<RemoteMark>,
     phase: Phase,
     completed: Completed,
@@ -690,6 +692,7 @@ impl Mirror {
             detached_copy: None,
             meta: meta_of(open),
             saved_known: false,
+            opened_empty: open.bytes == 0,
             last_remote: None,
             phase: Phase::Bootstrapping {
                 buffered: Vec::new(),
@@ -1289,6 +1292,7 @@ impl Mirror {
         self.rev = open.rev;
         self.meta = meta_of(open);
         self.saved_known = false;
+        self.opened_empty = open.bytes == 0;
         self.abandon_pipeline();
         self.completed = Completed::default();
         self.cursors.clear();
@@ -1338,7 +1342,7 @@ impl Mirror {
             (p, t.len() - s, mine[p..m.len() - s].to_string())
         };
         if a == b && ins.is_empty() {
-            self.detached_copy = None;
+            self.drop_detached_copy();
             return step;
         }
         self.keep_count += 1;
@@ -1385,7 +1389,7 @@ impl Mirror {
 
     /// "Take the service's": drop the detached copy.
     pub fn take_theirs(&mut self) -> Step {
-        self.detached_copy = None;
+        self.drop_detached_copy();
         Step::default()
     }
 
@@ -2036,10 +2040,24 @@ impl Mirror {
         self.meta.dirty = self.is_dirty();
     }
 
+    fn drop_detached_copy(&mut self) {
+        self.detached_copy = None;
+        self.meta.dirty = self.is_dirty();
+    }
+
     /// The service's own rule: a scratch that nobody has typed in or saved is
-    /// clean. Seeded text and recovered contents are not.
+    /// clean. Seeded text and recovered contents are not. Nor is a scratch that
+    /// came back empty while the draft is kept here: only this copy has it.
     fn is_dirty(&self) -> bool {
-        let untouched = self.meta.saved_rev.is_none() && self.rev == 0 && self.text.is_empty();
+        let empty = if matches!(self.phase, Phase::Live) {
+            self.text.is_empty()
+        } else {
+            self.opened_empty
+        };
+        let untouched = empty
+            && self.rev == 0
+            && self.meta.saved_rev.is_none()
+            && self.detached_copy.is_none();
         self.pending() > 0
             || self.meta.recovered
             || (self.meta.saved_rev != Some(self.rev) && !untouched)
@@ -2087,7 +2105,7 @@ impl Mirror {
                 k.done.push((wire.op_id, rev));
                 if k.stages.is_empty() {
                     self.keep = None;
-                    self.detached_copy = None;
+                    self.drop_detached_copy();
                 } else {
                     self.keep_next_stage(rev);
                 }

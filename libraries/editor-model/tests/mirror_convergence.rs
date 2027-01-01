@@ -996,37 +996,73 @@ fn saved_state_follows_the_list_row_and_never_goes_back() {
     );
 }
 
+/// A scratch as the service opens it: no path, never saved.
+fn scratch(fake: &mut FakeEditd, args: Value) -> wire::OpenReply {
+    let open = fake.handle("local:ced", "edit.open", &args);
+    assert_eq!(open.rc, 0, "open: {}", open.body);
+    serde_json::from_value(open.body).unwrap()
+}
+
+fn type_x(net: &mut Net) -> Step {
+    let e = LocalEdit {
+        items: vec![(0..0, "x".into())],
+        coalesce: true,
+        caret_after: Selection { anchor: 1, head: 1 },
+    };
+    net.mirror
+        .local_edit(e, Intent::ui(1), &mut net.ids)
+        .unwrap()
+}
+
 #[test]
 fn an_untouched_scratch_is_clean() {
-    // What Ced gets for a new document: the list row has no saved rev.
-    let mut net = Net::new("", Some(DOC), 1, None);
+    let mut net = Net::new("", None, 1, None);
     net.mirror.note_saved(None, false);
     assert!(!net.mirror.meta().dirty, "nobody has typed yet");
-    net.mirror.note_saved(None, true);
-    assert!(net.mirror.meta().dirty, "recovered contents");
-
-    let mut net = Net::new("", Some(DOC), 1, None);
-    net.mirror.note_saved(None, false);
-    let (step, _) = net
-        .mirror
-        .local_edit(
-            LocalEdit {
-                items: vec![(0..0, "x".into())],
-                coalesce: true,
-                caret_after: Selection { anchor: 1, head: 1 },
-            },
-            Intent::ui(1),
-            &mut net.ids,
-        )
-        .unwrap();
+    let step = type_x(&mut net);
     assert!(net.mirror.meta().dirty, "the first key");
     net.process(step);
     net.mirror.note_saved(None, false);
     assert!(net.mirror.meta().dirty, "a late list row keeps the mark");
 
-    let mut net = Net::new("seed", Some(DOC), 1, None);
+    let mut net = Net::new("", None, 1, None);
+    net.mirror.note_saved(None, true);
+    assert!(net.mirror.meta().dirty, "recovered contents");
+
+    let mut net = Net::new("seed", None, 1, None);
     net.mirror.note_saved(None, false);
     assert!(net.mirror.meta().dirty, "text that it was opened with");
+}
+
+#[test]
+fn before_the_first_snapshot_the_open_reply_says_whether_a_scratch_is_empty() {
+    // Ced sends the list row before the text is there.
+    for (args, dirty) in [(json!({}), false), (json!({"text": "Body"}), true)] {
+        let open = scratch(&mut FakeEditd::new(EPOCH), args);
+        let (mut mirror, _) = Mirror::bootstrap(&open).unwrap();
+        mirror.note_saved(None, false);
+        assert_eq!(mirror.meta().dirty, dirty);
+    }
+}
+
+#[test]
+fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
+    let mut net = Net::new("", None, 1, None);
+    let step = type_x(&mut net);
+    net.process(step);
+    // The service goes away before the edit reaches it, and has no recovery file.
+    let _ = net.mirror.epoch_changed();
+    net.outbox.clear();
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({}));
+    let step = net.mirror.reattach(&open);
+    net.process(step);
+    net.mirror.note_saved(None, false);
+    let kept = net.mirror.detached_copy().map(|copy| copy.text.as_str());
+    assert_eq!(kept, Some("x"));
+    assert!(net.mirror.meta().dirty, "only this copy has the draft");
+    let _ = net.mirror.take_theirs();
+    assert!(!net.mirror.meta().dirty, "the draft is given up");
 }
 
 #[test]
