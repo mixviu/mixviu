@@ -96,7 +96,8 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
         let f = &s.f;
         let file = s.upload(f.alice, "file.txt", b"file").await;
         let gate = s.stand.gate.lock().await;
-        s.stand.state.lock().unwrap().block_pin = Some(s.owner(f.bob));
+        let bob = s.owner(f.bob);
+        s.stand.state.lock().unwrap().block_pin = Some(bob.clone());
         let race = async {
             while s.stand.state.lock().unwrap().block_pin.is_some() {
                 tokio::task::yield_now().await;
@@ -144,6 +145,9 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
             assert!(f.copies(f.alice).is_empty());
         }
         assert!(f.copies(f.bob).is_empty());
+        // blobd answered, so no call can arrive late: nothing holds the pin.
+        s.files.tidy().await;
+        assert!(s.stand.pins(&bob).is_empty(), "{change}: a pin is left");
     }
 }
 
