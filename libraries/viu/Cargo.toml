@@ -64,7 +64,7 @@ config = { path = "../config" }
 design = { path = "../design" }
 icons = { path = "../icons" }
 bus = { path = "../bus", features = ["native"] }
-egui_extras = { version = "=0.37.0", default-features = false, features = ["svg"] }
+egui_extras = { version = "=0.38.1", default-features = false, features = ["svg"] }
 mix = { path = "../mix", package = "lib-mix", features = ["regex", "tokio-sleep", "json", "datetime", "mime", "crypto", "url"] }
 
 thumbs.workspace = true
