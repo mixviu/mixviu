@@ -111,7 +111,11 @@ fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
         Source::Tree => scene.content.tree.nodes.get(&placed.id),
         Source::Row { list, item } => {
             if placed.cell {
-                scene.content.lists.get(list)?.owner(&scene.content.tree, &scene.content.lists)
+                scene
+                    .content
+                    .lists
+                    .get(list)?
+                    .owner(&scene.content.tree, &scene.content.lists)
             } else {
                 scene
                     .content
@@ -387,7 +391,11 @@ pub(crate) fn paint(
             let response = cell.interact(ui, id, None);
             if node.ports.contains_key("on_click")
                 && let Source::Row { list, item } = &item.source
-                && let Some(nodes) = scene.content.lists.get(list).and_then(|l| l.instances.get(item))
+                && let Some(nodes) = scene
+                    .content
+                    .lists
+                    .get(list)
+                    .and_then(|l| l.instances.get(item))
                 && let Some(root) = nodes.get(crate::templates::text(&node, "row"))
             {
                 viu::list_cells::label(&response, root, nodes);

@@ -1330,7 +1330,9 @@ mod retained_tests {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("raster:missing");
-        image::RgbaImage::new(2, 3).save_with_format(&path, image::ImageFormat::Png).unwrap();
+        image::RgbaImage::new(2, 3)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
         let value = serde_json::json!({"phase":"ready","handle":"raster:missing","path":path,"scene_size":[32,24]});
         let output = ctx.run_ui(Default::default(), |ui| {
             images.draw(ui, "missing", &value);

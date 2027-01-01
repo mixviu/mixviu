@@ -53,7 +53,9 @@ impl<'a> Cells<'a> {
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&'a str, &'a Value, &'a BTreeMap<String, Node>)> + '_ {
+    pub fn iter(
+        &self,
+    ) -> impl Iterator<Item = (&'a str, &'a Value, &'a BTreeMap<String, Node>)> + '_ {
         self.items.iter().filter_map(|item| {
             let id = item["id"].as_str()?;
             let nodes = self.data.instances.get(id)?;
@@ -76,11 +78,15 @@ pub fn scroll(
     wheel: f32,
 ) {
     offsets.retain(|id, offset| {
-        let Some(area) = layout.lists.get(id) else { return false };
+        let Some(area) = layout.lists.get(id) else {
+            return false;
+        };
         *offset = offset.clamp(0., area.max_scroll());
         true
     });
-    let Some(at) = pointer.filter(|_| wheel != 0.) else { return };
+    let Some(at) = pointer.filter(|_| wheel != 0.) else {
+        return;
+    };
     // Paint order puts the innermost overflowing viewport last.
     for item in layout.placed.iter().rev() {
         let id = item.scroll_id();
@@ -111,10 +117,12 @@ impl Cell {
     /// becomes known only after the inline subtree has been laid out.
     pub(crate) fn reserve(ui: &mut Ui) -> Ui {
         let origin = ui.available_rect_before_wrap().min;
-        ui.new_child(egui::UiBuilder::new()
-            .id_salt("list-row-click")
-            .max_rect(Rect::from_min_max(origin, origin))
-            .sense(Sense::click()))
+        ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("list-row-click")
+                .max_rect(Rect::from_min_max(origin, origin))
+                .sense(Sense::click()),
+        )
     }
 
     pub fn interact(self, ui: &mut Ui, id: Id, reserved: Option<Ui>) -> Response {

@@ -4,8 +4,8 @@
 pub mod label;
 mod preparation;
 pub mod row;
-use crate::templates::{PreparedLists, children, text};
 use crate::list_cells::{Cell, Cells, Flow, Viewport};
+use crate::templates::{PreparedLists, children, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
@@ -2400,7 +2400,13 @@ impl SceneView {
                 .ctx()
                 .layer_transform_to_global(ui.layer_id())
                 .unwrap_or_default()
-                .mul_rect(Cell {rect: bounds, clip: ui.clip_rect()}.visible());
+                .mul_rect(
+                    Cell {
+                        rect: bounds,
+                        clip: ui.clip_rect(),
+                    }
+                    .visible(),
+                );
             if let Some((list_id, list, item)) = route {
                 if let Some(item) = item["id"].as_str() {
                     // Include the template root in the row node map and use

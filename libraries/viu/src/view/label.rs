@@ -141,7 +141,8 @@ impl<'a> Label<'a> {
                     Align::Max => rect.right(),
                     Align::Min => rect.left(),
                 };
-                let height = wrap.then(|| line_height(self.node).unwrap_or_else(|| style.line(self.size)));
+                let height =
+                    wrap.then(|| line_height(self.node).unwrap_or_else(|| style.line(self.size)));
                 let draw = |i: usize, line: &str| {
                     let y = if let Some(height) = height {
                         rect.top() + (i as f32 + 0.5) * height
@@ -450,10 +451,16 @@ label: {widget: text, text: "fallback", size: 14, font: "Noto Sans", spans: [{te
             };
             draw().drop_without_applying_deltas();
             let output = draw();
-            let painted = output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == "Καλή μέρα" => Some(&t.galley),
-                _ => None,
-            }).unwrap();
+            let painted = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "Καλή μέρα" => {
+                        Some(&t.galley)
+                    }
+                    _ => None,
+                })
+                .unwrap();
             let row = &painted.rows[0];
             assert_eq!(measured.0, painted.size().x);
             assert_eq!(measured.1, row.pos.y + row.glyphs[0].pos.y);

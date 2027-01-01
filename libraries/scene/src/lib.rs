@@ -1361,8 +1361,14 @@ fn reachable(d: &SceneDocument) -> HashSet<String> {
             {
                 return true;
             }
-            for c in n.ports.get("children").and_then(JsonValue::as_array)
-                .into_iter().flatten().filter_map(JsonValue::as_str) {
+            for c in n
+                .ports
+                .get("children")
+                .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(JsonValue::as_str)
+            {
                 go(c, d, s);
             }
         }

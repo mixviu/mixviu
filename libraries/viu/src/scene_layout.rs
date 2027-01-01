@@ -57,10 +57,18 @@ impl Geometry {
             let Some(data) = lists.get(list) else {
                 return false;
             };
-            let Some(template) = data.owner(tree, lists) else {return false};
+            let Some(template) = data.owner(tree, lists) else {
+                return false;
+            };
             if let Some(parent) = &data.parent {
-                let Some(index) = rows(&tree.nodes[&parent.list]).iter().position(|v| v["id"] == parent.item) else {return false};
-                self.parents.insert(list.clone(), (data.node.clone(), index, parent.clone()));
+                let Some(index) = rows(&tree.nodes[&parent.list])
+                    .iter()
+                    .position(|v| v["id"] == parent.item)
+                else {
+                    return false;
+                };
+                self.parents
+                    .insert(list.clone(), (data.node.clone(), index, parent.clone()));
             }
             let mut visible = BTreeMap::new();
             for (index, item) in rows(template).iter().enumerate() {
@@ -116,11 +124,15 @@ impl Geometry {
         for (list, instances) in lists {
             let parent = self.parents.get(list);
             let name = parent.map_or(list, |p| &p.0);
-            let target = rows.entry(name.clone()).or_insert_with(|| json!([])).as_array_mut().unwrap();
+            let target = rows
+                .entry(name.clone())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap();
             let mut ordered: Vec<_> = instances.iter().collect();
             ordered.sort_unstable_by_key(|(_, row)| row.index);
             for (item, row) in ordered {
-                let Some(bounds) = row.rect else {continue};
+                let Some(bounds) = row.rect else { continue };
                 let mut reply = json!({"item":item,"index":row.index,"rect":rect(bounds),"nodes":node_map(&row.nodes)});
                 if let Some((_, _, parent)) = parent {
                     reply["ancestors"] = parent.path();

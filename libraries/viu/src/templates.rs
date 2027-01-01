@@ -103,7 +103,10 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
         if node.family == "list" && templates.contains(id) {
             let mut descendants = BTreeSet::new();
             visit(tree, text(node, "row"), &mut descendants);
-            if descendants.iter().any(|id| tree.nodes.get(id).is_some_and(|n| n.family == "list")) {
+            if descendants
+                .iter()
+                .any(|id| tree.nodes.get(id).is_some_and(|n| n.family == "list"))
+            {
                 return Err(nested_list(node.line));
             }
         }
@@ -116,7 +119,10 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
         for (item, nodes) in &data.instances {
             for (inner, list) in nodes.iter().filter(|(_, n)| n.family == "list") {
                 let mut nested = instantiate(tree, inner, list, &set, &mut evaluation)?;
-                nested.parent = Some(ParentRow {list: id.clone(), item: item.clone()});
+                nested.parent = Some(ParentRow {
+                    list: id.clone(),
+                    item: item.clone(),
+                });
                 lists.insert(nested_key(id, item, inner), nested);
             }
         }
@@ -126,10 +132,16 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
 }
 
 fn instantiate(
-    tree: &ResolvedScene, id: &str, node: &Node, set: &BindingSet,
+    tree: &ResolvedScene,
+    id: &str,
+    node: &Node,
+    set: &BindingSet,
     evaluation: &mut TemplateEvaluation,
 ) -> Result<ListData, Diagnostic> {
-    let mut data = ListData { node: id.to_owned(), ..Default::default() };
+    let mut data = ListData {
+        node: id.to_owned(),
+        ..Default::default()
+    };
     for item in rows(node) {
         let mut nodes = BTreeMap::new();
         template_node(tree, text(node, "row"), item, set, evaluation, &mut nodes)
@@ -141,7 +153,8 @@ fn instantiate(
                 }
                 error
             })?;
-        data.instances.insert(item["id"].as_str().unwrap_or_default().into(), nodes);
+        data.instances
+            .insert(item["id"].as_str().unwrap_or_default().into(), nodes);
     }
     Ok(data)
 }
@@ -319,8 +332,15 @@ mod tests {
         let source = "---\nscene: 1\nname: nested\ncitizen: c\n---\n```mix\nroot: {widget: \"list\", rows: [{id: \"1\", cells: [\"x\"]}], row: \"t\"}\nt: {widget: \"row\", children: [\"inner\"]}\ninner: {widget: \"list\", rows: [], row: \"leaf\"}\nleaf: {widget: \"text\", text: \"x\"}\n```\n";
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let lists = validate_templates(&tree).unwrap();
-        assert!(lists[&nested_key("root","1","inner")].instances.is_empty());
-        let deeper = source.replace("leaf: {widget: \"text\"", "leaf: {widget: \"list\", rows: [], row: \"more\"}\nmore: {widget: \"text\"");
+        assert!(
+            lists[&nested_key("root", "1", "inner")]
+                .instances
+                .is_empty()
+        );
+        let deeper = source.replace(
+            "leaf: {widget: \"text\"",
+            "leaf: {widget: \"list\", rows: [], row: \"more\"}\nmore: {widget: \"text\"",
+        );
         let tree = scene::resolve(&scene::parse(&deeper).unwrap()).unwrap();
         let error = validate_templates(&tree).unwrap_err();
         assert!(error["message"].as_str().unwrap().contains("Flatten"));
@@ -345,14 +365,16 @@ caption: {widget:text, text:"Entry"}
 ```
 "#;
         let model = |groups: usize, count: usize| {
-            let entries = (0..count).map(|i| json!({"id":i.to_string()})).collect::<Vec<_>>();
+            let entries = (0..count)
+                .map(|i| json!({"id":i.to_string()}))
+                .collect::<Vec<_>>();
             json!({"groups": (0..groups).map(|i| json!({"id":i.to_string(),"entries":entries})).collect::<Vec<_>>()})
         };
-        let initial = model(1,2);
+        let initial = model(1, 2);
         let mut view = crate::view::SceneView::with_model(source, initial.clone()).unwrap();
         let mut duplicate = initial.clone();
         duplicate["groups"][0]["entries"][1]["id"] = json!("0");
-        for invalid in [duplicate, model(1,501), model(17,500)] {
+        for invalid in [duplicate, model(1, 501), model(17, 500)] {
             assert!(view.apply_model(invalid).is_err());
             assert_eq!(view.model(), &initial);
         }

@@ -495,9 +495,11 @@ pub(crate) fn inline_widths(
     plan: &Cells<'_>,
     mut natural: impl FnMut(&Node, &BTreeMap<String, Node>) -> f32,
 ) -> Option<Vec<f32>> {
-    if plan.flow != Flow::Horizontal || !plan.iter().any(|(_, _, nodes)| {
-        number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.)
-    }) {
+    if plan.flow != Flow::Horizontal
+        || !plan
+            .iter()
+            .any(|(_, _, nodes)| number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.))
+    {
         return None;
     }
     let width = ui.available_width();
@@ -507,32 +509,55 @@ pub(crate) fn inline_widths(
     for (_, _, nodes) in plan.iter() {
         let root = &nodes[plan.template];
         let mut style = horizontal_cell(root, false);
-        let fixed = if style.flex_grow == 0. { natural(root, nodes) } else { 0. };
+        let fixed = if style.flex_grow == 0. {
+            natural(root, nodes)
+        } else {
+            0.
+        };
         if style.flex_grow == 0. {
             style.size.width = len(fixed);
             style.flex_shrink = 0.;
         }
         key = key.with((
-            fixed.to_bits(), width_floor(root).to_bits(),
+            fixed.to_bits(),
+            width_floor(root).to_bits(),
             ["grow", "basis", "max_width"].map(|p| number(root, p).map(f32::to_bits)),
         ));
         styles.push(style);
     }
     let slot = ui.make_persistent_id("cell-widths");
-    if let Some((_, widths)) = ui.ctx().data(|d| d.get_temp::<(egui::Id, Vec<f32>)>(slot))
+    if let Some((_, widths)) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(egui::Id, Vec<f32>)>(slot))
         .filter(|(old, _)| *old == key)
     {
         return Some(widths);
     }
     let mut tree = TaffyTree::<()>::new();
-    let cells = styles.into_iter().map(|style| tree.new_leaf(style)).collect::<Result<Vec<_>, _>>().ok()?;
+    let cells = styles
+        .into_iter()
+        .map(|style| tree.new_leaf(style))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     let mut row = Style::default();
     row.size.width = len(width);
     row.gap.width = length(gap);
     let parent = tree.new_with_children(row, &cells).ok()?;
-    tree.compute_layout(parent, Size {width: AvailableSpace::Definite(width), height: AvailableSpace::MaxContent}).ok()?;
-    let widths = cells.into_iter().map(|id| tree.layout(id).map(|r| r.size.width)).collect::<Result<Vec<_>, _>>().ok()?;
-    ui.ctx().data_mut(|d| d.insert_temp(slot, (key, widths.clone())));
+    tree.compute_layout(
+        parent,
+        Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        },
+    )
+    .ok()?;
+    let widths = cells
+        .into_iter()
+        .map(|id| tree.layout(id).map(|r| r.size.width))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(slot, (key, widths.clone())));
     Some(widths)
 }
 
@@ -964,7 +989,7 @@ impl<'a> Builder<'a> {
                 self.tree.set_node_context(created, Some(context)).ok()?;
                 created
             }
-            "list" => return self.list(id, node, style, Origin {source, key: &key}, depth),
+            "list" => return self.list(id, node, style, Origin { source, key: &key }, depth),
             "text" => {
                 let mono = flag(node, "mono");
                 let bold = flag(node, "bold");
@@ -1074,10 +1099,10 @@ impl<'a> Builder<'a> {
         if items.is_empty() && flag(node, "hidden_if_empty") {
             return None;
         }
-        let Origin {source, key} = origin;
+        let Origin { source, key } = origin;
         let nested = match source {
             Source::Tree => None,
-            Source::Row {list, item} => Some(crate::templates::nested_key(list, item, id)),
+            Source::Row { list, item } => Some(crate::templates::nested_key(list, item, id)),
         };
         let list_id = nested.as_deref().unwrap_or(id);
         let data = self.lists.get(list_id)?;
@@ -1109,7 +1134,13 @@ impl<'a> Builder<'a> {
                     Axis::Vertical
                 },
             };
-            let row_key = format!("{key}#{}", item_id.replace('%', "%25").replace('/', "%2F").replace('#', "%23"));
+            let row_key = format!(
+                "{key}#{}",
+                item_id
+                    .replace('%', "%25")
+                    .replace('/', "%2F")
+                    .replace('#', "%23")
+            );
             let Some(content) = self.element(
                 Nodes::Row(instance),
                 template,

@@ -16,24 +16,28 @@ tile: {widget:row, children:[caption], height:30}
 caption: {widget:text, text:"= $item.name"}
 ```
 "#;
-    let model = |ids: &[&str]| {
-        json!({"groups":ids.iter().map(|id| json!({"id":id,"entries":[{"id":"open","name":id}]})).collect::<Vec<_>>()})
-    };
+    let model = |ids: &[&str]| json!({"groups":ids.iter().map(|id| json!({"id":id,"entries":[{"id":"open","name":id}]})).collect::<Vec<_>>()});
     let ctx = egui::Context::default();
-    let mut view = SceneView::with_model(source, model(&["a","b"])).unwrap();
-    for ids in [vec!["a","b"],vec!["b","a"],vec!["b"]] {
+    let mut view = SceneView::with_model(source, model(&["a", "b"])).unwrap();
+    for ids in [vec!["a", "b"], vec!["b", "a"], vec!["b"]] {
         view.apply_model(model(&ids)).unwrap();
         for _ in 0..3 {
             view.request_scene_layout();
-            ctx.run_ui(Default::default(), |ui| {view.show(ui);}).drop_without_applying_deltas();
+            ctx.run_ui(Default::default(), |ui| {
+                view.show(ui);
+            })
+            .drop_without_applying_deltas();
         }
-        let (_,_,geometry) = view.take_scene_layout().unwrap();
-        let (_,rows) = geometry.reply(egui::emath::TSTransform::IDENTITY,None);
+        let (_, _, geometry) = view.take_scene_layout().unwrap();
+        let (_, rows) = geometry.reply(egui::emath::TSTransform::IDENTITY, None);
         assert_eq!(rows["actions"].as_array().unwrap().len(), ids.len());
-        for (i,id) in ids.iter().enumerate() {
+        for (i, id) in ids.iter().enumerate() {
             assert!(rows["root"][i].get("ancestors").is_none());
-            assert_eq!(rows["actions"][i]["item"],"open");
-            assert_eq!(rows["actions"][i]["ancestors"],json!([{"list":"root","item":id}]));
+            assert_eq!(rows["actions"][i]["item"], "open");
+            assert_eq!(
+                rows["actions"][i]["ancestors"],
+                json!([{"list":"root","item":id}])
+            );
         }
     }
 }
@@ -51,41 +55,55 @@ tile: {widget:row, children:[label], height:32, motion:false}
 label: {widget:text, text:"= $item.name"}
 ```
 "#;
-    let model = |ids: &[&str]| {
-        json!({"rows": ids.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()})
-    };
+    let model = |ids: &[&str]| json!({"rows": ids.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()});
     let mut view = SceneView::with_model(source, model(&["Alpha", "Beta"])).unwrap();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let draw = |view: &mut SceneView, events| {
         let mut emitted = Vec::new();
-        let raw = egui::RawInput {events, ..Default::default()};
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(raw, |ui| emitted.extend(view.show(ui)));
         let tree = out.platform_output.accesskit_update.take().unwrap();
         out.drop_without_applying_deltas();
         (tree, emitted)
     };
     let key = |key| egui::Event::Key {
-        key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
     };
     draw(&mut view, vec![]);
     draw(&mut view, vec![key(egui::Key::Tab)]);
     draw(&mut view, vec![]);
     let focus = ctx.memory(|m| m.focused()).unwrap();
-    view.apply_model(model(&["Gamma", "Beta", "Alpha"])).unwrap();
+    view.apply_model(model(&["Gamma", "Beta", "Alpha"]))
+        .unwrap();
     let (tree, _) = draw(&mut view, vec![]);
     assert_eq!(ctx.memory(|m| m.focused()), Some(focus));
-    assert!(tree.nodes.iter().any(|(id, n)| *id == tree.focus && n.label() == Some("Alpha")));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Alpha"))
+    );
     let (_, events) = draw(&mut view, vec![key(egui::Key::Enter)]);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].body["item"]["id"], "Alpha");
     let pos = view.geometry["Alpha#tile"].center();
     let button = |pressed| egui::Event::PointerButton {
-        pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
     };
     draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
     draw(&mut view, vec![button(true)]);
-    view.apply_model(model(&["Gamma", "Beta", "Delta"])).unwrap();
+    view.apply_model(model(&["Gamma", "Beta", "Delta"]))
+        .unwrap();
     draw(&mut view, vec![]);
     assert!(draw(&mut view, vec![button(false)]).1.is_empty());
     assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
