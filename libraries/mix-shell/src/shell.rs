@@ -88,12 +88,12 @@ pub fn classify_input_fns(
     aliases: &HashMap<String, String>,
     functions: &HashSet<String>,
 ) -> InputKind {
-    let logical = match mix::continuation::splice_explicit_continuations(line) {
+    let logical = match mix::continuation::splice_with_metadata(line) {
         Ok(source) => source,
         Err(error) if error.is_incomplete_input() => return InputKind::Incomplete,
         Err(error) => return InputKind::ParseError(error.to_string()),
     };
-    let trimmed = logical.trim();
+    let trimmed = logical.source.trim();
 
     // EVERY line must be blank-or-comment, not just the first. `starts_with`
     // is right for a REPL line — the input IS one line — but this classifier
@@ -118,6 +118,13 @@ pub fn classify_input_fns(
     // Expand aliases on the first word
     let expanded = expand_alias(trimmed, aliases);
     let work = expanded.trim();
+    let parse_mix = || {
+        let mut tokens = Lexer::new(work).tokenize()?;
+        if work == trimmed {
+            logical.restore_lines(&mut tokens);
+        }
+        Parser::new(tokens, work).parse_program()
+    };
 
     // NOTE: `&&`/`||`/`;` are NOT used to force the shell path here. Mix's own
     // grammar has `&&`/`||` statement chaining (Stmt::Chain), so a Mix-keyword
@@ -128,7 +135,7 @@ pub fn classify_input_fns(
 
     // Lines starting with $ are Mix code (with shell-chain fallback).
     if work.starts_with('$') {
-        return try_mix_then_external(work);
+        return try_mix_then_external(work, parse_mix());
     }
 
     // Skip leading KEY=VALUE env prefixes to find the actual command
@@ -153,7 +160,7 @@ pub fn classify_input_fns(
     // A statement separator may be glued to a keyword (notably `try;`).
     let keyword = first_word.strip_suffix(';').unwrap_or(first_word);
     if MIX_KEYWORDS.contains(&keyword) {
-        return try_mix_then_external(work);
+        return try_mix_then_external(work, parse_mix());
     }
 
     // A definitive assignment-chain error means the parser SAW a real Mix
@@ -184,7 +191,7 @@ pub fn classify_input_fns(
         match exec::parse_command_list(work, &exec::NoVars) {
             Ok(_) => return InputKind::ExternalCommand(work.to_string()),
             Err(_) => {
-                let parsed = try_parse_mix(work);
+                let parsed = mix_input_kind(parse_mix());
                 // Not Mix either: a heredoc after a builtin says so itself.
                 if matches!(parsed, InputKind::ParseError(_))
                     && let Err(refusal) = exec::refuse_bash_heredoc(work)
@@ -239,7 +246,7 @@ pub fn classify_input_fns(
     }
 
     // Not on PATH — try parsing as Mix (function call, expression, etc.)
-    match try_parse_mix_result(work) {
+    match parse_mix() {
         Ok(stmts) => {
             // Preserve the shell-first meaning of an unknown command-like
             // semicolon list. With executable-Mix `;`, `zqxfoo; zqxbar`
@@ -261,6 +268,11 @@ pub fn classify_input_fns(
             // nothing on stdout) must win.
             if is_command_like_semicolon_list(work, first_word)
                 || is_unfound_bareword_command(work, functions)
+                || (is_plain_identifier(first_word)
+                    && is_unfound_bareword(first_word, functions)
+                    && work.strip_prefix(first_word).is_some_and(|args| {
+                        exec::starts_with_process_substitution(args.trim_start())
+                    }))
             {
                 InputKind::ExternalCommand(work.to_string())
             } else {
@@ -744,8 +756,8 @@ pub fn is_external_command(name: &str) -> bool {
     false
 }
 
-fn try_parse_mix(input: &str) -> InputKind {
-    match try_parse_mix_result(input) {
+fn mix_input_kind(parsed: Result<Vec<Stmt>, MixError>) -> InputKind {
+    match parsed {
         Ok(stmts) => InputKind::MixCode(stmts),
         Err(error) => {
             let msg = error.to_string();
@@ -764,8 +776,8 @@ fn try_parse_mix(input: &str) -> InputKind {
 /// parse AND is structurally a multi-command shell list (top-level `&&`/`||`/
 /// `;`) is a shell chain (e.g. `false || cmd`, `true && cmd`) — route it to
 /// the external path. A non-chain Mix parse failure is a real Mix error.
-fn try_mix_then_external(work: &str) -> InputKind {
-    match try_parse_mix_result(work) {
+fn try_mix_then_external(work: &str, parsed: Result<Vec<Stmt>, MixError>) -> InputKind {
+    match parsed {
         Ok(stmts) => InputKind::MixCode(stmts),
         Err(error) => {
             let msg = error.to_string();
@@ -788,14 +800,7 @@ fn try_mix_then_external(work: &str) -> InputKind {
     }
 }
 
-fn try_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
-    let mut lexer = Lexer::new(input);
-    let tokens = lexer.tokenize()?;
-    let mut parser = Parser::new(tokens, input);
-    parser.parse_program()
-}
-
-/// Speculative twin of `try_parse_mix_result` for classifier probes, whose
+/// Speculative Mix parse for classifier probes, whose
 /// `Ok` result is discarded. Silences parser diagnostics: a probe runs before
 /// the line is known to be Mix at all, so its warnings would land on lines
 /// that then run as shell — and land twice on lines that really are Mix and

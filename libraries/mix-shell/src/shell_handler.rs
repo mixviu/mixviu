@@ -51,7 +51,7 @@ const SOURCE_EXEC_ERROR: &str =
 enum MixProbe {
     /// Incomplete Mix input seen on a single line (must live in a pure-Mix
     /// file taking the whole-file parse path).
-    Incomplete,
+    Incomplete(MixError),
     /// A definitive Mix lex/parse failure, carrying the real error message.
     Error(MixError),
 }
@@ -90,7 +90,7 @@ impl ReplShellHandler {
                     Ok(_) => Ok(()),
                     Err(e) => {
                         if shell::is_incomplete_error(&e) {
-                            Err(MixProbe::Incomplete)
+                            Err(MixProbe::Incomplete(e))
                         } else {
                             Err(MixProbe::Error(e))
                         }
@@ -109,10 +109,18 @@ impl ReplShellHandler {
     fn mix_or_chain(work: &str, trimmed: &str) -> Result<ShellLineKind, String> {
         match Self::try_parse_as_mix(work) {
             Ok(()) => Ok(ShellLineKind::Mix),
-            Err(MixProbe::Incomplete) => Err(format!(
-                "incomplete Mix input on a single line: `{}` — multi-line Mix input must live in a pure-Mix file",
-                trimmed
-            )),
+            Err(MixProbe::Incomplete(error)) => {
+                // The evaluator prefixes the file line. The probe only saw line 1.
+                let detail = match error {
+                    MixError::IncompleteInput { msg, .. } => {
+                        format!(" ({})", msg.replace(" opened on line 1", ""))
+                    }
+                    _ => String::new(),
+                };
+                Err(format!(
+                    "incomplete Mix input on a single line: `{trimmed}`{detail} — multi-line Mix input must live in a pure-Mix file"
+                ))
+            }
             Err(MixProbe::Error(error)) => {
                 let msg = error.to_string();
                 if error.is_assignment_chain_parse_error() {

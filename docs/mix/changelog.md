@@ -38,6 +38,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Fixed
 
+- Errors name the unclosed block and its line, including in mixed `source`
+  files. Continued `-c` input keeps physical line numbers. Hints now cover
+  `run_argv_must().stderr`, the command before `$?`, bash word lists and
+  process substitutions with several inputs or an unknown program.
+
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
   `decode: "data"`. It raised "expected Colon". A data file still holds a map

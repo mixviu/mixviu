@@ -640,6 +640,34 @@ fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
     None
 }
 
+/// An unknown program followed by `<(sort /path)` can parse as a Mix
+/// comparison with division. Require a command and an absolute path inside
+/// the tight opener so ordinary comparisons such as `a < (b)` stay Mix.
+pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
+    let Some(inner) = args.strip_prefix("<(") else {
+        return false;
+    };
+    let Some(end) = closed_span_end(inner.as_bytes(), 0) else {
+        return false;
+    };
+    let mut words = inner[..end - 1].split_whitespace();
+    words.next().is_some_and(|cmd| cmd.starts_with(char::is_alphabetic))
+        && words.next().is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
+}
+
+/// Only show literal words that mean the same in a Mix list. Never expand
+/// shell variables, globs or substitutions just to construct a diagnostic.
+fn plain_words(text: &str) -> Option<Vec<String>> {
+    if !text.chars().all(|c| c.is_alphanumeric() || " \t'\"-_./:=,@+%".contains(c)) {
+        return None;
+    }
+    let words = shell_tokenize(text, &NoVars);
+    if words.first()?.assign {
+        return None;
+    }
+    Some(words.into_iter().map(|word| word.value).collect())
+}
+
 /// B3 (TODO-mix 2026-09-24) + 09-29 #1: the whole-list refusal, run on the
 /// STRUCTURAL items before anything spawns (both the lone-command `-c` path
 /// and the multi-piece executor call this, so no shape can skip it).
@@ -666,9 +694,14 @@ pub fn refuse_bash_keywords_in(
             .find_map(|(_, piece)| unquoted_input_operator(piece, b'(')),
     };
     if let Some(tail) = process_substitution {
+        let rest = &tail[closed_span_end(tail.as_bytes(), 2).unwrap()..];
+        let hint = if unquoted_input_operator(rest, b'(').is_some() {
+            "Use a file for each input."
+        } else {
+            "Use a pipe, as in `echo a | sort -u`, or use a file."
+        };
         return Err(format!(
-            "{}`<(…)` is bash process substitution. Use a pipe, as in `echo a | sort -u`, \
-             or use a file. The whole command list was refused.",
+            "{}`<(…)` is bash process substitution. {hint} The whole command list was refused.",
             at(&tail[..2])
         ));
     }
@@ -684,13 +717,17 @@ pub fn refuse_bash_keywords_in(
             return Err(refusal);
         }
     }
-    for (_, piece) in items {
+    for (index, (_, piece)) in items.iter().enumerate() {
         // Inside single quotes `$?` is literal text and stays.
         if let Some(pos) = bare_dollar_question(piece) {
+            let argv = items[..index]
+                .last()
+                .and_then(|(_, previous)| plain_words(previous))
+                .map_or_else(|| "$argv".to_string(), |words| format!("{words:?}"));
             return Err(format!(
                 "{}`$?` at byte {pos} is bash syntax. `$rc` is empty in this shell list unless \
                  set separately. `mix -c` exits with the status of its last command. In Mix code, \
-                 use `$r = run_argv([\"git\", \"--version\"])` and read `$r.exit_code`.",
+                 use `$r = run_argv({argv})` and read `$r.exit_code`.",
                 at(piece)
             ));
         }
@@ -712,6 +749,21 @@ pub fn refuse_bash_keywords_in(
             }
             if let Some(refusal) = refuse_programs_in_mix(source, items) {
                 return Err(refusal);
+            }
+            if head == "for"
+                && items.get(index + 1).is_some_and(|(_, next)| head_word(next) == "do")
+                && let Some(rest) = piece.strip_prefix("for ")
+                && let Some((var, words)) = rest.trim().split_once(" in ")
+                && var.starts_with('$')
+                && let Some(words) = plain_words(words)
+            {
+                let form = format!("for {var} in {words:?}; print({var}); end");
+                if crate::shell::probe_parse_mix_result(&form).is_ok() {
+                    return Err(format!(
+                        "{}`for` is bash, not Mix — write `{form}`. The whole command list was refused.",
+                        at(piece)
+                    ));
+                }
             }
             // A sigil in the loop header identifies Mix. Try this after
             // checking for shell commands embedded in a Mix loop.

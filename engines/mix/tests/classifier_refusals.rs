@@ -510,6 +510,7 @@ fn bash_status_uses_the_previous_simple_command() {
     for (source, argv, expected) in [
         (r#"make; echo "rc=$?""#, r#"["make"]"#, "0\n"),
         ("ls /nonexistent; echo $?", r#"["ls", "/nonexistent"]"#, "2\n"),
+        ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
     ] {
         let (code, _, err) = run(&["-c", source]);
@@ -554,7 +555,7 @@ fn process_substitution_with_an_unknown_program_is_still_bash() {
     let (code, _, err) = run(&["-c", source]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("process substitution. Use a file"), "{err}");
-    for source in ["$x = 1; $x < (2)", "a < (b)", "$x = 1; if $x <(2) then end"] {
+    for source in ["$x = 1; $x < (2)", "a < (b)", "a <(b)", "$x = 1; if $x <(2) then end"] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 0, "{source}: {err}");
     }
@@ -601,6 +602,9 @@ fn unclosed_blocks_name_the_original_opener() {
 
 #[test]
 fn continued_input_reports_physical_lines() {
+    // Splicing can join two halves of a single token.
+    let (code, out, err) = run(&["-c", "$a = 1\\\n2\nprint($a)"]);
+    assert_eq!((code, out.as_str()), (0, "12\n"), "{err}");
     for (last, kind) in [("print($nope)", "Runtime"), ("print(1 2)", "Parse")] {
         let source = format!("$a = 1 + \\\n2\n{last}");
         let (code, _, err) = run(&["-c", &source]);
@@ -648,7 +652,7 @@ fn run_argv_must_field_access_explains_the_return_value() {
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(
         err.contains(
-            "`run_argv_must` returns stdout directly. For a map with `stdout` and `exit_code`, \
+            "`run_argv_must` returns stdout directly. For a map with `stdout`, `stderr` and `exit_code`, \
              use `run_argv`."
         ),
         "{err}"
