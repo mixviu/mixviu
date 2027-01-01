@@ -113,6 +113,24 @@ async fn a_slow_batch_gives_the_database_back_and_goes_on() {
 }
 
 #[tokio::test]
+async fn an_event_gives_its_moment_in_utc_and_a_day_gives_none() {
+    let f = Fixture::new().await;
+    let bell = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20010101T000000Z\r\nEND:VALARM\r\n";
+    for (uid, start) in [
+        ("hour", "DTSTART;TZID=Australia/Brisbane:21500105T090000\r\n"),
+        ("day", "DTSTART;VALUE=DATE:21500105\r\n"),
+    ] {
+        f.put("VEVENT", uid, &format!("{start}{bell}")).await;
+    }
+    let page = f.page().await;
+    let list = page["list"].as_array().unwrap();
+    let hour = list.iter().find(|row| row["start"]["local"].is_string());
+    assert_eq!(hour.unwrap()["at"], "2150-01-04T23:00:00Z");
+    let day = list.iter().find(|row| row["start"]["date"].is_string());
+    assert_eq!(day.unwrap()["at"], Value::Null);
+}
+
+#[tokio::test]
 async fn an_alarm_just_due_rings_before_the_timer_has_seen_it() {
     let f = Fixture::new().await;
     f.put("VTODO", "task", TODO).await;
@@ -357,6 +375,7 @@ async fn two_occurrences_one_acknowledgement_and_one_dav_revision() {
     assert!(list[0]["due"].as_str() > list[1]["due"].as_str());
     assert_eq!(list[0]["start"]["local"], list[0]["occurrence"]);
     assert_eq!(list[0]["end"]["zone"], "UTC");
+    assert_eq!(list[0]["at"], list[0]["due"]);
     assert_eq!(list[0]["place"], "Office");
     let one = list[0]["id"].as_str().unwrap();
     let two = list[1]["id"].as_str().unwrap();

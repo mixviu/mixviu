@@ -80,13 +80,21 @@ fn value(
         .start
         .as_ref()
         .and_then(|start| zones.local_at(ring.end?.div_euclid(1000), start));
-    let due = DateTime::<Utc>::from_timestamp_millis(ring.due)
-        .ok_or_else(|| anyhow::anyhow!("alarm time outside UTC range"))?;
+    let utc = |ms: i64| {
+        DateTime::<Utc>::from_timestamp_millis(ms)
+            .map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true))
+            .ok_or_else(|| anyhow::anyhow!("alarm time outside UTC range"))
+    };
+    // A date belongs to no moment, so it has none to convert.
+    let at = match &ring.start {
+        None | Some(WrittenTime::Date(_)) => None,
+        Some(_) => ring.instant.map(utc).transpose()?,
+    };
     let mut result = json!({
         "id":key, "itemId":item.to_string(),
         "occurrence":original, "kind":model["kind"],
         "title":field("title").as_str().unwrap_or_default(), "place":field("place"),
-        "text":ring.text, "due":due.to_rfc3339_opts(SecondsFormat::Secs, true),
+        "text":ring.text, "due":utc(ring.due)?, "at":at,
         "start":ring.start.as_ref().map(written), "end":end.as_ref().map(written)
     });
     if limited {

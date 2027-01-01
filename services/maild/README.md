@@ -59,7 +59,8 @@ invitations. Maild keeps email alarms without sending them. An event alarm
 stops an hour after the event ends or an hour after the alarm falls due,
 whichever is later. A to-do keeps ringing until seen or done. Repeats of
 the same reminder are ignored. Compare both `id` and `due` across pushes.
-The due time is UTC. A reminder set for a fixed moment in a series can
+The due time is UTC, and so is `at`, the start of the event, for a reader
+that shows its own local time. `at` is null for whole days. A reminder set for a fixed moment in a series can
 have no occurrence dates, as can an undated to-do.
 
 Use `Alarm/set` with `accountId` and `update: {ID: {acknowledged: true}}`
