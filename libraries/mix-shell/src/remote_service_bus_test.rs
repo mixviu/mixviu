@@ -2029,10 +2029,15 @@ async fn queue_deferred_replacement_wakes_on_another_transfer() {
     let fake = fixture.dir.path().join("fake");
     let calls = || fs::read_to_string(fake.join("calls")).unwrap();
     let initial = calls().matches("offline").count();
-    // Let the 1, 2 and 4 second retries run out before the other row connects.
-    tokio::time::sleep(Duration::from_secs(9)).await;
+    // Each backoff ends on the next housekeeping tick. Wait for the
+    // last actual reconnect before checking that the site stays quiet.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while calls().matches("offline").count() < initial + 3 {
+        assert!(Instant::now() < deadline, "missing retries: {}", calls());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let exhausted = calls();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(calls(), exhausted);
     fs::remove_file(fake.join("offline")).unwrap();
     let source = fixture.dir.path().join("other");
