@@ -288,12 +288,17 @@ pub fn split_command_list(line: &str) -> Result<Vec<(Connector, &str)>, String> 
 /// command substitution (i.e. just past the `$(`), return the index one past
 /// the matching `)`, scanning QUOTE-AWARELY exactly like `lex_dollar`: parens
 /// inside `'...'`/`"..."` are literal, and a backslash escapes the next byte
-/// outside single quotes. An unterminated span returns `None`. Shared by
+/// outside single quotes. An unterminated span returns `bytes.len()`. Shared by
 /// `lex_dollar`'s sibling line-splitters so all three agree on where a `$(...)`
 /// span ends — a quoted `)` (`$(echo ")" ; x)`) must NOT close it early, or a
 /// following `;`/`|`/`&&` would mis-split a command that is really one span.
 /// Delimiters are ASCII (<0x80), so byte-wise scanning is correct for UTF-8.
-fn cmdsubst_span_end(bytes: &[u8], open: usize) -> Option<usize> {
+fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
+    closed_span_end(bytes, open).unwrap_or(bytes.len())
+}
+
+/// The same scan, with `None` for a span that is never closed.
+fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 1usize;
     let mut in_single = false;
     let mut in_double = false;
@@ -421,7 +426,7 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
             // is arithmetic, NOT command substitution — leave its parens to
             // scan as ordinary non-split chars, matching `lex_dollar`.
             '$' if bytes.get(i + 1) == Some(&b'(') && bytes.get(i + 2) != Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2).unwrap_or(bytes.len());
+                i = cmdsubst_span_end(bytes, i + 2);
                 continue;
             }
             ';' if !in_double => {
@@ -687,13 +692,13 @@ fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
             b'$' if !in_single && bytes.get(i + 1) == Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2).unwrap_or(bytes.len());
+                i = cmdsubst_span_end(bytes, i + 2);
                 continue;
             }
             b'<' if !in_single
                 && !in_double
                 && bytes.get(i + 1) == Some(&second)
-                && (second != b'(' || cmdsubst_span_end(bytes, i + 2).is_some()) =>
+                && (second != b'(' || closed_span_end(bytes, i + 2).is_some()) =>
             {
                 return Some(&source[i..]);
             }
@@ -1252,7 +1257,7 @@ fn split_on_pipes(s: &str) -> Vec<&str> {
             // consume the whole span quote-awarely (see `cmdsubst_span_end`).
             // `$((` is arithmetic, not command substitution.
             '$' if bytes.get(i + 1) == Some(&b'(') && bytes.get(i + 2) != Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2).unwrap_or(bytes.len());
+                i = cmdsubst_span_end(bytes, i + 2);
                 continue;
             }
             '|' if !in_double => {
