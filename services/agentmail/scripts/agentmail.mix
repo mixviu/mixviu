@@ -1156,7 +1156,7 @@ fn mailbox_of($me)
   return if $me == nil then nil else $S.box[$me.address] end
 end
 
-on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, event.add or event.remove"
+on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.stop, event.add, event.change or event.remove"
   $deadline = monotonic() + 30
   $me = caller()
   $box = mailbox_of($me)

@@ -86,7 +86,7 @@ stay quiet. For outside mail, verification proves the domain only. If maild
 lacks `verifiedFrom`, status explains why mail wakes and replies are disabled.
 
 One wake holds up to 20 items and 16 KiB of text across both kinds, including
-subjects, topics and attachment names. `left` counts waiting items and
+subjects, topics, other recipient addresses and attachment names. `left` counts waiting items and
 `shortened` flags a cut. Mail includes attachment names and sizes only.
 A topic appears in wakes, lists and reads only when all other members are
 contacts and the first line came from the agent or a contact. This applies
@@ -107,21 +107,40 @@ Only qualifying items carry `person: true`.
 ## The agent's tools
 
 - `read {}` lists up to 50 past items. Set `side` to `ahead` for upcoming
-  events. Filter by `show` (mail, chat, event), `person` addresses or `text`.
+  events and held mail. Held mail shows the key, time, title and recipients
+  (`who`). Mail written while limited shows only the key and time.
+  Filter by `show` (mail, chat, event), `person` addresses or `text`.
   Continue with `read {cursor}`. Open an item with `read {key}`.
+  An `event:` key opens only an event.
 - `read {contacts: ""}` lists contacts. Give search text to narrow the list.
 - `do {act: "chat.send", chat, text}` answers a chat. For a new chat use
   `to` with up to five addresses and an optional `topic` instead of `chat`.
-- `do {act: "mail.send", to, subject, text}` sends plain text.
-  `do {act: "mail.reply", key, text}` answers only the verified sender.
+- `do {act: "mail.send", to, subject, text}` sends plain text. Add `at` in
+  UTC (`YYYY-MM-DDTHH:MM:SSZ`), one minute to 365 days ahead, to send later.
+  The answer gives the mail key and `at`. Maild keeps the draft and files it
+  when the mail goes out. The order uses a slot on the day it is placed.
+- `do {act: "mail.stop", key}` cancels a held mail and removes the draft.
+  Wait for confirmation of the order first. A second stop is harmless.
+  Stopping does not restore the slot.
+- `do {act: "mail.reply", key, text}` answers the verified sender. Add
+  `all: true` to copy the original To and Cc recipients, excluding the
+  sender, the mailbox's own addresses and duplicates. An unreadable address
+  or one outside the agent's permissions blocks the whole reply. The agent
+  can still try the sender alone. Replies ignore Reply-To and Bcc.
   No forwarding, Bcc or files.
 - `do {act: "event.add", title, start, end}` adds a private event in the
   first event calendar in account order. Use UTC times such as
-  `2027-01-05T01:00:00Z`. Remove a private event with
+  `2027-01-05T01:00:00Z`. For a private event that does not repeat, use
+  `do {act: "event.change", key}` with a new `title`, both `start` and `end`,
+  or all three. Only those fields change. Remove a private event with
   `do {act: "event.remove", key}`.
 
+In a wake or a read by key, `others` lists up to 20 plain addresses from To
+and Cc after the same exclusions. `others_left` counts any it cannot show,
+including unreadable entries. Reply to all checks the full list.
+
 Every recipient and every other chat member must still be a contact.
-Before writing, agentmail checks the address book state and refreshes changed
+Before sending, agentmail checks the address book state and refreshes changed
 contacts. Lists show only key, time and a plain address if available for
 strangers' mail, unverified mail and mail addressed elsewhere. The agent's
 own mail filed solely in Sent or Drafts is exempt unless written while limited.
@@ -130,8 +149,8 @@ Chat lists omit the last line.
 Opening hidden mail or reading a stranger's chat line limits the whole
 session. Reading an event with a stranger as organiser or guest has the
 same effect, including in lists.
-From then on the agent may write only to `persons` and cannot add or remove
-events. `agentmail.status` reports `stranger: true`. The limit stays with
+From then on the agent may write only to `persons`. It cannot stop mail or
+add, change or remove events. `agentmail.status` reports `stranger: true`. The limit stays with
 that conversation through retries, resume, rebinding and restarts.
 
 For a session started by agentmail with an `agent` in the settings, the last
@@ -195,11 +214,13 @@ error's method and type. A definite submission refusal releases the slot and
 agentmail asks maild to remove the draft. A lost or ambiguous answer, including
 `serverFail`, keeps both. Each action has up to 30 seconds. Mail submission
 starts only when at least eight seconds remain, and the tool waits up to 40
-seconds for the action's reply. A confirmed mail with the same goal, subject
-and text is refused within the same turn.
+seconds for the action's reply. A confirmed mail with the same goal, subject,
+text and send time is refused within the same turn. A plain reply and a
+reply to all have the same goal. Different changes to one event and its
+removal count separately.
 
-Agentmail saves one submission key and the draft ID before asking maild
-to send. If the answer is lost, it repeats the same request once if time
+Agentmail saves one submission key, the draft ID and any hold envelope before
+asking maild to send. If the answer is lost, it repeats the same request once if time
 allows, then at increasing intervals for up to 15 minutes. Maild returns
 the first receipt for that key. A key conflict stops repeats. So does a
 refused repeat: the first request may still be under way, so agentmail asks
@@ -216,7 +237,8 @@ A confirmed failure restores the day's slot and the operator hears once
 if the result came late. A reservation without a draft ID never submitted
 anything. Another action for the same goal checks the earlier attempt first.
 An operator pause suspends retries. Resume continues them and keeps the block
-until the outcome is known.
+until the outcome is known. A pause cannot delay a mail that maild already
+holds. A person can stop that mail in the mailbox.
 
 Each look has a 20-second budget across all requests. It keeps its discovery
 position and the items it has already fetched so the next look can continue.

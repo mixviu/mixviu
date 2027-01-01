@@ -6,12 +6,13 @@ $str = {type: "string"}
 $many = {oneOf: [$str, {type: "array", items: $str}]}
 $TOOLS = [
   {name: "do", annotations: {readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false},
-    description: "chat.send with text and chat ID or to addresses and optional topic. mail.send with to, subject and text. mail.reply with key and text. event.add with title, start and end in UTC YYYY-MM-DDTHH:MM:SSZ. event.remove with key.",
+    description: "chat.send with text and chat ID or to addresses and optional topic. mail.send with to, subject, text and optional at from one minute to 365 days ahead. mail.stop with a held mail key. mail.reply with key and text answers the verified sender. Set all to true to copy the other To and Cc recipients. All must be contacts. For private events use event.add with title, start and end, event.change with key and a new title or both times or both (no series), or event.remove with key. All times are UTC YYYY-MM-DDTHH:MM:SSZ. Limited sessions may write only to persons and cannot stop mail or change the calendar.",
     inputSchema: {type: "object", additionalProperties: false, required: ["act"], properties: {
-      act: {type: "string", enum: ["chat.send","mail.send","mail.reply","event.add","event.remove"]},
+      act: {type: "string", enum: ["chat.send","mail.send","mail.reply","mail.stop","event.add","event.change","event.remove"]},
+      at: $str, all: {type:"boolean"},
       text: $str, chat: $str, to: $many, topic: $str, key: $str, subject: $str, title: $str, start: $str, end: $str}}},
   {name: "read", annotations: {readOnlyHint: true, openWorldHint: false},
-    description: "Give a key to open an item or contacts with search text (empty for all). Otherwise list one side, past by default. Filter by show (mail, chat, event) and person addresses, or search mail and chats by text. For another page give cursor without side.",
+    description: "Give a key to open a mail, chat or event, or contacts with search text (empty for all). Mail shows up to 20 other To and Cc addresses in others. Otherwise list one side, past by default. Use ahead for held mail and upcoming events. Filter by show (mail, chat, event) and person addresses, or search mail and chats by text. For another page give cursor without side.",
     inputSchema: {type: "object", additionalProperties: false, properties: {
       key: $str, contacts: $str, person: $many, show: $many, text: $str, side: {enum: ["past","ahead"]},
       cursor: $str, limit: {type: "integer", minimum: 1, maximum: 50}}}}]
