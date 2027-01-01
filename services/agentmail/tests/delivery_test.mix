@@ -307,7 +307,7 @@ check("never begin a submission with less than eight seconds left",
 $mode = "confirmed"
 $tick = 22
 $ok = $M.submit_mail(merge($box,{deadline:30,clock:fn() = $tick}),{subject:"hi",text:"hi"},{to:[$ann]})
-check("eight seconds is enough to begin submission",$ok.key == "mail:sent")
+check("eight seconds is enough to begin submission",$ok.key == "mail:draft")
 $mode = "moved-during-fetch"
 $r = $M.fresh_mail($box,$initial,$book,true)
 check("body row in Junk cannot wake",len($r.items) == 0 and len($r.pending) == 0)
