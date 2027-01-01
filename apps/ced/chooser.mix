@@ -1,6 +1,12 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Files acknowledges the request immediately and publishes the user's answer.
+-- The job adds the handle at send time, outside Ced's pending chooser state.
+fn request_body($body,$parent)
+  if $parent!=nil then $body.parent_window=$parent end
+  return $body
+end
+
 fn request($s,$mode,$tab,$args,$caller,$call)
   $core=require("core.mix")
   $dialogs=require("dialogs.mix")
