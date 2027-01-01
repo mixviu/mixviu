@@ -313,7 +313,7 @@ fn a_popup_after_the_window_regains_focus_does_not_restore_the_closed_bar() {
         return;
     }
     for grab in [false, true] {
-        let (mut fixture, reporter, _left) = closed_launcher();
+        let (mut fixture, reporter, mut left) = closed_launcher();
         let (surface, popup) = fixture.bottom.layer_popup_grabbed(&fixture.role, grab);
         fixture.bottom.roundtrip();
         assert_eq!(
@@ -339,6 +339,48 @@ fn a_popup_after_the_window_regains_focus_does_not_restore_the_closed_bar() {
             .call("comp.input.key", json!({"seat":"human","key":"a"}));
         fixture.prior.roundtrip();
         assert!(fixture.prior.state.keys > before);
+        reopen_and_type(&mut fixture, &reporter, &mut left);
+    }
+}
+
+fn reopen_and_type(f: &mut SiblingFocus, reporter: &Reporter, left: &mut TestClient) {
+    let first = left.state.keyboard_enter_serial.unwrap();
+    hover_panel(&f.bus, true);
+    f.press();
+    f.acquire(reporter, 0);
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    roundtrip(left);
+    assert_ne!(left.state.keyboard_enter_serial.unwrap(), first);
+    assert_eq!(left.state.keys, [(30, true), (30, false)]);
+}
+
+#[test]
+fn the_click_that_ends_a_grab_can_reopen_the_launcher() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    for menu in [false, true] {
+        let (mut f, reporter, mut left) = closed_launcher();
+        if menu {
+            for (key, action) in [("Alt_L", "press"), ("space", "tap"), ("Alt_L", "release")] {
+                f.bus.call(
+                    "comp.input.key",
+                    json!({"seat":"human","key":key,"action":action}),
+                );
+            }
+            f.prior.roundtrip();
+            assert!(f.prior.state.keyboard_focus.is_none());
+            f.release_bar(&reporter);
+        } else {
+            let (surface, popup) = f.bottom.layer_popup_grabbed(&f.role, true);
+            assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&surface));
+            f.release_bar(&reporter);
+            popup.destroy();
+            surface.destroy();
+            f.bottom.roundtrip();
+        }
+        reopen_and_type(&mut f, &reporter, &mut left);
     }
 }
 
@@ -377,7 +419,6 @@ fn reopen_after_guard(
     }
     for lock in [true, false] {
         let (mut fixture, reporter, mut left) = setup();
-        let first = left.state.keyboard_enter_serial.unwrap();
         let enters = fixture.prior.state.keyboard_enters;
         if lock {
             let session = fixture.bottom.lock_session();
@@ -401,15 +442,7 @@ fn reopen_after_guard(
             fixture.prior.state.keyboard_focus.as_ref(),
             Some(&fixture.prior.surface)
         );
-        hover_panel(&fixture.bus, true);
-        fixture.press();
-        fixture.acquire(&reporter, 0);
-        fixture
-            .bus
-            .call("comp.input.key", json!({"seat":"human","key":"a"}));
-        roundtrip(&mut left);
-        assert_ne!(left.state.keyboard_enter_serial.unwrap(), first);
-        assert_eq!(left.state.keys, [(30, true), (30, false)]);
+        reopen_and_type(&mut fixture, &reporter, &mut left);
     }
 }
 
@@ -418,6 +451,18 @@ fn a_sibling_release_under_lock_survives_the_panels_menu() {
     if !inactive_fixture_available() {
         return;
     }
+    release_behind_menu(true);
+}
+
+#[test]
+fn a_held_menu_cannot_restore_a_released_launcher() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    release_behind_menu(false);
+}
+
+fn release_behind_menu(locked: bool) {
     let mut f = SiblingFocus::new();
     f.bottom.destroy_window();
     let reporter = Reporter::named(&f.bus, "panel-sibling-reporter");
@@ -448,11 +493,14 @@ fn a_sibling_release_under_lock_survives_the_panels_menu() {
     );
     f.bottom.roundtrip();
     assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
-    let lock = f.bottom.lock_session();
+    let lock = locked.then(|| f.bottom.lock_session());
     f.release(&reporter);
-    let enters = f.bottom.state.keyboard_enters;
-    lock.unlock_and_destroy();
-    wait_keyboard_return(&mut [&mut f.bottom, &mut f.prior], enters);
+    if let Some(lock) = lock {
+        let enters = f.bottom.state.keyboard_enters;
+        lock.unlock_and_destroy();
+        wait_keyboard_return(&mut [&mut f.bottom, &mut f.prior], enters);
+    }
+    f.bottom.roundtrip();
     assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
     menu_role.destroy();
     menu.destroy();
