@@ -634,6 +634,52 @@ fn narrow_pages_and_ranges_cross_now_without_selecting_it() {
 }
 
 #[test]
+fn a_right_hand_text_wider_than_its_row_ends_in_an_ellipsis() {
+    struct Wide(&'static str);
+    impl Rows for Wide {
+        fn len(&self) -> usize {
+            1
+        }
+        fn key(&self, row: usize) -> String {
+            row.to_string()
+        }
+        fn cell(&self, _row: usize, column: &str) -> Cell {
+            Cell::new(if column == "date" { self.0 } else { "x" })
+        }
+    }
+    let long = "Waiting for the other side to confirm the new address of the server";
+    for (text, cut) in [("14:05", false), (long, true)] {
+        let mut h = Harness::builder()
+            .with_size(vec2(320., 220.))
+            .build_ui_state(
+                |ui, state: &mut TableState| {
+                    let columns = columns();
+                    DataTable::new("wide", &columns, state)
+                        .two_line(toolkit::datatable::TwoLine {
+                            left: "from",
+                            right: "date",
+                            below: "subject",
+                        })
+                        .pager(false)
+                        .show(ui, &Wide(text));
+                },
+                TableState::default(),
+            );
+        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+        h.run();
+        let elided = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.elided),
+                _ => None,
+            });
+        assert_eq!(elided, Some(cut), "{text}");
+    }
+}
+
+#[test]
 fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
     let mut h = Harness::builder()
         .with_size(vec2(720.0, 360.0))
