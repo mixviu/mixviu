@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
+$layout=require("../../libraries/viu/mix/layout.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $registry=require("registry.mix");$states=require("state.mix")
 fn combo($id,$label,$choices,$labels,$width,$enabled)
@@ -72,7 +73,7 @@ fn render($s)
   for $name in ["red","amber","green","teal","black","white"] push($swatches,{id:$name,label:upper(left($name,1))..slice($name,1),colour:$registry.inks[$name]}) end
   $width_name=filter(keys($registry.widths),fn($name)=$registry.widths[$name]==$s.ui.width)[0] ?? "medium"
   $size_name=filter(keys($registry.sizes),fn($name)=$registry.sizes[$name]==$s.ui.text_size)[0] ?? "medium"
-  $preview={phase:if $s.preview==nil then "none" else "ready" end,canvas:true,enabled:$has and $editable and not $s.busy,colour:"design.canvas",fit:"fit",zoom:$s.ui.zoom,pan:$s.ui.pan,crop:if $has then $s.document.crop else nil end,empty_text:if $s.busy then "Taking a screenshot…" else "Take a screenshot (Ctrl+N) or open an image (Ctrl+O)." end}
+  $preview={phase:if $s.preview==nil then "none" else "ready" end,canvas:true,enabled:$has and $editable and not $s.busy,colour:"design.canvas",fit:"fit",zoom:$s.ui.zoom,pan:$s.ui.pan,crop:if $has then $s.document.crop else nil end}
   if $s.preview!=nil then $preview.path=$s.preview;$preview.width=$s.document.width;$preview.height=$s.document.height end
   if $has then
     $selected=filter($s.document.objects,fn($o)=$o.id==$s.ui.selected)[0]
@@ -104,7 +105,10 @@ fn render($s)
   if $has then $right=to_string($s.document.width).." × "..to_string($s.document.height).." · "..to_string(round($s.ui.zoom*100)).."% · "..if $s.document.dirty or $s.saved==nil then "Not saved" else "Saved" end end
   $path=if $s.saved!=nil then $s.saved.path else $s.source end
   $title=if $path==nil then "Screenshot" else basename($path).." — Screenshot" end
-  $model=$frame.apply($model,{icon:"camera",title:$title,menus:$registry.menus($s),toolbar:$header,status:{left:$s.status,right:if $right=="" then [] else [$right] end,icon:nil},native_title:$title,toolbar_minimum:"content.minimum"})
+  $model=$frame.apply($model,{icon:"camera",title:$title,menus:$registry.menus($s),toolbar:$header,status:{left:$s.status,right:if $right=="" then [] else [$right] end},native_title:$title,toolbar_minimum:"content.minimum"})
+  $model.empty_preview=$s.preview==nil
+  $hint=if $s.busy then "Taking a screenshot…" else "Take a screenshot (Ctrl+N) or open an image (Ctrl+O)." end
+  $model.preview_hint=$layout.empty_state("preview-hint",$hint)["preview-hint"].definition
   $model.macros_open=$s.ui.macros_open;$model.values.macros=false
   $model.width_control.properties.measure_choices=true;$model.size_control.properties.measure_choices=true
   $model.values["gold-actions"]=$registry.describe($s)
