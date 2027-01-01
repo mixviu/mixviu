@@ -2297,7 +2297,13 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = if let Some(target) = row_target {
-                                let cell = Cell { rect: response.rect, clip: ui.clip_rect() };
+                                // The node scope owns min_height. Its padded
+                                // content can be shorter than the reported row.
+                                let mut rect = response.rect;
+                                if min_height.is_some() {
+                                    rect.max.y = rect.bottom().max(ui.min_rect().bottom());
+                                }
+                                let cell = Cell { rect, clip: ui.clip_rect() };
                                 cell.interact(ui, target, list_row_hit)
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), Sense::click())

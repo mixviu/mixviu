@@ -241,6 +241,10 @@ child: {widget:button, label:Go, on_click:child}
             draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
             draw(&mut view, vec![click(true)]);
             let result = draw(&mut view, vec![click(false)]);
+            if let Some(event) = result.first() {
+                assert_eq!(event.body["item"]["id"], "one");
+                assert_eq!(event.body["node"], "root");
+            }
             assert_eq!(
                 result.len(),
                 usize::from(pos == inside),
