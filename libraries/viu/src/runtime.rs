@@ -309,6 +309,7 @@ impl Runtime {
                         if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
                         // A fresh evaluator never retains old closures or module state.
                         let local = Rc::new(Local {
+                            stop: worker_stop.clone(),
                             #[cfg(test)] handler_faults: services.handler_faults.clone(),
                             #[cfg(feature = "test-support")] publications:RefCell::new(Vec::new()), incremental_models:services.incremental_models, model_revision:RefCell::new(None), model_patch:RefCell::new(None), generation, model: RefCell::new(None), error: RefCell::new(None), reply: RefCell::new(None), backend: backend.clone(), requests: RefCell::new(BTreeMap::new()), active: RefCell::new(None), deferred: Cell::new(false), answers: RefCell::new(Vec::new()), identity: NEXT_RUNTIME.fetch_add(1,Ordering::Relaxed), prefs_deferred: RefCell::new(None), prefs_answers: RefCell::new(Vec::new()), is_request: Cell::new(false) });
                         let stdout = SharedBuf::new();
@@ -728,6 +729,7 @@ pub fn to_json(value: &Value) -> MixResult<Json> {
 }
 
 struct Local {
+    stop: Arc<AtomicBool>,
     #[cfg(test)]
     handler_faults: Arc<AtomicUsize>,
     #[cfg(feature = "test-support")]
@@ -815,6 +817,10 @@ impl Local {
 }
 
 impl ServeRuntime for Local {
+    fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     fn handle_reserved(
         &self,
         _: &str,
