@@ -922,8 +922,8 @@ name.
 An app that `viu` runs gets an event under its topic, or without one under its
 command. If that name is one of the eleven, `bus.overflow`, `bus.hint.completed`
 or begins with `viu.`, the event is dropped. So an app can't use a topic of such
-a name at all: its records and its drop markers don't arrive. Only an app that
-is registered as `viu` gets topics that begin with `viu.`.
+a name at all: its records and its drop markers don't arrive. An app's own topics
+begin with its service name, so no app can have the service name `viu`.
 
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):

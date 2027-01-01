@@ -357,6 +357,15 @@ pub(crate) fn load_with_bundle_read(
     {
         return Err("invalid service name".into());
     }
+    // An app's topics begin with its service name, and the notices of its host
+    // begin with `viu.` (`native_bus::is_own_notice`).
+    let service = &bundle.manifest.service;
+    if service == "viu" || service.starts_with("viu.") {
+        return Err(format!(
+            "the service name {service} is kept for viu itself; choose another, such as --service {}-2",
+            bundle.manifest.app()
+        ));
+    }
     bundle.manifest.bus_url = options.url;
     if let Some(title) = options.title {
         bundle.manifest.title = title;
@@ -409,6 +418,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bundle.manifest.service, "term");
+        for name in ["viu", "viu.second"] {
+            let refused = super::load(&root, &["--service", name].map(String::from));
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("--service term-2"), "{refused}");
+        }
         assert_eq!(bundle.manifest.app(), "term");
         assert_eq!(super::app_id(&bundle), "mix.term");
         assert_eq!(bundle.manifest.title, "Terminal");
