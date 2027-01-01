@@ -71,6 +71,17 @@ for $flag in [true, false]
   $stored.records[0].human_only = 1
   refuses("restore refuses non-bool human_only", "STATE_INVALID", fn() = $n.restore(json_encode($stored)))
 end
+-- literal: the text is shown as it is, and may be longer.
+for $bad in [nil, 1, "true", [], {}]
+  refuses("non-bool literal " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", literal: $bad}, 100, $T))
+end
+$note = $n.add($s, {summary: "x", body: repeat("b", 1200), literal: true}, 100, $T)
+check("literal survives restore and view", $n.view($n.restore(json_encode($note.state)).records[0]).literal == true)
+check("an ordinary record has no literal flag", not has_key($n.view($n.add($s, {summary: "x"}, 100, $T).record), "literal"))
+refuses("a literal body has a limit too", "USAGE", fn() = $n.add($s, {summary: "x", body: repeat("b", 1201), literal: true}, 100, $T))
+refuses("an ordinary body keeps its limit", "USAGE", fn() = $n.add($s, {summary: "x", body: repeat("b", 501)}, 100, $T))
+$note.state.records[0].literal = 1
+refuses("restore refuses non-bool literal", "STATE_INVALID", fn() = $n.restore(json_encode($note.state)))
 refuses("restore refuses non-bool confirm", "STATE_INVALID", fn() = $n.restore(json_encode({schema: 1, seq: 1, records: [{id: 1, summary: "x", actions: [{id: "ok", label: "OK", confirm: "true"}]}]})))
 $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)
 $s = $a.state

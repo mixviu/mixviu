@@ -60,7 +60,7 @@ fn card_nodes($spec)
   $nodes[$ids.close] = $controls.dismiss_button($spec.close_label, $spec.close_click)
   $nodes[$ids.text] = {align_self: "stretch", children: [$ids.sum, $ids.body], gap: "design.space_snug", hidden: "= " .. $expr.summary .. " == '' and " .. $expr.body .. " == ''", widget: "column"}
   $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.body_size", text: "= " .. $expr.summary, widget: "text"}
-  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.body_size", text: "= " .. $expr.body, widget: "text", wrap: true}
+  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: "= " .. $expr.lines, size: "design.body_size", text: "= " .. $expr.body, widget: "text", wrap: true}
   $nodes[$ids.actions] = {align: "center", align_self: "stretch", children: $buttons, gap: "design.space_md", hidden: "= not " .. $expr.shown .. "[0]", justify: "end", shrink: 0, widget: "row", wrap: true}
   for $i = 0 to 3
     $idx = to_string($i)
@@ -93,7 +93,7 @@ fn notes_scene_source()
   }
   $card = card_nodes({
     ids: {row: "n_row", col: "n_col", head: "n_head", app: "n_app", more: nil, head_fill: "n_head_fill", close: "n_dismiss", text: "n_text", sum: "n_sum", body: "n_body", actions: "n_buttons", button_prefix: "n_button"},
-    expr: {app: "$item.cells[0]", summary: "$item.cells[1]", body: "$item.cells[2]", labels: "$item.labels", shown: "$item.shown"},
+    expr: {app: "$item.cells[0]", summary: "$item.cells[1]", body: "$item.cells[2]", lines: "$item.lines", labels: "$item.labels", shown: "$item.shown"},
     lead: [
       ["n_dot", {background: "panel.accent", children: [], height: "design.space_md", hidden: "= not $item.open", min_width: "design.space_md", radius: "design.radius_pill", widget: "row"}],
       ["n_open", {color: "panel.accent", hidden: "= not $item.open", size: "design.text_caption", text: "Open", widget: "text"}]
@@ -115,7 +115,7 @@ end
 fn toast_scene_source()
   $card = card_nodes({
     ids: {row: "root", col: "card", head: "head", app: "t_app", more: "t_more", head_fill: "head_fill", close: "t_close", text: "t_text", sum: "t_sum", body: "t_body", actions: "t_actions", button_prefix: "b"},
-    expr: {app: "$model.app", more: "$model.more", summary: "$model.summary", body: "$model.body", labels: "$model.labels", shown: "$model.shown"},
+    expr: {app: "$model.app", more: "$model.more", summary: "$model.summary", body: "$model.body", lines: "$model.lines", labels: "$model.labels", shown: "$model.shown"},
     app_max_width: 220,
     card_click: "toast.open",
     card_extra: {fill: true, min_height: "design.spacing_none"},
@@ -127,7 +127,7 @@ fn toast_scene_source()
     name: "toast",
     citizen: "scene-toast",
     window: {chrome: false, h: 240, kind: "toast", title: "Notification", w: 360},
-    model: {app: "", body: "", id: 0, labels: ["", "", "", ""], more: "", shown: [false, false, false, false], summary: ""}
+    model: {app: "", body: "", id: 0, labels: ["", "", "", ""], lines: 3, more: "", shown: [false, false, false, false], summary: ""}
   }, $card.order, $card.nodes)
 end
 

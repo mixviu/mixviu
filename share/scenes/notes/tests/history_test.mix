@@ -108,6 +108,10 @@ check("card activates its default action", read_note("104", time() + 2).ok and
   $calls[len($calls) - 1].verb == "notify.action" and $calls[len($calls) - 1].args.action == "default")
 check("action marks the notice read in place", refresh().ok and deep_eq(ids(), $first) and
   $n.find($db.store, 104).read and ends_with($state.model.rows[1].cells[0], " · Open"))
+$plain_row = $m.note_row({id: 1, summary: "s", body: "cat <x>apple", actions: []}, "App", nil)
+$literal_row = $m.note_row({id: 1, summary: "s", body: "cat <x>apple", actions: [], literal: true}, "App", nil)
+check("a literal notice shows its text as it is, whole", $literal_row.cells[2] == "cat <x>apple" and $literal_row.lines > 100 and
+  $plain_row.cells[2] == "cat apple" and $plain_row.lines == 3)
 $seen = len($calls)
 check("clicking the settled card cannot repeat the action", read_note("104", time() + 2).ok and len($calls) == $seen)
 check("card without a default is marked read in place", read_note("105", time() + 2).ok and

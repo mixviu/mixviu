@@ -115,15 +115,24 @@ fn notes($notes, $armed = nil, $offset = 0, $page = nil, $open = nil)
   return {rows: $rows, open: $open, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
 end
 
+-- A literal note (an agent's request) shows its text as it is, and all of it: the host scrolls what
+-- doesn't fit. 1024 is the most lines a scene takes. The list and the toast share this.
+fn note_text($n)
+  if $n.literal == true then return {summary: $n.summary ?? "", body: $n.body ?? "", lines: 1024} end
+  return {summary: $plain.plain($n.summary ?? ""), body: $plain.plain($n.body ?? ""), lines: 3}
+end
+
 fn note_row($n, $app, $armed)
   $act = note_actions($n, $armed)
-  return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
+  $text = note_text($n)
+  return {id: to_string($n.id), cells: [$app, $text.summary, $text.body], lines: $text.lines,
     labels: $act.labels, shown: $act.shown, open: $n.outcome == nil}
 end
 
 fn toast($note, $more)
   $act = note_actions($note)
-  return {id: $note.id, app: note_app($note), summary: $plain.plain($note.summary ?? ""), body: $plain.plain($note.body ?? ""),
+  $text = note_text($note)
+  return {id: $note.id, app: note_app($note), summary: $text.summary, body: $text.body, lines: $text.lines,
     labels: $act.labels, shown: $act.shown,
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
 end
