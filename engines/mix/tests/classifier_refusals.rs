@@ -332,7 +332,10 @@ fn an_unclosed_mix_loop_with_a_semicolon_keeps_its_parse_error() {
     let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f); print(len(read_lines($f))) end"#;
     let (code, out, err) = run(&["-c", source]);
     assert_eq!((code, out.as_str()), (2, ""), "{err}");
-    assert!(err.contains("missing `end` for `for` opened on line 1"), "{err}");
+    assert!(
+        err.contains("missing `end` for `for` opened on line 1"),
+        "{err}"
+    );
     assert!(err.contains("the last `end` closed the `if`"), "{err}");
     let (code, out, err) = run(&["-c", &format!("{source} end")]);
     assert_eq!(code, 0, "{err}");
@@ -352,7 +355,10 @@ fn an_unclosed_loop_names_its_opening_line_and_a_final_if_end() {
     let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f) end"#;
     let (code, out, err) = run(&["-c", source]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("missing `end` for `for` opened on line 1"), "{err}");
+    assert!(
+        err.contains("missing `end` for `for` opened on line 1"),
+        "{err}"
+    );
     assert!(err.contains("the last `end` closed the `if`"), "{err}");
     let (code, out, err) = run(&["-c", &format!("{source} end")]);
     assert_eq!(code, 0, "{err}");
@@ -366,7 +372,10 @@ fn an_unclosed_loop_names_its_opening_line_and_a_final_if_end() {
         let source = format!("print(0)\nfor $i in [1]\n{body}");
         let (code, out, err) = run(&["-c", &source]);
         assert_eq!((code, out.as_str()), (1, ""), "{err}");
-        assert!(err.contains("missing `end` for `for` opened on line 2"), "{err}");
+        assert!(
+            err.contains("missing `end` for `for` opened on line 2"),
+            "{err}"
+        );
         assert!(!err.contains("closed the"), "{err}");
     }
 }
@@ -407,12 +416,21 @@ fn bash_last_status_points_to_the_process_status_and_run_argv() {
     let (code, out, err) = run(&["-c", r#"git --version; echo "rc=$?""#]);
     assert_eq!((code, out.as_str()), (2, ""), "{err}");
     assert!(err.contains("`$rc` is empty in this shell list"), "{err}");
-    assert!(err.contains("`mix -c` exits with the status of its last command"), "{err}");
-    assert!(err.contains(r#"`$r = run_argv(["git", "--version"])`"#), "{err}");
+    assert!(
+        err.contains("`mix -c` exits with the status of its last command"),
+        "{err}"
+    );
+    assert!(
+        err.contains(r#"`$r = run_argv(["git", "--version"])`"#),
+        "{err}"
+    );
     assert!(err.contains("`$r.exit_code`"), "{err}");
     let (code, _, err) = run(&["-c", "git --version; false"]);
     assert_eq!(code, 1, "{err}");
-    let (code, out, err) = run(&["-c", r#"$r = run_argv(["git", "--version"]); print($r.exit_code)"#]);
+    let (code, out, err) = run(&[
+        "-c",
+        r#"$r = run_argv(["git", "--version"]); print($r.exit_code)"#,
+    ]);
     assert_eq!((code, out.as_str()), (0, "0\n"), "{err}");
 }
 
@@ -420,7 +438,10 @@ fn bash_last_status_points_to_the_process_status_and_run_argv() {
 fn index_suggests_index_of_in_subject_first_order() {
     let (code, out, err) = run(&["-c", r#"print(index("abc", "b"))"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("did you mean 'index_of'? (haystack, needle)"), "{err}");
+    assert!(
+        err.contains("did you mean 'index_of'? (haystack, needle)"),
+        "{err}"
+    );
     let (code, out, err) = run(&["-c", r#"print(index_of("abc", "b"))"#]);
     assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
 }
@@ -429,8 +450,14 @@ fn index_suggests_index_of_in_subject_first_order() {
 fn run_argv_must_field_access_explains_the_return_value() {
     let (code, out, err) = run(&["-c", r#"print(run_argv_must(["echo","a"]).stdout)"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("`run_argv_must` returns stdout directly"), "{err}");
-    assert!(err.contains("For a map with `stdout` and `exit_code`, use `run_argv`"), "{err}");
+    assert!(
+        err.contains("`run_argv_must` returns stdout directly"),
+        "{err}"
+    );
+    assert!(
+        err.contains("For a map with `stdout` and `exit_code`, use `run_argv`"),
+        "{err}"
+    );
     let (code, out, err) = run(&["-c", r#"print(trim(run_argv_must(["echo","a"])))"#]);
     assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
     let (code, out, err) = run(&[

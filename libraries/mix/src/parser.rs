@@ -1190,9 +1190,11 @@ impl Parser {
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Next, Token::End])?;
         if self.is_at_end() {
-            // Only a final, standalone if statement proves what the last
-            // `end` closed. An if inside an expression or chain doesn't.
-            let hint = if matches!(body.last().map(|stmt| &stmt.kind), Some(StmtKind::If { .. })) {
+            // A final standalone if statement always ends in its own `end`.
+            let hint = if matches!(
+                body.last().map(|stmt| &stmt.kind),
+                Some(StmtKind::If { .. })
+            ) {
                 " (the last `end` closed the `if`)"
             } else {
                 ""

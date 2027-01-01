@@ -300,9 +300,10 @@ pub fn classify_input_fns(
             if typed_incomplete {
                 return InputKind::Incomplete;
             }
-            if first_word == "[["
-                && work.starts_with("[[")
-                && work.split_whitespace().any(|word| word == "]]")
+            let mut words = work.split_whitespace();
+            if words.next() == Some("[[")
+                && words.next() == Some("-f")
+                && words.any(|word| word == "]]")
             {
                 return InputKind::ParseError(
                     "a bash test? `[[ … ]]` is bash. For a file check use \
