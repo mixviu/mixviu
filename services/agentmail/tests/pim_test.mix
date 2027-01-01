@@ -155,7 +155,7 @@ check("page",deep_eq($R.page_args({show:"mail",person:$ann}),{show:["mail"],pers
 check("cursor",deep_eq($R.page_args({cursor:"x"}),{limit:50,cursor:"x"}))
 -- Mix keeps $event for itself in a handler: code that assigns it works here and fails in the service.
 for $file in ["mailbox.mix","rules.mix"]
-  check($file .. " leaves $event alone",not contains(read_file(path_join(dirname(script_path()),"../scripts/lib/" .. $file)),"$event"))
+  check($file .. ' leaves $event alone',not contains(read_file(path_join(dirname(script_path()),"../scripts/lib/" .. $file)),'$event'))
 end
 fn refusal($b)
   try $R.validate_tool("read",$b) catch $msg return $msg end

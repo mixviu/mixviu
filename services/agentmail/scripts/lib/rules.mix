@@ -407,7 +407,34 @@ end
 
 -- A legacy record cannot establish what was read in completed turns.
 fn exposed($a) = not deep_eq($a.stranger, false)
-fn session_limit($a, $session) = $a.session == $session and exposed($a)
+fn session_limit($a, $session) = ($a.session == $session and exposed($a)) or ($a.limited_sessions ?? {})[$session] == true
+
+fn managed($a,$conf) = $a.managed == true and $conf.agent != nil
+fn replace_after_turn($a,$conf,$starting)
+  return managed($a,$conf) and exposed($a) and len($a.sent) == 0 and $starting == nil
+end
+
+fn replacement($a,$ticket,$job,$session)
+  if not $a.replacing or $ticket != $job.ticket or $a.session != $job.old or $a.op != $job.op or len($a.sent) != 0 then return nil end
+  $a.replacing = false
+  $a.replace_failed = $session == nil
+  if $session != nil then
+    $a.session = $session
+    $a.stranger = false
+    $a.told = delete($a.told,"stranger")
+  end
+  return $a
+end
+
+fn wait_to_cancel($rows,$op)
+  if $rows == nil then return {failed:true} end
+  for $w in $rows
+    if $w.service != "agentmail" or $w.op != $op then continue end
+    if $w.state == "pending" then return {id:$w.id} end
+    if $w.state != "cancelled" then return {fired:true} end
+  end
+  return {}
+end
 fn after_read($a, $stranger) = exposed($a) or $stranger == true
 
 -- Last, so that nothing in the item can stand in its place.

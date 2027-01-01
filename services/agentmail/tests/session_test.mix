@@ -30,6 +30,33 @@ for $overlap in [false,true]
   end
 end
 check("unknown legacy session", $R.exposed({sent:{}}))
+
+-- A replacement changes the conversation alone. An earlier offer can
+-- have reached agentd before the last turn ended.
+$conf = {agent:"mailbox"}
+$job = {ticket:"automatic",old:"old1",op:"mail#one"}
+$idle = {session:"old1",op:$job.op,managed:true,stranger:true,sent:{},replacing:true,replace_failed:false,
+  day:12,today:7,wakes:0,mail_day:12,mailed:19,limit_told:12,paused:"failed",failed:{g:true},
+  told:{day:true},unconfirmed:{x:{email:"d",key:"k"}},read_pending:{g:4},given:{g:4},
+  recent:{x:{mail:"one",until:90}},pending:["x"],answers:[{id:"record"}],ranges:{g:{low:1,high:4}}}
+check("last turn starts a replacement",$R.replace_after_turn($idle,$conf,nil))
+check("binding stays limited",not $R.replace_after_turn(merge($idle,{managed:false}),$conf,nil))
+check("no concurrent replacement",not $R.replace_after_turn($idle,$conf,$job.ticket))
+check("no setting no replacement",not $R.replace_after_turn($idle,{},nil))
+$wait = {id:"wait",service:"agentmail",op:$job.op,state:"pending"}
+check("cancel only current wait",$R.wait_to_cancel([merge($wait,{op:"other",id:"wrong"}),$wait],$job.op).id == "wait")
+check("fired before cancellation",$R.wait_to_cancel([merge($wait,{state:"fired"})],$job.op).fired)
+$busy = merge($idle,{sent:{wait:{marks:{g:5}}},op:"mail#two"})
+check("wait fires while starting",not $R.replace_after_turn($busy,$conf,nil) and $R.replacement($busy,$job.ticket,$job,"new1") == nil)
+check("operator start wins",$R.replacement($idle,"operator",$job,"new1") == nil)
+check("operator pause wins",$R.replacement(merge($idle,{paused:"asked"}),nil,$job,"new1") == nil)
+check("operator bind wins",$R.replacement(merge($idle,{session:"bind"}),$job.ticket,$job,"new1") == nil)
+$failed = $R.replacement($idle,$job.ticket,$job,nil)
+check("failure retains limited session",$failed.session == "old1" and $failed.stranger and $failed.replace_failed and not $failed.replacing)
+check("next end tries again",$R.replace_after_turn($failed,$conf,nil))
+$new = $R.replacement(json_parse(json_encode($idle)),$job.ticket,$job,"new1")
+check("every count and pending obligation survives",deep_eq($new,merge($idle,{session:"new1",replacing:false,stranger:false})))
+check("returning to a limited conversation",$R.session_limit({session:"new1",stranger:false,limited_sessions:{old1:true}},"old1"))
 $resumed = $R.resumed({paused:"asked",told:{stranger:true},sent:{},stranger:true,limit_told:4,failed:{g:true},skipped:{g:{through:3,count:2}}},12)
 check("resume keeps limit and notices",$R.exposed($resumed) and $resumed.told.stranger and not $R.alert_limit($resumed,4))
 check("resume reaches earlier failure",len(keys($R.judged($resumed.given,$resumed.skipped))) == 0)

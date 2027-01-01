@@ -111,7 +111,8 @@ fn diagnose($address, $msg)
 end
 
 fn limited_notice($address)
-  if $R.exposed($S.a[$address]) then
+  $a = $S.a[$address]
+  if $R.exposed($a) and not $a.replacing and ($a.replace_failed or not $R.managed($a,$CONF.mailboxes[$address])) then
     tell($address,"stranger","is limited to persons. Start a new session to restore normal access.")
   end
 end
@@ -193,7 +194,7 @@ fn outcome($address, $op, $deadline = nil)
   $a = $S.a[$address]
   if $a == nil then return {op: $op, state: "unknown"} end
   retry_notices($address)
-  if $a.op != $op or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  if $a.op != $op or $S.starting[$address] != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
   $w = nil
   $left_pending = 0
   $continue = false
@@ -476,6 +477,12 @@ end
 -- agentd has the lines on its disk: don't offer them again, and place the next
 -- wait before this turn ends, so the session sleeps again by itself.
 fn taken($address, $await, $out)
+  -- An offer made before we stopped the wait won the race. Its turn
+  -- belongs to the old session until agentd gives us the final result.
+  if $S.a[$address].replacing then
+    cancel_replacement($address)
+    check_anew($address)
+  end
   $marks = $R.marks($out.lines)
   if $S.box[$address].chat_walk != nil then
     $S.box[$address].chat_walk.ready = $R.after_marks($S.box[$address].chat_walk.ready ?? [],$marks)
@@ -507,6 +514,7 @@ fn went_well($address, $await,$deadline = nil)
   if $s == nil then return nil end
   $S.a[$address].read_pending = $R.queue_read($S.a[$address],$s)
   $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  replace_if_idle($address)
   -- Keep the read obligation even if maild or this process goes away.
   save()
   $until = monotonic() + 8
@@ -558,6 +566,7 @@ fn went_wrong($address, $await, $reason)
     $S.a[$address].failed[$chat] = true
   end
   $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  replace_if_idle($address)
   $why = if re_match(to_string($reason), "^[A-Za-z_]{1,40}$") then " (" .. $reason .. ")" else "" end
   stop($address, "failed", "is paused: its agent could not take its lines" .. $why .. ". They stay unread")
 end
@@ -645,6 +654,11 @@ on agentmail.check
   if len($now) > 0 and contains(["fired", "delivered", "failed"], $now[0].state) and $now[0].outcome != nil then
     note("caught up", $address)
     taken($address, $now[0].id, json_parse($now[0].outcome))
+  elif $S.a[$address].replacing then
+    -- Only the replacement task may retire this wait.
+    $S.arming[$address] = false
+  elif len($now) > 0 and $now[0].state == "cancelled" and $now[0].reason == "cancelled" then
+    arm($address)
   elif len($now) > 0 and $now[0].state == "pending" then
     $S.arming[$address] = false
     look($address,$deadline)
@@ -776,14 +790,18 @@ if is_file($KEPT) then
       continue
     end
     $S.a[$address] = $R.restore_answers($was[$address])
-    $S.a[$address].stranger = $R.exposed($was[$address])
+    if $S.a[$address].replacing then
+      $S.a[$address].replacing = false
+      $S.a[$address].replace_failed = true
+      note("replacement interrupted",$address)
+    end
     $S.session[$was[$address].session] = $address
     open($address)
     tell_lost($address)
   end
 end
 
-fn take_over($address, $session)
+fn take_over($address, $session, $managed = false)
   $new = $S.a[$address] == nil
   $previous = $S.a[$address] ?? {}
   if not $new then $S.session = delete($S.session, $S.a[$address].session) end
@@ -797,6 +815,7 @@ fn take_over($address, $session)
   end
   $read_pending = $previous.read_pending ?? {}
   $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
+    managed:$managed,limited_sessions:$previous.limited_sessions ?? {},
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? {}, limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
     unsent:$previous.unsent, discard:$previous.discard,
@@ -812,6 +831,7 @@ fn take_over($address, $session)
   if $new then open($address) end
   note("bound", $address)
   arm($address)
+  limited_notice($address)
 end
 
 on agentmail.bind desc "{address, session}: this session of agentd reads and writes as address"
@@ -824,10 +844,14 @@ on agentmail.bind desc "{address, session}: this session of agentd reads and wri
   elif $S.session[$b.session] != nil and $S.session[$b.session] != $b.address then
     refuse("USAGE", "this session has the mailbox " .. $S.session[$b.session])
   elif $S.session[$b.session] == $b.address then
-    -- It has it already.
+    cancel_replacement($b.address)
+    $S.a[$b.address].managed = false
+    save()
+    limited_notice($b.address)
     reply(0, json_encode({ok: true}))
     check($b.address)
   else
+    $S.starting = delete($S.starting,$b.address)
     take_over($b.address, $b.session)
     reply(0, json_encode({ok: true}))
   end
@@ -840,7 +864,7 @@ on agentmail.start desc "{address}: start the agent named in the settings in a n
   $c = $CONF.mailboxes[$address]
   if $c == nil or $c.agent == nil then
     refuse("NO_AGENT", "the settings name no agent for this mailbox", {hint: "agentmail.bind {address, session} gives it to a session you started"})
-  elif $S.starting[$address] == true then
+  elif $S.starting[$address] != nil and not ($S.a[$address] ?? {}).replacing then
     refuse("BUSY", "it is being started")
   else
     try
@@ -855,17 +879,68 @@ on agentmail.start desc "{address}: start the agent named in the settings in a n
       refuse("CONTACTS", $no.message, {missing: $no.missing})
       return
     end
-    $S.starting[$address] = true
+    cancel_replacement($address)
+    start_session($address,false)
     reply(0, json_encode({ok: true}))
-    task_start("agentmail.starting", json_encode({address: $address, agent: $c.agent, cwd: $c.cwd, old: ($S.a[$address] ?? {}).session}))
   end
 end
+fn cancel_replacement($address)
+  if not ($S.a[$address] ?? {}).replacing then return nil end
+  $S.starting = delete($S.starting,$address)
+  $S.a[$address].replacing = false
+  note("replacement cancelled",$address)
+end
+
+fn replace_if_idle($address)
+  if $R.replace_after_turn($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then
+    start_session($address,true)
+  end
+end
+
+fn start_session($address,$automatic)
+  $c = $CONF.mailboxes[$address]
+  $a = $S.a[$address] ?? {}
+  $ticket = uuid()
+  $S.starting[$address] = $ticket
+  if $automatic then
+    $S.a[$address].replacing = true
+    note("replacing",$address)
+  end
+  task_start("agentmail.starting",json_encode({address:$address,agent:$c.agent,cwd:$c.cwd,
+    old:$a.session,op:$a.op,ticket:$ticket,automatic:$automatic}))
+end
+
+-- Offers are frozen before this task starts. A pending wait can be
+-- cancelled atomically. If it already fired, reconcile it before starting.
+fn retire_wait($b)
+  send agent agent.await.list body=json_encode({session:$b.old}) timeout=5
+  $wait = $R.wait_to_cancel($R.await_rows($rc,$result),$b.op)
+  if $wait.failed then return "wait" end
+  if $wait.fired then return "fired" end
+  if $wait.id == nil then return nil end
+  send agent agent.await.cancel body=json_encode({await:$wait.id}) timeout=5
+  if $rc != 0 then return "wait" end
+  try
+    if json_parse(text($result)).cancelled == true then return nil end
+    return "fired"
+  catch $err
+    return "wait"
+  end
+end
+
 on agentmail.starting async
   if not is_task() then
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
   $b = body()
+  if $b.automatic then
+    $stage = retire_wait($b)
+    if $stage != nil then
+      $S.out[$b.ticket] = {stage:$stage}
+      return
+    end
+  end
   $new = json_encode({agent: $b.agent, cwd: $b.cwd})
   $got = {stage:"new"}
   send agent agent.session.new body=$new timeout=20
@@ -882,28 +957,62 @@ on agentmail.starting async
       $got.session = nil
     end
   end
-  $S.out["start " .. $b.address] = $got
+  $S.out[$b.ticket] = $got
 end
 on agentmail.starting
   if not is_task() then return end
-  $address = body().address
-  $got = $S.out["start " .. $address]
-  $S.out = delete($S.out, "start " .. $address)
-  $S.starting[$address] = false
-  if $got.session != nil then
+  $b = body()
+  $address = $b.address
+  $got = $S.out[$b.ticket]
+  $S.out = delete($S.out,$b.ticket)
+  $ticket = $S.starting[$address]
+  if $ticket == $b.ticket then $S.starting = delete($S.starting,$address) end
+  if $ticket != $b.ticket then
+    -- An operator intervened, or a wait fired. The result owns only
+    -- the session it just made. A cancellation may still have landed.
+    if $b.automatic and $S.a[$address].session == $b.old then check_anew($address) end
+  elif $b.automatic then
+    $a = $R.replacement($S.a[$address],$ticket,$b,$got.session)
+    if $a != nil and $got.session != nil then
+      $S.a[$address] = $a
+      $S.session = delete($S.session,$b.old)
+      $S.session[$got.session] = $address
+      $S.notices = delete($S.notices,$address .. "#stranger")
+      arm($address)
+      note("replaced",$address)
+      $got.drop = $b.old
+    else
+      if $a != nil then $S.a[$address] = $a end
+      $S.a[$address].replacing = false
+      if $got.stage != "fired" then
+        note("replacement failed",$address,{stage:$got.stage})
+        limited_notice($address)
+      else
+        $S.a[$address].replace_failed = false
+      end
+      save()
+      check_anew($address)
+    end
+  elif $got.session != nil then
     $S.start_error = delete($S.start_error,$address)
     forget_notice($address,"start")
     -- Closed only after that: the end of its waits is no news about the new one.
-    take_over($address, $got.session)
-    $got.drop = body().old
+    take_over($address, $got.session,true)
+    $got.drop = $b.old
   else
     $cause = $R.start_failure($got.stage)
     $S.start_error[$address] = $cause
     eprint("agentmail: " .. $cause)
     note("not started", $address,{cause:$cause})
     tell($address,"start",$cause,false)
+    if $S.a[$address] != nil then
+      $S.a[$address].replace_failed = true
+      save()
+      limited_notice($address)
+      check_anew($address)
+    end
   end
-  if $got.drop != nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
+  if $got.drop != nil and $S.session[$got.drop] == nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
 end
 on agentmail.close async
   if not is_task() then
@@ -922,6 +1031,11 @@ on agentmail.pause desc "{address?}: its lines wait; without an address, all"
   if body().address != nil and bound() == nil then return end
   for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
     $S.a[$address].paused = "asked"
+    if $S.a[$address].replacing then
+      cancel_replacement($address)
+      $S.a[$address].replace_failed = true
+      limited_notice($address)
+    end
     note("paused", $address, {why: "asked"})
     -- No turn begins from here on, so one answer from agentd tells resume which are open.
     check_anew($address)
@@ -1193,6 +1307,7 @@ on agentmail.read desc "for an agent's session: one list page, one key or contac
     if $r.authors != nil then $S.box[$address].topic_authors = $r.authors end
     if $r.stranger == true then
       $S.a[$address].stranger = $R.after_read($S.a[$address],$r.stranger)
+      $S.a[$address].limited_sessions[$S.a[$address].session] = true
       save()
       limited_notice($address)
       $r.value = $R.say_limited($r.value,$S.a[$address])
