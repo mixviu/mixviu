@@ -1,0 +1,66 @@
+#!/usr/bin/env mix
+$chat=require("chat.mix")
+$scene=require("chat-scene.mix")
+
+fn equal($actual,$expected,$where)
+  if not deep_eq($actual,$expected) then
+    raise("TEST",$where..": expected "..json_encode($expected)..", got "..json_encode($actual))
+  end
+end
+
+fn setup($draft,$changes,$files_enabled)
+  $s=$chat.new($files_enabled)
+  $slot=$chat.key("a","c")
+  $s.active=$slot
+  $s.panes[$slot]=merge($chat.pane("a","c"),{available:true,loaded:true,draft:$draft})
+  $s.panes[$slot]=merge($s.panes[$slot],$changes)
+  return $s
+end
+
+fn press($s,$id)
+  $editor=$scene.model($s).editor
+  equal($editor.properties.enabled,true,"editor enabled")
+  $event=$scene.intent($s,{id:$editor.id,context:$editor.properties.context,action:"submit",value:{text:$editor.initial,submit_id:$id}},$id)
+  return $chat.update_pane($s,$event,1000).state
+end
+
+for $case in [
+  {changes:{pending:{lineId:"previous",state:"waiting"}},reason:"Wait for the previous line."},
+  {changes:{files:[{id:"off",path:"/tmp/draft",state:"ready"}]},files_enabled:false,reason:"This account can’t use files in chats. Remove them first."},
+  {changes:{files:map(range(0,10),fn($n)={id:to_string($n),path:"/tmp/draft-"..to_string($n),state:"ready"})},reason:"A line can have up to 10 files."},
+  {changes:{files:[{id:"fail",path:"/tmp/draft",state:"failed"}]},reason:"Retry or remove the file."},
+  {changes:{files:[{id:"add",path:"/tmp/draft",state:"adding"}]},reason:"Wait for the files to finish adding."},
+  {changes:{left:true,group:true},left:true},
+  {changes:{gone:true},reason:"This chat is no longer available."},
+  {changes:{},draft:repeat("é",33000),reason:"This line is too long for chat."}
+]
+  $draft=$case.draft ?? "Retain this draft"
+  $s=setup($draft,$case.changes,$case.files_enabled ?? true)
+  $why=$chat.blocked($s.panes[$s.active],$s.files_enabled,$draft)
+  if $case.left then
+    equal($why!="",true,"left chat is blocked")
+  else
+    equal($why,$case.reason,"blocked reason")
+  end
+  $refused=[]
+  for $id in ["refused-first","refused-second"]
+    $s=press($s,$id)
+    push($refused,{submit_id:$id,accepted:false})
+    equal($s.panes[$s.active].draft==$draft,true,$why.." retains draft")
+    equal($scene.model($s).editor.properties.submit_replies,$refused,$why.." replies to each submit")
+  end
+end
+
+$s=setup("Send this draft",{pending:{lineId:"previous",state:"waiting"}},true)
+$s=press($s,"refused")
+$s.panes[$s.active].pending=nil
+$s=press($s,"sent")
+equal($s.panes[$s.active].draft,"","accepted draft clears")
+equal($s.panes[$s.active].pending.lineId,"sent","accepted line")
+equal($scene.model($s).editor.properties.submit_replies,[{submit_id:"refused",accepted:false},{submit_id:"sent",accepted:true}],"each submit has its reply")
+for $n in range(1,20)
+  $s=press($s,"again-"..to_string($n))
+end
+$replies=$scene.model($s).editor.properties.submit_replies
+equal([len($replies),$replies[15].submit_id],[16,"again-20"],"the last replies are kept")
+print("chat submit OK")

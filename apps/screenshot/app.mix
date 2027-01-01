@@ -2,9 +2,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 -- lint: globals app_args
+-- lint: ignore-file MIX-W2401
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $states=require("state.mix");$op=require("operations.mix");$events=require("events.mix");$model=require("model.mix")
 $journal=require("journal.mix")
+$record=require("recording.mix")
 $macros=require("macros.mix");$chooser=require("chooser.mix")
 $ctx=viu_context()
 $launch={}
@@ -16,6 +18,12 @@ $state.build=$ctx.build
 $state.look.mode=$app_mode.load("screenshot")
 $state=$op.refresh($state)
 fn publish_model($s)
+  $current=$record.untold($s)
+  if $current!=nil and $s.connected then
+    try
+      if publish($s.record_topic ?? "screenshot.recording",json_encode($current))==0 then $s.record_published=$current end
+    catch $message eprint("Screenshot recording state: "..$message) end
+  end
   $s=$chooser.sync($s)
   $s=$macros.flush($s)
   $s=$journal.flush($s,$ctx.citizen)
@@ -27,6 +35,18 @@ fn command($s,$name,$args)
   $result.state=publish_model($result.state)
   if not $result.deferred then reply($result.rc,json_encode($result.body)) end
   return $result.state
+end
+-- Viu delivers the topic as the handler name. Register one exact handler for
+-- the configured compositor, whose service name is validated before use.
+$record_topic=$state.comp..".record.state"
+if re_match($state.comp,"^[a-z][a-z0-9-]{1,30}$") then
+  $handler=path_join($state.raw,"record-handler-"..uuid()..".mix")
+  write_new($handler,"on "..json_encode($record_topic).."\n"..'  if $event.headers.topic==$record_topic then
+    $state=$op.record_event($state,$event.args);$state=publish_model($state)
+  end
+end
+',0o600)
+  try include $handler finally remove($handler) end
 end
 if $launch.path!=nil then $state=$op.work($state,{op:"open",path:$launch.path},false)
 elif $launch.capture!=nil then
@@ -49,6 +69,17 @@ on viu.frame.close
   if $state.chooser!=nil then $state.ui.dialog=nil;$state.after=nil end
   $state=$op.request($state,{op:"quit"});$state=publish_model($state)
 end
+on screenshot.record.progress
+  if $state.record_phase=="encoding" and $event.args.id==$state.take.id then
+    $state.record_progress=$event.args;$state.status=$op.record_progress_text($state);$state=publish_model($state)
+  end
+end
+on viu.files.drag_started
+  $state=$events.drag_started($state,$event.args)
+end
+on viu.files.drag_ended
+  $state=$events.drag_ended($state,$event.args);$state=publish_model($state)
+end
 on viu.key
   $state=$events.key($state,$event.args);$state=publish_model($state)
 end
@@ -66,6 +97,11 @@ on viu.timer
 end
 on bus.connected
   subscribe("files.chosen")
+  subscribe($record_topic)
+  subscribe("screenshot.record.progress")
+  $state.record_topic=($event.args.service ?? "screenshot")..".recording"
+  $state=$op.recover_recording($state,not ($state.record_checked ?? false))
+  $state.record_checked=true
   $state.connected=true;$state=$op.refresh($state);$state=publish_model($state)
 end
 on bus.disconnected
@@ -90,6 +126,16 @@ end
 
 on screenshot.capture
   $state=command($state,"screenshot.capture",$event.args)
+end
+
+on screenshot.record.start
+  $state=command($state,"screenshot.record.start",$event.args)
+end
+on screenshot.record.stop
+  $state=command($state,"screenshot.record.stop",$event.args)
+end
+on screenshot.recording
+  $state=command($state,"screenshot.recording",$event.args)
 end
 
 on screenshot.take

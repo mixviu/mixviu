@@ -15,6 +15,7 @@ pub fn validate(v: &Value) -> bool {
                 && rows.iter().all(|r| {
                     r["id"].is_string()
                         && r["label"].is_string()
+                        && (r["hint"].is_null() || r["hint"].is_string())
                         && r["value"].as_str().is_some_and(|s| s.len() <= 65536)
                         && r["visible"].is_boolean()
                         && r["actions"].as_array().is_some_and(|a| {
@@ -214,7 +215,11 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 }
                                 let suggestions =
                                     r["suggestions"].as_array().filter(|s| !s.is_empty());
-                                if suggestions.is_some() && ui.memory(|m| m.has_focus(field_id)) {
+                                // The measuring pass must leave the keys for the real one.
+                                if suggestions.is_some()
+                                    && !ui.is_sizing_pass()
+                                    && ui.memory(|m| m.has_focus(field_id))
+                                {
                                     ui.input_mut(|i| {
                                         if i.consume_key(
                                             egui::Modifiers::NONE,
@@ -258,6 +263,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                         field_id,
                                         labelled,
                                         &mut text,
+                                        r["hint"].as_str().unwrap_or(""),
                                         ui.available_width(),
                                     )
                                 };
@@ -410,49 +416,55 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     );
                     events.extend(field_events);
                 }
-                form::row(
-                    ui,
-                    v["attachment_label"].as_str().unwrap(),
-                    column,
-                    |ui, _| {
-                        ui.vertical(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                let attach = if let Some(icon) = v["attach_icon"]
-                                    .as_str()
-                                    .and_then(crate::icons::Icon::from_name)
-                                {
-                                    ui.add(
-                                        toolkit::button::IconButton::new(icon)
-                                            .size(toolkit::field::height_of(ui.ctx()))
-                                            .tooltip(v["attach_label"].as_str().unwrap()),
-                                    )
-                                } else {
-                                    ui.button(v["attach_label"].as_str().unwrap())
-                                };
-                                if attach.clicked() {
-                                    emit(events, "command", json!("attach"));
-                                }
-                                for (i, p) in
-                                    v["attachments"].as_array().unwrap().iter().enumerate()
-                                {
-                                    let path = p.as_str().or_else(|| p["path"].as_str()).unwrap();
-                                    let text = p.as_str().or_else(|| p["text"].as_str()).unwrap();
-                                    if form::attachment_chip(
-                                        ui,
-                                        i,
-                                        std::path::Path::new(path),
-                                        text,
-                                        p["bad"] == true,
-                                        toolkit::field::height_of(ui.ctx()),
-                                        v["remove_label"].as_str().unwrap(),
-                                    ) {
-                                        emit(events, "remove", json!(i));
+                // A form that only asks for names offers no files.
+                let files = v["attachments"].as_array().unwrap();
+                if !files.is_empty() || v["attach_label"] != "" {
+                    form::row(
+                        ui,
+                        v["attachment_label"].as_str().unwrap(),
+                        column,
+                        |ui, _| {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let attach = if let Some(icon) = v["attach_icon"]
+                                        .as_str()
+                                        .and_then(crate::icons::Icon::from_name)
+                                    {
+                                        ui.add(
+                                            toolkit::button::IconButton::new(icon)
+                                                .size(toolkit::field::height_of(ui.ctx()))
+                                                .tooltip(v["attach_label"].as_str().unwrap()),
+                                        )
+                                    } else {
+                                        ui.button(v["attach_label"].as_str().unwrap())
+                                    };
+                                    if attach.clicked() {
+                                        emit(events, "command", json!("attach"));
                                     }
-                                }
+                                    for (i, p) in
+                                        v["attachments"].as_array().unwrap().iter().enumerate()
+                                    {
+                                        let path =
+                                            p.as_str().or_else(|| p["path"].as_str()).unwrap();
+                                        let text =
+                                            p.as_str().or_else(|| p["text"].as_str()).unwrap();
+                                        if form::attachment_chip(
+                                            ui,
+                                            i,
+                                            std::path::Path::new(path),
+                                            text,
+                                            p["bad"] == true,
+                                            toolkit::field::height_of(ui.ctx()),
+                                            v["remove_label"].as_str().unwrap(),
+                                        ) {
+                                            emit(events, "remove", json!(i));
+                                        }
+                                    }
+                                });
                             });
-                        });
-                    },
-                );
+                        },
+                    );
+                }
             });
             // Preview values always precede commands collected in this frame.
             if !edits.is_empty() {
@@ -648,6 +660,33 @@ fn append_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_without_an_attach_label_has_no_attachment_row() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let height = |label: &str, files: Value| {
+            let value = json!({
+                "enabled":true,"identity":"draft-1","focus_instance":1,
+                "fields":[{"id":"to","label":"To","value":"","visible":true,"actions":[]}],
+                "attachments":files,"attachment_label":"","attach_label":label,"remove_label":"Remove",
+                "chooser":{"open":false,"title":"","directory":"/"}
+            });
+            assert!(validate(&value));
+            let mut found = 0.0;
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    found = draw(ui, "headers", &value, &mut Vec::new()).rect.height();
+                })
+                .drop_without_applying_deltas();
+            }
+            found
+        };
+        let plain = height("", json!([]));
+        assert!(plain < height("Attach", json!([])));
+        assert!(plain < height("", json!(["/tmp/one.txt"])));
+    }
 
     /// Typing faster than the owner answers must not send the caret home.
     #[test]

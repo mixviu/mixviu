@@ -90,7 +90,7 @@ impl History {
     }
 
     fn recover(&mut self) -> io::Result<()> {
-        directory(&self.dir)?;
+        directory(&self.dir, 0o700)?;
         if self.guard.is_none() {
             let guard = private(&self.dir.join(".lock"), true)?;
             guard.try_lock().map_err(io::Error::from)?;
@@ -416,11 +416,11 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn create_directory(path: &Path) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
+fn create_directory(path: &Path, mode: u32) -> io::Result<()> {
+    match fs::DirBuilder::new().mode(mode).create(path) {
         Ok(()) => {
             // The caller owns this directory's parent.
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             sync_parent(path)?;
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -429,13 +429,28 @@ fn create_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn directory(path: &Path) -> io::Result<()> {
-    create_directory(path)?;
+fn directory(path: &Path, mode: u32) -> io::Result<()> {
+    create_directory(path, mode)?;
     let metadata = path.symlink_metadata()?;
-    if !metadata.is_dir() || metadata.uid() != uid() || metadata.mode() & 0o7777 != 0o700 {
+    if !metadata.is_dir() || metadata.uid() != uid() || metadata.mode() & 0o7777 != mode {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
+}
+
+fn create_parents(path: &Path) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            create_parents(parent)?;
+            create_directory(path, 0o755)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn private(path: &Path, create: bool) -> io::Result<File> {
@@ -462,11 +477,9 @@ fn private(path: &Path, create: bool) -> io::Result<File> {
 pub fn prepare_sqlite(path: &Path) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let base = parent.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if !base.is_dir() {
-        fs::create_dir_all(base.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        create_directory(base)?;
-    }
-    directory(parent)?;
+    create_parents(base.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    directory(base, 0o755)?;
+    directory(parent, 0o700)?;
     sqlite_journals(path)?;
     match private(path, false) {
         Ok(_) => Ok(()),
@@ -486,7 +499,7 @@ pub fn prepare_sqlite(path: &Path) -> io::Result<()> {
 
 /// Check the open's result, including sidecars first created by SQLite.
 pub fn check_sqlite(path: &Path) -> io::Result<()> {
-    directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?, 0o700)?;
     private(path, false)?;
     sqlite_journals(path)
 }
@@ -505,7 +518,13 @@ fn sqlite_journals(path: &Path) -> io::Result<()> {
 }
 
 fn sync_parent(path: &Path) -> io::Result<()> {
-    File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    File::open(parent)?.sync_all()
 }
 
 #[cfg(test)]

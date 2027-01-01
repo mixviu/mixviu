@@ -585,8 +585,15 @@ impl LayerProgram for ToastProgram {
         }
         for message in messages.into_iter().filter(|_| interactive) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .autofocus_events
+                    .note(ui.ctx(), to, &body, None);
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
+                let _ = self
+                    .send
+                    .send(scene_input(ui.ctx(), to, command, body, None));
             }
             entry.1.update(message);
         }
@@ -679,6 +686,17 @@ pub(super) mod tests {
         SOURCE.replace(old, &format!("model: {model}"))
     }
 
+    /// The Notifications scene with its model line replaced, whatever fields
+    /// that line has.
+    fn notes_source(model: &Value) -> String {
+        let source = include_str!("../../../../share/scenes/notes/scene.mix");
+        let old = source
+            .lines()
+            .find(|line| line.starts_with("model:"))
+            .unwrap();
+        source.replace(old, &format!("model: {model}"))
+    }
+
     pub(super) fn load(state: &mut State, source: &str) {
         let result = state.store.dispatch(
             SceneCommand::Load,
@@ -715,10 +733,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
-        let notes = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {}", json!({"rows":[{"id":row_id}]})),
-        );
+        let notes = notes_source(&json!({"rows":[{"id":row_id}],"place":""}));
         load(state, &notes);
         show_question(state, 7);
     }
@@ -1187,14 +1202,11 @@ pub(super) mod tests {
         let look = Arc::new(look);
         state.look = Some(look.clone());
         let model = json!({
-            "count":1, "empty":false, "older":false, "newer":false,
+            "count":1, "empty":false, "older":false, "newer":false, "place":"",
             "rows":[{"id":"1","cells":["Dev ship","Restart?",body],
                      "labels":["Restart now","Cancel","",""],"shown":[true,true,false,false]}],
         });
-        let source = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {model}"),
-        );
+        let source = notes_source(&model);
         load(&mut state, &source);
         load(&mut state, &self::source(body, true));
         state
@@ -1426,9 +1438,9 @@ pub(super) mod tests {
     #[test]
     fn toast_content_grows_and_shrinks_with_the_layout() {
         let mut program = program(768);
-        present(&mut program, &source(LONG_BODY, true), 152, true);
-        present(&mut program, &source("", false), 62, false);
-        present(&mut program, &source("Some details", true), 116, true);
+        present(&mut program, &source(LONG_BODY, true), 160, true);
+        present(&mut program, &source("", false), 70, false);
+        present(&mut program, &source("Some details", true), 124, true);
     }
 
     #[test]
@@ -1446,7 +1458,7 @@ pub(super) mod tests {
     #[test]
     fn toast_content_uses_live_design_cap_on_show_and_reload() {
         let source = source(LONG_BODY, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
-        for (cap, expected) in [(300., 152), (148., 148)] {
+        for (cap, expected) in [(300., 160), (148., 148)] {
             let mut program = program(768);
             let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
             look.length_style.tool_bar = cap;

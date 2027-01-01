@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Temporary test authority for loopback brokers.
+$inputs = args()
+$root = $inputs[0]
+$database = $root .. "/fixture.db"
+$signer = [which("mix"), "mesh", "--secrets-db", $database, "--mesh", "example.com"]
+run_argv_must(concat($signer, ["genesis"]))
+$public = trim(run_argv_must(concat($signer, ["pubkey"])))
+$members = []
+$nodes = if len($inputs) == 4 then ["alpha","beta","gamma"] else ["alpha","beta"] end
+for $i in range(0,len($nodes)-1)
+    $node = $nodes[$i]
+    $ip = ["127.0.0.2","127.0.0.3","127.0.0.4"][$i]
+    $port = json_parse($inputs[$i+1])
+    $base = $root .. "/" .. $node
+    for $dir in ["etc/noded","var/noded","run","home","log"]
+        mkdir($base .. "/" .. $dir, {parents:true})
+    end
+    run_argv_must(concat($signer, ["d2-gen",$node]))
+    $key = trim(run_argv_must(concat($signer, ["d2-pubkey",$node])))
+    $db = sqlopen($database)
+    $rows = sqlexec($db,"SELECT password FROM secrets WHERE service=? AND vnode=?",["mesh-d2",$node])
+    sqlclose($db)
+    write_file($base .. "/etc/noded/genesis.pub",$public)
+    write_file($base .. "/etc/noded/d2.seed",$rows[0].password)
+    run_argv_must(["chmod","600",$base .. "/etc/noded/d2.seed"])
+    $credentials = [{kind:"d2",pubkey:$key,from_epoch:1,until_epoch:nil}]
+    push($members,{name:$node,mesh_ip:$ip,bus:true,status:"active",noded_port:$port,credentials:$credentials})
+    $broker = {port:$port,unix_socket:$base .. "/run/bus.sock",admission:"enforce",frame_policy:"enforce",remote_policy:"enforce",account:trim(run_argv_must(["id","-un"]))}
+    write_file($base .. "/etc/node.conf.mix",json_encode({node:$node,wg_ip:$ip,noded:$broker}))
+    write_file($base .. "/etc/mesh.conf.mix",json_encode({node_name:$node,peers:[]}))
+end
+$inventory = {unsigned:true,schema_version:1,mesh:"example.com",subnet:"127.0.0.0/24",epoch:1,hub:["alpha"],members:$members}
+write_file($root .. "/inventory.mix",json_encode({inventory:$inventory}))
+run_argv_must(concat($signer,["sign",$root .. "/inventory.mix","--out",$root .. "/inventory.signed"]))
+for $node in $nodes
+    write_file($root .. "/" .. $node .. "/var/noded/inventory.signed",read_file($root .. "/inventory.signed"))
+end

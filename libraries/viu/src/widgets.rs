@@ -4,8 +4,19 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use toolkit::tooltip::TooltipResponse;
+
+/// Names a control for assistive technology and the drive: `accessible_name`,
+/// else the label. An empty label leaves the control as it is.
+fn named(response: egui::Response, widget: &Widget) -> egui::Response {
+    match widget.properties["accessible_name"].as_str() {
+        Some(name) => response.accessible_name(name),
+        None if widget.label.is_empty() => response,
+        None => response.accessible_name(&widget.label),
+    }
+}
 
 pub(crate) fn multiline_page_keys(
     ui: &mut egui::Ui,
@@ -70,6 +81,85 @@ fn page_key_range(
     } else {
         CCursorRange::one(primary)
     })
+}
+
+fn bounded_editor(
+    ui: &mut egui::Ui,
+    id: Id,
+    edit: egui::TextEdit<'_>,
+    plain: bool,
+    rows: usize,
+    max_rows: u64,
+) -> egui::Response {
+    let style: egui::widget_style::TextEditStyle =
+        ui.widget_style(id, &egui::class::Classes::default());
+    let font = if plain {
+        style.atom_layout.text_style.font_id
+    } else {
+        egui::TextStyle::Monospace.resolve(ui.style())
+    };
+    let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let margin = style.atom_layout.frame.total_margin().sum().y;
+    let height = |rows: f32| (rows * line_height + margin).max(style.atom_layout.min_size.y);
+    let limit = height(max_rows as f32);
+    let follow_key = id.with("editor-follow-caret");
+    let output = egui::ScrollArea::vertical()
+        .id_salt((id, "editor-scroll"))
+        .content_margin(egui::Margin::ZERO)
+        .min_scrolled_height(height(rows as f32))
+        .max_height(limit)
+        .auto_shrink([false, true])
+        .animated(false)
+        .show_viewport(ui, |ui, viewport| {
+            let (output, text) = edit.show_returning_text(ui);
+            let response = &output.response.response;
+            let measuring = ui.is_sizing_pass();
+            let follow = !measuring
+                && ui
+                    .data_mut(|data| data.remove_temp::<bool>(follow_key))
+                    .unwrap_or(false);
+            if !measuring
+                && (response.has_focus() || follow)
+                && let Some(caret) = output.state.cursor.char_range().map(|range| range.primary)
+            {
+                // When typing replaces the hint, the text edit can return the
+                // old empty layout with the new caret. Follow after relayout.
+                if (response.changed() || follow) && caret.index > output.galley.end().index {
+                    ui.data_mut(|data| data.insert_temp(follow_key, true));
+                    ui.ctx().request_repaint();
+                } else if follow {
+                    let rect = output.galley.pos_from_cursor(caret).translate(
+                        output.galley_pos.to_vec2() - egui::vec2(output.galley.rect.left(), 0.0),
+                    );
+                    ui.scroll_to_rect(rect, None);
+                }
+            }
+            (
+                multiline_page_keys(ui, output, text.as_str()),
+                viewport.min.y,
+            )
+        });
+    let (mut response, painted_offset) = output.inner;
+    if !ui.is_sizing_pass() {
+        let natural_height = output.content_size.y.min(limit);
+        let previous = ui.data_mut(|data| {
+            let key = id.with("editor-height");
+            let previous = data.get_temp::<f32>(key);
+            data.insert_temp(key, natural_height);
+            previous
+        });
+        // The measured footer and caret use the editor's latest layout.
+        if previous.is_some_and(|height| (natural_height - height).abs() > 0.5)
+            || (output.state.unclamped_offset().y - painted_offset).abs() > 1.0
+        {
+            ui.ctx().request_discard("bounded editor layout");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    response.rect = response.rect.intersect(output.inner_rect);
+    response
 }
 
 pub(crate) fn focus_key() -> Id {
@@ -141,6 +231,7 @@ pub const KINDS: &[&str] = &[
     "image-view",
     "image-fill",
     "image-canvas",
+    "video",
     "macro-window",
     "swatches",
     "composition",
@@ -192,22 +283,23 @@ impl Widget {
     pub fn decode(value: &Value) -> Result<Self, String> {
         // Scene numbers deliberately resolve as f64. Typed native payloads
         // (RGBA bytes, IDs and pixel extents) still require integral JSON.
-        let value = native_numbers(value);
+        let mut value = native_numbers(value);
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| format!("widget missing {name}"))
         };
-        let mut widget = Self::new(
-            field("id")?,
-            field("kind")?,
-            field("label")?,
-            value["initial"].clone(),
-        );
-        widget.properties = value
-            .get("properties")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let id = field("id")?.to_owned();
+        let kind = field("kind")?.to_owned();
+        let label = field("label")?.to_owned();
+        let object = value.as_object_mut().expect("widget fields are named");
+        let widget = Self {
+            id,
+            kind,
+            label,
+            initial: object.remove("initial").unwrap_or(Value::Null),
+            properties: object.remove("properties").unwrap_or_else(|| json!({})),
+        };
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }
@@ -219,6 +311,33 @@ impl Widget {
     }
     pub fn encode(&self) -> Value {
         json!({"id":self.id,"kind":self.kind,"label":self.label,"initial":self.initial,"properties":self.properties})
+    }
+    /// A child of a validated `widget-row`, with the row's context unless it
+    /// has its own, so a text control starts fresh when the row's changes.
+    fn row_child(&self, item: &Value) -> Widget {
+        let mut child = Widget::decode(item).expect("validated row child");
+        let context = &self.properties["context"];
+        if context.is_string() && child.properties["context"].is_null() {
+            child.properties["context"] = context.clone();
+        }
+        child
+    }
+    pub(crate) fn encode_intent(&self, intent: &Intent, model: &Value) -> Value {
+        let mut body = intent.encode();
+        let child_context = if self.kind == "widget-row" && intent.id != self.id {
+            let row = self.value(model);
+            ["left", "right"]
+                .into_iter()
+                .flat_map(|side| row[side].as_array().into_iter().flatten())
+                .find(|child| child["id"] == intent.id)
+                .and_then(|child| child["properties"]["context"].as_str())
+        } else {
+            None
+        };
+        if let Some(context) = child_context.or_else(|| self.properties["context"].as_str()) {
+            body["context"] = json!(context);
+        }
+        body
     }
     pub fn with_properties(mut self, properties: Value) -> Self {
         self.properties = properties;
@@ -346,55 +465,35 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                let font = toolkit::fonts::bound(
-                    ui.ctx(),
-                    toolkit::fonts::medium(chrome.style.push_label_size as f32),
-                );
                 return Ok(items
                     .iter()
-                    .map(|item| {
-                        if item["separator"] == true {
-                            9.0
-                        } else if item["icon"].is_string() && item["primary"] != true {
-                            chrome.style.icon_button as f32
-                        } else {
-                            ui.painter()
-                                .layout_no_wrap(
-                                    item["label"].as_str().unwrap_or("").into(),
-                                    font.clone(),
-                                    egui::Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x
-                                + chrome.style.button_push_padding as f32
-                        }
-                    })
+                    .map(|item| command_width(ui, &chrome, item))
                     .sum::<f32>()
                     + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
             }
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);
             }
-            let n = model["values"]
+            let items = model["values"]
                 .get(&self.id)
                 .unwrap_or(&self.initial)
                 .as_array()
-                .ok_or("command bar list required")?
-                .len() as f32;
+                .ok_or("command bar list required")?;
             let c = toolkit::chrome::Chrome::of(ui.ctx());
-            return Ok(
-                n * (c.style.icon_button as f32 + c.style.title_control_spacing as f32)
-                    + if c.band.actions.alignment() == design::title_band::Alignment::Center {
-                        0.0
-                    } else if crate::window_frame::client_of(ui.ctx())
-                        && c.band.actions.alignment()
-                            == c.captions.alignment(design::title_band::Alignment::Right)
-                    {
-                        c.metrics.caption_gap
-                    } else {
-                        c.metrics.title_bar_margin
-                    },
-            );
+            return Ok(items
+                .iter()
+                .map(|item| command_width(ui, &c, item) + c.style.title_control_spacing as f32)
+                .sum::<f32>()
+                + if c.band.actions.alignment() == design::title_band::Alignment::Center {
+                    0.0
+                } else if crate::window_frame::client_of(ui.ctx())
+                    && c.band.actions.alignment()
+                        == c.captions.alignment(design::title_band::Alignment::Right)
+                {
+                    c.metrics.caption_gap
+                } else {
+                    c.metrics.title_bar_margin
+                });
         }
         self.validate_model(model)?;
         if self.kind == "navigation-list" {
@@ -560,8 +659,21 @@ impl Widget {
         self.properties[key].as_str().unwrap_or("")
     }
     pub fn validate(&self, value: &Value) -> Result<(), String> {
+        if self.properties.get("context").is_some_and(|context| {
+            context
+                .as_str()
+                .is_none_or(|text| text.is_empty() || text.len() > 128)
+        }) {
+            return Err("control context must be a string of 1 to 128 bytes".into());
+        }
+        if self.kind == "button" {
+            crate::drag_paths::validate(self.properties.get("drag_paths"))?;
+        }
         if self.kind == "network-map" {
             return crate::network_map::validate(value);
+        }
+        if self.kind == "block-list" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
         }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
             return crate::data_panels::validate(&self.kind, value);
@@ -663,8 +775,9 @@ impl Widget {
             "file-previews" => return crate::file_previews::validate(value),
             "image-fill" => return crate::image_view::validate_fill(value),
             "image-canvas" => return crate::image_view::validate_canvas(value),
+            "video" => return crate::video::play::validate(value),
             "composition" => return crate::composition::validate(value),
-            "tree-table" => return crate::tree_table::validate(value),
+            "tree-table" => return crate::tree_table::validate_style(value, &self.properties),
             "terminal" => return crate::terminal::view::validate(value),
             "icon" => {
                 value["name"]
@@ -701,6 +814,33 @@ impl Widget {
                 v.len() == 3 && v.iter().all(|c| whole(c).is_some_and(|c| c <= 255))
             }),
             "editor" | "markdown" => {
+                if self.kind == "editor" {
+                    let chord = &self.properties["submit_chord"];
+                    if !chord.is_null()
+                        && !matches!(chord.as_str(), Some("Shift+Enter" | "Ctrl+Enter"))
+                    {
+                        return Err("editor submit_chord must be Shift+Enter or Ctrl+Enter".into());
+                    }
+                    if (chord == "Shift+Enter" || self.properties.get("max_rows").is_some())
+                        && (self.properties["native_document"] == true
+                            || self.properties["read_only"] == true)
+                    {
+                        return Err(
+                            "editor Shift+Enter and max_rows require an editable text buffer"
+                                .into(),
+                        );
+                    }
+                    if let Some(max) = self.properties.get("max_rows")
+                        && whole(max).is_none_or(|n| {
+                            !(whole(&self.properties["rows"]).unwrap_or(24)..=100).contains(&n)
+                        })
+                    {
+                        return Err(
+                            "editor max_rows requires a whole number from rows (default 24) to 100"
+                                .into(),
+                        );
+                    }
+                }
                 let handle = self.properties["native_document"] == true
                     && value["document"]
                         .as_str()
@@ -859,11 +999,18 @@ impl Widget {
         if self.kind == "image-canvas" {
             return vec!["pan", "zoom", "pick", "gesture", "viewport"];
         }
+        if self.kind == "video" {
+            return crate::video::play::ACTIONS.to_vec();
+        }
         if self.kind == "network-map" {
             return vec!["set", "node", "edge", "inspect"];
         }
         if self.kind == "block-list" {
-            return vec!["set", "choose"];
+            let mut actions = vec!["set", "choose"];
+            if self.properties["report_scroll"] == true && self.properties["scroll"] != false {
+                actions.push("scroll");
+            }
+            return actions;
         }
         if self.kind == "form-grid" {
             return vec!["set", "edit"];
@@ -976,6 +1123,14 @@ impl Widget {
         {
             return Err("activation requires an icon name".into());
         }
+        if self.kind == "block-list"
+            && action == "scroll"
+            && !value.as_object().is_some_and(|edges| {
+                edges.len() == 2 && value["at_bottom"].is_boolean() && value["at_top"].is_boolean()
+            })
+        {
+            return Err("block-list scroll requires at_bottom and at_top booleans".into());
+        }
         Ok(())
     }
     pub fn admit(&self, model: &Value, action: &str, value: &Value) -> Result<(), String> {
@@ -1011,10 +1166,16 @@ impl Widget {
         if self.kind == "image-canvas" {
             return crate::image_view::admit_canvas(self.value(model), action, value);
         }
+        if self.kind == "video" {
+            return crate::video::play::admit(self.value(model), action, value);
+        }
         if self.kind == "dashboard" {
             return crate::dashboard::admit(self.value(model), action, value);
         }
         self.validate_action(action, value)?;
+        if self.kind == "block-list" && action == "set" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
+        }
         if self.kind == "navigation-list" {
             return crate::navigation_list::admit(self.value(model), value);
         }
@@ -1022,6 +1183,9 @@ impl Widget {
             return crate::network_map::admit(self.value(model), action, value);
         }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
+            if self.kind == "block-list" && action == "scroll" {
+                return Ok(());
+            }
             return crate::data_panels::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "window-controls" && self.value(model)["enabled"] != true {
@@ -1031,7 +1195,7 @@ impl Widget {
             return crate::rich::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "tree-table" && action != "set" {
-            return crate::tree_table::admit(self.value(model), action, value);
+            return crate::tree_table::admit(self.value(model), &self.properties, action, value);
         }
         if action == "activate" && self.kind == "icon" && self.value(model)["enabled"] != true {
             return Err("DISABLED".into());
@@ -1154,10 +1318,315 @@ impl Intent {
     }
 }
 
+#[derive(Clone)]
+struct EditorSubmit {
+    id: String,
+    text: String,
+    undoer: Option<egui::util::undoer::Undoer<(CCursorRange, String)>>,
+}
+
+#[derive(Clone)]
+struct TextEdits {
+    owner: String,
+    pending: VecDeque<String>,
+    // The next draft starts at submit. Keep it even if the owner echoes its
+    // edits before publishing the clear for the submitted text.
+    next_draft: Option<String>,
+    // Submits without a reply yet, oldest first. An owner value can be a clear
+    // or an echo of an edit, so only a reply or a change of context ends one.
+    submits: VecDeque<Arc<EditorSubmit>>,
+    restored: Option<Restored>,
+}
+
+/// The refused lines at the front of the draft, the last one's ID and the text
+/// after them. The next refusal goes after them if it was submitted later.
+#[derive(Clone)]
+struct Restored {
+    id: String,
+    front: String,
+    rest: String,
+}
+
+impl Restored {
+    /// Splits the draft after these lines and what the person added to them.
+    fn split<'a>(&self, draft: &'a str) -> Option<(&'a str, &'a str)> {
+        let after = draft.strip_prefix(self.front.as_str())?;
+        let added = after.strip_suffix(self.rest.as_str()).map_or(0, str::len);
+        Some(draft.split_at(self.front.len() + added))
+    }
+}
+
+fn accepted(replies: &[Value], submit: &EditorSubmit) -> Option<bool> {
+    replies
+        .iter()
+        .find(|reply| reply["submit_id"] == submit.id.as_str())?["accepted"]
+        .as_bool()
+}
+
+fn join_lines(first: &str, second: &str) -> String {
+    let separator = if first.is_empty() || second.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{first}{separator}{second}")
+}
+
+impl TextEdits {
+    fn new(owner: &str) -> Self {
+        Self {
+            owner: owner.into(),
+            pending: VecDeque::new(),
+            next_draft: None,
+            submits: VecDeque::new(),
+            restored: None,
+        }
+    }
+
+    fn text(&self) -> &str {
+        self.next_draft
+            .as_ref()
+            .or_else(|| self.pending.back())
+            .unwrap_or(&self.owner)
+    }
+
+    /// Takes the owner's value while submits wait for a reply. Until the last
+    /// one has it, that value can be an echo from before a submit, so the box
+    /// shows the local draft. Returns the refused submit and whether the owner
+    /// needs the restored text.
+    fn answer(&mut self, owner: &str, replies: &[Value]) -> (Option<EditorSubmit>, bool) {
+        self.owner = owner.into();
+        let refused_last = self
+            .submits
+            .back()
+            .filter(|submit| accepted(replies, submit) == Some(false))
+            .cloned();
+        self.submits
+            .retain(|submit| accepted(replies, submit) != Some(true));
+        // `pending` holds the edits since the last submit. An empty value is
+        // that submit's result, or an echo that the next value settles.
+        let answered = self
+            .submits
+            .iter()
+            .all(|submit| accepted(replies, submit).is_some());
+        // The text of a refused submit is that submit's result too, even if the
+        // person has typed it again. Any other value that isn't one of those
+        // edits is the owner's own: it can put an accepted line back, also in
+        // front of a refused one.
+        let mut returned = String::new();
+        if answered
+            && !owner.is_empty()
+            && refused_last
+                .as_ref()
+                .is_none_or(|submit| submit.text != owner)
+        {
+            if let Some(at) = self.pending.iter().position(|text| text == owner) {
+                self.pending.drain(..=at);
+            } else if self.submits.is_empty() {
+                self.pending.clear();
+                self.next_draft = None;
+            } else {
+                // Behind that line is the refused text or a later edit.
+                let line = self
+                    .pending
+                    .iter()
+                    .chain(refused_last.as_ref().map(|submit| &submit.text))
+                    .filter(|text| !text.is_empty())
+                    .filter_map(|text| owner.strip_suffix(text.as_str())?.strip_suffix('\n'))
+                    .min_by_key(|line| line.len());
+                if refused_last.is_none() {
+                    // The accepted line is newer than every refused one.
+                    let draft = join_lines(line.unwrap_or(owner), self.text());
+                    self.restored = None;
+                    self.push(&format!("\n{draft}"));
+                } else if let Some(line) = line {
+                    returned = format!("{line}\n");
+                } else if self.pending.iter().any(String::is_empty) {
+                    returned = format!("{owner}\n");
+                }
+            }
+        }
+        let restored = self.restore(replies, &returned);
+        if answered {
+            self.next_draft = None;
+        }
+        restored.map_or((None, false), |(submit, publish)| (Some(submit), publish))
+    }
+
+    fn accept(&mut self, owner: &str) -> bool {
+        if self.owner == owner {
+            return false;
+        }
+        self.owner = owner.into();
+        if owner.is_empty()
+            && let Some(draft) = self.next_draft.take()
+        {
+            if draft.is_empty() {
+                self.pending.clear();
+            } else {
+                if self.pending.back() != Some(&draft) {
+                    self.push(&draft);
+                }
+                return true;
+            }
+        } else if let Some(at) = self.pending.iter().position(|text| text == owner) {
+            self.pending.drain(..=at);
+        } else {
+            self.pending.clear();
+            self.next_draft = None;
+        }
+        false
+    }
+
+    fn restore(&mut self, replies: &[Value], returned: &str) -> Option<(EditorSubmit, bool)> {
+        let refused = |submit: &Arc<EditorSubmit>| accepted(replies, submit) == Some(false);
+        let first = self.submits.iter().position(refused)?;
+        let mut oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
+        let mut lines = oldest.text.clone();
+        let mut last = oldest.id.clone();
+        self.submits.retain(|submit| {
+            if refused(submit) {
+                lines = join_lines(&lines, &submit.text);
+                last.clone_from(&submit.id);
+                false
+            } else {
+                true
+            }
+        });
+        let draft = self.text();
+        let (earlier, front, rest) = match &self.restored {
+            Some(earlier) => match earlier.split(draft) {
+                Some((front, rest)) => (earlier.id.as_str(), front, rest.to_owned()),
+                // The earlier lines were edited: they are the person's text now.
+                None if draft.is_empty() => ("", "", String::new()),
+                None => ("", "", format!("\n{draft}")),
+            },
+            None => ("", "", draft.to_owned()),
+        };
+        // Submit IDs are UUIDv7, so they sort in the order of the submits.
+        let (id, front) = if earlier < oldest.id.as_str() {
+            (last, join_lines(front, &lines))
+        } else {
+            (earlier.to_owned(), join_lines(&lines, front))
+        };
+        let front = format!("{returned}{front}");
+        let restored = format!("{front}{rest}");
+        oldest.text.clone_from(&front);
+        self.restored = Some(Restored { id, front, rest });
+        // The owner's value still changes if a submit or an edit is on its way.
+        let publish = restored != self.owner
+            || !self.submits.is_empty()
+            || self.pending.back().is_some_and(|text| *text != restored);
+        if publish {
+            self.push(&restored);
+        } else {
+            self.pending.clear();
+        }
+        Some((oldest, publish))
+    }
+
+    fn submit(
+        &mut self,
+        text: &str,
+        state: Option<&egui::text_edit::TextEditState>,
+        tracked: bool,
+    ) -> Value {
+        // An empty submit leaves the draft as it is, so its reply changes
+        // nothing. The owner still gets it: there can be more to send than text.
+        if tracked && text.is_empty() {
+            return json!({"text":text,"submit_id":uuid::Uuid::now_v7().to_string()});
+        }
+        self.next_draft = Some(String::new());
+        self.restored = None;
+        if !tracked {
+            return json!(text);
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let value = json!({"text":text,"submit_id":id});
+        self.pending.clear();
+        self.submits.push_back(Arc::new(EditorSubmit {
+            id,
+            text: text.into(),
+            undoer: state.map(|state| state.undoer()),
+        }));
+        // Only an owner that never replies gets here.
+        if self.submits.len() > 256 {
+            self.submits.pop_front();
+        }
+        value
+    }
+
+    fn push(&mut self, text: &str) {
+        if let Some(draft) = &mut self.next_draft {
+            *draft = text.into();
+        }
+        self.pending.push_back(text.into());
+        if self.pending.len() > 256 {
+            self.pending.pop_front();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct EditorEnter {
+    composing: bool,
+    deferred: Vec<egui::Event>,
+}
+
+impl EditorEnter {
+    fn pressed(ui: &egui::Ui, id: Id) -> bool {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        let state_key = id.with("editor-enter");
+        if !ui.is_enabled() || !ui.memory(|memory| memory.has_focus(id)) {
+            ui.data_mut(|data| data.remove_temp::<Self>(state_key));
+            return false;
+        }
+        let mut state = ui
+            .data_mut(|data| data.remove_temp::<Self>(state_key))
+            .unwrap_or_default();
+        let submit = ui.input_mut(|input| {
+            input.events.splice(0..0, state.deferred.drain(..));
+            // A backend can report the commit on either side of the Enter
+            // that accepted it, or in the next input batch.
+            let ime = state.composing || input.events.iter().any(|event| {
+                matches!(event, Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) if !text.is_empty())
+            });
+            let mut submit = false;
+            input.events.retain(|event| {
+                if submit && matches!(event, Event::Key { .. } | Event::Text(_) | Event::Ime(_)
+                    | Event::Copy | Event::Cut | Event::Paste(_))
+                {
+                    state.deferred.push(event.clone());
+                    return false;
+                }
+                #[allow(deprecated)]
+                match event {
+                    Event::Ime(ImeEvent::Preedit { text, .. }) => state.composing = !text.is_empty(),
+                    Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => state.composing = false,
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, repeat, .. }
+                        if *modifiers == Modifiers::SHIFT || (ime && *modifiers == Modifiers::NONE) => {
+                        submit = !ime && !repeat && *modifiers == Modifiers::SHIFT;
+                        return false;
+                    }
+                    _ => {}
+                }
+                true
+            });
+            submit
+        });
+        if state.composing || !state.deferred.is_empty() {
+            ui.data_mut(|data| data.insert_temp(state_key, state));
+        }
+        submit
+    }
+}
+
 #[derive(Default)]
 pub struct Widgets {
     dialogs: crate::dialog_form::Dialogs,
-    edits: BTreeMap<String, (String, std::collections::VecDeque<String>)>,
+    edits: BTreeMap<String, TextEdits>,
+    text_contexts: BTreeMap<String, String>,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1177,10 +1646,17 @@ pub struct Widgets {
     visible_compositions: BTreeSet<String>,
     terminals: crate::terminal::sessions::Sessions,
     terminal_views: crate::terminal::view::Views,
+    videos: crate::video::play::Videos,
 }
 impl Widgets {
     pub fn set_terminals(&mut self, terminals: crate::terminal::sessions::Sessions) {
         self.terminals = terminals;
+    }
+    pub fn set_videos(&mut self, videos: crate::video::play::Videos) {
+        self.videos = videos;
+    }
+    pub(crate) fn videos(&self) -> &crate::video::play::Videos {
+        &self.videos
     }
     pub fn set_rasters(&mut self, rasters: crate::raster::Rasters) {
         self.rasters = Some(rasters);
@@ -1222,6 +1698,7 @@ impl Widgets {
         self.dialogs.begin_frame();
         self.visible_compositions.clear();
         self.terminal_views.begin_frame();
+        self.videos.begin_frame();
         self.geometry.clear();
         self.text_input_active = false;
         self.focus_error = None;
@@ -1306,6 +1783,7 @@ impl Widgets {
         self.compositions
             .retain(|id, _| self.visible_compositions.contains(id));
         self.terminal_views.finish_frame();
+        self.videos.finish_frame();
         self.images.finish();
         if let Some(images) = &mut self.canvases {
             images.finish();
@@ -1362,6 +1840,22 @@ impl Widgets {
         events: &mut Vec<Intent>,
     ) {
         let id = &widget.id;
+        let context_changed = if matches!(widget.kind.as_str(), "field" | "multiline" | "editor") {
+            let context = widget.properties["context"].as_str();
+            let changed = self.text_contexts.get(id).map(String::as_str) != context;
+            if changed && !ui.is_sizing_pass() {
+                if let Some(context) = context {
+                    self.text_contexts.insert(id.clone(), context.into());
+                } else {
+                    self.text_contexts.remove(id);
+                }
+                self.edits.remove(id);
+                self.editors.forget(id);
+            }
+            changed
+        } else {
+            false
+        };
         if widget.kind == "dialog-form" && value["open"] != true {
             return;
         }
@@ -1383,7 +1877,7 @@ impl Widgets {
             "widget-row" => {
                 let mut row = |ui: &mut egui::Ui| {
                     for item in value["left"].as_array().unwrap() {
-                        let child = Widget::decode(item).expect("validated row child");
+                        let child = widget.row_child(item);
                         if child.kind == "tabs" {
                             let selected = model["values"].get(&child.id).unwrap_or(&child.initial);
                             for option in child.choices() {
@@ -1399,7 +1893,7 @@ impl Widgets {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for item in value["right"].as_array().unwrap() {
-                            let child = Widget::decode(item).expect("validated row child");
+                            let child = widget.row_child(item);
                             events.extend(self.widget(ui, &child, model));
                         }
                     });
@@ -1670,6 +2164,7 @@ impl Widgets {
                 images.set_rasters(self.rasters.clone());
                 images.draw_canvas(ui, id, value, events)
             }
+            "video" => self.videos.draw(ui, id, value, &mut self.geometry, events),
             "composition" => {
                 self.visible_compositions.insert(id.into());
                 let rasters = self.rasters.clone().unwrap_or_default();
@@ -1882,6 +2377,7 @@ impl Widgets {
                 } else {
                     ui.add(widget.push_button())
                 };
+                let r = crate::drag_paths::button(r, &widget.id, &widget.properties);
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]
                         .as_str()
@@ -1923,9 +2419,12 @@ impl Widgets {
                         selection,
                         events,
                         &mut self.document_focus,
+                        context_changed,
                     )
                 } else {
-                    let response = self.editors.draw(ui, widget, value, selection, events);
+                    let response =
+                        self.editors
+                            .draw(ui, widget, value, selection, events, context_changed);
                     self.text_input_active |= response.has_focus();
                     response
                 }
@@ -1944,38 +2443,72 @@ impl Widgets {
                     .id_salt((id, "read-only"))
                     .max_height(height)
                     .show(ui, |ui| {
+                        let reset = context_changed && !ui.is_sizing_pass();
+                        if reset {
+                            reset_text_edit(ui, ui.make_persistent_id(egui::IdSalt::new(id)), text);
+                        }
                         let output = egui::TextEdit::multiline(&mut text)
                             .code_editor()
                             .desired_rows(rows as usize)
                             .desired_width(ui.available_width())
                             .id_salt(id)
                             .show(ui);
+                        if reset {
+                            ui.scroll_to_rect(output.text_clip_rect, Some(egui::Align::BOTTOM));
+                        }
                         multiline_page_keys(ui, output, text)
                     });
-                let mut response = output.inner;
+                let mut response = named(output.inner, widget);
                 response.rect = response.rect.intersect(output.inner_rect);
                 self.text_input_active |= response.has_focus();
                 response
             }
             "field" | "multiline" | "editor" => {
-                let owner = value.as_str().unwrap_or_default().to_owned();
-                if let Some((base, pending)) = self.edits.get_mut(id) {
-                    if let Some(at) = pending.iter().position(|text| text == &owner) {
-                        pending.drain(..=at);
-                        *base = owner.clone();
-                    } else if *base != owner {
-                        pending.clear();
+                let owner = value.as_str().unwrap_or_default();
+                let track_submits = widget.kind == "editor"
+                    && matches!(
+                        widget.properties["submit_chord"].as_str(),
+                        Some("Shift+Enter" | "Ctrl+Enter")
+                    );
+                let submit_replies = widget.properties["submit_replies"]
+                    .as_array()
+                    .filter(|_| track_submits);
+                let mut measurement = None;
+                let sizing = ui.is_sizing_pass();
+                let edits = if context_changed {
+                    None
+                } else if sizing {
+                    measurement = self.edits.get(id).cloned();
+                    measurement.as_mut()
+                } else {
+                    self.edits.get_mut(id)
+                };
+                let mut restore_draft = false;
+                let mut refused = None;
+                if let Some(edits) = edits {
+                    if edits.submits.is_empty() {
+                        restore_draft = edits.accept(owner);
+                    } else {
+                        let replies = submit_replies.map_or(&[][..], Vec::as_slice);
+                        (refused, restore_draft) = edits.answer(owner, replies);
                     }
-                    if pending.is_empty() {
+                    if !sizing
+                        && edits.pending.is_empty()
+                        && edits.next_draft.is_none()
+                        && edits.submits.is_empty()
+                    {
                         self.edits.remove(id);
                     }
                 }
-                let mut text = self
-                    .edits
-                    .get(id)
-                    .and_then(|(_, pending)| pending.back())
-                    .cloned()
-                    .unwrap_or_else(|| owner.clone());
+                let mut text = if context_changed {
+                    None
+                } else if sizing {
+                    measurement.as_ref()
+                } else {
+                    self.edits.get(id)
+                }
+                .map_or(owner, TextEdits::text)
+                .to_owned();
                 if self.focus.as_deref() == Some(id)
                     && let Some(range) = &mut self.focus_selection
                 {
@@ -1990,8 +2523,54 @@ impl Widgets {
                 let hint = widget.text("placeholder");
                 let interactive = widget.properties["interactive"] != false
                     && (widget.kind == "editor" || ui.is_enabled());
+                let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
+                let egui_fill = ui.visuals_mut().text_edit_bg_color.replace(palette.well());
                 let password = widget.properties["password"] == true;
+                // The toolkit field takes its hint as its name.
+                let named_by_hint = widget.kind != "editor"
+                    && widget.properties["field_style"] != "legacy"
+                    && !hint.is_empty()
+                    && widget.properties["accessible_name"].as_str().is_none();
                 let weak = widget.properties["weak"] == true;
+                let submit_chord =
+                    widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
+                let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                if !sizing
+                    && let Some(submit) = refused
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
+                {
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(
+                            text.chars().count(),
+                        ))));
+                    if widget.properties.get("max_rows").is_some() {
+                        ui.data_mut(|data| {
+                            data.insert_temp(edit_id.with("editor-follow-caret"), true);
+                        });
+                    }
+                    if let Some(mut undoer) = submit.undoer {
+                        if submit.text != text {
+                            let end = CCursorRange::one(CCursor::new(submit.text.chars().count()));
+                            undoer.add_undo(&(end, submit.text));
+                        }
+                        state.set_undoer(undoer);
+                    }
+                    state.store(ui.ctx(), edit_id);
+                }
+                if context_changed && !sizing {
+                    reset_text_edit(ui, edit_id, owner);
+                    if widget.properties.get("max_rows").is_some() {
+                        let scroll_id =
+                            ui.make_persistent_id(egui::IdSalt::new((edit_id, "editor-scroll")));
+                        ui.data_mut(|data| {
+                            data.remove::<egui::scroll_area::State>(scroll_id);
+                            data.insert_temp(edit_id.with("editor-follow-caret"), true);
+                        });
+                    }
+                }
+                let submit_on_enter =
+                    submit_chord && interactive && !sizing && EditorEnter::pressed(ui, edit_id);
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
@@ -2000,14 +2579,15 @@ impl Widgets {
                         .hint_text(hint)
                         .interactive(interactive)
                         .password(password)
-                        .id_salt(id);
-                    let edit = if widget.properties["plain"] == true {
-                        edit
+                        .id(edit_id);
+                    let plain = widget.properties["plain"] == true;
+                    let edit = if plain { edit } else { edit.code_editor() };
+                    if let Some(max_rows) = whole(&widget.properties["max_rows"]) {
+                        bounded_editor(ui, edit_id, edit, plain, rows, max_rows)
                     } else {
-                        edit.code_editor()
-                    };
-                    let output = edit.show(ui);
-                    multiline_page_keys(ui, output, &text)
+                        let output = edit.show(ui);
+                        multiline_page_keys(ui, output, &text)
+                    }
                 } else if widget.properties["field_style"] == "legacy" {
                     // An approved legacy field keeps its plain face even if search is set.
                     let edit = egui::TextEdit::singleline(&mut text)
@@ -2055,7 +2635,7 @@ impl Widgets {
                                 ui.painter().rect_filled(
                                     response.rect.shrink(design::text_field::BORDER_WIDTH),
                                     design::text_field::CONTROL_RADIUS,
-                                    ui.visuals().text_edit_bg_color(),
+                                    palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(
                                     egui::pos2(rect.left(), rect.center().y),
@@ -2075,26 +2655,21 @@ impl Widgets {
                         ui.add(field)
                     }
                 };
+                ui.visuals_mut().text_edit_bg_color = egui_fill;
                 // The key which ends editing belongs to the field this frame.
-                let r = if let Some(name) = widget.properties["accessible_name"].as_str() {
-                    r.accessible_name(name)
-                } else {
-                    r
-                };
+                let r = if named_by_hint { r } else { named(r, widget) };
                 self.text_input_active |= r.has_focus()
                     || (r.lost_focus()
                         && ui.input(|i| {
                             i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
                         }));
-                if r.changed() {
-                    let (_, pending) = self
-                        .edits
+                if r.changed() && !sizing {
+                    self.edits
                         .entry(id.clone())
-                        .or_insert_with(|| (owner, Default::default()));
-                    pending.push_back(text.clone());
-                    if pending.len() > 256 {
-                        pending.pop_front();
-                    }
+                        .or_insert_with(|| TextEdits::new(owner))
+                        .push(&text);
+                }
+                if !sizing && (r.changed() || restore_draft) {
                     // Preserve native edit-before-submit/cancel ordering when
                     // a single input pass contains both text and a key.
                     events.push(Intent::set(id, json!(text)));
@@ -2109,15 +2684,42 @@ impl Widgets {
                         action: "cancel".into(),
                         value: Value::Null,
                     });
-                } else if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                } else if (submit_on_enter && r.has_focus())
+                    || (!submit_chord
+                        && r.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
+                    let value = if !sizing
+                        && (submit_on_enter
+                            || (widget.kind == "editor"
+                                && widget.properties["submit_chord"] == "Ctrl+Enter"
+                                && submit_replies.is_some()))
+                    {
+                        let state = egui::TextEdit::load_state(ui.ctx(), r.id);
+                        let value = self
+                            .edits
+                            .entry(id.clone())
+                            .or_insert_with(|| TextEdits::new(owner))
+                            .submit(&text, state.as_ref(), submit_replies.is_some());
+                        if let Some(mut state) = state {
+                            state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+                            state.clear_undoer();
+                            state.store(ui.ctx(), r.id);
+                        }
+                        ui.ctx().request_repaint();
+                        value
+                    } else {
+                        json!(text)
+                    };
                     events.push(Intent {
                         id: id.clone(),
                         action: "submit".into(),
-                        value: json!(text),
+                        value,
                     });
                 } else if r.lost_focus() && widget.properties["notify_blur"] == true {
                     events.push(Intent {
@@ -2346,6 +2948,7 @@ impl Widgets {
                     .unwrap_or(0);
                 let width = widget.properties["width"].as_f64().map(|v| v as f32);
                 let r = toolkit::combo::show(ui, id, &mut selected, &choices, width);
+                let r = named(r, widget);
                 if r.changed() {
                     changed = choices.get(selected).map(|v| json!(v));
                 }
@@ -2401,7 +3004,6 @@ impl Widgets {
                             column == 1,
                             (column == 0).then_some(reversed),
                             metrics,
-                            column == 0,
                         );
                         if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
@@ -2447,7 +3049,7 @@ impl Widgets {
                         false,
                     );
                     if header.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
                     if toolkit::toggle::flipped(&header) {
@@ -2543,7 +3145,7 @@ impl Widgets {
                                     );
                                 }
                                 if r.has_focus() {
-                                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                    collection::row_focus(ui, rect);
                                 }
                                 row_motion.painted(ui, capture, r.rect);
                                 self.remember(ui, &format!("{id}.{row}"), &r);
@@ -2797,6 +3399,23 @@ impl Widgets {
     }
 }
 
+fn reset_text_edit(ui: &egui::Ui, id: Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+    state.store(ui.ctx(), id);
+    ui.data_mut(|data| data.remove::<EditorEnter>(id.with("editor-enter")));
+    if ui.memory(|memory| memory.has_focus(id)) {
+        ui.memory_mut(|memory| memory.interrupt_ime());
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Ime(_)))
+        });
+    }
+}
+
 fn icon_button(ui: &mut egui::Ui, name: &str, text: &str, selected: bool) -> egui::Response {
     if let Some(icon) = crate::icons::Icon::from_name(name) {
         crate::icons::button(ui, icon, text, 16.0, None, true, selected)
@@ -2881,6 +3500,18 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         ));
     }
     text
+}
+
+/// The width a gold command bar draws `item` at: a divider, an icon button, or
+/// a push button around its label.
+fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) -> f32 {
+    if item["separator"] == true {
+        return chrome.style.divider_slot as f32;
+    }
+    if item["icon"].is_string() && item["primary"] != true {
+        return chrome.style.icon_button as f32;
+    }
+    toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)
 }
 
 #[test]

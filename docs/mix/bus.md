@@ -55,6 +55,11 @@ supervised connection across script reloads; a reload alone does not emit a new
 connection event. A dropped receive future preserves state readiness. The lazy
 non-serve Bus connection contract is unchanged.
 
+Every later delivery says which connection it came over: `$event.generation`
+is that same count (see [the `$event` map](#the-event-map)). The receiver
+survives a drop, so a delivery queued before one reaches its handler after
+the reconnect with the count of the connection that is gone.
+
 `on bus.disconnected` receives `{generation: N}` once the last delivered
 `bus.connected {N}` connection is lost. It precedes any newer `bus.connected`,
 even when drops and reconnects coalesce: one disconnect for the last delivered
@@ -68,8 +73,9 @@ Local native events (`fs.changed`, `proc.exited`, `bus.connected`,
 `bus.disconnected`) share the same handler dispatch and `$event.args` conversion
 as incoming Bus events. Structured
 event bodies are parsed even in a library build without the optional JSON
-*builtin* feature. This introduces no new transport or local-only command gate;
-the citizen's public commands retain their existing local/mesh routing.
+*builtin* feature. Most native names are
+[refused when they come over the Bus](#serve-mode--mix-as-a-daemon-citizen); the citizen's public
+commands retain their existing local/mesh routing.
 
 ## The model in one paragraph
 
@@ -612,15 +618,22 @@ ghost:      false
 
 ## `on … end` — receiving messages (handlers)
 
-`on <command> [desc "doc-string"] [async] … end` (`desc` and `async` compose
-in either order) registers a **handler** that fires when a matching Bus
-message arrives. The handler body uses newline- or
+`on <command> [kind "query" | "intent"] [desc "doc-string"] [async] … end`
+(the three markers compose in any order) registers a **handler** that fires
+when a matching Bus message arrives. The handler body uses newline- or
 `;`-separated statements closed by `end` — **no `do` keyword**. The
 `<command>` matches the *inner command* of the inbound message (the command the
 publisher sent), **not** the topic/target name — check the publisher to know
-what to match. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
+what to match. A handler typed at the interactive prompt is refused when it
+runs, and one from a sourced file never fires there: the prompt never waits for
+messages. Use `mix FILE`, `mix -c` or `mix --serve`. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
 metadata: a serve citizen surfaces it as the command's `description` in its
-`HELP` reply — see [Serve citizens](serve.md).
+`HELP` reply. The optional `kind` (mix ≥ 0.119.0) declares whether the handler
+changes nothing (`"query"`) or something (`"intent"`): a serve citizen marks
+the command `read_only: true` in `HELP` only when every handler for it is
+`kind "query"`, and publishes the same reading to the broker, which lets a
+remote caller run a query with no allow grant. See [Serve citizens](serve.md)
+for both.
 
 ```mix
 on order.created desc "Acknowledge a new order"
@@ -644,15 +657,46 @@ Legacy `done` still closes `on` (with a deprecation warning); prefer `end`.
 
 ### The `$event` map
 
-Inside a handler, the inbound message is available as `$event`, a map with four
-fields:
+Inside a handler, the inbound message is available as `$event`, a map with
+five fields:
 
 | Field | Type | Access |
 |---|---|---|
 | `$event.command` | string | the inbound command |
 | `$event.headers` | map | scalar headers, e.g. `$event.headers["topic"]` |
 | `$event.body` | string | the raw message body |
+| `$event.generation` | number | the connection the event came over; see below |
 | `$event.args` | parsed body \| nil | the body pre-parsed as JSON, or `nil` |
+
+`$event.generation` is the count of the connection that delivered the event,
+the same number `bus.connected` reports as `$event.args.generation`. It is a
+property of the delivery, never a header a sender could set. Under
+`mix --serve` and in a viu behaviour every delivery of the live connection
+carries that connection's count. The supervised receiver outlives a drop, so
+a delivery that was queued before one and drained after the reconnect carries
+the count of the connection that is gone: compare the two and read again
+rather than apply what it says, where an old notice could undo a fresh read.
+The connection events carry the count they report. An event that came over no
+connection, such as a native event or a local notice, carries `0`, as does a
+delivery on an unsupervised connection. Mix throws nothing away: every
+delivery still reaches its handler, and the handler decides what an old one is
+worth.
+
+```mix
+$connection = 0
+on bus.connected
+  global $connection
+  $connection = $event.args.generation   -- the same number as $event.generation here
+end
+
+-- A registry notice from a connection that is gone says nothing about now.
+on noded.props.changed
+  if $event.args.path == "services.registered" and $event.generation != $connection then
+    read_roster()                        -- read again, never apply the old roster
+    return
+  end
+end
+```
 
 ```mix
 on topic.delivery
@@ -787,6 +831,15 @@ end
 -- … then enter serve mode / the event pump to actually receive them
 ```
 
+#### An event from before you subscribed
+
+The broker keeps the last event of a topic when its publisher asked for that
+(`{retain: true}`), and sends it to each new subscriber, also when the runtime
+subscribes again after a lost connection. Such an event has
+`$event.headers.topic_replay` set to `"true"`; one that has just happened does
+not have the header. Use it for state you want to know at once, and skip it when
+only a new event may set something off.
+
 #### Lost records: `on bus.gap`
 
 A broker that had to drop records for a slow subscriber says so with one
@@ -798,7 +851,9 @@ A script that follows a topic with more than one command declares
 `on bus.gap`, which takes every marker, and reads the state behind
 `$event.headers.topic` again, or marks it stale. Without it, a marker goes to
 the handler for its command, or to `topic.*`. That handler tests
-`$event.headers.gap` first, because the body is not an ordinary record. A
+`$event.headers.gap` first, because the body is not an ordinary record. If the
+lost record was named like a [native event](#serve-mode--mix-as-a-daemon-citizen),
+such as `timer.tick`, its handler is passed over, and `topic.*` gets the marker. A
 marker runs one of these, never two. As with any delivery, a reserved command
 such as `HELP` never reaches a handler.
 
@@ -853,7 +908,19 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
-A live citizen answers the standard commands like any Rust daemon:
+**No Bus message can stand in for a timer, watch, child or connection event.**
+Eleven names belong to those of the process itself: `timer.tick`, `fs.changed`,
+`proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
+`net.changed`, `uevent.received`, `audio.changed`, `bus.connected` and
+`bus.disconnected`. When a message with one
+of them comes over the Bus, its handler never runs: a request gets
+`UNKNOWN_COMMAND` (`rc 10`) and an ordinary event is dropped. `HELP` does not
+list these names. A [drop marker](#lost-records-on-busgap) still reaches
+`on bus.gap`, or else `topic.*`. Give a topic or command of your own another
+name.
+
+A live citizen answers the standard commands like any Rust daemon (captured
+before `RELOAD` was added to the list and `read_only` to every descriptor):
 
 ```mix
 send statecache HELP
@@ -967,6 +1034,7 @@ Sharp edges:
 - [strings](strings.md) — `..` concat for building dynamic targets/commands; `${…}` vs literal `$name`
 - [collections](collections.md) — field access into `$result` / `$event` maps
 - [functions](functions.md) — handler bodies, lambdas, the pass-in/return/reassign state idiom
+- [provide](provide.md#bus-messages) — answer `send` from a fake in a test, with no Bus
 - [running commands](system.md) — `run` / `run_rc` / `ssh_run` for non-Bus I/O
 - [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep`
 - The [cos repo](https://github.com/markc/mixos) — `noded`, the Bus broker

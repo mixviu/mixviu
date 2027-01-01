@@ -149,4 +149,9 @@ finally
   for $pid in $pids if process_alive($pid) then kill($pid, 15) end end
   if $bus != nil then $pb.stop($bus) end
 end
-print("PASS GTK/Qt recovery; logs: " .. $tmp)
+-- Only a run that passed gets here; after a failure the logs stay.
+try
+  remove_dir($tmp)
+catch $m
+end
+print("PASS GTK/Qt recovery")

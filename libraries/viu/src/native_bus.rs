@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bounded in-process adaptation of the existing native supervised Bus client.
 //! Applications supply their command descriptors and own all command policy.
+use crate::notice_queue::NoticeQueue;
 use ::bus::{CommandDescriptor, SupervisedClient, native_client::BoundedIncomingEvent};
 use mix::{BusHandler, MixError, MixResult, evaluator::BusFuture, value::Value as MixValue};
 use serde_json::{Value, json};
@@ -25,6 +26,8 @@ pub struct Request {
     pub body: String,
     pub headers: BTreeMap<String, String>,
     pub caller: Option<Value>,
+    /// The connection the request came over, for `$event.generation`.
+    pub generation: u64,
     pub reply: oneshot::Sender<(u8, Value)>,
     /// An application can request close for this reply. The owner acts only
     /// after the successful response has actually crossed the native transport.
@@ -68,6 +71,10 @@ pub struct Notice {
     pub command: String,
     pub args: Value,
     pub headers: BTreeMap<String, String>,
+    /// The connection this notice belongs to, as `bus.connected` counts
+    /// them, or 0 for a local notice, which came over none. Reaches the
+    /// behaviour as `$event.generation`.
+    pub generation: u64,
 }
 type SharedClient = tokio::sync::watch::Sender<Option<Arc<SupervisedClient>>>;
 fn passive_frame_stats(
@@ -286,10 +293,9 @@ pub struct Endpoint {
     name: String,
     pub registration_failed: Arc<AtomicBool>,
     pub requests: mpsc::Receiver<Request>,
-    pub notices: mpsc::Receiver<Notice>,
+    pub notices: Arc<NoticeQueue>,
     pub close_requested: Arc<AtomicBool>,
     pub startup_error: Arc<Mutex<Option<String>>>,
-    pub dropped_notices: Arc<AtomicU64>,
     client: SharedClient,
     runtime_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
     stats: Arc<Mutex<BTreeMap<String, egui::Context>>>,
@@ -323,16 +329,14 @@ impl Default for RequestPolicy {
 impl Endpoint {
     pub fn offline() -> Self {
         let (_, requests) = mpsc::sync_channel(1);
-        let (_, notices) = mpsc::sync_channel(1);
         let (hints, _) = tokio::sync::mpsc::channel(1);
         Self {
             name: String::new(),
             startup_error: Arc::new(Mutex::new(None)),
             registration_failed: Arc::new(AtomicBool::new(false)),
             requests,
-            notices,
+            notices: Arc::default(),
             close_requested: Arc::new(AtomicBool::new(false)),
-            dropped_notices: Arc::new(AtomicU64::new(0)),
             client: tokio::sync::watch::channel(None).0,
             runtime_handle: Arc::default(),
             stats: Arc::default(),
@@ -411,7 +415,8 @@ impl Endpoint {
             ..
         } = policy.clone();
         let (tx, requests) = mpsc::sync_channel(32);
-        let (notice_tx, notices) = mpsc::sync_channel(32);
+        let notices = Arc::new(NoticeQueue::default());
+        let inbox = notices.clone();
         let close_requested = Arc::new(AtomicBool::new(false));
         let registration_failed = Arc::new(AtomicBool::new(false));
         let failed = registration_failed.clone();
@@ -419,8 +424,6 @@ impl Endpoint {
         let startup_error = Arc::new(Mutex::new(None));
         let startup_failed = startup_error.clone();
 
-        let dropped_notices = Arc::new(AtomicU64::new(0));
-        let dropped = dropped_notices.clone();
         let client: SharedClient = tokio::sync::watch::channel(None).0;
         let shared = client.clone();
         let runtime_handle = Arc::new(Mutex::new(None));
@@ -458,8 +461,8 @@ impl Endpoint {
                 let Some(mut incoming)=Incoming::take(&native)else{return;};
                 shared.send_replace(Some(native.clone()));
                 let mut state=native.subscribe_state();
-                let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
-                post(Notice{command:"bus.connected".into(),args:json!({"service":registered}),headers:BTreeMap::new()});
+                let post=|notice:Notice|{inbox.push_own(notice);wake();};
+                post(Notice{command:"bus.connected".into(),args:json!({"service":registered,"generation":native.connection_generation()}),headers:BTreeMap::new(),generation:native.connection_generation()});
                 let mut responses=tokio::task::JoinSet::new();
                 if !startup_calls.is_empty(){
                     // Through the broker like any caller, so the behaviour
@@ -482,12 +485,12 @@ impl Endpoint {
                         _=&mut stopped=>break,
                         _=responses.join_next(),if !responses.is_empty()=>continue,
                         hint=hint_rx.recv(),if publishing.is_none()=>{if let Some(hint)=hint {publishing=Some(Box::pin(send_hint(native.clone(),hint)));}continue;},
-                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
-                        changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new()});continue;},
+                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new(),generation:0});continue;},
+                        changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new(),generation:native.connection_generation()});continue;},
                         event=incoming.recv()=>match event{Some(event)=>event,None=>break}
                     };
                     let command=match event{
-                        BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new()});continue;},
+                        BoundedIncomingEvent::Overflow{dropped}=>{inbox.lost(dropped);wake();continue;},
                         BoundedIncomingEvent::Command(command)=>command
                     };
                     if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
@@ -496,7 +499,13 @@ impl Endpoint {
                         headers.insert("type".into(), "event".into());
                         headers.remove("id");
                         headers.insert("from".into(), command.from);
-                        post(Notice { command: notice, args: command.args, headers });
+                        // The connection that delivered it, as `bus.connected`
+                        // counts them: an older one for a delivery queued
+                        // before a drop and drained after the reconnect.
+                        let bytes = command.body.len()
+                            + headers.iter().map(|(name, value)| name.len() + value.len()).sum::<usize>();
+                        inbox.push(Notice { command: notice, args: command.args, headers, generation: command.generation }, bytes);
+                        wake();
                         continue;
                     }
                     toolkit::debug::received(&name,&command.command);
@@ -510,7 +519,8 @@ impl Endpoint {
                         }
                     } else {crate::native_registration::rename(&command.command,&registered,&name)};
                     if stats_commands.contains(&routed) && command.args.get("viewport").is_none() {
-                        let answer = passive_frame_stats(&passive_stats, &command.args);
+                        let mut answer = passive_frame_stats(&passive_stats, &command.args);
+                        if answer.0 == 0 { answer.1["bus"] = inbox.stats(); }
                         let _ = native.respond(&command, answer.0, &wire_body(&answer.1,text_replies)).await;
                         continue;
                     }
@@ -520,7 +530,7 @@ impl Endpoint {
                     let deferred=Arc::new(AtomicBool::new(false));
                     let dispatch=Arc::new(Dispatch::default());
                     let reads=read_commands.contains(&routed);
-                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
+                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,generation:command.generation,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
                     let admitted=tx.try_send(request).is_ok();
                     if admitted{wake();}
                     let native=native.clone();let wake=wake.clone();let close=close.clone();let quit=command.command==quit_command;let service=name.clone();
@@ -549,7 +559,6 @@ impl Endpoint {
             registration_failed,
 
             startup_error,
-            dropped_notices,
             client,
             runtime_handle,
             stats,
@@ -1102,7 +1111,7 @@ mod tests {
             let notice = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     match endpoint.notices.try_recv() {
-                        Ok(notice) if notice.command != "bus.connected" => break notice,
+                        Some(notice) if notice.command != "bus.connected" => break notice,
                         _ => tokio::time::sleep(Duration::from_millis(5)).await,
                     }
                 }
@@ -1115,6 +1124,196 @@ mod tests {
             assert!(endpoint.requests.try_recv().is_err());
         }
         caller.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_burst_waits_for_an_app_that_is_busy() {
+        use ::bus::native_client::NodedClient;
+
+        let broker = test_broker::Broker::start();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.client().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The app reads nothing until all are here or lost. Sent in parts that
+        // fit the broker's own queue of 256: what it drops, nobody is told of.
+        const BURST: u64 = 2000;
+        const PART: u64 = 128;
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        for n in 0..BURST {
+            let event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(&json!({ "n": n }).to_string());
+            caller.send_raw(&event).await.unwrap();
+            if (n + 1) % PART == 0 || n + 1 == BURST {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while endpoint.notices.accounted() <= n {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("every event arrives or is counted");
+            }
+        }
+        let (mut seen, mut lost) = (Vec::new(), 0);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while seen.len() as u64 + lost < BURST && std::time::Instant::now() < end {
+            let Some(notice) = endpoint.notices.try_recv() else {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                continue;
+            };
+            match notice.command.as_str() {
+                "article.changed" => seen.push(notice.args["n"].as_u64().unwrap()),
+                "bus.overflow" => lost += notice.args["dropped"].as_u64().unwrap(),
+                _ => {}
+            }
+        }
+        // Not where: the client hands its own loss over ahead of older events.
+        println!("burst of {BURST}: {} arrived, {lost} lost", seen.len());
+        assert_eq!(seen.len() as u64 + lost, BURST, "every loss is told");
+        assert!(seen.len() > 32, "only {} arrived", seen.len());
+        assert!(seen.is_sorted_by(|a, b| a < b), "in order");
+        caller.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_full_inbox_still_hears_of_a_lost_connection_and_the_new_one() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        // The state of the connection runs ahead of its notice: wait for that.
+        let told = async |command: &str| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while endpoint.notices.last().as_deref() != Some(command) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no {command}"));
+        };
+        told("bus.connected").await;
+        assert_eq!(
+            endpoint.notices.try_recv().unwrap().command,
+            "bus.connected"
+        );
+        let full = crate::notice_queue::MAX_NOTICES;
+        for n in 0..full + 1 {
+            endpoint.notices.push(
+                Notice {
+                    command: "article.changed".into(),
+                    args: json!({ "n": n }),
+                    headers: BTreeMap::new(),
+                    generation: 1,
+                },
+                8,
+            );
+        }
+        broker.stop();
+        told("bus.disconnected").await;
+        broker.bounce();
+        told("bus.connected").await;
+        let told: Vec<_> = std::iter::from_fn(|| endpoint.notices.try_recv())
+            .skip(full)
+            .map(|notice| (notice.command, notice.args["generation"].as_u64()))
+            .collect();
+        assert_eq!(told[0], ("bus.overflow".into(), None));
+        assert_eq!(told[1].0, "bus.disconnected");
+        assert_eq!(told[2], ("bus.connected".into(), Some(2)));
+        assert_eq!(told.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn notices_say_which_connection_they_came_over() {
+        use ::bus::native_client::NodedClient;
+
+        // Every `bus.connected` counts its connection, the first one too, and
+        // a delivery carries the count of the connection it came over: the
+        // same count, so a behaviour can tell a delivery queued before a drop
+        // from one of the connection it last heard of.
+        let mut broker = test_broker::Broker::bounce_stable();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        for generation in 1..=2u64 {
+            if generation == 2 {
+                broker.stop();
+                broker.bounce();
+            }
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Some(notice) if notice.command == "bus.connected" => {
+                            assert_eq!(notice.generation, generation);
+                            assert_eq!(notice.args["generation"], json!(generation));
+                            break;
+                        }
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+            let event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(r#"{"id":42}"#);
+            caller.send_raw(&event).await.unwrap();
+            let notice = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Some(notice) if notice.command == "article.changed" => break notice,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(notice.generation, generation);
+            // A directed request says it too.
+            let request = ::bus::BusMessage::new()
+                .with_header("type", "request")
+                .with_header("to", "reader")
+                .with_header("command", "article.read")
+                .with_header("id", "read-1")
+                .with_body("{}");
+            caller.send_raw(&request).await.unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.requests.try_recv() {
+                        Ok(request) => break request,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(request.command, "article.read");
+            assert_eq!(request.generation, generation);
+            caller.close().await;
+        }
     }
 
     #[test]
@@ -1304,6 +1503,7 @@ mod tests {
                     let answer: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!(answer["frames_drawn"], 7);
                     assert_eq!(answer["adapter"], "passive route");
+                    assert_eq!(answer["bus"], json!({"lost":0,"most_waiting":0}));
                     assert_eq!(
                         answer["launch"]["frames"],
                         json!([{"elapsed_ms":0.0,"cpu_ms":3.0}])

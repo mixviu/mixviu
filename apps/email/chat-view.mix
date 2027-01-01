@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$chat_wire=require("chat-wire.mix")
+$protocol=require("protocol.mix")
+$chat=require("chat.mix")
+$shape=require("chat-shape.mix")
+$item_key=require("item-key.mix")
+
+fn availability($session)
+  return $chat_wire.support($session)
+end
+
+fn projection($model,$session)
+  $support=availability($session)
+  if not $support.read then return $model end
+  $model.chat_available=true
+  $model.chat_send_available=$support.send
+  return $model
+end
+
+fn list_args($args,$session,$inbox,$show)
+  if $inbox==nil or $args.mailbox!=$inbox or not availability($session).read then
+    return $args
+  end
+  return merge($args,{chat_show:$show ?? "all"})
+end
+fn remember($known,$account,$mixed)
+  for $id in keys(($mixed ?? {}).chats ?? {})
+    $known[$id]=true
+    $known[$chat.key($account,$mixed.chats[$id].id)]=true
+    $known[$item_key.legacy_chat($account,$mixed.chats[$id].id)]=true
+  end
+  return $known
+end
+fn mail_targets($known,$ids)
+  $mail=filter($ids,fn($id)=$known[$id]!=true)
+  return {ids:$mail,skipped:len($ids)-len($mail)}
+end
+fn refusal()
+  return {rc:10,body:{error_code:"CHAT_TARGET",message:"That ID belongs to a chat.",hint:"Use email.chat.open to open the chat."}}
+end
+fn inbox($boxes)
+  return (filter($boxes,fn($b)=$b.role=="inbox")[0] ?? {}).id
+end
+fn mailbox_args($session,$ids=nil)
+  $args=if $ids==nil then {} else {ids:$ids} end
+  if availability($session).read then $args[$chat_wire.capability()]={} end
+  return $args
+end
+fn mailboxes($raw,$session)
+  $boxes=$protocol.boxes($raw)
+  if not availability($session).read then return $boxes end
+  $cap=$chat_wire.capability()
+  for $i=0 to len($boxes)-1
+    $marks=$raw[$i][$cap] ?? {}
+    $shape.need(type($marks)=="map")
+    $shape.need($marks.chatBox==nil or type($marks.chatBox)=="bool")
+    if $marks.chatBox==true then $boxes[$i].chatBox=true end
+    if $boxes[$i].role=="inbox" then
+      $shape.need($shape.seq_ok($marks.unreadChats))
+      $boxes[$i].unreadChats=$marks.unreadChats
+    end
+  end
+  return $boxes
+end
+fn mailbox_summary($boxes)
+  $visible=filter($boxes,fn($b)=$b.chatBox!=true)
+  $chats=(filter($visible,fn($b)=$b.role=="inbox")[0] ?? {}).unreadChats ?? 0
+  $unread=$chats
+  for $box in $visible
+    $unread=$unread+$box.unreadEmails
+  end
+  return {boxes:$visible,unread:$unread,unread_chats:$chats}
+end
+fn switch_choices($unread)
+  return {all:"All",mail:"Mail",chats:if $unread>0 then "Chats ("..to_string($unread)..")" else "Chats" end}
+end
+fn switch_model($show,$unread)
+  $choices=switch_choices($unread)
+  return {id:"chat-list-show",kind:"tabs",label:"Show",initial:$show ?? "all",
+    properties:{choices:["all","mail","chats"],labels:$choices}}
+end
+fn list_position($base,$sort,$offset,$query)
+  return merge($base,{query:$query,offset:$offset,
+    sort:if $sort.column=="date" then "receivedAt" else $sort.column end,ascending:$sort.order=="ascending"})
+end
+fn restart_page($old,$previous,$args,$page)
+  if $old==nil or $page==nil or ($args.offset ?? 0)==0 or $old.queryState==$page.queryState then return false end
+  for $key in ["mailbox","query","sort","ascending","chat_show","person","limit"]
+    if not deep_eq($previous[$key],$args[$key]) then return false end
+  end
+  return true
+end
+fn selected_chat($mixed,$account,$key)
+  if $mixed==nil then return nil end
+  return filter(values($mixed.chats),fn($row)=$chat.key($account,$row.id)==$key)[0]
+end
+fn visible_page($mixed,$session)
+  if $mixed==nil or availability($session).groups then return $mixed end
+  $hidden=filter(keys($mixed.chats),fn($id)=$mixed.chats[$id].kind=="group")
+  if len($hidden)==0 then return $mixed end
+  $mixed.ids=filter($mixed.ids,fn($id)=not contains($hidden,$id))
+  for $id in $hidden
+    $mixed.chats=delete($mixed.chats,$id)
+  end
+  $mixed.total=max(0,$mixed.total-len($hidden))
+  return $mixed
+end
+fn public_rows($account,$mixed)
+  if $mixed==nil then return [] end
+  $rows=[]
+  for $id in $mixed.ids
+    $r=$mixed.chats[$id]
+    if $r!=nil then push($rows,public_row($account,$r)) end
+  end
+  return $rows
+end
+fn public_row($account,$r)
+  $public={kind:"chat",key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+    newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
+  if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
+  return $public
+end
+fn email_refs($page)
+  return filter($page.ids,fn($id)=$page.chats[$id]==nil)
+end
+fn fetch_list($entry,$session,$args,$transport=nil)
+  $query=$protocol.list_query($session,$args)
+  $extra={show:$args.chat_show}
+  if $args.person!=nil then
+    if not availability($session).people then return {rc:10,body:{error_code:"CAPABILITY_CHANGED"}} end
+    $extra.person=$args.person
+  end
+  $query[$chat_wire.capability()]=$extra
+  $result=$chat_wire.execute($entry,$session,"query",$query,$transport)
+  if $result.rc!=0 then return $result end
+  $r=visible_page($result.body,$session)
+  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,email_refs($r),$transport),total:$r.total,offset:$r.position,mixed:$r}}
+end

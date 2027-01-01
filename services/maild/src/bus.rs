@@ -315,6 +315,66 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new(
+            "maild.nodes",
+            &[],
+            "Inspect neighbouring mail services",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.history",
+            &[],
+            "Inspect chat peer failures and reachability changes",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.person",
+            &["v", "kind", "address", "from"],
+            "Resolve a chat partner",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.line",
+            &["v", "kind", "chat", "line", "to"],
+            "File a text line",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.hello",
+            &["v", "kind"],
+            "Check chat admission",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.change",
+            &["v", "kind", "group"],
+            "Group change",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.consent",
+            &["v", "kind", "group"],
+            "Group consent",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.list",
+            &["v", "kind", "group"],
+            "Group list",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.group",
+            &["v", "kind", "group"],
+            "Group group",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.withdraw",
+            &["v", "kind", "chat", "line", "to"],
+            "Reserved for withdrawal",
+            false,
+        ),
+        CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
             "Submit typed plain-text mail once through the existing mail pipeline",
@@ -325,6 +385,12 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             &["id"],
             "Cancel a queued message with an audit row",
             false,
+        ),
+        CommandDescriptor::new(
+            "maild.queue.scheduled",
+            &["after", "limit"],
+            "Read the scheduled mail count, next release and audit history",
+            true,
         ),
         CommandDescriptor::new(
             "maild.sieve.list",
@@ -621,7 +687,7 @@ fn command_kind(name: &str) -> RemoteKind {
         // Under enforce, noded promotes maild.* queries to intents. Server
         // stats therefore need a remote allow just like private rule stats.
         "HELP" | "maild.stats.server" => RemoteKind::Query,
-        "maild.rules.stats" => RemoteKind::Private,
+        "maild.rules.stats" | "maild.queue.scheduled" => RemoteKind::Private,
         _ => RemoteKind::Intent,
     }
 }
@@ -769,6 +835,12 @@ async fn dispatch_loop(
     let client = connection.client();
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
+    let domains = props_router
+        .iter_runtimes()
+        .find(|r| r.spec().name.as_str() == "domains")
+        .unwrap();
+    let peers = crate::jmap::chat::peer::Session::new(&db, &mailstore, domains, &connection);
+    maintenance.spawn(peers.clone().watch());
     while let Some(delivery) = connection.recv_shared().await {
         if !client.is_connected() {
             break;
@@ -777,6 +849,17 @@ async fn dispatch_loop(
             if let Err(e) = result {
                 tracing::warn!(error = %e, "migration task failed");
             }
+        }
+        if (delivery.command().command.starts_with("maild.peer.")
+            || matches!(
+                delivery.command().command.as_str(),
+                "maild.nodes" | "maild.history"
+            ))
+            && !delivery.command().is_topic_delivery()
+        {
+            let peers = peers.clone();
+            maintenance.spawn(async move { peers.dispatch(delivery).await });
+            continue;
         }
         let Some((cmd, caller)) = admit_for_dispatch(client, &delivery).await else {
             continue;
@@ -868,6 +951,12 @@ async fn dispatch_loop(
         } else if cmd.command == "maild.queue.cancel" {
             if let Some(actor) = submission_actor(cmd, caller) {
                 cancel_queue(cmd, &actor, &db, &mailstore).await
+            } else {
+                caller_required()
+            }
+        } else if cmd.command == "maild.queue.scheduled" {
+            if matches!(caller, Caller::Local(_)) {
+                scheduled_queue(cmd, &db).await
             } else {
                 caller_required()
             }
@@ -985,6 +1074,44 @@ pub struct QueueCancelRequest {
     pub id: i64,
 }
 
+async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
+    #[derive(Default, serde::Deserialize)]
+    struct Request {
+        after: Option<i64>,
+        limit: Option<i64>,
+    }
+    let result = async {
+        anyhow::ensure!(
+            cmd.from.is_empty(),
+            "Scheduled mail audit requires an operator session"
+        );
+        let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
+        let request = if args.is_null() {
+            Request::default()
+        } else {
+            serde_json::from_value(args)?
+        };
+        anyhow::ensure!(
+            request.after.is_none_or(|seq| seq >= 0),
+            "after must be non-negative"
+        );
+        crate::jmap::submission::scheduled::operator_status(
+            db,
+            request.after,
+            request.limit.unwrap_or(50).clamp(1, 200),
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(value) => (0, value.to_string()),
+        Err(error) => (
+            10,
+            serde_json::json!({"error":error.to_string()}).to_string(),
+        ),
+    }
+}
+
 async fn cancel_queue(
     cmd: &IncomingCommand,
     actor: &str,
@@ -1027,6 +1154,11 @@ async fn dispatch_props(
         msg.set(k, v);
     }
     msg.body = cmd.body.clone();
+    if msg.get("namespace") == Some(crate::props::chat_neighbours::NAME)
+        && !matches!(caller, Caller::Local(_))
+    {
+        return (10, r#"{"error":"localOnly"}"#.into());
+    }
     let peer = match caller {
         Caller::Local(_) => PeerIdentity {
             service_name: (!cmd.from.is_empty()).then(|| cmd.from.clone()),
@@ -1095,7 +1227,7 @@ mod tests {
                             for (entry, command) in entries.iter().zip(command_manifest()) {
                                 let kind = match command.name.as_str() {
                                     "HELP" | "maild.stats.server" => "query",
-                                    "maild.rules.stats" => "private",
+                                    "maild.rules.stats" | "maild.queue.scheduled" => "private",
                                     _ => "intent",
                                 };
                                 assert_eq!(entry, &json!({"name":command.name, "kind":kind}));
@@ -1246,6 +1378,55 @@ mod tests {
             entry,
             ::bus::CommandManifestEntry::Kind { name, kind: RemoteKind::Query } if name == "HELP"
         )));
+    }
+
+    #[tokio::test]
+    async fn scheduled_queue_bus_read_is_bounded_and_local() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(":memory:", tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms)
+             VALUES ('first','held',0,1000),('second','stopped',1000,2000),('third','held',2000,3000)",
+        )?;
+        let mut cmd = IncomingCommand {
+            generation: 0,
+            command: "maild.queue.scheduled".into(),
+            from: String::new(),
+            id: None,
+            args: serde_json::json!({"after":1,"limit":1}),
+            body: String::new(),
+            headers: Default::default(),
+        };
+        assert!(!admits(&cmd, Caller::Anonymous));
+        let (rc, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(rc, 0, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body)?;
+        assert_eq!(body["held"], 0);
+        assert_eq!(body["history"].as_array().unwrap().len(), 1);
+        assert_eq!(body["history"][0]["id"], "second");
+        cmd.args = serde_json::json!({"after":2,"limit":1});
+        let (rc, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "third"
+        );
+        cmd.args = serde_json::json!({"limit":1});
+        let (_, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "third"
+        );
+        cmd.args = serde_json::json!({"after":0,"limit":1});
+        let (_, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "first"
+        );
+        cmd.from = "peer".into();
+        assert_eq!(scheduled_queue(&cmd, &db).await.0, 10);
+        Ok(())
     }
 
     #[tokio::test]

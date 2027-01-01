@@ -230,6 +230,8 @@ pub struct SurfaceSnapshot {
     pub sequence: u64,
     pub tree_index: u32,
     pub parent: Option<u64>,
+    /// The mapped window row this transient belongs to.
+    pub transient_for: Option<u64>,
     pub output: Option<String>,
     pub title: Option<Arc<str>>,
     pub app_id: Option<Arc<str>>,
@@ -378,6 +380,7 @@ pub struct WindowSnapshot {
     pub occlusion: OcclusionProps,
     pub id: u64,
     pub foreign_id: Option<String>,
+    pub transient_for: Option<u64>,
     pub title: Option<Arc<str>>,
     pub app_id: Option<Arc<str>>,
     pub x: f32,
@@ -948,6 +951,7 @@ window_snapshot!(
     placement,
     id,
     foreign_id,
+    transient_for,
     title,
     app_id,
     x,
@@ -1134,6 +1138,7 @@ impl SurfaceSnapshot {
             ["sequence"] => serialise_selected(&self.sequence),
             ["tree_index"] => serialise_selected(&self.tree_index),
             ["parent"] => serialise_selected(&self.parent),
+            ["transient_for"] => serialise_selected(&self.transient_for),
             ["output"] => serialise_selected(&self.output),
             ["title"] => serialise_selected(&self.title),
             ["app_id"] => serialise_selected(&self.app_id),
@@ -1164,7 +1169,7 @@ impl SurfaceSnapshot {
                 | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
                 | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
                 | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
-                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation",
+                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation" | "transient_for",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1200,6 +1205,7 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         occlusion: surface.occlusion.clone(),
         id: surface.id,
         foreign_id: surface.foreign_id.clone(),
+        transient_for: surface.transient_for,
         title: surface.title.clone(),
         app_id: surface.app_id.clone(),
         x: surface.x,
@@ -1801,6 +1807,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         format = "surface_id"
     ),
     descriptor!(
+        &[L("surfaces"), S, L("transient_for")],
+        Number,
+        "Transient parent's mapped window id or null",
+        format = "surface_id"
+    ),
+    descriptor!(
         &[L("surfaces"), S, L("output")],
         String,
         "Output key or null"
@@ -1850,7 +1862,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("surfaces"), S, L("title_bar_reason")],
         String,
-        "Reason the compositor cannot change this title bar, or null"
+        "Source of a hidden title bar (person, rule or app), a refusal reason, or null"
     ),
     descriptor!(
         &[L("surfaces"), S, L("menu_button")],
@@ -1904,6 +1916,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Mapped foreign-toplevel identifier"
     ),
     descriptor!(
+        &[L("windows"), S, L("transient_for")],
+        Number,
+        "Transient parent's mapped window id or null",
+        format = "surface_id"
+    ),
+    descriptor!(
         &[L("windows"), S, L("title")],
         String,
         "Cached toplevel title"
@@ -1922,7 +1940,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("title_bar_reason")],
         String,
-        "Reason the compositor cannot change this title bar, or null"
+        "Source of a hidden title bar (person, rule or app), a refusal reason, or null"
     ),
     descriptor!(
         &[L("windows"), S, L("interactive")],

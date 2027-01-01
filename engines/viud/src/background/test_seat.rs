@@ -114,6 +114,8 @@ pub fn install(
         failures: 2,
         retry: Default::default(),
     }));
+    #[cfg(feature = "test-support")]
+    let mut press_snapshot = None;
     state.loop_handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         move |_, socket, state| {
@@ -145,6 +147,15 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
+                b'p' => {
+                    // Compare the full record across a Bus call without exposing it.
+                    let press = &state.state.hover.last_press;
+                    let unchanged = press.is_some() && *press == press_snapshot;
+                    press_snapshot = press.clone();
+                    let _ = socket.send(&[u8::from(unchanged)]);
+                    return Ok(PostAction::Continue);
+                }
                 #[cfg(feature = "test-support")]
                 b'e' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
@@ -247,7 +258,7 @@ pub fn install(
                         state.flush_surface_events();
                         // Enter the RPC handler before any service pass.
                         let (key, holder) = state.inner.comp.panels.holders.iter().find(|(_, h)| h.id == state.inner.comp.focused()).unwrap();
-                        let request = comp_model::observation::PanelRequest { keyboard:true, seat:None, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap(), sender_connection:holder.reporter_connection.clone() };
+                        let request = comp_model::observation::PanelRequest { launch:false, keyboard:true, seat:None, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, release_serial:None, sender:holder.reporter.clone().unwrap(), sender_connection:holder.reporter_connection.clone() };
                         policy_host::panel::request(state, &request);
                         assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "roundtrip retained stale saved return (release before service)");
                     }
@@ -458,6 +469,29 @@ pub fn install(
                     );
                     state.inner.touch.reset();
                     let _ = socket.send(b"G");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b't' => {
+                    state.inner.touch.tool_mode = world::seat::gesture::touch::TouchMode::Pointer;
+                    let _ = socket.send(b"t");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b'w' => {
+                    decor::window::install_focus_policy(decor::window::FocusPolicy {
+                        follows: false,
+                        ..decor::window::focus_policy()
+                    });
+                    let _ = socket.send(b"w");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b's' => {
+                    policy_host::panel::service(state, std::time::Instant::now());
+                    let focused = state.inner.comp.focused().expect("opening panel focused");
+                    assert!(state.inner.comp.panels.keyboard_returns.remove(&focused).is_some());
+                    let _ = socket.send(b"s");
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]

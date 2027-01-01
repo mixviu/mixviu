@@ -25,6 +25,21 @@ enum SelectionWait {
     Platform(String),
     Osc52(crate::terminal::sessions::PaneClipboardReply),
 }
+/// Give the keyboard to the control that the model names in `native_focus`, once
+/// for each `serial`. Call it when the scene has been drawn. True when it asked.
+pub(crate) fn native_focus(view: &mut SceneView, model: &Value, served: &mut Value) -> bool {
+    let wanted = &model["native_focus"];
+    if wanted["serial"] == *served || !wanted["id"].is_string() {
+        return false;
+    }
+    let mut target = json!({"id":wanted["id"]});
+    if wanted["selection"].is_array() {
+        target["selection"] = wanted["selection"].clone();
+    }
+    let _ = view.request_focus_value(&target);
+    *served = wanted["serial"].clone();
+    true
+}
 pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
     if let Some(overlays) = model.get("native_overlays") {
         let overlays = overlays
@@ -50,6 +65,10 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
 mod publication_audit;
 struct Host {
     clear_context: Option<egui::Context>,
+    #[cfg(target_os = "linux")]
+    window_handle: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    #[cfg(target_os = "linux")]
+    window_export: Option<toolkit::window_parent::Export>,
     #[cfg(feature = "test-support")]
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
@@ -69,8 +88,6 @@ struct Host {
     deliveries: Vec<Arc<std::sync::atomic::AtomicU8>>,
     platform: crate::platform::Platform,
     native_selection: bool,
-    paste_waits: std::collections::VecDeque<String>,
-    paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
     file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
@@ -84,6 +101,7 @@ struct Host {
     documents: crate::documents::Documents,
     rasters: crate::raster::Rasters,
     terminals: crate::terminal::sessions::Sessions,
+    videos: crate::video::play::Videos,
     ui_state: crate::ui_state::UiState,
     measurements: crate::ui_state::Measurements,
     input_at: Option<Instant>,
@@ -176,6 +194,8 @@ struct Host {
     /// The last tick answered `{"rest": true}` and no other event has finished
     /// since.
     tick_rests: bool,
+    /// How many times the window had been shown again at the last tick.
+    tick_shown: u64,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -287,6 +307,7 @@ impl Host {
                     "settings_reload",
                     "keyboard_events",
                     "keyboard_capture",
+                    "keyboard_repeat",
                     "text_events",
                     "on_shortcut",
                 ]
@@ -484,17 +505,18 @@ impl Host {
         headers: BTreeMap<String, String>,
         reply: Option<Reply>,
     ) {
-        self.dispatch_body(command, body, None, (headers, None), reply);
+        self.dispatch_body(command, body, None, (headers, None, 0), reply);
     }
     fn dispatch_body(
         &mut self,
         command: String,
         mut body: Value,
         raw: Option<String>,
-        metadata: (BTreeMap<String, String>, Option<Value>),
+        // Headers, the verified caller and the connection it came over (0: none).
+        metadata: (BTreeMap<String, String>, Option<Value>, u64),
         reply: Option<Reply>,
     ) {
-        let (mut headers, caller) = metadata;
+        let (mut headers, caller, generation) = metadata;
         if reply.is_none()
             && !headers.contains_key("viu-call")
             && body.is_object()
@@ -525,6 +547,7 @@ impl Host {
             raw.unwrap_or_else(|| body.to_string()),
             headers,
             caller,
+            generation,
         );
         match submitted {
             Ok(seq) => {
@@ -598,7 +621,8 @@ impl Host {
                     // window facility for an undeclared headless command.
                     r.headers.insert("viu-unknown-command".into(), r.command);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(handler, r.args, raw, (r.headers, r.caller), Some(r.reply));
+                    let origin = (r.headers, r.caller, r.generation);
+                    self.dispatch_body(handler, r.args, raw, origin, Some(r.reply));
                     return;
                 }
                 let _ = r.reply.send((
@@ -637,6 +661,27 @@ impl Host {
                 self.windows.request(&key, r, ctx);
                 return;
             }
+        }
+        if !self.no_window
+            && r.args["bar"] == true
+            && r.command == format!("{}.ui.menu.list", self.app)
+        {
+            let menus = match r.args.get("viewport") {
+                None => Some(self.view.menu_list(ctx)),
+                Some(Value::String(key)) if self.view.model()["__viu_root_key"] == *key => {
+                    Some(self.view.menu_list(ctx))
+                }
+                Some(Value::String(key)) => self.windows.menu_list(key, ctx),
+                _ => None,
+            };
+            let _ = r.reply.send(match menus {
+                Some(menus) => (0, menus),
+                None => (
+                    10,
+                    json!({"error_code":"NOT_FOUND","message":"viewport is not open","hint":"Omit viewport for the app window or supply an open child viewport."}),
+                ),
+            });
+            return;
         }
         let success_body = if self.native_drive {
             crate::window_frame::root_close_reply(ctx, &self.app, &r.command, &r.args)
@@ -797,7 +842,8 @@ impl Host {
                     let before = self.runtime.sequence();
                     headers.insert("viu-call".into(), token);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(r.command, r.args, raw, (headers, r.caller), None);
+                    let origin = (headers, r.caller, r.generation);
+                    self.dispatch_body(r.command, r.args, raw, origin, None);
                     let after = self.runtime.sequence();
                     if after != before {
                         self.retained.insert(after, r.deferred);
@@ -845,6 +891,7 @@ impl eframe::App for Host {
         }
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.selection.input(ctx, raw);
         if self.windows.raw_input(raw) {
             return;
         }
@@ -867,20 +914,6 @@ impl eframe::App for Host {
                 BTreeMap::new(),
                 None,
             );
-        }
-        if self.paste_deadline.is_some() {
-            raw.events.retain(|event| {
-                if let egui::Event::Paste(text) = event
-                    && self.paste_deadline.is_some()
-                    && let Some(id) = self.paste_waits.pop_front()
-                {
-                    self.paste_deadline = None;
-                    self.platform_results
-                        .push_back(json!({"id":id,"text":text}));
-                    return false;
-                }
-                true
-            });
         }
         self.input_awaiting_ui |= self.input.inject(raw);
         let keys = raw
@@ -997,13 +1030,8 @@ impl Host {
         }
         self.facilities.prepare(ctx, &self.bus);
         for request in self.platform.take() {
-            if !self.native_selection {
-                if request["kind"] == "copy" {
-                    ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
-                } else {
-                    self.paste_waits
-                        .push_back(request["id"].as_str().unwrap_or("").into());
-                }
+            if !self.native_selection && request["kind"] == "copy" {
+                ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
                 continue;
             }
             if request["kind"] == "copy" {
@@ -1025,20 +1053,6 @@ impl Host {
                     .read(self.selection_sequence, request["body"]["primary"] == true);
             }
         }
-        if self.paste_deadline.is_some_and(|at| at <= Instant::now()) {
-            self.paste_deadline = None;
-            if let Some(id) = self.paste_waits.pop_front() {
-                self.platform_results
-                    .push_back(json!({"id":id,"text":"","reason":"timeout"}));
-            }
-        }
-        if self.paste_deadline.is_none() && !self.paste_waits.is_empty() {
-            self.paste_deadline = Some(Instant::now() + Duration::from_secs(2));
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        }
-        if let Some(at) = self.paste_deadline {
-            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-        }
         for request in self.terminals.take_clipboard_requests() {
             use crate::terminal::sessions::WindowClipboardRequest;
             match request {
@@ -1056,11 +1070,22 @@ impl Host {
                 }
             }
         }
-        for (sequence, result) in self.selection.take() {
+        // Only native selection owners can get unsolicited write errors.
+        let answers = if self.native_selection || !self.selection_waits.is_empty() {
+            self.selection.take(ctx)
+        } else {
+            Vec::new()
+        };
+        for (sequence, result) in answers {
+            use crate::terminal::selection_worker::ReadError;
             if let Some(owner) = self.selection_waits.remove(&sequence) {
                 match owner {
                     SelectionWait::Platform(id) => self.platform_results.push_back(match result {
                         Ok(text) => json!({"id":id,"text":text}),
+                        // Keep the original timeout spelling for non-Term apps.
+                        Err(ReadError::TimedOut) if !self.native_selection => {
+                            json!({"id":id,"text":"","reason":"timeout"})
+                        }
                         Err(reason) => json!({"id":id,"text":"","reason":format!("{reason:?}")}),
                     }),
                     SelectionWait::Osc52(reply) => match result {
@@ -1516,6 +1541,7 @@ impl Host {
                                     self.view.set_documents(self.documents.clone());
                                     self.view.set_rasters(self.rasters.clone());
                                     self.view.set_terminals(self.terminals.clone());
+                                    self.view.set_videos(self.videos.clone());
                                     self.view.set_native_menus(self.native_drive);
                                     self.loaded = true;
                                     self.active_scene = source;
@@ -1781,12 +1807,14 @@ impl Host {
             let request = self.held_requests.remove(position).unwrap();
             self.request(request, ctx);
         }
-        for _ in 0..32 {
+        let mut taken = 0;
+        while taken < crate::notice_queue::PER_FRAME {
             if !self.runtime.has_capacity() {
                 break;
             }
+            taken += 1;
             match self.bus.notices.try_recv() {
-                Ok(n) => {
+                Some(n) => {
                     self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));
@@ -1803,10 +1831,27 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self.runtime.notify_with_headers(command, args, n.headers);
+                    if self
+                        .runtime
+                        .notify_delivery(command, args, n.headers, n.generation)
+                        .is_err()
+                    {
+                        // There was room, and nobody else sends: the worker
+                        // has ended, and no handler is left to be told.
+                        self.bus.notices.lost(1);
+                        break;
+                    }
                 }
-                Err(_) => break,
+                None => break,
             }
+        }
+        // The rest in the next frame. A busy worker wakes us when it has
+        // finished something; until then there is nothing to draw for.
+        if taken == crate::notice_queue::PER_FRAME
+            && self.runtime.has_capacity()
+            && !self.bus.notices.is_empty()
+        {
+            ctx.request_repaint();
         }
         if let Some(projected) = self
             .output
@@ -1824,6 +1869,7 @@ impl Host {
                     Ok(view) => {
                         self.view = view;
                         self.view.set_rasters(self.rasters.clone());
+                        self.view.set_videos(self.videos.clone());
                         self.loaded = true;
                     }
                     Err(e) => self.error = e,
@@ -2035,9 +2081,30 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
+        let hidden = toolkit::decorations::window_hidden(ctx);
+        self.videos.set_window_hidden(ctx, hidden);
+        if hidden {
+            for event in self.videos.drain_hidden_events() {
+                self.dispatch(event.command, event.body, BTreeMap::new(), None);
+            }
+        }
+        // Someone looks at the window again: its state is as old as the rest.
+        // Counted, because no pass ran while it was being hidden.
+        let times_shown = toolkit::decorations::times_shown(ctx);
+        let shown = !hidden && self.tick_shown != times_shown;
+        if shown {
+            self.tick_rests = false;
+        }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
-            if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
-                self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
+            if self.ready && (shown || Instant::now() >= self.next_tick) && self.inflight.is_empty()
+            {
+                self.tick_shown = times_shown;
+                self.dispatch(
+                    "viu.tick".into(),
+                    json!({ "hidden": hidden }),
+                    BTreeMap::new(),
+                    None,
+                );
                 self.next_tick = Instant::now() + tick;
             }
             let wait = self.next_tick.saturating_duration_since(Instant::now());
@@ -2049,7 +2116,8 @@ impl Host {
     /// topic, a job, a timer, input) may have given the application work, so
     /// they start again. Events queue behind a running tick: none is missed.
     /// `next_tick` stays, so after a rest the first tick is due at once, and
-    /// ticks never come faster than their period.
+    /// ticks never come faster than their period, except the one for a window
+    /// that is shown again.
     fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
         self.tick_rests = done.command == "viu.tick"
             && done.error.is_none()
@@ -2333,7 +2401,12 @@ impl Host {
                     .expect("validated overlay");
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
-                    self.dispatch(command.into(), intent.encode(), input_headers.clone(), None);
+                    self.dispatch(
+                        command.into(),
+                        widget.encode_intent(&intent, &self.model),
+                        input_headers.clone(),
+                        None,
+                    );
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
@@ -2349,7 +2422,17 @@ impl Host {
                         self.view.text_input_active(),
                     )
                 });
-                for (command, body) in events {
+                let held = if self.model["keyboard_events"] == true
+                    && self.model["keyboard_capture"] != true
+                {
+                    let typing = self.view.text_input_active();
+                    ui.input(|i| {
+                        crate::input::held_events(&i.events, &self.model["keyboard_repeat"], typing)
+                    })
+                } else {
+                    Vec::new()
+                };
+                for (command, body) in events.into_iter().chain(held) {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
                 }
             }
@@ -2364,17 +2447,7 @@ impl Host {
                     None,
                 );
             }
-            if self.model["native_focus"]["serial"] != self.focus_serial
-                && self.model["native_focus"]["id"].is_string()
-            {
-                if let Some(id) = self.model["native_focus"]["id"].as_str() {
-                    let mut target = json!({"id":id});
-                    if self.model["native_focus"]["selection"].is_array() {
-                        target["selection"] = self.model["native_focus"]["selection"].clone();
-                    }
-                    let _ = self.view.request_focus_value(&target);
-                }
-                self.focus_serial = self.model["native_focus"]["serial"].clone();
+            if native_focus(&mut self.view, &self.model, &mut self.focus_serial) {
                 ui.ctx().request_repaint();
             }
             if self.native_drive {
@@ -2443,8 +2516,20 @@ impl Host {
             }
         }
         self.bind_file_drag(ui.ctx());
-        if let Some(source) = &self.file_drag {
-            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+        // Let pending edits reach the model first and leave room for the
+        // ownership notification ahead of any subsequent edit or close.
+        if let Some(paths) = crate::drag_paths::hand_off(
+            ui,
+            self.file_drag.as_ref(),
+            self.runtime.generation(),
+            self.inflight.is_empty() && self.runtime.has_capacity(),
+        ) {
+            self.dispatch(
+                "viu.files.drag_started".into(),
+                json!({"paths":paths}),
+                Default::default(),
+                None,
+            );
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
@@ -2595,6 +2680,7 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.runtime.shutdown();
         self.terminals.shutdown();
+        self.videos.shutdown();
         for (_, (_, _, reply, reads)) in std::mem::take(&mut self.deferred_replies) {
             self.calls.finish(
                 &reply,
@@ -2638,6 +2724,25 @@ fn create_with_theme(
     #[cfg(feature = "test-support")] test_cpu_probe: bool,
     file_theme: Option<toolkit::Theme>,
     terminal_wake: Option<crate::runtime::Wake>,
+) -> Host {
+    create_with_bus(
+        bundle,
+        wake,
+        #[cfg(feature = "test-support")]
+        test_cpu_probe,
+        file_theme,
+        terminal_wake,
+        None,
+    )
+}
+
+fn create_with_bus(
+    bundle: Bundle,
+    wake: crate::runtime::Wake,
+    #[cfg(feature = "test-support")] test_cpu_probe: bool,
+    file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
+    shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
 ) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
@@ -2838,6 +2943,7 @@ fn create_with_theme(
     let rasters = crate::raster::Rasters::default();
     let terminal_wake = terminal_wake.unwrap_or_else(|| wake.clone());
     let terminals = crate::terminal::sessions::Sessions::with_native(terminal_wake);
+    let videos = crate::video::play::Videos::with_wake(wake.clone());
     let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
@@ -2874,11 +2980,16 @@ fn create_with_theme(
         documents: Some(documents.clone()),
         rasters: Some(rasters.clone()),
         terminals: Some(terminals.clone()),
+        videos: Some(videos.clone()),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    let window_handle = services.window_handle.clone();
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
-    jobs.set_native_backend(bus.backend_maker());
+    let (bus_factory, bus_maker) =
+        shared_bus.unwrap_or_else(|| (bus.backend(), bus.backend_maker()));
+    jobs.set_native_backend(bus_maker);
     let mut job_services = services.clone();
     // Stream events belong to the root evaluator, not short-lived job evaluators.
     job_services.http_streams = None;
@@ -2886,7 +2997,7 @@ fn create_with_theme(
     let mut runtime = Runtime::with_services(
         32,
         wake.clone(),
-        Some(jobs.backend(Some(local_ui.backend(bus.backend())))),
+        Some(jobs.backend(Some(local_ui.backend(bus_factory)))),
         services,
     );
     runtime.load(bundle.program).expect("load behaviour");
@@ -2899,6 +3010,10 @@ fn create_with_theme(
     design_validation.observe(&file_theme);
     Host {
         clear_context: None,
+        #[cfg(target_os = "linux")]
+        window_handle,
+        #[cfg(target_os = "linux")]
+        window_export: None,
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
@@ -2915,8 +3030,6 @@ fn create_with_theme(
         no_window: headless,
         deliveries: Vec::new(),
         native_selection: bundle.manifest.native_selection,
-        paste_waits: Default::default(),
-        paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
         file_drag: None,
@@ -2931,6 +3044,7 @@ fn create_with_theme(
         documents,
         rasters,
         terminals,
+        videos,
         ui_state,
         measurements: Default::default(),
         input_at: None,
@@ -3041,6 +3155,7 @@ fn create_with_theme(
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
         tick_rests: false,
+        tick_shown: 0,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
@@ -3050,7 +3165,7 @@ fn create_with_theme(
 /// One ordinary Mix bundle embedded in an on-demand provider viewport. Uses
 /// the same admission, jobs, raster, input and capture path as a standalone app;
 /// the provider owns transport and window lifetime, with no second Bus citizen.
-pub(crate) struct ProviderWindow {
+pub struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
@@ -3064,16 +3179,30 @@ pub(crate) struct ProviderWindow {
 /// How long a provider window holds early requests for a slow first frame.
 const PROVIDER_READY_HOLD: Duration = Duration::from_secs(10);
 impl ProviderWindow {
-    pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+    pub fn new(bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+        Self::new_with_bus(bundle, ctx, id, None)
+    }
+
+    pub fn new_with_bus(
+        mut bundle: Bundle,
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
+    ) -> Self {
         bundle.manifest.bus = false;
         bundle.manifest.follow_settings = false;
         let context = ctx.clone();
-        let mut host = create(
+        let mut host = create_with_bus(
             bundle,
             Arc::new(move || {
                 context.request_repaint_of(id);
                 context.request_repaint_of(egui::ViewportId::ROOT);
             }),
+            #[cfg(feature = "test-support")]
+            false,
+            None,
+            None,
+            shared_bus,
         );
         host.session = None;
         Self {
@@ -3093,6 +3222,9 @@ impl ProviderWindow {
                 state[key] = value.clone();
             }
         }
+        if state["kind"] == "video" {
+            state["media"] = self.host.videos.state_of("film");
+        }
         state
     }
     pub fn request(&mut self, request: Request) {
@@ -3105,7 +3237,7 @@ impl ProviderWindow {
     }
     pub fn raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.host.view.app_key_focus());
-        raw.events.append(&mut self.host.input.now);
+        self.host.input_awaiting_ui |= self.host.input.inject(raw);
         raw.dropped_files.append(&mut self.host.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths: Vec<_> = raw
@@ -3125,6 +3257,67 @@ impl ProviderWindow {
         if snapshot["state"]["values"].is_object() {
             self.pending_session = Some(snapshot.clone());
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_helper(&self, program: std::path::PathBuf, prefix_args: Vec<String>) {
+        self.host.videos.set_helper(program, prefix_args);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_ready_timeout(&self, timeout: Duration) {
+        self.host.videos.set_ready_timeout(timeout);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn video_helper_pid(&self, id: &str) -> Option<u32> {
+        self.host.videos.helper_pid(id)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_ready(&self) -> bool {
+        self.host.ready
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn model(&self) -> &Value {
+        &self.host.model
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn inject_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        self.host.input.now.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn call_viewer(
+        &mut self,
+        command: &str,
+        args: Value,
+    ) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let body = args.to_string();
+        self.request(Request {
+            dispatch: Arc::new(crate::native_bus::Dispatch::default()),
+            from: "test".into(),
+            command: command.into(),
+            args,
+            body,
+            headers: BTreeMap::new(),
+            caller: None,
+            generation: 0,
+            reply,
+            close_after_reply: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            delivery: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            deferred: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        rx
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -3521,6 +3714,7 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
     eframe::run_native(
         &title,
         eframe::NativeOptions {
+            clipboard_shortcuts: false,
             viewport,
             ..Default::default()
         },
@@ -3548,19 +3742,18 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
                 Some(terminal_wake(cc.egui_ctx.clone())),
             );
             host.clear_context = Some(cc.egui_ctx.clone());
+            #[cfg(target_os = "linux")]
+            if let Some(export) = cc
+                .winit_window()
+                .cloned()
+                .and_then(toolkit::window_parent::Export::new)
+            {
+                *host.window_handle.lock().unwrap() = Some(export.handle().to_owned());
+                host.window_export = Some(export);
+            }
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            use raw_window_handle::HasDisplayHandle;
-            // SAFETY: eframe keeps its display alive until after Host drops,
-            // matching the pinned gold window/selection-worker ownership.
-            if host.native_selection {
-                host.selection = unsafe {
-                    crate::terminal::clipboard::Clipboard::new(
-                        cc.display_handle().ok().map(|display| display.as_raw()),
-                        wake,
-                    )
-                };
-            }
+            host.selection = crate::terminal::clipboard::Clipboard::window(cc);
             register_window_stats(
                 &host,
                 &cc.egui_ctx,
@@ -4284,6 +4477,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 #[cfg(test)]
 mod tests {
     mod drag_test;
+    mod paste;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {
@@ -4411,10 +4605,11 @@ mod tests {
             dispatched
         }
 
-        fn click(&mut self, target: &str) {
+        fn click(&mut self, target: &str) -> usize {
             let pos = self.host.view.geometry[target].center();
+            let mut dispatched = 0;
             for pressed in [true, false] {
-                self.frame(vec![
+                dispatched += self.frame(vec![
                     egui::Event::PointerMoved(pos),
                     egui::Event::PointerButton {
                         pos,
@@ -4424,6 +4619,7 @@ mod tests {
                     },
                 ]);
             }
+            dispatched
         }
 
         fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> usize {
@@ -4634,23 +4830,36 @@ end
         }
         assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
         app.frame(vec![]);
-        let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        assert_eq!(app.key(Key::Num1, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.key(Key::F, Modifiers::SHIFT), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.key(Key::F, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], false);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.click("gold-toolbar.command.actual"), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+
+        let picture_rect = app.host.view.geometry["picture"];
         let focused_rect = |app: &HostedApp| {
             app.ctx
                 .memory(|m| m.focused())
                 .and_then(|id| app.ctx.read_response(id))
                 .map(|r| r.rect)
         };
-        for _ in 0..24 {
-            app.key(Key::Tab, Modifiers::NONE);
-            if focused_rect(&app) == Some(actual) {
-                break;
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut reached_picture = false;
+            for _ in 0..8 {
+                app.key(Key::Tab, modifiers);
+                if let Some(rect) = focused_rect(&app) {
+                    assert_eq!(rect, picture_rect);
+                    reached_picture = true;
+                }
             }
+            assert!(reached_picture, "{modifiers:?}");
         }
-        assert_eq!(focused_rect(&app), Some(actual));
-        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
-        assert_eq!(app.host.model["viewer_state"]["actual"], true);
-        assert_eq!(app.host.model["fullscreen"], false);
 
         app.host.view.request_focus("picture").unwrap();
         app.frame(vec![]);

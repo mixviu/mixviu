@@ -284,9 +284,80 @@ async fn submission_status_hides_what_the_recipients_filter_did() -> Result<()> 
 }
 
 #[tokio::test]
+async fn verified_from_checks_smtp_author_and_survives_redirect_copy_and_move() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    let carol = account(&built, "carol@example.com").await?;
+    alias(
+        &built,
+        "team@example.com",
+        &["alice@example.com"],
+        Version::zero(),
+    )
+    .await?;
+    let state = &built.app_state;
+    let ms = &state.mailstore;
+    maild::sieve::store::put(
+        &state.db,
+        bob,
+        "forward",
+        r#"keep; redirect "carol@example.com";"#,
+        None,
+    )
+    .await?;
+    maild::sieve::store::activate(&state.db, bob, "forward").await?;
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    for author in [
+        "TEAM@EXAMPLE.COM",
+        "carol@example.com",
+        "alice@example.com, team@example.com",
+    ] {
+        command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
+        command(&mut io, "RCPT TO:<bob@example.com>", "250").await?;
+        command(&mut io, "DATA", "354").await?;
+        command(
+            &mut io,
+            &format!("From: {author}\r\nTo: bob@example.com\r\nSubject: test\r\n\r\nBody\r\n."),
+            "250",
+        )
+        .await?;
+    }
+    for account in [bob, carol] {
+        let inbox = ms.mailbox_by_role(account, MailboxRole::Inbox)?.unwrap();
+        let rows = ms.list_emails_in_mailbox(account, inbox, ListOpts::default())?;
+        assert_eq!(rows.len(), 3);
+        let mut verified = Vec::new();
+        for row in rows {
+            let record = ms.get_email(account, row.id)?;
+            if let Some(proof) = record.verified_from {
+                assert_eq!(proof.address, "team@example.com");
+                assert_eq!(proof.how, maild::mailstore::VerificationMethod::Local);
+                verified.push((row.id, proof));
+            }
+        }
+        assert_eq!(verified.len(), 1);
+        let (id, proof) = verified.pop().unwrap();
+        let archive = ms.mailbox_by_role(account, MailboxRole::Archive)?.unwrap();
+        let trash = ms.mailbox_by_role(account, MailboxRole::Trash)?.unwrap();
+        ms.copy_message(account, id, inbox, archive, "copy", false)?;
+        assert_eq!(
+            ms.get_email(account, id)?.verified_from.as_ref(),
+            Some(&proof)
+        );
+        ms.move_message(account, id, archive, trash, mds::Flags(0), "move")?;
+        assert_eq!(ms.get_email(account, id)?.verified_from, Some(proof));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let (built, _) = fixture(&tmp, None).await?;
+    // A test MX enables the queue worker, including its local retry pass.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (built, _) = fixture(&tmp, Some(listener.local_addr()?)).await?;
     let alice = account(&built, "alice@example.com").await?;
     let bob = account(&built, "bob@example.com").await?;
     // Without an inbox the delivery fails with an internal error.
@@ -308,6 +379,106 @@ async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()>
     );
     let bus = status(&built, id).await?;
     assert_eq!(bus["recipients"][0]["last_smtp_reply"], reply);
+    ms.update_mailbox(
+        bob,
+        inbox,
+        None,
+        None,
+        Some(Some(MailboxRole::Inbox)),
+        None,
+        None,
+    )?;
+    maild::smtp::queue::flush(&built.app_state.db).await?;
+    wait_delivered(&built, id).await?;
+    let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(ms.get_email(bob, copies[0].id)?.verified_from, None);
+    ms.delete_email(bob, copies[0].id)?;
+
+    // A JMAP submission of the same source message retains signed-in
+    // provenance after taking the same deferred delivery path.
+    let db = &built.app_state.db;
+    let email_id: String = db.conn.lock().unwrap().query_row(
+        "SELECT email_id FROM email_submissions WHERE id=?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    ms.update_mailbox(bob, inbox, None, None, Some(None), None, None)?;
+    let created = maild::jmap::submission::set(
+        db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        json!({"create":{"x":{"emailId":email_id,"envelope":{"mailFrom":{"email":"alice@example.com"},
+            "rcptTo":[{"email":"bob@example.com"}]}}}}),
+    )
+    .await?;
+    let id = created["created"]["x"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("expected a JMAP submission: {created}"))?
+        .parse()?;
+    assert_eq!(
+        status(&built, id).await?["recipients"][0]["status"],
+        "deferred"
+    );
+    ms.update_mailbox(
+        bob,
+        inbox,
+        None,
+        None,
+        Some(Some(MailboxRole::Inbox)),
+        None,
+        None,
+    )?;
+    maild::smtp::queue::flush(db).await?;
+    wait_delivered(&built, id).await?;
+    let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(
+        ms.get_email(bob, copies[0].id)?.verified_from,
+        Some(maild::mailstore::VerifiedFrom {
+            address: "alice@example.com".into(),
+            how: maild::mailstore::VerificationMethod::Local,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_off_mailbox_still_receives_and_submits_mail() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    built
+        .app_state
+        .domains_runtime
+        .set(
+            RecordKey::collection(maild::props::domains::namespace_name(), "example.com"),
+            maild::props::domains::defaults_value("example.com"),
+            opts(Version::zero()),
+        )
+        .await?;
+    built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET chat=0 WHERE id=?1", [alice])?;
+    send(&built, "alice@example.com").await?;
+    assert_eq!(inbox_count(&built, alice)?, 1);
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
+    command(&mut io, "RCPT TO:<bob@example.com>", "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    command(
+        &mut io,
+        "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: still mail\r\n\r\nHello\r\n.",
+        "250",
+    )
+    .await?;
+    assert_eq!(inbox_count(&built, bob)?, 1);
     Ok(())
 }
 
@@ -344,6 +515,53 @@ async fn jmap_submission_settled_changes() -> Result<()> {
     let response = submission::changes(db, owner, json!({"sinceState":"0"})).await?;
     assert_eq!(response["created"], json!([id]));
     assert_eq!(response["updated"], json!([]));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_chat_setting_defaults_on_and_survives_password_replace() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let runtime = built.accounts_runtime();
+    let key = RecordKey::collection(
+        maild::props::accounts::namespace_name(),
+        "alice@example.com",
+    );
+    let prior = runtime.store().get(&key).await?.value;
+    assert_eq!(
+        prior.value.as_object().unwrap()["chat"],
+        PropValue::Bool(true)
+    );
+    runtime
+        .set(
+            key.clone(),
+            serde_json::from_value(json!({"chat":false}))?,
+            SetOpts {
+                merge: MergeMode::Patch,
+                ..opts(prior.version)
+            },
+        )
+        .await?;
+    let off = runtime.store().get(&key).await?.value;
+    assert_eq!(
+        off.value.as_object().unwrap()["chat"],
+        PropValue::Bool(false)
+    );
+    runtime
+        .set(
+            key.clone(),
+            serde_json::from_value(json!({
+                "email":"alice@example.com", "password":bcrypt::hash("rotated-password", 4)?
+            }))?,
+            opts(off.version),
+        )
+        .await?;
+    let after = runtime.store().get(&key).await?.value;
+    assert_eq!(
+        after.value.as_object().unwrap()["chat"],
+        PropValue::Bool(false)
+    );
     Ok(())
 }
 
@@ -806,7 +1024,7 @@ async fn body_value_bcc_is_stripped_before_smtp_delivery() -> Result<()> {
     let alice = account(&built, "alice@example.com").await?;
     let ms = &built.app_state.mailstore;
     let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
-    let created = maild::jmap::email::set(&built.app_state.db, ms, alice,
+    let created = maild::jmap::email::set(&built.app_state.db, ms, &built.app_state.domains_runtime, alice,
         json!({"create":{"draft":{
             "mailboxIds":{drafts.0.to_string():true},"keywords":{"$draft":true},
             "from":[{"email":"alice@example.com"}],"bcc":[{"name":"Hidden","email":"hidden@remote.example.net"}],
@@ -1228,11 +1446,9 @@ async fn utf8_inbound_and_authenticated_submission_store_mail() -> Result<()> {
         .await?;
     let mut io = BufReader::new(stream);
     reply(&mut io).await?;
-    assert!(
-        command(&mut io, "EHLO localhost", "250")
-            .await?
-            .contains("SMTPUTF8")
-    );
+    let ehlo = command(&mut io, "EHLO localhost", "250").await?;
+    assert!(ehlo.contains("SMTPUTF8"));
+    assert!(!ehlo.contains("FUTURERELEASE"));
     let auth =
         base64::engine::general_purpose::STANDARD.encode(format!("\0{address}\0test-password"));
     command(&mut io, &format!("AUTH PLAIN {auth}"), "235").await?;

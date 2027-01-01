@@ -109,6 +109,7 @@ pub struct BuiltMaild {
     _rule_stats_flush_handle: JoinHandle<()>,
     /// The membership-retention sweep loop (Junk/Trash age-trim).
     _retention_handle: JoinHandle<()>,
+    _scheduled_task: BackgroundTask,
     _overrides_runtime: Arc<::props::runtime::Runtime>,
     _engine_config_runtime: Arc<::props::runtime::Runtime>,
     // Held so the `maild.retention` namespace stays registered for the
@@ -129,13 +130,13 @@ pub struct BuiltMaild {
     /// this to `logging::props::attach` so an operator's
     /// `props.set maild.log { level: "debug" }` swaps the live filter.
     log_runtime: logging::props::LogNamespace,
-    _bus_task: Option<BusTask>,
+    _bus_task: Option<BackgroundTask>,
 }
 
 // Cancelling the session drops its transfer JoinSet, aborting lane work. Keep
 // this guard on the private field so public BuiltMaild fields remain movable.
-struct BusTask(JoinHandle<()>);
-impl Drop for BusTask {
+struct BackgroundTask(JoinHandle<()>);
+impl Drop for BackgroundTask {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -197,6 +198,7 @@ pub async fn build_runtime_with_sockets(
     let started_at = std::time::Instant::now();
 
     let mut database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
+    database.scheduled_max_size = cfg.max_message_size.unwrap_or(25 * 1024 * 1024);
     database.sieve_external_domains = Arc::new(cfg.sieve_external_domains.clone());
     database.inbound_filter = cfg.inbound_filter.clone();
     database.sieve_vacation_external = cfg.sieve_vacation_external;
@@ -292,10 +294,14 @@ pub async fn build_runtime_with_sockets(
 
     // MailStore over mds.
     let mds = Arc::new(mds::SqliteCasMds::open(&cfg.mds_dir)?);
-    let mailstore = Arc::new(mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname));
+    let mut mailstore = mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname);
+    mailstore.max_message_size = cfg.max_message_size.unwrap_or(mailstore.max_message_size);
+    let mailstore = Arc::new(mailstore);
+    let pending_groups = mailstore.upgrade_chats()?;
+    mailstore.start_address_index();
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
-    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();
+    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn(database.clone());
     tracing::info!("upload-staging expiry worker started");
 
     // IMAP junk-boundary retrain drain. `move_message`/`copy_message`
@@ -356,6 +362,7 @@ pub async fn build_runtime_with_sockets(
         overrides_runtime.clone(),
         aliases_store_lock.clone(),
         vtoken_store.clone(),
+        database.scheduled_wake.clone(),
     )?;
     accounts_store_lock
         .set(accounts_runtime.store().clone())
@@ -483,6 +490,8 @@ pub async fn build_runtime_with_sockets(
     // Phase 2; consumers (RCPT TO gate, HELO selection, DKIM signer,
     // TLS resolver) plumb in over Phases 3–5.
     let domains_runtime = props::domains::register(&mut props_router, &props_store)?;
+    props::chat_neighbours::register(&mut props_router, &props_store, &mailstore.groups.settings)
+        .await?;
     // the props contract `maild.aliases` (Phase 1 local-target aliases). Reads
     // accounts for the key-not-account / target-is-account guards. The
     // `aliases_store_lock` created above is populated here so accounts'
@@ -543,6 +552,35 @@ pub async fn build_runtime_with_sockets(
         Arc::clone(&subscribe_granter) as Arc<dyn ::props::subscribe_granter::SubscribeGranter>
     );
     let props_router = Arc::new(props_router);
+    {
+        let stage: PathBuf = match std::env::var_os("MAILD_STAGE_DIRECTORY") {
+            Some(directory) => directory.into(),
+            None => std::path::Path::new(&cfg.database_path).with_file_name("stage"),
+        };
+        // An upload that a stop left goes also when files are off by now.
+        let used = cfg.files || stage.is_dir();
+        let (files, worker) = crate::files::Files::new(
+            mailstore.mds().clone(),
+            database.conn.clone(),
+            Arc::new(subscribe_granter.broker_handle()),
+            stage,
+        );
+        // The rest of maild works without files.
+        let cleared = if used { files.clear_stage() } else { Ok(()) };
+        if let Err(err) = &cleared {
+            tracing::error!(%err, "files in chats are off: the staging directory can't be used");
+        }
+        if cfg.files && cleared.is_ok() {
+            worker.spawn();
+            mailstore.set_files(Some(files));
+            tracing::info!("files in chats are on");
+        } else if files.any_pins().await {
+            files.switch_off();
+            worker.spawn();
+            mailstore.set_files(Some(files));
+            tracing::info!("files in chats are off; pins from before are given back in time");
+        }
+    }
     tracing::info!(
         "property substrate ready: maild.accounts + maild.account_overrides + \
          maild.engine_config + maild.tls_identities + maild.domains registered"
@@ -650,7 +688,7 @@ pub async fn build_runtime_with_sockets(
     // `BuiltMaild::tls_state()` returns.
     let tls_state_for_built = tls_state.clone();
     let _bus_task = if opts.enable_bus {
-        Some(BusTask(tokio::spawn(bus::run(
+        Some(BackgroundTask(tokio::spawn(bus::run(
             rule_engine.clone(),
             rule_stats.clone(),
             classifier.clone(),
@@ -759,6 +797,8 @@ pub async fn build_runtime_with_sockets(
     // State change broadcast channel for EventSource push.
     let state_tx = jmap::StateChannels::default();
     mailstore.set_push_sender(state_tx.clone());
+    db::calendar::set_index_push(&database.conn, state_tx.clone());
+    crate::jmap::chat::resume(&database, &mailstore, &domains_runtime, pending_groups);
 
     let app_state = Arc::new(jmap::AppState {
         db: database,
@@ -771,6 +811,7 @@ pub async fn build_runtime_with_sockets(
         aliases_runtime: aliases_runtime.clone(),
         jmap_activity,
     });
+    let _scheduled_task = BackgroundTask(jmap::submission::scheduled::spawn(app_state.clone())?);
 
     // `allow_headers(Any)` emits `Access-Control-Allow-Headers: *`, which
     // by the Fetch spec does NOT authorise the `Authorization` header —
@@ -834,6 +875,7 @@ pub async fn build_runtime_with_sockets(
             "/auth/tokens/revoke",
             axum::routing::post(auth::tokens::revoke),
         )
+        .merge(crate::files::http::router())
         .merge(crate::dav::router())
         .with_state(app_state.clone());
 
@@ -847,6 +889,7 @@ pub async fn build_runtime_with_sockets(
         _retrain_handle,
         _rule_stats_flush_handle,
         _retention_handle,
+        _scheduled_task,
         _overrides_runtime: overrides_runtime,
         _engine_config_runtime: engine_config_runtime,
         _retention_runtime: retention_runtime,

@@ -310,6 +310,68 @@ mod tests {
     }
 
     #[test]
+    fn scouts_topic_publishes_whole_records_only_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        let apply = |a: &mut Authority, id: &str, changes: Value| {
+            a.board.published("scouts");
+            a.apply(settings::ApplyRequest {
+                binding: binding.clone(),
+                expected_incarnation: a.accepted.incarnation.clone(),
+                expected_revision: a.accepted.revision,
+                operation_id: id.into(),
+                changes: serde_json::from_value(changes).unwrap(),
+                reset: vec![],
+                request_digest: None,
+            })
+            .unwrap();
+            a.board.pending().iter().any(|key| key == "scouts")
+        };
+        let create = json!({
+            "scouts.a.title":"One", "scouts.a.schedule.every_s":60,
+            "scouts.a.actions.read":["example.disk"],
+            "scouts.a.check":{"kind":"match","read":{"verb":"example.disk","params":{"n":1}},
+                "when":[{"path":"used_pct","op":"gt","value":90.0}]},
+            "scouts.b.title":"Two", "scouts.b.subscriptions":["example.mail.arrived"],
+            "scouts.b.check":{"kind":"match","when":[{"path":"folder","op":"changed"}]}
+        });
+        assert!(apply(&mut authority, "create", create.clone()));
+        let stamp = authority.board.changed_at_of("scouts");
+        assert!(!apply(&mut authority, "again", create));
+        assert!(!apply(
+            &mut authority,
+            "other",
+            json!({"time.applet.show_seconds":true})
+        ));
+        assert_eq!(authority.board.changed_at_of("scouts"), stamp);
+        assert!(apply(
+            &mut authority,
+            "pause",
+            json!({"scouts.b.enabled":false})
+        ));
+        let (name, body) = authority.topic("scouts").unwrap();
+        assert_eq!(name, "settingsd.desktop.keys.default.scouts");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["changed_at"], json!(authority.accepted.revision));
+        assert_eq!(body["values"].as_object().unwrap().len(), 20);
+        assert_eq!(body["values"]["scouts.a.title"], "One");
+        assert_eq!(body["values"]["scouts.b.enabled"], false);
+        assert_eq!(body["values"]["scouts.b.cooldown_s"], 300);
+        let expected = authority.accepted.values.clone();
+        drop(authority);
+        let (_, reopened) = Store::open(dir.path(), &binding).unwrap();
+        let threshold = &reopened.values["scouts.a.check"]["when"][0]["value"];
+        assert_eq!(*threshold, json!(90), "a whole float is kept as an integer");
+        assert_eq!(reopened.values, expected);
+    }
+
+    #[test]
     fn mirror_jump_with_equal_values_stages_a_fence_only_delta() {
         let dir = tempfile::tempdir().unwrap();
         let binding = settings::Binding {

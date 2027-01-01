@@ -1,4 +1,4 @@
--- version: 0.4.1
+-- version: 0.4.2
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -9,9 +9,10 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
-$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", asked: 0, asks: 0, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
-  op: "", batch: nil, catalogue: [], checking: false, check_due: 0}
+  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
+  retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -25,27 +26,63 @@ fn running_ids()
   return $ids
 end
 
+fn drop_icons()
+  $state.icons = {}
+  $state.icon_run = $state.icon_run + 1
+end
+
+-- Whatever still waits belongs to the series before and does nothing.
+fn new_series()
+  $state.retry = {series: $state.retry.series + 1, tries: 0, waiting: false}
+end
+
+fn set_open($open)
+  if $open != $state.open then new_series() end
+  $state.open = $open
+end
+
+-- What was lost before a gap can be a new icon theme, a program or the opening
+-- of the panel, and the mark comes with whichever event is next.
+fn heard($event)
+  if $event.headers.gap != "true" then return false end
+  drop_icons()
+  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
+  schedule()
+  return true
+end
+
+-- `missed` says that the call failed, so asking again can help.
+fn icon_answer($path, $missed = false) = {path: $path, missed: $missed}
+
 fn icon_path($name, $theme = "")
-  if $name == nil or $name == "" then return "" end
+  if $name == nil or $name == "" then return icon_answer("") end
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
+    $run = $state.icon_run
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
-    $state.icons[$key] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    $path = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    if $path != "" and $run == $state.icon_run then $state.icons[$key] = $path end
+    -- No such icon (14 from apps, which `call` wraps) is an answer. It is not
+    -- kept: nothing announces a picture that arrives later.
+    $why = if not $hit.ok and type($hit.value) == "map" then $hit.value.context else nil end
+    return icon_answer($path, $path == "" and ($why == nil or $why.rc != 14))
   end
-  return $state.icons[$key]
+  return icon_answer($state.icons[$key])
 end
 
 fn entry_icon($entry)
   $cached = $p.launcher_cached_icon($share, $entry.app ?? $entry.launch_id)
   -- Bundled PNGs are app artwork. SVGs are our stand-ins until installation
   -- supplies the real icon through the desktop entry and hicolor theme.
-  if ends_with($cached, ".png") then return $cached end
+  if ends_with($cached, ".png") then return icon_answer($cached) end
+  $missed = false
   if $entry.installed and not starts_with($entry.icon, "icon:") then
-    $path = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
-    if $path != "" then return $path end
+    $found = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
+    if $found.path != "" then return $found end
+    $missed = $found.missed
   end
-  if $cached != "" then return $cached end
-  return starts_with($entry.icon, "icon:") ? $entry.icon : ""
+  if $cached != "" then return icon_answer($cached, $missed) end
+  return icon_answer(starts_with($entry.icon, "icon:") ? $entry.icon : "", $missed)
 end
 
 fn collect()
@@ -61,11 +98,14 @@ fn collect()
   $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
+  $missed = false
   for $e in $entries
-    $e.icon = entry_icon($e)
+    $icon = entry_icon($e)
+    $e.icon = $icon.path
+    $missed = $missed or $icon.missed
     push($resolved, $e)
   end
-  return {ok: true, rc: 0, value: {entries: $resolved, note: $note}}
+  return {ok: true, rc: 0, value: {entries: $resolved, note: $note, missed: $missed}}
 end
 
 fn matching_entry($id)
@@ -139,7 +179,8 @@ fn model()
     $state.op .. " " .. $state.busy .. ($phase != "" ? ": " .. $phase : "") .. "…"
   elif $state.checking then "Checking for updates…"
   elif $state.note != "" then $state.note
-  else $state.result end
+  elif $state.result != "" then $state.result
+  else unchecked_text() end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
   return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
@@ -149,8 +190,17 @@ fn publish_view()
   return $r.publish_model($ctx, model())
 end
 
+-- Any caller can be the first to find the loader ready, and the panel can be
+-- open already: nothing announces that again.
+fn ready_now()
+  if $state.ready then return true end
+  $state.ready = $r.ensure_ready($ctx, false)
+  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
+  return $state.ready
+end
+
 fn schedule()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  ready_now()
   $state.sequence = $state.sequence + 1
   if $state.ready and not $state.queued then
     $state.queued = true
@@ -163,14 +213,37 @@ fn schedule()
   end
 end
 
+-- Nothing announces that a read which failed would work now. An open panel asks
+-- again after 1, 2, 4 and 8 seconds, then waits for an event or the next opening.
+fn read_again($missed)
+  if not $missed then
+    if $state.retry.tries > 0 then new_series() end
+    return
+  end
+  if not $state.open or $state.retry.waiting or $state.retry.tries >= 4 then return end
+  $wait = [1, 2, 4, 8][$state.retry.tries]
+  $state.retry.waiting = true
+  $state.retry.tries = $state.retry.tries + 1
+  try
+    task_start("list.retry", json_encode({series: $state.retry.series, wait: $wait}))
+  catch $message
+    $state.retry.waiting = false
+    $state.retry.tries = $state.retry.tries - 1
+    eprint("launcher: retry not scheduled: " .. to_string($message))
+  end
+end
+
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not ready_now() then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
+  read_again(not $got.ok or $got.value.missed)
   if not $got.ok then return $got end
   $state.entries = $got.value.entries
+  -- An app that is gone was not missed, also when it is installed again.
+  $here = checkable()
+  $state.unchecked = filter($state.unchecked, fn($app) = contains($here, $app))
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
@@ -179,6 +252,15 @@ end
 
 fn checkable()
   return map(filter($state.entries, fn($e) = $e.app != nil and $e.installed and not ($e.system ?? false)), fn($e) = $e.app)
+end
+
+-- What the last check missed, of the apps that are still installed.
+fn unchecked_text()
+  $apps = checkable()
+  $missed = filter($apps, fn($app) = contains($state.unchecked, $app))
+  if len($missed) == 0 then return "" end
+  if len($missed) == len($apps) then return "Could not check for updates" end
+  return "Could not check " .. len($missed) .. " of " .. len($apps) .. " apps for updates"
 end
 
 fn check_wanted()
@@ -197,8 +279,11 @@ fn check_updates()
   $body = $result
   $state.checking = false
   -- Every app asked about needs a readable row; anything else retries soon.
-  $clean = $code == 0 and all($payload.apps, fn($app) = release_row($body, $app, "status") != nil and not starts_with(release_row($body, $app, "status").status, "error:"))
-  $state.check_due = monotonic() + ($clean ? 21600 : 600)
+  $missed = filter($payload.apps, fn($app) = $code != 0 or release_row($body, $app, "status") == nil or starts_with(release_row($body, $app, "status").status, "error:"))
+  $state.unchecked = $missed
+  $state.check_due = monotonic() + (len($missed) == 0 ? 21600 : 600)
+  -- A list that got no answer while the check ran was no outage.
+  if $code == 0 then $state.note = "" end
   schedule()
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
 end
@@ -242,10 +327,12 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   end
   $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
   $state.errors[$app] = $code == 0 ? nil : $state.result
+  -- An app just installed or updated has its latest release, and a removed one has nothing to check.
+  if $code == 0 then $state.unchecked = filter($state.unchecked, fn($a) = $a != $app) end
   schedule()
   if $code == 0 and $launch != nil then
     $out = $r.call($APPS, "apps.reload", {})
-    if $out.ok then $out = $r.call($APPS, "apps.launch", {id:$launch}) end
+    if $out.ok then $out = $r.launch($ctx, $APPS, $launch) end
     if not $out.ok then
       $state.result = "Installed " .. $app .. "; could not start: " .. to_string($out.value.message ?? $out.value)
       publish_view()
@@ -284,7 +371,7 @@ end
 fn primary($e)
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
-    $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
+    $out = $r.launch($ctx, $APPS, $e.launch_id)
     if not $out.ok then
       $state.result = "Could not start " .. $e.title .. ": " .. to_string($out.value.message ?? $out.value.error ?? "launch failed")
       publish_view()
@@ -301,6 +388,14 @@ on refresh async
   $state.queued = false
   $out = $r.refresh_result(fn() = refresh())
   if $event.headers.type == "request" then $r.respond($out) end
+end
+on list.retry async
+  if len(keys($event.headers)) != 0 then return end
+  $a = $r.event_args($event)
+  sleep($a.wait)
+  if $a.series != $state.retry.series then return end
+  $state.retry.waiting = false
+  schedule()
 end
 on check_updates async
   $out = check_updates()
@@ -359,7 +454,7 @@ on launcher.launch async
       return
     end
   end
-  $out = $r.call($APPS, "apps.launch", {id: $id})
+  $out = $r.launch($ctx, $APPS, $id)
   if $out.ok then $out = $r.popup($ctx, "close") end
   $r.respond($out)
 end
@@ -486,9 +581,15 @@ on launcher.open async
   if $a.query != nil and type($a.query) != "string" then $r.respond($r.failure("invalid_args", "query must be a string")); return end
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
+  $state.asks = $state.asks + 1
+  $ask = $state.asks
+  if $a.query != nil then $state.asked = $ask end
   $state.selected = ""
   schedule()
-  $r.respond($r.popup($ctx, "open"))
+  $out = $r.popup($ctx, "open")
+  -- Only the newest search that came with an opening ends its own wait.
+  if $state.asked == $ask then $state.asked = 0 end
+  $r.respond($out)
 end
 on launcher.close async
   $r.respond($r.popup($ctx, "close"))
@@ -498,17 +599,29 @@ on launcher async
   $r.respond($r.popup($ctx, "toggle"))
 end
 on scenes.changed
+  heard($event)
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
-  if $open and not $state.open then
-    schedule()
+  $opened = $open and not $state.open
+  $closed = $state.open and not $open
+  set_open($open)
+  -- The next search starts empty: typed text would go behind the old one.
+  -- A late close must not take the search that came with a new opening.
+  if $closed and $state.asked == 0 and $state.query != "" then
+    $state.query = ""
+    publish_view()
   end
-  $state.open = $open
+  if $opened then schedule() end
 end
 on releases.changed
+  heard($event)
+  -- Somebody else may have settled what the last check missed, so ask again.
+  -- A check announces nothing itself, so this can't go round.
+  if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
   schedule()
 end
 on releases.progress
+  heard($event)
   $a = $r.event_args($event)
   if type($a.app) == "string" and $a.app == $state.busy then
     $state.phase = to_string($a.phase ?? "")
@@ -516,6 +629,7 @@ on releases.progress
   end
 end
 on apps.exited
+  heard($event)
   $a = $r.event_args($event)
   if $a.reason == "exit" and ($a.exit_code ?? 0) != 0 then
     $state.result = "Could not run " .. to_string($a.id ?? "application") .. " (exit " .. to_string($a.exit_code) .. ")"
@@ -526,7 +640,9 @@ on apps.exited
   end
 end
 on apps.changed
-  $state.icons = {}
+  if heard($event) then return end
+  -- Hiding an entry changes no artwork, and each icon is a call of its own.
+  if $r.event_args($event).reason != "hidden_entries" then drop_icons() end
   schedule()
 end
 on props.changed
@@ -534,20 +650,22 @@ on props.changed
   -- A gap can hide any registration, whatever path it came with.
   $gap = $event.headers.gap == "true" or $a.gap == true
   if not $gap and $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
-  $state.icons = {}
-  if not $state.ready and ($gap or $a.path == "services.registered") then
-    $state.ready = $r.ready($ctx).ok
-    if not $state.ready then return end
-    $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  end
+  -- Equal lists: a service left and came back, and the names cannot say which.
+  $apps = $gap or $r.arrived($a, $APPS) or ($a.path == "services.registered" and deep_eq($a.old, $a.new))
+  -- Every program that connects or leaves is announced here. A closed panel
+  -- needs only the two that the list comes from, as opening it reads both
+  -- again. An open one looks each time: another name can hide a quick restart.
+  if $state.ready and not $state.open and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
+  if $apps then drop_icons() end
+  -- It can also hide that the panel opened or closed.
+  if $gap and $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
   schedule()
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
+  -- What changed while the Bus was away was never announced here.
+  drop_icons()
   schedule()
 end
 subscribe($APPS .. ".changed")
@@ -557,6 +675,4 @@ subscribe($APPS .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($REL .. ".changed")
 subscribe($REL .. ".progress")
-$ready = $r.ready($ctx)
-$state.ready = $ready.ok
-if $state.ready then schedule() end
+schedule()

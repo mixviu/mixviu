@@ -39,11 +39,12 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # Hosted runners have ~14 GB free; full debug info for the whole workspace
-  # overflows it (the linker dies with SIGBUS). Line tables keep file:line in
-  # backtraces at a fraction of the size.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # The workspace test build fills a hosted disk: every integration test is a
+  # program of its own, and even line tables repeat in each one (all five main
+  # runs of 27-29 Dec 2026 ran out of space). This reaches every dev build
+  # here. A panic still names its file:line; a backtrace names functions only.
+  CARGO_PROFILE_DEV_DEBUG: none
+  CARGO_PROFILE_TEST_DEBUG: none
 
 jobs:
   changes:

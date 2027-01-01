@@ -61,6 +61,12 @@ An owner opting into both channels must avoid processing the key and text
 halves of the same printable input twice. Characters without a native logical
 key variant, such as numpad `*`, arrive only through text.
 
+An app with `keyboard_events` that wants the repeats of a held key names the
+keys in `keyboard_repeat`, for example `["Comma","Period"]`. Each repeat is a
+`viu.key` with `repeat:true`; the first press has no such field. Repeats stop
+while a text input is active and with `keyboard_capture`. The app sets the
+pace: the rate is that of the person's keyboard.
+
 Direct Rust layouts call Widgets::begin_frame once, widget once per control,
 then finish_frame once. Geometry clears at begin_frame, and the completed map
 remains available until the next frame. SceneView performs that lifecycle.
@@ -86,6 +92,17 @@ and an explicit callback command. The gallery routes these to gallery.execute;
 application reducers retain policy. Legacy scene callbacks keep their existing
 {scene,node,kind,value?} or template-item body shapes, preserving Quoin callers.
 
+A control can set `properties.context: "item-42"` to identify the model it
+represents. The value must be a string of 1 to 128 bytes. Every intent from
+that control includes `context` alongside `id`, `action` and `value`, using
+the definition that handled the input. Apps can compare it with their current
+context before applying an intent that arrived after a switch.
+
+Changing a text control's context starts with the owner's current text and
+puts the caret at its end, keeping keyboard focus. Selection, local undo and
+pending edits start fresh even when returning to a former context. A
+`block-list` continues to track its scroll position by `document`.
+
 Widget::actions, validate_action and admit define the shared native contract.
 Row activate uses the same range/type rule as set. Enabled admission uses kind
 and current state, not an application-specific widget ID. The host validates
@@ -97,6 +114,19 @@ The gallery deliberately keeps its fixed 40-command catalogue. Its scene fixes
 IDs/order; inconsistent published definitions refuse instead of diverging from
 that catalogue. A dynamic application registry is a later scope. Existing native
 Bus ingress bounds, NOT_READY/BUSY and model-ready reply boundaries remain.
+
+Bus events wait for a busy app, up to 1,024 of them or 4 MiB; a larger one is
+taken when no other event waits. What does not fit is lost, and one
+`on bus.overflow` says so where the loss was, with the count in
+`$event.args.dropped`. An app that follows changes reads its state again there.
+After a loss the queue takes no event until it is half empty. The host's own notices
+`bus.connected`, `bus.disconnected` and `bus.overflow` are not events in this
+sense: they are always kept and count toward neither limit.
+
+A loss in the Bus client, which has two small queues of its own, can be told
+ahead of older events that still wait there. With `bus_metadata_v2` that client
+also loses every event over 64 KiB, and it can report several lost events as
+one, so the count is then only a lower bound.
 
 This adapter is isolated lab code. Existing viud, production/reference apps
 and the preserved VT4 binaries remain available. No viud split, replacement
@@ -121,10 +151,57 @@ this row offers one file whose name includes a space.
  drag_paths:["/home/user/First draft.txt"]}
 ```
 
-Use absolute paths or local `file://` URIs. For a selected row, viu combines
-the selected rows in table order. An unselected row offers just its own
-paths. Omit the field or use an empty list on any participating row to
-decline the entire external drag. Keys still identify local drops.
+Use absolute paths or local `file://` URIs; viu refuses a model that gives
+anything else. For a selected row, viu combines the selected rows in table
+order. An unselected row offers just its own paths. Omit the field or use an
+empty list on any participating row to decline the entire external drag.
+Keys still identify local drops.
+Files can be dragged out of an app's main window only.
+
+A push button takes the same `drag_paths`, with the same rules. It can be a
+scene `button` node, a `button` control's property or a `command-bar` item:
+
+```mix
+{widget:"button", label:"Report", drag_paths:["/home/user/report.pdf"]}
+{id:"report", label:"Report", enabled:true, drag_paths:["/home/user/report.pdf"]}
+```
+
+A press that does not move is still a click. A disabled button, or one whose
+list is empty or absent, starts no drag. A button's drag offers files only:
+tables in the same window do not take it as a drop. Items that the title bar
+draws for a hostable command bar cannot be dragged.
+
+An `image-canvas` can offer the picture itself. With `navigation:true`,
+drags pan the picture and viu refuses a `drag_paths` list, even an empty
+one. Put the list on a button or set `navigation:false`.
+
+`objects` lists the annotations as shapes. The `hit_tolerance` distance
+in screen points extends the area where a press picks up an annotation.
+
+```mix
+{canvas:true, drag_paths:["/home/user/picture.png"], hit_tolerance:6,
+ objects:$shapes}
+```
+
+A drag that starts on the picture, outside every object's box, offers the
+files. One that starts on an object offers nothing. A local `gesture`
+reports the scale used to test the first point, even after zooming. A drag
+handed off outside reports no gesture. Omit `drag_paths` while drawing so
+the stroke can cross the edge.
+
+Before hand-off, removing or disabling the starting button or canvas,
+withdrawing its files or changing the list cancels the offer for that drag.
+At hand-off these controls send `viu.files.drag_started` with
+`$event.args.paths`. Keep those files available through edits and close.
+Release a cancelled transfer unless another transfer or drop needs the file.
+Table rows keep their existing selection and completion behaviour.
+
+Screenshot creates private previews with mode `0600`. It keeps the newest
+20 distinct dropped previews for up to a week from their last drop, checking
+on startup, preview replacement, drag completion and close. Active transfers
+and the current picture stay available. On close unresolved transfers count
+as drops and unshared previews are removed. Saved files keep their usual
+permissions and stay outside this policy.
 
 When the primary button crosses the main window boundary while held,
 viu offers a copy on the pressing Wayland seat. The target can request
@@ -165,13 +242,16 @@ are zero-based character positions, with an exclusive end.
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
 admission. When `max_fraction` is set, an edge keeps to it whether `size` or
-`fraction` gives its size. A bottom edge with `size: "content"` and
+`fraction` gives its size. A left or right `panel` edge can also have a `min_size` in points,
+up to its `max_fraction`; a smaller saved `fraction` is shown at that size and
+isn't reported as a resize. A bottom edge with `size: "content"` and
 `measure: true` is as high as its content, up to `max_fraction` of the dock;
 `separator: false` leaves out its line.
 `split` owns a divider, bounded ratio and double-click reset. Numeric
 admission uses the same native point precision as pointer-generated values.
 Dock `outline`/`outline_width` ports draw app-selected focus or status borders
-without changing the allocated child geometry.
+without changing the allocated child geometry. A dock whose `focused` is true has
+an outline in high contrast only; use it for the active one of several panes.
 
 `band` arranges app-authored `children` using one `groups` entry per child:
 `preferred`, `minimum`, `align` (`left`, `center`, `right`), optional `shrink`
@@ -211,14 +291,61 @@ A missing host retains the client controls; probing is bounded and uses the
 same native Bus connection. No icon catalogue dependency or alternate transport
 is introduced.
 
-## Text viewers and bounded HTTP
+## Block lists
+
+A `block-list` displays rows with string `id` and `kind` fields.
+A `text` row may carry an `aside`, a short text such as a time, shown small and
+dim at the right end of its first line. It is left out of selected text.
+`aside_tip` is the aside's tooltip, such as the full date. A `text` row may
+also carry `choices`, each with `id`, `label`, `icon` and `value`: icon buttons
+to the left of the aside, with the label as their tooltip and accessible name.
+They send the same `choose` intent as a `choices` row.
+Set `properties.scroll_room: true` to keep the scroll bar off the ends of the
+rows and leave a gap after the last one.
+Set `properties.report_scroll: true` to receive a `scroll` intent with
+`{at_bottom: false, at_top: true}` on the first draw and whenever either edge
+changes. Both may be true when all rows fit.
+
+Set `properties.jump_bottom: 1` to show the end immediately. Change the
+number to jump again. Each list and `document` remembers its own number.
+Use `properties.anchor: true` with unique, stable row IDs to keep the first
+visible row in place when rows above it change. If that row disappears, the
+next surviving row keeps its position where the scroll bounds allow it.
+`properties.stick_to_bottom: true` follows the end when content or the
+viewport changes while the list is at the end.
+
+## Editors and bounded HTTP
 
 `editor` accepts 64 KiB UTF-8 with `rows` from 1..100 (default 24).
 `properties.read_only: true` uses an immutable native buffer with selection
 and a vertically scrollable viewport bounded by that row count. It advertises
-no edit actions and emits no edits from typing/paste. Ordinary editable
-editors and field limits are unchanged. Application code owns document
+no edit actions and emits no edits from typing/paste. Application code owns document
 selection, formatting, persistence and any larger-text paging policy.
+
+Editable text buffers can set `properties.submit_chord: "Shift+Enter"` to
+emit `submit` with the text as its value. Shift with keypad Enter also
+submits. Enter inserts a new line. Focus stays in the editor and typing
+starts the next draft while the owner processes the submit and clears its
+text value.
+
+Set `properties.submit_replies: []` to be able to refuse a submit. The editor
+then sends `submit` with a value of `{text, submit_id}`, where `submit_id` is
+an opaque string. Reply to every submit: append `{submit_id, accepted}` to
+`submit_replies` in the same update as the value it leads to, which is empty
+after an accepted submit. Several replies can reach the editor in one update,
+so keep the last ones; 16 are plenty. An ID that the editor isn't waiting for
+has no effect. Until every submit has its reply the editor shows its own draft
+and not the owner's value. After `accepted: false` the editor puts the text back in front
+of the current draft, with refused lines in the order they were submitted, and
+moves the caret to the end. Changing `context` drops the submits without a
+reply. For `"Ctrl+Enter"`, the property also makes the editor empty itself
+while the owner processes the submit.
+
+Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
+Longer text scrolls inside the editor, keeping the caret in view as you edit.
+`max_rows` is a whole number from `rows` to 100. The default for `rows` is 24.
+A content-sized bottom dock can reserve the editor's height while a
+`block-list` fills the remaining space above it.
 
 Embedded Mix can call `viu_http({url, method, body, headers, timeout, basic,
 ca_pem})`. Only `url` is required. Optional fields are typed: GET/POST method,
@@ -277,3 +404,55 @@ available width, with `gap` between both columns and rows. Instances retain
 their natural width and wrap onto subsequent lines. Item-bound `control`
 definitions are validated after instantiation, including their node ID,
 widget properties and model. Every instance uses its own UI scope.
+
+## Video control and `viu_video`
+
+Control kind `video` plays a local video file through the sibling `av-play`
+helper process (looked up strictly beside the `viu` executable, never on
+`PATH`). Pictures cross through a parent-owned shared memory file into the
+shared I420 GPU upload path, and each slot is released straight after the
+copy. At most one active player exists per window. Starting, reading from and
+ending the helper never block the paint thread.
+
+Value fields (all required; unknown fields are refused):
+
+- `source`: absolute file path (at most 4096 bytes), `""`, or `null`.
+- `token`: nonnegative whole number. Changing `source` or `token` ends the
+  old helper and opens the new file; no other field restarts it.
+- `autoplay`: boolean.
+- `fit`: `"fill"`, `"fit"`, `"centre"`, `"tile"`, or `"stretch"`.
+- `colour`: `"design.canvas"`, `"design.dock"`, `"design.base"`, or an RGB
+  triple `[0..255, 0..255, 0..255]`.
+- `controls`: boolean. When `true`, draws a transport bar (play/pause,
+  elapsed/total time, scrubber, mute) using design tokens and shared widgets.
+- `enabled`: boolean.
+- `empty_text`: string (at most 4096 bytes).
+
+Events arrive through `on_intent` only on a change, each with `position_ms`:
+`ready`, `playing`, `paused` (`reason`: `user`, `hidden`, `other`, `stall`),
+`seeking`, `seeked` (`exact`), `ended`, `sound` (`status`: `ok`, `none`,
+`unavailable`, `lost`), and `error` (`message`, `hint`). User gestures
+(`toggle`, `seek`, `fullscreen`, `mute`) are sent through `on_intent` and Mix
+decides; the control does not act on them itself. When a window is hidden,
+minimised or covered, playback pauses with reason `hidden` and resumes only
+if that pause was automatic. Starting playback in one window pauses any other
+playing window in the same process with reason `other`. When the helper fails,
+the last picture stays on screen, `error` arrives once with a usable message
+and hint, and `viu_video("play", id)` retries.
+
+Embedded Mix drives a `video` control through `viu_video(action, id[, options])`:
+
+- `viu_video("play", id)` and `viu_video("pause", id)` (no options). In a
+  hidden window `play` waits: the reply has `starts_when_shown: true`.
+- `viu_video("seek", id, {ms, mode?})`: `mode` is `"auto"` (default),
+  `"exact"`, or `"keyframe"`.
+- `viu_video("step", id, {frames})`: non-zero whole number, paused only.
+- `viu_video("volume", id, {level})`: finite number in `0..=1`.
+- `viu_video("mute", id, {on})`: boolean.
+- `viu_video("state", id)`: read in-process (position from shared memory, no
+  Bus traffic), returning `phase`, `position_ms`, `duration_ms`, `width`,
+  `height`, `fps`, `has_sound`, `sound`, `volume`, `muted`, `chapters`,
+  `dropped_frames`, and `error` (`{message, hint}` or `null`).
+
+Unknown actions or invalid options are refused with the allowed names. `viu_video`
+is unavailable during configuration-only startup (`startup.mix`).

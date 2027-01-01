@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$policy=require("chat-view.mix")
+$list=require("item-list.mix")
+$chat_wire=require("chat-wire.mix")
+$cap=$chat_wire.capability()
+$model={ready:true,native_table:{rows:[{key:'["local","mail","mail"]',cells:["Subject","From","Date"]}]}}
+$args={mailbox:"inbox",limit:100,sort:"receivedAt"}
+$ordinary={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+$known=$ordinary
+$known.raw.capabilities[$cap]={version:1}
+$known.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+$future=$known
+$future.raw.capabilities[$cap].version=2
+
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+for $session in [nil,$ordinary,$future]
+  equal($policy.projection($model,$session),$model)
+  equal($policy.list_args($args,$session,"inbox","all"),$args)
+end
+equal($policy.projection($model,$known).chat_available,true)
+equal($policy.list_args($args,$known,"inbox","all").chat_show,"all")
+equal($policy.list_args($args,$known,"elsewhere","all"),$args)
+equal($policy.list_args($args,$known,"inbox","mail").chat_show,"mail")
+print("chat view: unsupported sessions keep the mail model and query")
+$r={id:"chat-id",topic:"",peer:{email:"sam@example.com",name:"Sam"},newestAt:"today",unread:2,stuck:{seq:1}}
+$mixed={ids:["chat-email","mail"],chats:{"chat-email":$r},total:2}
+equal($policy.email_refs($mixed),["mail"])
+$view=$list.rows("local",$mixed,$model.native_table.rows,fn($date)=$date)
+$begun=$mixed
+$begun.chats["chat-email"].startedAt="in May"
+equal($list.rows("local",$begun,$model.native_table.rows,fn($date)=$date)[0].cells,["Chat","Sam","in May"])
+equal($view[0].key,json_encode(["local","chat","chat-id"]))
+equal($view[0].cells,["Chat","Sam","today"])
+equal($view[0].markers[0],["message-square","circle-alert"])
+equal($view[0].strong,true)
+equal($view[1],merge($model.native_table.rows[0],{key:json_encode(["local","mail","mail"])}))
+print("chat view: the mixed page skips chat Email/get and draws keyed chat rows")
+equal($policy.switch_model("chats",3).initial,"chats")
+equal($policy.switch_model("chats",3).properties.labels.chats,"Chats (3)")
+equal($policy.switch_model("mail",0).properties.choices,["all","mail","chats"])
+equal($policy.list_args($args,$known,"inbox","chats").chat_show,"chats")
+equal($policy.list_args($args,$known,"inbox","mail").chat_show,"mail")
+$position=$policy.list_position($args,{column:"subject",order:"ascending"},100,"lunch")
+equal($position,{mailbox:"inbox",limit:100,sort:"subject",query:"lunch",offset:100,ascending:true})
+equal($policy.restart_page({queryState:"before"},$position,$position,{queryState:"after"}),true)
+equal($policy.restart_page({queryState:"before"},merge($position,{query:"elsewhere"}),$position,{queryState:"after"}),false)
+equal($list.focus_index(reverse($view),$view[1].key),0)
+equal($list.focus_index($view,"elsewhere"),nil)
+equal($policy.selected_chat($mixed,"local",$view[0].key),$r)
+equal($policy.selected_chat($mixed,"local","chat-email"),nil)
+
+$raw_boxes=[{id:"inbox",role:"inbox",unreadEmails:6},{id:"chat-box",unreadEmails:50},{id:"archive",role:"archive",unreadEmails:1}]
+$raw_boxes[0][$cap]={unreadChats:3}
+$raw_boxes[1][$cap]={chatBox:true}
+equal($policy.mailbox_args($ordinary),{})
+equal($policy.mailbox_args($known)[$cap],{})
+$counts=$policy.mailbox_summary($policy.mailboxes($raw_boxes,$known))
+equal(map($counts.boxes,fn($box)=$box.id),["inbox","archive"])
+equal([$counts.unread,$counts.unread_chats],[10,3])
+equal($policy.switch_model("all",$counts.unread_chats).properties.labels.chats,"Chats (3)")
+$plain_counts=$policy.mailbox_summary($policy.mailboxes($raw_boxes,$future))
+equal([$plain_counts.unread,$plain_counts.unread_chats],[57,0])
+print("chat view: unread counts use the Inbox mark and omit the Chat mailbox")
+
+-- The owner is an app include with injected jobs, as in app.mix.
+-- lint: ignore MIX-W2401
+include "chat-owner.mix"
+$active="local";$mode="mail";$wire_sessions={local:$known};$wire_open_targets={local:"old-mail-read"};$wire_data={local:{}}
+$queued=[];$status="";$ctx={pid:1}
+fn selection_cancel($account)
+end
+fn wire_refuse($code,$msg)
+  return {rc:10,body:{error_code:$code,message:$msg}}
+end
+fn wire_start($command,$args,$call,$purpose)
+  global $queued
+  push($queued,{command:$command,args:$args,purpose:$purpose})
+  return {rc:0,body:{}}
+end
+equal(chat_owner_open("chat-id",4).rc,0)
+equal(chat_owner_visible(),true)
+equal($wire_open_targets.local,nil)
+equal(map($queued,fn($j)=$j.command),["chat.pane"])
+$get=$queued[0].args.request
+$metadata=merge($r,{kind:"pair",topic:"Lunch",peer:{email:"sam@example.com",available:true},lastSeq:4,
+  newestSeq:4,lines:1,muted:false,archived:false,starred:false,newestAt:"2026-12-27T00:00:00Z",matchSeq:4,stuck:nil})
+chat_owner_answer($get,{rc:0,body:{list:[$metadata]}})
+equal($queued[1].args.request.args,{chatId:"chat-id",around:4,limit:100})
+$editor=$owned_chat_scene.model($chat_state).editor
+equal(chat_owner_intent({id:$editor.id,context:$editor.properties.context,action:"set",value:"half a draft"}).rc,0)
+chat_owner_close()
+equal(chat_owner_visible(),false)
+chat_owner_answer($queued[1].args.request,{rc:0,body:{chatId:"chat-id",lastSeq:4,more:false,lines:[]}})
+equal(chat_owner_visible(),false)
+chat_owner_open("chat-id")
+equal($owned_chat_scene.model($chat_state).editor.initial,"half a draft")
+-- A handler sees its own $event, read-only; assigning one in a function it
+-- calls faults at the desk and nowhere else.
+for $name in ["app","surface","selection","composer","push","wire","chat-owner"]
+  $source=read_file(path_join(dirname(script_path()),$name..".mix"))
+  equal(re_match($source,"(?m)^\\s*\\$event(\\.\\w+)*\\s*=[^=]"),false)
+end
+print("chat view: the reader hands chat selection and drafts to the pane")

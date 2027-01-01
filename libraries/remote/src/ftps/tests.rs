@@ -200,6 +200,7 @@ fn list_rejects_ambiguous_name_separator() {
     for row in [
         b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026  target".as_slice(),
         b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026 \ttarget",
+        b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026 \x0btarget",
     ] {
         assert!(matches!(codec::list(row), Err(ProviderError::Protocol)));
     }

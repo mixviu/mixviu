@@ -230,6 +230,21 @@ pub const LINT_DOCS: &[LintDoc] = &[
         detail: "The runtime rejects assignment to `$event` or any of its fields or indices while an `on` handler runs. It also rejects a numeric `for` loop whose only statement takes the inline `push`, `pop` or `shift` path on `$event`. Read `$event` freely and put changes in a different variable, for example `$copy = merge($event, {command: \"...\"})`. A function or closure body gets MIX-W2319 because the restriction depends on when it is called.",
     },
     LintDoc {
+        code: "MIX-E1590",
+        summary: "provide block outside a test file",
+        detail: "`provide` swaps builtins for fakes, so it runs only in tests. The file must be under a `test` or `tests` directory, or be named `test.mix`, `*-test.mix` or `*_test.mix`. The run time applies the same rule and raises PROVIDE_TEST_ONLY. `mix -c` and stdin are allowed. See `mix man provide`.",
+    },
+    LintDoc {
+        code: "MIX-E1591",
+        summary: "bad name or value in a provide map",
+        detail: "Each key must be a builtin that reaches outside the script, or one of time, now_iso, monotonic, uuid, random, random_password, sleep, send, emit, sh and export. Each value must be a function or the string `\"real\"`; the name of a declared `fn` is only a string, so assign a lambda. `provide` itself takes a map, not another value. `exit` and `panic` always stay real, and a module is required before the block. The run time raises PROVIDE_NAME. See `mix man provide`.",
+    },
+    LintDoc {
+        code: "MIX-E1592",
+        summary: "fake takes the wrong number of parameters",
+        detail: "A fake must accept every number of arguments the real builtin accepts, for example `fn($argv, $opts = nil)` for `run_argv`. The message gives the parameter list to copy. The run time raises PROVIDE_ARITY. See `mix man provide`.",
+    },
+    LintDoc {
         code: "MIX-D3023",
         summary: "global declaration outside a function",
         detail: "At program or module top level global is a no-op. In a handler it explicitly routes writes, including creation of new names, to the shared program-global frame.",
@@ -257,7 +272,7 @@ pub const LINT_DOCS: &[LintDoc] = &[
     LintDoc {
         code: "MIX-E1601",
         summary: "malformed `-- lint:` pragma",
-        detail: "A comment starting `-- lint:` (or `# lint:`) that is not one of the three pragmas: `-- lint: globals NAME, …` (names injected by `ssh_mix` bindings, an embedder or a `source` — an in-file `--allow-global`), `-- lint: ignore CODE` (suppress CODE on the next line holding code only, or on its own line when written after code) and `-- lint: ignore-file CODE` (the whole file). A bare `ignore` with no code is refused by design: every suppression names what it suppresses, so it can be reported once it goes stale (MIX-D3019). An unknown code, a non-name in `globals`, and an unknown directive are refused too. Pragmas are read from comments only, never from strings or heredocs.",
+        detail: "A comment starting `-- lint:` (or `# lint:`) that is not one of the four pragmas: `-- lint: globals NAME, …` (names injected by `ssh_mix` bindings, an embedder or a `source` — an in-file `--allow-global`), `-- lint: needs CLASS, …` or `-- lint: needs none` (the capability classes the file's code may reach: once, above the first line of code, `none` alone, and never in an `ssh_mix` body), `-- lint: ignore CODE` (suppress CODE on the next line holding code only, or on its own line when written after code) and `-- lint: ignore-file CODE` (the whole file). A bare `ignore` with no code is refused by design: every suppression names what it suppresses, so it can be reported once it goes stale (MIX-D3019). An unknown code, a non-name in `globals`, and an unknown directive are refused too. Pragmas are read from comments only, never from strings or heredocs.",
     },
     // ---- Warnings (MIX-W2xxx) ----
     LintDoc {
@@ -349,6 +364,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         code: "MIX-W2319",
         summary: "function writes to $event, which is read-only during handlers",
         detail: "The runtime checks the name `$event` during handler calls, including when it names the function's own parameter. This warning covers named functions and closures, including ones defined inside `on`. Use another variable, for example `$copy = merge($event, {command: \"...\"})`, or rename the parameter. The warning remains visible with `--deny-warnings` and is exempt from the exit decision and CI's lint baseline.",
+    },
+    LintDoc {
+        code: "MIX-W2320",
+        summary: "code reaches a class the file's `-- lint: needs` does not declare",
+        detail: "The file says at the top what its code may touch, `-- lint: needs fs-read, bus` or `-- lint: needs none`, and its top level, a function, an `on` handler or a stored lambda reaches another capability class. The message gives one shortest path to it, with the line of each call: `write_out (30) > write_file (44)`. Add the class to the pragma, or move the call to a file that declares it. Code reaches what it calls, in this file and in a module bound once to a literal `require()`, on any branch, and the first load of a module runs its top level. A call lint cannot follow is `unknown` in `mix lint --needs` and never a finding, so a clean file is not proof. A file with no `needs` pragma gets no finding, and the pragma has no effect at run time: the capability policy does the enforcing.",
     },
     LintDoc {
         code: "MIX-W2401",
@@ -507,7 +527,10 @@ mod tests {
     /// analyzer.rs, so they are added to the expected set here.)
     #[test]
     fn every_analyzer_code_has_a_record() {
-        let src = include_str!("analyzer.rs");
+        let src = concat!(
+            include_str!("analyzer.rs"),
+            include_str!("analyzer/needs.rs")
+        );
         let documented: std::collections::HashSet<&str> =
             LINT_DOCS.iter().map(|d| d.code).collect();
         // Retired codes are intentionally undocumented (permanently spent).

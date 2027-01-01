@@ -619,24 +619,26 @@ fn doc_tab(
             radius.into()
         };
         painter.rect_filled(rect, corner, p.accent_soft);
-        let hairline = chrome.style.hairline_width as f32;
-        // An attached tab opens into the body below: no bottom edge. Stroke a
-        // rect that runs past the bottom and clip it to the tab.
-        let (outline, clip) = if attached {
-            let mut open = rect;
-            open.max.y += hairline + 1.0 / ppp;
-            (open, rect)
-        } else {
-            (rect, rect.expand(hairline))
-        };
-        painter
-            .with_clip_rect(clip.intersect(painter.clip_rect()))
-            .rect_stroke(
-                outline,
-                corner,
-                Stroke::new(hairline, p.separator),
-                StrokeKind::Inside,
-            );
+        if chrome.high_contrast {
+            let hairline = chrome.style.hairline_width as f32;
+            // An attached tab opens into the body below: no bottom edge. Stroke
+            // a rect that runs past the bottom and clip it to the tab.
+            let (outline, clip) = if attached {
+                let mut open = rect;
+                open.max.y += hairline + 1.0 / ppp;
+                (open, rect)
+            } else {
+                (rect, rect.expand(hairline))
+            };
+            painter
+                .with_clip_rect(clip.intersect(painter.clip_rect()))
+                .rect_stroke(
+                    outline,
+                    corner,
+                    Stroke::new(hairline, p.separator),
+                    StrokeKind::Inside,
+                );
+        }
     } else if hovered {
         let alpha = if pro {
             crate::chrome::Chrome::of(ui.ctx())
@@ -715,17 +717,6 @@ fn doc_tab(
             .round_to_pixels(ppp);
             painter.galley(at, meta, meta_ink);
         }
-    }
-    if pro && !selected {
-        let x = painter.round_to_pixel_center(rect.right() - 0.5);
-        painter.vline(
-            x,
-            rect.y_range(),
-            Stroke::new(
-                Chrome::of(ui.ctx()).style.hairline_width as f32,
-                p.separator,
-            ),
-        );
     }
     if close_hovered && (!pro || selected) {
         painter.rect_filled(
@@ -889,6 +880,35 @@ mod tests {
             fit.widths.iter().flatten().sum::<f32>()
                 <= 130.0 - crate::style::default_tokens().tabs_chevron as f32 + 0.01
         );
+    }
+
+    /// The fill marks the selected tab; high contrast adds the outline.
+    #[test]
+    fn the_selected_document_tab_has_an_outline_in_high_contrast_only() {
+        use design::Contrast::{High, Normal};
+        for (contrast, wanted) in [(Normal, 0), (High, 1)] {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::for_context(design::DesignContext {
+                contrast,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            let tabs = ["one", "two"].map(|name| DocTab {
+                title: name.into(),
+                name: name.into(),
+                ..Default::default()
+            });
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                documents(ui, Id::unique("tabs"), &tabs, 0, None);
+            });
+            out.textures_delta.clear();
+            let outlines = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if !r.stroke.is_empty()))
+                .count();
+            assert_eq!(outlines, wanted, "{contrast:?}");
+        }
     }
 
     #[test]

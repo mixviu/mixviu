@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-owner.mix"
+$actions=require("actions.mix")
+$cap="https://mixviu.ai/jmap/chat"
+$active="local";$mode="mail";$wire_open_targets={};$mail_selection=[];$mail_focus=nil;$mail_everything=false
+$wire_data={local:{boxes:[{id:"inbox",role:"inbox"}]}};$box="inbox";$ctx={pid:1};$status="";$calls=[]
+$wire_sessions={local:{account:"server",raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}}
+$wire_sessions.local.raw.capabilities[$cap]={version:1}
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+
+fn wire_refuse($code,$message)
+  return {rc:10,body:{error_code:$code,message:$message}}
+end
+fn wire_start($command,$args,$event,$purpose)
+  global $calls
+  push($calls,$args.request)
+  return {rc:0,body:{}}
+end
+fn selection_cancel($account)
+end
+fn surface_list_show($show)
+  return {rc:0,body:{show:$show}}
+end
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn newest()
+  return $calls[len($calls)-1]
+end
+fn answer($body)
+  chat_owner_answer(newest(),{rc:0,body:$body})
+end
+
+$names=["email.message.new","email.chat.open","email.chat.new","email.chat.send","email.chat.retry","email.chat.discard","email.list.show"]
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$app=read_file(path_join(dirname(script_path()),"app.mix"))
+$advertised=$actions.registry({bindings:{},theme_choice:{},theme_effective:{},chat:chat_owner_actions()})
+for $name in $names
+  equal(contains($contract.host.commands,$name),true)
+  equal(any($contract.host.bus_surface.commands,fn($command)=$command.name==$name),true)
+  equal(contains($app,"on "..$name.."\n"),true)
+  equal(any($advertised,fn($a)=$a.id==$name),true)
+end
+equal(chat_owner_command("email.chat.send",{text:"No chat"}).body.error_code,"DISABLED")
+equal(chat_owner_command("email.chat.open",{id:"chat-1",matchSeq:4}).rc,0)
+equal($mail_selection,['["local","chat","chat-1"]'])
+equal(newest().args.ids,["chat-1"])
+$row={id:"chat-1",kind:"pair",topic:"Lunch",peer:{email:"person@example.com",available:true},newestAt:"2026-12-27T00:00:00Z",
+  muted:false,archived:false,starred:false,unread:0,lastSeq:4,newestSeq:4,lines:1,stuck:nil,matchSeq:nil}
+answer({list:[$row]})
+equal(newest().args.around,4)
+answer({chatId:"chat-1",lines:[],lastSeq:4,more:false})
+equal(chat_owner_command("email.chat.send",{text:" \n "}).body.error_code,"INVALID_ARGUMENT")
+equal(chat_owner_command("email.chat.send",{text:repeat("雪",21846)}).rc,10)
+equal(chat_owner_command("email.chat.send",{text:"  Private\n\nLine"}).rc,0)
+$sent=newest()
+equal($sent.args.text,"  Private\n\nLine")
+equal(chat_owner_info(),{id:"chat-1",state:"open",lines:0,at_end:false,new_lines:0,unsent:"waiting"})
+equal(contains(json_encode(chat_owner_info()),"Private"),false)
+chat_owner_answer($sent,nil)
+equal(chat_owner_info().unsent,"unknown")
+equal(chat_owner_command("email.chat.retry",{}).rc,0)
+equal(newest().args,$sent.args)
+answer({chatId:"chat-1",id:"failed-email",lineId:$sent.args.lineId,seq:5,state:"failed"})
+equal(chat_owner_command("email.chat.discard",{}).rc,0)
+equal(newest().args.patch,{discard:$sent.args.lineId})
+answer(merge($row,{discard:"discarded"}))
+equal(chat_owner_info().unsent,nil)
+equal(chat_owner_command("email.list.show",{show:"chats"}).body.show,"chats")
+equal(chat_owner_command("email.chat.new",{to:"person@example.com",topic:"Lunch"}).rc,0)
+equal(newest().op,"lookup")
+equal(newest().args,{to:"person@example.com"})
+equal(chat_owner_info(),nil)
+$old_button=$owned_chat_scene.model(merge($chat_state,{form:nil})).send
+equal(chat_owner_command("email.chat.open",{id:"other-chat"}).rc,0)
+equal(chat_owner_intent({id:$old_button.id,context:$old_button.properties.context,action:"activate"}).rc,10)
+equal(newest().op,"get")
+-- A chat that was told long ago it can’t send hears again when it comes forward.
+$first=$owned_chat.key("local","chat-1")
+$chat_state.panes[$first].sendable=false
+chat_owner_update({kind:"open",account:"local",chatId:"chat-1"})
+equal([$chat_state.active,$chat_state.panes[$first].sendable],[$first,true])
+-- The New Chat form isn’t a chat on screen: the chat it opens gets the focus after.
+$chat_state.focused=false;$chat_shown=false
+$saved_form=$chat_state.form
+$chat_state.form={account:"local",instance:99,to:"",topic:"",ticket:nil,note:""}
+chat_owner_shown()
+equal([$chat_state.focused,$chat_shown],[false,false])
+$chat_state.form=nil
+chat_owner_shown()
+equal([$chat_state.focused,$chat_shown],[true,true])
+-- Behind the Calendar it asks for nothing.
+$mode="calendar"
+chat_owner_shown()
+equal([$chat_state.focused,$chat_shown],[false,false])
+$mode="mail"
+$chat_state.form=$saved_form
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap].maySend=false
+equal(chat_owner_command("email.chat.new",{}).body.message,"The selected account can’t send chats.")
+print("chat Bus: seven commands, action discovery, validation and text-free info pass")
+
+$context={bindings:{},theme_choice:{},theme_effective:{},composable:true,chat:chat_owner_actions()}
+$disabled=filter($actions.palette($context),fn($item)=$item.id=="email.chat.new")[0]
+equal($disabled.enabled,false)
+equal($disabled.label,"New Chat (this account can’t send chats)")
+equal($actions.menus($context)[0].children[2],merge($disabled,{checked:nil,shortcut:nil}))
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap].maySend=true
+$context.chat=chat_owner_actions()
+$file=$actions.menus($context)[0]
+equal($file.label,"File")
+equal(map(slice($file.children,0,3),fn($item)=$item.label),["New Message","New Email","New Chat"])
+equal(filter($actions.palette($context),fn($item)=$item.id=="email.chat.new")[0].enabled,true)
+-- Another account is selected: the same menus, with New Chat greyed.
+$chat_labels=map($actions.menus($context),fn($menu)=$menu.label)
+$wire_sessions.plain={raw:{accounts:{},capabilities:{},primaryAccounts:{}}}
+$active="plain"
+$context.chat=chat_owner_actions()
+equal([$context.chat.offered,$context.chat.read,$context.chat.send],[true,false,false])
+equal(map($actions.menus($context),fn($menu)=$menu.label),$chat_labels)
+equal(map(slice($actions.menus($context)[0].children,0,3),fn($item)=[$item.label,$item.enabled]),
+  [["New Message",true],["New Email",true],["New Chat (this account can’t send chats)",false]])
+$active="local"
+$context.chat={}
+equal(any($actions.menus($context),fn($menu)=$menu.id=="Mail"),false)
+equal(any($actions.palette($context),fn($item)=$item.id=="email.chat.new"),false)
+print("chat view: File and palette open New Chat on the selected address")

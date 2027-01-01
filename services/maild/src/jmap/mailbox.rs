@@ -82,15 +82,31 @@ pub async fn get(
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
+    let include_chat = if let Some(argument) = args.get(super::chat::PROPERTY) {
+        if !argument.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(JmapMethodError {
+                error_type: "invalidArguments".into(),
+                description: Some(
+                    "Supply an empty chat argument to request Mailbox/get chat marks.".into(),
+                ),
+            }
+            .into());
+        }
+        true
+    } else {
+        false
+    };
 
     let requested_ids: Option<Vec<String>> = args
         .get("ids")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
     let ms = mailstore.clone();
-    let all = tokio::task::spawn_blocking(move || ms.list_mailboxes(account_id)).await??;
+    let (all, chat_marks, state) =
+        tokio::task::spawn_blocking(move || ms.mailbox_snapshot(account_id, include_chat))
+            .await??;
 
-    let (list, not_found) = if let Some(ids) = requested_ids {
+    let (mut list, not_found) = if let Some(ids) = requested_ids {
         let by_id: std::collections::HashMap<Uuid, &MailboxRecord> =
             all.iter().map(|r| (r.id.0, r)).collect();
         let mut list = Vec::new();
@@ -109,13 +125,30 @@ pub async fn get(
         let list = all.iter().map(record_to_jmap).collect();
         (list, Vec::new())
     };
-
-    // Paired token from the MCS Phase 2 substrate (see
-    // `MailStore::mailbox_state` doc). `spawn_blocking` mirrors every
-    // other mailstore call in this handler — the trait is sync, the
-    // JMAP entry point is async.
-    let ms = mailstore.clone();
-    let state = tokio::task::spawn_blocking(move || ms.mailbox_state(account_id)).await??;
+    if let Some(chat_marks) = chat_marks {
+        for mailbox in &mut list {
+            let mut marks = serde_json::Map::new();
+            if mailbox["role"] == "inbox" {
+                marks.insert(
+                    "unreadChats".into(),
+                    jmap_unsigned(chat_marks.unread_chats).into(),
+                );
+            }
+            let id = mailbox["id"].as_str().unwrap_or_default();
+            if chat_marks.chat_box.as_deref() == Some(id) {
+                marks.insert("chatBox".into(), true.into());
+            }
+            // A marked line can be filed elsewhere by IMAP or JMAP. Its
+            // unread contribution is represented by unreadChats on Inbox.
+            if let Some(lines) = chat_marks.unread_lines.get(id) {
+                let unread = mailbox["unreadEmails"].as_u64().unwrap_or_default();
+                mailbox["unreadEmails"] = unread.saturating_sub(*lines).into();
+            }
+            if !marks.is_empty() {
+                mailbox[super::chat::PROPERTY] = serde_json::Value::Object(marks);
+            }
+        }
+    }
 
     let resp = serde_json::json!({
         "accountId": acct,

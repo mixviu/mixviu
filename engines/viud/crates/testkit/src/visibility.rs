@@ -303,7 +303,6 @@ mod render {
             PreparedGles {
                 surfaces: Vec::new(),
                 surfaces_screen: Vec::new(),
-                surfaces_dim: Vec::new(),
                 notify: None,
                 effects: Vec::new(),
             },
@@ -399,7 +398,7 @@ mod render {
         assert_eq!(target, Some((area.loc, area.size)));
         assert!(
             world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-                &host.comp,
+                &mut host.comp,
                 &mut host.space.state,
                 &window,
                 true,

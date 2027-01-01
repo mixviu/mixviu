@@ -137,13 +137,13 @@ async fn wait_answer(c: &VerifiedConnection, svc: &str, cmd: &str, dir: &Dir) ->
 }
 
 const SCRIPT: &str = r#"-- version: 0.1.0
-on @.call desc "Answer with the serve name"
+on @.call kind "query" desc "Answer with the serve name"
   reply(0, json_encode({served_by: serve_name(), command: $event.command}))
 end
 "#;
 
 const SCRIPT_RELOADED: &str = r#"-- version: 0.2.0
-on @.call desc "Answer with the serve name"
+on @.call kind "intent" desc "Answer with the serve name"
   reply(0, json_encode({served_by: serve_name(), command: $event.command}))
 end
 on @.added
@@ -193,6 +193,7 @@ async fn placeholder_commands_answer_under_each_instances_serve_name() {
         .find(|e| e["name"] == "foo.call")
         .unwrap();
     assert_eq!(entry["description"], "Answer with the serve name");
+    assert_eq!(entry["read_only"], true);
     let other_help = help_names(&call(&c, "other", "HELP").await.expect("HELP"));
     assert!(
         other_help.iter().any(|n| n == "other.call"),
@@ -213,8 +214,17 @@ async fn placeholder_commands_answer_under_each_instances_serve_name() {
         .await
         .expect("foo.call after reload");
     assert_eq!(foo["served_by"], "foo");
-    let names = help_names(&call(&c, "foo", "HELP").await.expect("HELP"));
+    let help = call(&c, "foo", "HELP").await.expect("HELP");
+    let names = help_names(&help);
     assert!(names.iter().any(|n| n == "foo.added"), "{names:?}");
+    // The mark is the new script's declaration, not the old one's.
+    let entry = help
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "foo.call")
+        .unwrap();
+    assert_eq!(entry["read_only"], false);
 
     broker.stop();
 }

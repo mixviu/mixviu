@@ -176,7 +176,7 @@ fn execute_origin($s,$id,$params,$origin)
   if not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
   if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
   if $id=="file.quit" then $s.quitting=true
-  elif $id=="view.search" then $s.nav.searching=true;$s.ui.search_focus=true
+  elif $id=="view.search" then $s.nav.searching=true;$s.ui.search_focus=true;$s.ui.search_serial=($s.ui.search_serial ?? 0)+1
   elif $id=="sidebar.toggle" then $s.nav.sidebar=not $s.nav.sidebar
   elif $id=="page.back" then $s=$pages.open_page($s,$nav.page($s.nav.page).parent,nil)
   elif $id=="page.open" then
@@ -1086,9 +1086,9 @@ on prefs.notice
     if $gap or $change.delta!=true then
       $state=$panel.hint($state)
     else
-      $before=$state.panel
+      $before=[$state.panel,$state.topbar]
       $state=$panel.delta($state,$change)
-      if not deep_eq($before,$state.panel) then publish_prefs($state) end
+      if not deep_eq($before,[$state.panel,$state.topbar]) then publish_prefs($state) end
     end
   end
 end

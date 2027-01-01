@@ -347,6 +347,61 @@ command, the first documented one wins. An older mix **rejects** a
 doc-annotated script at parse time — loudly, not with a silent misparse — so
 deploy the runtime before the scripts.
 
+### `kind` — a query changes nothing
+
+`on <cmd> kind "query"` (mix ≥ 0.119.0) is a third contextual marker for the
+handler trailer: `kind`, `desc` and `async` compose in any order. The value is
+`"query"` or `"intent"`; anything else is a parse error. `kind "query"`
+promises the handler changes nothing another caller could observe; `kind
+"intent"` says it does.
+
+`HELP` gives every descriptor a `read_only` mark. A service on an older mix
+leaves the mark out, so read a missing mark as `false`:
+
+| `read_only` | Commands |
+|---|---|
+| `true` | `HELP`, `INFO`, `<svc>.props.get`, `<svc>.props.list`, `<svc>.props.describe` |
+| `true` | an authored command whose **every** handler declares `kind "query"` |
+| `false` | `QUIT`, `RELOAD` |
+| `false` | `kind "intent"`, no declaration, or handlers that disagree on one command |
+
+A caller that only wants to read picks its commands from the mark alone. An
+authored handler named like a reserved command (`on HELP kind "intent"`) is
+still unreachable and still left out of `HELP`; its `kind` changes nothing.
+
+```mix
+on statecache.get kind "query" desc "Read the cached value back"
+  reply($value)
+end
+
+on statecache.put kind "intent" desc "Store a value"   -- read_only: false
+  $value = $event.body
+  reply("ok")
+end
+```
+
+**What the broker does with it.** The same reading goes to the broker in
+the command manifest (`noded.commands.set`): a command whose handlers all
+agree on a kind is published as `{name, kind}`, anything else as a bare name,
+which the broker reads as an intent. The broker uses the kind only for a call
+that arrives from another node, under `noded.remote_policy` `observe` or
+`enforce`: a query needs no allow grant, while an intent needs an allow grant
+or a trusted entry; without one it is refused (`remote_not_allowed`) under
+`enforce`, and `observe` only records that decision. The peer's work budget
+and `noded.remote.peers` still apply to a query, and the broker treats a
+declared query as an intent when the message is an `event`, when the command
+is on its sensitive list, when its last segment is `execute`, when it ends in
+`.history`, starts with `noded.` or `topic.`, or is on the
+`noded.remote.never_free` list. Calls from the local node are not affected.
+So `kind "query"` is a promise to every peer: the handler may be called
+freely, and it must change nothing.
+
+`read_only` is the service's own statement, not a permission, and it does not
+say that a call from another node gets through. The reserved reads go to the
+broker as bare names, and a command name the manifest does not take (too many
+segments, or past the limit on names) is left out of it with a warning; the
+broker reads both as intents, while `HELP` still marks them.
+
 ### `reply()` answers a request
 
 `reply(body)` or `reply(rc, body)` answers the in-flight request. A non-zero `rc`
@@ -494,8 +549,8 @@ automatically trusted). The real error — with the command, handler index, and
 the failing line — is **logged instead**, and that's where you debug:
 
 - **Interactive** (`mix --serve foo.mix` in a terminal): faults print straight
-  to the terminal, e.g. `ERROR … Handler body errored … command=risky.op
-  error=Runtime error at line 2: …`.
+  to the terminal, e.g. `ERROR … Handler risky.op[0] errored: Runtime error
+  at line 2: … (handler remains registered)`.
 - **Under systemd** (the citizen has no terminal): the fault goes to journald —
   `journalctl -t mix-shell -f` (filter further on the `service = <svc>` field).
 
@@ -514,7 +569,7 @@ that never fires.
 
 | Command | Level | What it returns |
 |---|---|---|
-| `HELP` | L0 | `[{name, description, args}]` — reserved commands first, then the author's commands (sorted, deduped; `description` is the handler's doc-string when one was written) |
+| `HELP` | L0 | `[{name, description, args, read_only}]` — reserved commands first, then the author's commands (sorted, deduped; `description` is the handler's doc-string when one was written; `read_only` is `true` for `HELP`, `INFO` and the props reads, and for an authored command only when every handler for it is `kind "query"`) |
 | `INFO` | L0 | the `{name, version, description}` triple |
 | `QUIT` | L0 | replies `rc:0`, then triggers the §3.5 graceful shutdown |
 | `RELOAD` | L0 | hot-reload (mix ≥ 0.88.0): re-parses the script; `rc:0 {reloading: true}` = accepted and parsed (the swap then commits, or reverts if the new init fails at runtime — poll `lifecycle.generation` to confirm), or `rc:10 {error}` and the citizen is untouched — see below |
@@ -527,7 +582,9 @@ citizen is exactly as legible as a compiled one. The props surface reuses the
 same `mix_props` encoder the Rust daemons use, so a citizen's `props.get`
 output is byte-consistent with theirs.
 
-**Live** (captured from a running `statecache` citizen):
+**Live** (captured from a running `statecache` citizen on mix 0.21.2, before
+`RELOAD` and the `read_only` mark existed; today each entry also carries
+`read_only`):
 
 ```mix
 send statecache HELP
@@ -750,7 +807,7 @@ Serve mode wraps the pump in a supervised client, so the citizen behaves like a
 proper daemon across broker churn:
 
 - **Reconnect with backoff.** On transport loss the runtime re-enters `connect → register → pump` with bounded exponential backoff + jitter, then **re-registers** the service name and **re-subscribes every topic** the script subscribed to (init-body *and* handler-body — the full set, replayed by the runtime, not the author). Broker-side registration and subscriptions do not survive a transport drop and are not silently assumed to.
-- **Connection events.** `on bus.disconnected` reports loss of the last delivered `bus.connected` generation through `$event.args.generation`, without polling. It is delivered once, before any newer `bus.connected`, even when a drop and reconnect coalesce. Connections never delivered as connected produce no disconnect; clean shutdown and `QUIT` produce none. See [native events](#native-events-and-generation-lifetime) for an example.
+- **Connection events.** `on bus.disconnected` reports loss of the last delivered `bus.connected` generation through `$event.args.generation`, without polling. It is delivered once, before any newer `bus.connected`, even when a drop and reconnect coalesce. Connections never delivered as connected produce no disconnect; clean shutdown and `QUIT` produce none. See [native events](#native-events-and-generation-lifetime) for an example. Every delivery carries its connection's count as `$event.generation`, so a handler can tell one queued before a drop from one of the live connection (see [the `$event` map](bus.md#the-event-map)).
 - **No outbound queue while disconnected.** An outbound `send` while disconnected fails fast with a typed transport error — an outage is surfaced to the caller, never absorbed behind a buffer.
 - **Initial-connect budget is fatal.** If the *first* connect+register budget is exhausted (no reachable broker at start), `--serve` exits non-zero so a misconfigured citizen fails fast under systemd rather than spinning silently.
 - **Graceful shutdown.** `SIGTERM` (the systemd stop signal), `SIGQUIT`, Ctrl-C, the Ch02 `QUIT` universal, and the self-initiated `quit()` builtin all converge on one path. Admission closes and the runtime drains native workers before deregistering the service and giving in-flight Bus handlers their existing grace. Requests routed to the process after admission closes remain unanswered and reach the caller's timeout. Once deregistered, new requests receive `SERVICE_NOT_FOUND`. `QUIT` replies before starting this sequence.
@@ -1000,6 +1057,10 @@ outstanding work. It is polling when it replaces an existing event. For example,
 and `on fs.changed`. Prefer `proc.exited`, `net.changed`, props and subscriptions
 when they already describe the change. `/proc` and `/sys` reads have no such
 filesystem notification.
+
+No Bus message can stand in for a tick: one named `timer.tick` never runs this
+handler. See [Bus messaging](bus.md#serve-mode--mix-as-a-daemon-citizen) for the
+other names.
 
 `$event.args` contains `{id, tag, missed, due_at, now}`. Times use `monotonic()`
 seconds (CLOCK_MONOTONIC). `due_at` is the earliest outstanding deadline;

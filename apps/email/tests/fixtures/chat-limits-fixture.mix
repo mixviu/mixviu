@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What the chat-limits tests share. They are four scripts because the gate runs each on a debug build with
+-- 20 seconds.
+-- lint: ignore MIX-W2401
+include "chat-fixture.mix"
+fn rows($from,$to)
+  $out=[]
+  for $i=$from to $to push($out,line($i)) end
+  return $out
+end
+fn arrive($from,$to)
+  for $i=$from to $to notice($i) end
+  equal(running().args.seqs,[$from])
+  answer_ok({chatId:"c",pages:[page("c",[line($from)],$to)]})
+  if $from==$to then return nil end
+  equal(len(running().args.seqs),$to-$from)
+  answer_ok({chatId:"c",pages:map(running().args.seqs,fn($seq)=page("c",[line($seq)],$to))})
+  return nil
+end
+-- Starts near the limit: the host stops a script that walks there line by line.
+fn scrolled_up($last)
+  start()
+  open_chat(rows(1,100),100)
+  go({kind:"scroll",at_bottom:false,at_top:false})
+  $s.panes[$s.active].lines=rows(1,$last)
+  $s.panes[$s.active].new_edge=$last
+end
+fn answer_sync($last)
+  while running()!=nil and running().purpose=="sync"
+    $from=running().args.after
+    answer_ok(page("c",rows($from+1,min($last,$from+100)),$last,$from+100<$last))
+  end
+end
+fn answer_details($newest)
+  notice(0,"chat")
+  answer_ok({chatId:"c",pages:[],meta:{list:[row("c",$newest,$newest)]}})
+end
+fn held($last)
+  scrolled_up($last)
+  $s.panes[$s.active].detached=true
+  $s.panes[$s.active].upper=$last
+end
+fn bottom($at_bottom=true)
+  go({kind:"scroll",at_bottom:$at_bottom,at_top:false})
+end
+fn last_page($rows,$last,$more=true)
+  equal((running() ?? {}).args,{chatId:"c",limit:100})
+  answer_ok(page("c",$rows,$last,$more))
+  equal(deep_eq(current().lines,$rows),true)
+  equal([current().detached,current().upper,running(),shown().has_newer],[false,nil,nil,false])
+end

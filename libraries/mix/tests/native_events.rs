@@ -341,7 +341,7 @@ impl ServeRuntime for Runtime {
         command: &str,
         _: Option<&str>,
         _: &str,
-        _: &[(&str, Option<&str>)],
+        _: &[mix::evaluator::HelpCommand],
         _: bool,
     ) -> Option<ReservedOutcome> {
         (command == "RELOAD").then(|| ReservedOutcome {

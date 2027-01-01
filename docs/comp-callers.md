@@ -341,6 +341,14 @@ combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
 
+## Finding a window's requester
+
+Read `transient_for` on `comp.windows.list` rows to find dialogs belonging to
+a window id. For a file requester, check its app id and title as well. A
+requester without a parent window row has `transient_for: null`. The
+compositor also exposes the field through `windows.s<ID>` and
+`surfaces.s<ID>`, with ordinary `props.changed` deltas.
+
 ## Capture admission
 
 `comp.capture.frame` and `comp.record.start|marker|stop` require a protected
@@ -491,3 +499,10 @@ pointer-off call, including a sequence step or repeated off, returns a fresh
 idle window after releasing a long-held button.
 For off, `completed_events` is always zero: cleanup releases and leave events
 are not counted as requested input events.
+
+For keys, `completed_events` counts the presses and releases that viud
+processed, not those that a window received. A refusal with
+`no_keyboard_target` has counted the press that found no window, and that
+press can still have changed the keyboard's state, as a lock key does. Do not
+resend from this count. `target` names the window that received the keys, and
+is null when none did.

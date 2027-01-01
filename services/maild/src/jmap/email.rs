@@ -26,6 +26,8 @@ use crate::mailstore::{
     SqliteMailStore,
 };
 
+const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
+
 /// Project [`EmailRecord`] onto the JMAP `Email/get` wire shape (RFC
 /// 8621 §4.1).
 ///
@@ -134,6 +136,7 @@ fn record_to_jmap(r: &EmailRecord) -> serde_json::Value {
         "hasAttachment": false,
         "spamScore": serde_json::Value::Null,
         "spamVerdict": serde_json::Value::Null,
+        (VERIFIED_FROM): r.verified_from,
     })
 }
 
@@ -353,7 +356,7 @@ pub(crate) fn extract_in_reply_to(message: &mail_parser::Message<'_>) -> Vec<Str
 /// Addresses without an `address` field are dropped (display-name-only
 /// entries are not addressable and would produce an empty string in
 /// the array, which neither IMAP nor JMAP clients accept).
-fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<String> {
+pub(super) fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<String> {
     let Some(addr) = addr else {
         return Vec::new();
     };
@@ -645,6 +648,7 @@ pub async fn get(
                         | "date"
                         | "spamScore"
                         | "spamVerdict"
+                        | VERIFIED_FROM
                 ) {
                     return Err(JmapMethodError {
                         error_type: "invalidArguments".into(),
@@ -1103,12 +1107,28 @@ fn add_body_parts(
 /// landing during the query is recoverable via a subsequent
 /// `Email/changes(sinceState=state)` round-trip.
 pub async fn query(
-    _db: &Db,
+    db: &Db,
     mailstore: &Arc<SqliteMailStore>,
     account_id: i32,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
+    let mixed = args.get(super::chat::PROPERTY).is_some();
+    if mixed && let Some(filter) = args.get("filter").filter(|filter| !filter.is_null()) {
+        if !filter.as_object().is_some_and(|filter| {
+            filter
+                .keys()
+                .all(|key| matches!(key.as_str(), "inMailbox" | "text"))
+        }) {
+            return Err(JmapMethodError {
+                error_type: "unsupportedFilter".into(),
+                description: Some(
+                    "Mixed Email/query accepts only inMailbox (Inbox) and text.".into(),
+                ),
+            }
+            .into());
+        }
+    }
 
     // Snapshot mds-side state *before* the read. A write landing
     // during the query advances `state` past data not reflected in
@@ -1120,11 +1140,15 @@ pub async fn query(
     // (per-set `set_change_seq` head); the legacy
     // `db::changelog::current_state(_, "Email")` row stops being
     // written once `Email/set` and `Email/import` migrate to MDS.
-    let ms_state = mailstore.clone();
-    let state = tokio::task::spawn_blocking(move || ms_state.email_state(account_id))
-        .await?
-        .map_err(|e| anyhow::anyhow!("serverFail: email_state read: {e}"))?;
-    let state = state.to_string();
+    let state = if mixed {
+        String::new()
+    } else {
+        let ms_state = mailstore.clone();
+        tokio::task::spawn_blocking(move || ms_state.email_state(account_id))
+            .await?
+            .map_err(|e| anyhow::anyhow!("serverFail: email_state read: {e}"))?
+            .to_string()
+    };
 
     let filter = parse_query_filter(args.get("filter"))?;
     let sort = parse_query_sort(args.get("sort"))?;
@@ -1187,6 +1211,11 @@ pub async fn query(
         offset: u32::try_from(position).unwrap_or(u32::MAX),
         ..Default::default()
     };
+
+    if mixed {
+        return super::chat::mixed_query(db, mailstore, account_id, &args, filter, sort, opts)
+            .await;
+    }
 
     let ms = mailstore.clone();
     let (page_ids, total) = match tokio::task::spawn_blocking(move || {
@@ -1686,6 +1715,7 @@ fn parse_keyword_filter(v: &serde_json::Value, field: &str) -> Result<KeywordFil
 pub async fn set(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
+    domains_runtime: &::props::Runtime,
     account_id: i32,
     args: serde_json::Value,
     classifier: &Arc<DefaultClassifier>,
@@ -1730,6 +1760,24 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
+            if entry.get(VERIFIED_FROM).is_some() {
+                not_created.insert(
+                    client_id.clone(),
+                    classify_create_error(&invalid_property(VERIFIED_FROM)),
+                );
+                continue;
+            }
+            if entry.get(super::chat::PROPERTY).is_some() {
+                match super::chat::create(db, mailstore, domains_runtime, account_id, entry).await {
+                    Ok(line) => {
+                        created_map.insert(client_id.clone(), line);
+                    }
+                    Err(error) => {
+                        not_created.insert(client_id.clone(), serde_json::to_value(error)?);
+                    }
+                }
+                continue;
+            }
             // `Email/set create` is non-idempotent: two `create`
             // entries for the same blob produce two distinct emails
             // (matches both RFC 8621 default semantics and the
@@ -1753,6 +1801,22 @@ pub async fn set(
     // ---- update ----
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
+            if patch.as_object().is_some_and(|obj| {
+                obj.keys().any(|key| {
+                    let path = key.replace("~1", "/");
+                    path.strip_prefix(VERIFIED_FROM)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            }) {
+                not_updated.insert(
+                    id_str.clone(),
+                    SetError {
+                        error_type: "invalidProperties".into(),
+                        description: Some(format!("{VERIFIED_FROM} is set by the server")),
+                    },
+                );
+                continue;
+            }
             let Ok(item_uuid) = id_str.parse::<Uuid>() else {
                 not_updated.insert(
                     id_str.clone(),
@@ -2570,7 +2634,7 @@ fn canonical_retrain_stamp(item_id: ItemId) -> String {
 }
 
 /// Refuse control bytes before any client value becomes a MIME header.
-fn header_value(value: &str) -> Result<&str> {
+pub(super) fn header_value(value: &str) -> Result<&str> {
     if value.contains(['\r', '\n', '\0']) {
         anyhow::bail!("invalidProperties: header value contains CR, LF or NUL");
     }
@@ -2770,19 +2834,22 @@ fn compose_body_values_with_boundary(
                 .map(|id| {
                     let id = header_value(id.as_str().ok_or_else(|| invalid_property(property))?)
                         .map_err(|_| invalid_property(property))?;
+                    // RFC 8621 section 4.1.2.5 and Email/get give ids without angle
+                    // brackets; a pair is also accepted, half a pair is refused.
                     let inner = id
                         .strip_prefix('<')
                         .and_then(|id| id.strip_suffix('>'))
-                        .ok_or_else(|| invalid_property(property))?;
+                        .unwrap_or(id);
+                    let written = inner.len() + 2;
                     let (left, right) = inner
                         .split_once('@')
                         .ok_or_else(|| invalid_property(property))?;
                     // Support the common RFC 5322 dot-atom form; refuse exotic ids
                     // rather than letting the MIME parser rewrite them.
-                    bytes += id.len();
+                    bytes += written;
                     if !dot_atom(left)
                         || !dot_atom(right)
-                        || id.len() > crate::attachments::MAX_MESSAGE_ID_BYTES
+                        || written > crate::attachments::MAX_MESSAGE_ID_BYTES
                         || bytes > crate::attachments::MAX_MESSAGE_ID_LIST_BYTES
                     {
                         return Err(invalid_property(property));
@@ -3130,6 +3197,13 @@ pub async fn import(
     let mut created = serde_json::Map::new();
     let mut not_created = serde_json::Map::new();
     for (creation_id, entry) in emails {
+        if entry.get(VERIFIED_FROM).is_some() {
+            not_created.insert(
+                creation_id.clone(),
+                classify_create_error(&invalid_property(VERIFIED_FROM)),
+            );
+            continue;
+        }
         let result = create_from_blob(db, mailstore, account_id, entry, true).await;
         match result {
             Ok(id) => {
@@ -3636,6 +3710,35 @@ mod tests {
     }
 
     #[test]
+    fn reply_ids_from_email_get_can_be_sent_back() {
+        for property in ["inReplyTo", "references"] {
+            let sent = |ids: serde_json::Value| {
+                let mut entry = body_value_entry();
+                entry[property] = ids;
+                let bytes = compose_body_values(&entry)?;
+                let read = crate::attachments::inspect(&bytes, None, false).unwrap();
+                Ok::<_, anyhow::Error>(if property == "references" {
+                    read.references
+                } else {
+                    read.in_reply_to
+                })
+            };
+            let plain = sent(serde_json::json!(["a@example.com", "b@example.com"])).unwrap();
+            let marked = sent(serde_json::json!(["<a@example.com>", "<b@example.com>"])).unwrap();
+            assert_eq!(plain.as_ref().map(Vec::len), Some(2));
+            assert_eq!(plain, marked);
+            for half in ["<a@example.com", "a@example.com>", "<<a@example.com>>"] {
+                let refusal = classify_create_error(&sent(serde_json::json!([half])).unwrap_err());
+                assert_eq!(
+                    refusal["properties"],
+                    serde_json::json!([property]),
+                    "{half}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn body_values_message_id_budgets_and_folding() {
         use crate::attachments::{MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS};
         for property in ["inReplyTo", "references"] {
@@ -3647,6 +3750,10 @@ mod tests {
                     "a".repeat(MAX_MESSAGE_ID_BYTES)
                 )],
                 vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
+                vec![format!(
+                    "{}@example.com",
+                    "a".repeat(MAX_MESSAGE_ID_BYTES - 13)
+                )],
             ] {
                 entry[property] = serde_json::json!(ids);
                 let refusal = classify_create_error(&compose_body_values(&entry).unwrap_err());
@@ -3844,6 +3951,7 @@ mod tests {
 
     fn sample_record() -> EmailRecord {
         EmailRecord {
+            verified_from: None,
             id: ItemId(Uuid::nil()),
             blob_hash: BlobHash([0u8; 32]),
             size_bytes: 1234,
@@ -4490,6 +4598,8 @@ mod tests {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             queue_wake: Default::default(),
+            scheduled_wake: Default::default(),
+            scheduled_max_size: 25 * 1024 * 1024,
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
@@ -4575,6 +4685,11 @@ mod tests {
         }
         let backend: Arc<dyn StorageBackend> = Arc::new(SingleConn(bay_conn));
         let classifier = Arc::new(DefaultClassifier::new(ClassifierConfig::default(), backend));
+        let domains = ::props::Runtime::new(
+            "maild",
+            crate::props::domains::spec(::props::hooks::Hooks::noop()),
+            Arc::new(::props::memory::MemoryStore::new("maild")),
+        );
 
         // ---- Case 1: top-level whole-object `keywords` replacement.
         let id_str = item_id.0.to_string();
@@ -4583,7 +4698,7 @@ mod tests {
                 id_str.clone(): { "keywords": { "$seen": true } }
             }
         });
-        let resp = set(&db, &mailstore, account_id, args, &classifier)
+        let resp = set(&db, &mailstore, &domains, account_id, args, &classifier)
             .await
             .unwrap();
         let not_updated = resp
@@ -4612,7 +4727,7 @@ mod tests {
                 id_str.clone(): { "keywords/$seen": true }
             }
         });
-        let resp = set(&db, &mailstore, account_id, args, &classifier)
+        let resp = set(&db, &mailstore, &domains, account_id, args, &classifier)
             .await
             .unwrap();
         let not_updated = resp

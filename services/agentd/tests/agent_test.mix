@@ -60,6 +60,11 @@ $configured = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mode: "p
 check("instance mode and close_on_done are preserved", $configured.agents.x.mode == "plan" and $configured.agents.x.close_on_done == true)
 check("instance settings default to no mode and no auto-close", $conf.agents.fake.mode == nil and $conf.agents.fake.close_on_done == false)
 refuses("instance mode must be string", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mode: 1}}}))
+$tools = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mcp: {argv: ["/srv/two-tools"]}}}})
+check("instance mcp is preserved, and absent by default", $tools.agents.x.mcp.argv[0] == "/srv/two-tools" and $conf.agents.fake.mcp == nil)
+for each $wrong in ["/srv/two-tools", {}, {argv: []}, {argv: ["two-tools"]}, {argv: ["/a", 1]}, {argv: ["/a"], env: {}}]
+  refuses("instance mcp " .. json_encode($wrong), "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mcp: $wrong}}}))
+end
 refuses("instance close_on_done must be bool", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], close_on_done: "true"}}}))
 
 -- Roots.
@@ -120,7 +125,7 @@ check("resume_via prefers resume, then load, else nil",
   $a.resume_via({sessionCapabilities: {resume: {}}, loadSession: true}) == "resume" and
   $a.resume_via({loadSession: true}) == "load" and
   $a.resume_via({loadSession: true, sessionCapabilities: {resume: false}}) == "load" and $a.resume_via({loadSession: false}) == nil and $a.resume_via(nil) == nil)
-$rf = json_parse(trim($a.reopen_frame(9, "load", "acp-1", "/w", ["/w2"], $a.mcp_entry("/bin/mcp", "abcd1234ef", {}))))
+$rf = json_parse(trim($a.reopen_frame(9, "load", "acp-1", "/w", ["/w2"], $a.mcp_entry(["/bin/mcp"], "abcd1234ef", {}))))
 check("reopen frame: method, sessionId, mcp entry, dirs",
   $rf.method == "session/load" and $rf.params.sessionId == "acp-1" and $rf.params.mcpServers[0].env[0].value == "abcd1234ef" and
   deep_eq($rf.params.additionalDirectories, ["/w2"]))
@@ -182,7 +187,10 @@ $init = json_parse(trim($a.initialize_frame(1)))
 check("initialize is protocol 1 with fs and terminal on",
   $init.method == "initialize" and $init.params.protocolVersion == 1 and $init.params.clientCapabilities.terminal == true and
   $init.params.clientCapabilities.fs.readTextFile == true and $init.params.clientCapabilities.fs.writeTextFile == true)
-$new = json_parse(trim($a.session_new_frame(2, "/w", [], $a.mcp_entry("/srv/fixture/bin/mix-mcp", "abcd1234ef", {MIX_NODED_URL: "ws://192.0.2.1:9000", PATH: "/x", MIX_RUN: ""}))))
+$init = json_parse(trim($a.initialize_frame(1, true)))
+check("an agent with its own tool server is offered no files and no terminal",
+  $init.params.clientCapabilities.terminal == false and $init.params.clientCapabilities.fs.readTextFile == false and $init.params.clientCapabilities.fs.writeTextFile == false)
+$new = json_parse(trim($a.session_new_frame(2, "/w", [], $a.mcp_entry(["/srv/fixture/bin/mix-mcp"], "abcd1234ef", {MIX_NODED_URL: "ws://192.0.2.1:9000", PATH: "/x", MIX_RUN: ""}))))
 check("session/new carries the mix-mcp entry and session env",
   $new.params.mcpServers[0].env[0].name == "MIX_AGENTD_SESSION" and $new.params.mcpServers[0].env[0].value == "abcd1234ef")
 check("the mcp entry passes set Bus discovery vars only (not PATH, not empty)",
@@ -193,6 +201,9 @@ $registry = load_data(dirname(realpath(script_path())) .. "/../../../etc/env.con
 $read = map(filter($registry.vars, fn($v) = $v.owner == "mix-mcp"), fn($v) = $v.name)
 check("mix-mcp reads the session name it is given",
   len(filter($new.params.mcpServers[0].env, fn($e) = contains($read, $e.name) and $e.value == "abcd1234ef")) == 1)
+$own = $a.mcp_entry(["/srv/two-tools", "--quiet"], "abcd1234ef", {})
+check("an agent's own tool server gets its arguments and the session name",
+  $own.command == "/srv/two-tools" and join($own.args, " ") == "--quiet" and len(filter($own.env, fn($e) = $e.value == "abcd1234ef")) == 2)
 check("session/new omits empty additionalDirectories", $new.params.additionalDirectories == nil)
 check("frames end in exactly one newline", ends_with($a.cancel_frame("s"), "}\n"))
 check("cancel is a notification (no id)", json_parse(trim($a.cancel_frame("s"))).id == nil)
@@ -234,6 +245,52 @@ $huge = {toolCall: {title: repeat("t", 100000)}, options: map(range(0, 50), fn($
 $topic = $a.permission_topic("s1", "901", $huge)
 check("permission topic bounds title, options and their text",
   len($topic.title) == 200 and len($topic.options) == 8 and len($topic.options[0].optionId) == 64 and len(json_encode($topic)) < 4096)
+check("permission topic shows that a title was cut", ends_with($topic.title, "…") and $a.permission_topic("s1", "1", {toolCall: {title: repeat("t", 200)}}).title == repeat("t", 200))
+-- The card's text is what the person approves.
+$card = $a.ask_card("codex", {kind: "execute", title: "Run: cat <x>apple &amp; rm\nls"}, "s1", "/w")
+check("a card shows the text as it is, line by line", $card.body == "In /w, session s1\nRun: cat <x>apple &amp; rm\nls" and $card.summary == "codex wants to run a command")
+$card = $a.ask_card("codex", {title: "a\u{202e}b\u{200b}c\u{a0}d\u{2028}e\rf\tg \u{e9}\u{4e2d}"}, "s1", "/w\u{202e}\nx")
+check("a card shows what can't be seen", $card.body == "In /w[U+202E] x, session s1\na[U+202E]b[U+200B]c[U+00A0]d[U+2028]e[U+000D]f[tab]g \u{e9}\u{4e2d}" and $card.summary == "codex wants to use a tool")
+$whole = repeat("x", $a.ASK_TEXT_MAX)
+check("a card that fits says nothing of a cut", $a.ask_card("c", {title: $whole}, "s1", "/w").body == "In /w, session s1\n" .. $whole)
+$card = $a.ask_card("c", {title: $whole .. " && rm x"}, "s1", "/w")
+check("a card that is cut says how much is missing, above the text", $card.body == "In /w, session s1\n8 more characters don't fit here\n" .. $whole .. "…")
+$card = $a.ask_card(repeat("n", 300), {title: repeat("\u{202e}", 5000)}, "s1", repeat("/w", 3000))
+check("a card stays inside notifyd's limits", len($card.body) <= 1200 and len($card.summary) <= 120 and contains($card.body, to_string(5000 - 112) .. " more characters"))
+$card = $a.ask_card("codex", {title: "printf 'a  b'\n    c\td e"}, "s1", "/w")
+check("a card tells a run of spaces and a tab from one space", $card.body == "In /w, session s1\nprintf 'a[2 spaces]b'\n[4 spaces]c[tab]d e")
+$card = $a.ask_card("c", {title: repeat(" ", 5000) .. "rm x"}, "s1", "/w")
+check("a run of spaces is counted, not cut apart", contains($card.body, "4104 more characters") and contains($card.body, "[900 spaces]"))
+for $blank in ["", " \n "]
+  check("a request with a blank text says so: " .. json_encode($blank), contains($a.ask_card("c", {title: $blank}, "s1", "/w").body, "didn't say what"))
+end
+$escaped = $a.ask_card("c", {title: "note: " .. json_encode({key: "a\"b\\c"})}, "s1", "/w", ["a\"b\\c"])
+check("a secret leaves JSON text too", ends_with($escaped.body, "note: {\"key\":\"[redacted]\"}"))
+$escaped = $a.permission_topic("s1", "1", {toolCall: {title: json_encode({key: "a\"b"})}}, ["a\"b"])
+check("and the Bus event", $escaped.title == "{\"key\":\"[redacted]\"}")
+-- The card marks each line of a change or a reason, so a secret of several short lines has the marks in it.
+for each $mark in ["|", "|+", "|-", "| "]
+  $title = "Edit files:\n" .. $mark .. "ab\n" .. $mark .. "cd\n" .. $mark .. "ef"
+  for $s in ["ab\ncd\nef", "ab\ncd\nef\n"]
+    check("a secret of several lines leaves a marked text: " .. json_encode([$mark, $s]), ends_with($a.ask_card("c", {title: $title}, "s1", "/w", [$s]).body, "Edit files:\n" .. $mark .. "[redacted]") and $a.permission_topic("s1", "1", {toolCall: {title: $title}}, [$s]).title == "Edit files:\n" .. $mark .. "[redacted]")
+  end
+end
+-- A diff can have another mark on each line, and a secret can hold what a pattern gives a meaning.
+for $s in ["ab\ncd\nef", "a.b+\n$c(d\n[e]\\f", "-a-\n\n^&~#", "{a}\n*|?\né 🔑"]
+  $l = split($s, "\n")
+  for $m in [["| ", "|+", "| "], ["|-", "| ", "|+"], ["|", "|", "|"], ["", "", ""]]
+    $text = $m[0] .. $l[0] .. "\n" .. $m[1] .. $l[1] .. (if len($l) > 2 then "\n" .. $m[2] .. $l[2] else "" end)
+    $card = $a.ask_card("c", {title: "Edit:\n" .. $text .. "\nend"}, "s1", "/w", [$s]).body
+    check("a secret leaves a text with mixed marks: " .. json_encode([$s, $m]), ends_with($card, "Edit:\n" .. $m[0] .. "[redacted]\nend"))
+  end
+end
+check("a secret's characters stand for themselves in a marked text", ends_with($a.ask_card("c", {title: "axb\n|cd"}, "s1", "/w", ["a.b\ncd"]).body, "axb\n|cd"))
+$named = [{optionId: "a", name: "Allow a\\\"b", kind: "allow_once"}]
+check("a secret leaves an option's name in JSON form too", $a.permission_buttons($named, ["a\"b"])[0].label == "Allow [redacted]" and $a.permission_topic("s1", "1", {options: $named}, ["a\"b"]).options[0].name == "Allow [redacted]")
+$odd = $a.permission_buttons([{optionId: "a", name: "Allow\u{202e}x", kind: "allow_once"}, {optionId: "b", name: repeat("red", 30), kind: "reject_once"}, {optionId: "c", name: " ", kind: "reject_once"}], ["red"])
+check("a button shows what can't be seen, and no secret", $odd[0].label == "Allow[U+202E]x" and not contains(replace($odd[1].label, "[redacted]", ""), "red"))
+check("a button's label fits notifyd", all($odd, fn($b) = len($b.label) >= 1 and len($b.label) <= 32) and $odd[2].label == "c")
+check("a request without a text says so", contains($a.ask_card("c", nil, "s1", "/w").body, "didn't say what"))
 check("permission topic tolerates a missing toolCall", $a.permission_topic("s1", "1", {options: []}).title == nil)
 $buttons = $a.permission_buttons($req.options)
 check("buttons drop allow_always", len($buttons) == 2 and $buttons[0].option == "a1" and $buttons[1].option == "r1")

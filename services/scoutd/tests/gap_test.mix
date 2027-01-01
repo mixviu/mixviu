@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn lose_update($ctx)
+  $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "mail", "initial title")
+  -- Fill the socket and noded's 256-entry outbound queue with directed
+  -- events. The next topic delivery has to leave a broker drop marker.
+  $t.check(kill($ctx.scout, 19), "pause subscriber")
+  $filler = json_encode({padding: repeat("x", 8192)})
+  for $i = 1 to 400
+    emit scout fixture.filler body=$filler
+  end
+  $t.change({"scouts.mail.title": "Recovered"})
+  sleep(0.08)
+  $t.check(kill($ctx.scout, 18), "resume subscriber")
+  for $i = 1 to 100
+    if $t.reads() >= 2 then break end
+    sleep(0.02)
+  end
+  $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "Recovered", "recover dropped change")
+  $t.check($t.reads() == 2, "one extra settings.get for the gap")
+end
+
+$t.run_case(fn($ctx) lose_update($ctx) end)

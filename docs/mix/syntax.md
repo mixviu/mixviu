@@ -18,7 +18,7 @@ stamp is checked by `cargo test -p mix --test man_pages`; ask
 1. **Every variable has a `$` sigil** — `$x = 1`, never `x = 1`. A bare `x = 1` is read as a shell command (run the program `x` with args `=` and `1`).
 2. **Concatenation is `..`** — `"a" .. $x`, never `.` (that's field access). Never build text with `+`: it is **addition**, and only joins when one side is not numeric, so `"4" + "5"` is the number `9`, not `"45"` (digit strings read from input, `chars()` or `split()` hit this silently). `..` always joins. See [operators](operators.md#-has-a-scalar-string-fallback--prefer--for-text).
 3. **Statements end at a newline or `;`.** Newlines are the readable script style; `;` is the compact `mix -c` / generated-source form.
-4. **`--` and `#` start a line comment.** No block comments (`/* */`).
+4. **Mix code uses `--` and `#` for line comments.** Shell commands use `#` at the start of a word.
 5. **Blocks close with `end`.** No `do` keyword.
 
 ```mix
@@ -42,9 +42,7 @@ The second snippet isn't a Mix error at all — the classifier saw a bareword he
 
 ## Comments
 
-Two line-comment forms, identical behaviour: `--` (ARexx/Lua/Haskell flavour) and
-`#` (shell flavour). Both run to the end of the line. There are **no block
-comments** — `/* ... */` is not recognised.
+In Mix code, `--` and `#` both start line comments. Mix has no block comment syntax.
 
 Comments own the rest of their **physical line**. A semicolon inside a comment
 does not resume execution: `print(1); -- note; print(2)` prints only `1`.
@@ -62,20 +60,20 @@ print($y)
 Non-ASCII inside a comment is fine for the lexer, but keep comments ASCII as a
 house convention.
 
-> **`mix -c` gotcha — a leading comment line swallows the whole input.** The
-> classifier trims the input and, if it *starts* with `#` or `--`, treats the
-> entire `-c` argument as an empty (comment-only) line — it does **not** strip
-> the first line and run the rest. So this prints nothing:
->
+On a shell command line, an unquoted, unescaped `#` starts a comment at the
+start of the source or after an unquoted, unescaped space, tab, newline or
+`; & | ( )`. The comment ends at the next newline. Quoted hashes, escaped
+hashes and hashes in words such as `a#b` and URL fragments stay literal.
+Command and arithmetic substitutions keep their own text; the first unquoted
+`)` ends a command substitution, also in a comment there. Shell commands
+keep `--` as an argument, as in `git log -- path`.
+
 ```text
-$ mix -c '# header
-print(42)'
-(no output)
+$ mix -c 'echo hi # a | b; false
+echo bye'
+hi
+bye
 ```
->
-> Put the comment *after* the first real statement, or run from a file / stdin
-> (`mix script.mix`, `mix -`), where the input is parsed as source rather than
-> classified as one `-c` command. A leading comment in a script is normal.
 
 ## Statement separators — newline and `;`
 
@@ -142,7 +140,11 @@ print("x") | tr x y; print("z") -- `;` also ends the raw external pipeline tail
 
 There is no general “pipeline before `&&`/`||`” rule in executable Mix. After a
 Mix `|`, everything through newline, `;`, or end-of-input is the raw external
-command tail; an `&&`/`||` there belongs to that external shell. In the other
+command tail; an `&&`/`||` there belongs to that external shell. The
+command may begin on the line after that `|`, and it goes on after a line that
+ends in its own `|`, unless a `--` stands in that line or below it. With no command at
+all, also where a block ends there, it is an error, as the output would be lost;
+at the prompt Mix waits for the next line. In the other
 direction, a Mix statement-chain operand may itself start a pipeline:
 
 ```mix
@@ -170,7 +172,9 @@ inside ordinary grouping, as described below.
 The separator does **not** mix the two languages. A line is classified once and
 the whole line must be valid Mix or valid shell. Use `sh`, `run_argv`, or
 `run_rc` for an external operation inside a Mix sequence; `print(1); echo hi`
-is a Mix parse error, not “run one Mix statement then one shell command”. On an
+is a Mix parse error, not “run one Mix statement then one shell command”. A
+program beside a Mix block (`git status; if $n > 0 then … end`) is refused
+before anything runs, and the message gives its form: `sh 'git status'`. On an
 external-command line, `;` keeps its shell command-list meaning:
 
 ```text
@@ -522,7 +526,7 @@ The order of checks (from `shell.rs`):
 4. **First word is a REPL shell builtin** (`cd pushd popd history exit exec which type unalias jobs fg bg mix`) → **shell dispatch**. (A plain foreground `cd` also works inside `&&`/`||`/`;` chains — `cd /tmp && pwd` is intercepted in-process; see [shell-mode](shell-mode.md).)
 5. **First word is a tight-hyphenated command shape** (`mix-comp`, `systemd-nspawn`, `weston-simple-dmabuf-egl`) → **external command**, whether or not it is on `$PATH`. This applies only to the statement head: it must start with an ASCII letter or `_`, contain a `-` with no surrounding whitespace, end with an ASCII letter/digit/`_`, and otherwise contain only ASCII letters/digits/`_`/`-`.
 6. **First word is found on `$PATH` or is a path** (`/`, `./`, `~/…`) → **external command** (the shell-first principle). If the head is a real program but the command line is malformed (e.g. a bad redirect), the shell tokenizer's error is surfaced.
-7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code; if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
+7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code, unless the line starts with [a missing program](#a-missing-program); if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
 
 So the `$` sigil isn't decoration — it is what routes assignment to the Mix
 evaluator instead of the shell:
@@ -596,6 +600,33 @@ $ mix -c 'FOO=bar printenv FOO'
 bar
 ```
 
+### A missing program
+
+A bare word is a string in Mix, and `--` starts a comment, so `nosuchcmd --x`
+is valid Mix that does nothing. At `mix -c` and the prompt, such a line is a
+program that is not there. Mix says so, and `mix -c` exits 127:
+
+```text
+$ mix -c 'nosuchcmd --check src/main.rs'
+mix: nosuchcmd: No such file or directory (os error 2)
+```
+
+This holds for the name alone, with plain or quoted arguments, and with a pipe,
+`&&` or `||` after it. The missing program fails: `&&` stops there, and `||`
+runs what follows, which must then be a program and not Mix code. It holds too
+when `--` and a letter or digit follow the name, whatever comes after: a path, a
+redirect, `&&` or `;` then work as in any shell.
+To use a text there, quote it: `"hello" | wc -c`.
+
+When `--` stands alone and more follows, the rest is a comment and the line stays
+Mix. A missing name in front of it is then not reported: `nosuchcmd -- a note`
+and `nosuchcmd -- && print(1)` do nothing and exit 0. With an unquoted `;` or
+another line behind it, the line goes to the shell, and the name is reported.
+Only the first command is looked at. After Mix code, behind a `;` or on a later
+line, a missing name is still a text: `print(1); nosuchcmd && print(2)` prints
+both numbers.
+Script files and `mix -` are not affected.
+
 ### The tie-break: real Mix error vs "command not found"
 
 After the tight-hyphen check, when the head is **not** on `$PATH` and the Mix
@@ -623,9 +654,10 @@ file `print(0755)`".
 
 `&&` / `||` / `;` on an **external-command** line are shell operators (command
 lists) — `true`/`false` heads are external commands, so `true && echo yes` and
-`false || echo fallback` are plain shell chains. On a **Mix-keyword or `$`-led**
-line, Mix's own grammar owns `&&` / `||` and `;`, so a valid Mix
-chain stays Mix. A keyword/`$` head that *fails* Mix parse **and** is a genuine
+`false || echo fallback` are plain shell chains. In `mix -c` a newline ends such a
+command, except after `&&`, `||` or `|`, where the line goes on. On a
+**Mix-keyword or `$`-led** line, Mix's own grammar owns `&&` / `||` and `;`, so a
+valid Mix chain stays Mix. A keyword/`$` head that *fails* Mix parse **and** is a genuine
 multi-command shell list normally falls back to the shell (e.g.
 `send oops ; echo hi` runs as a two-command shell list); definitive language
 errors such as an assignment-led chain do not. Mix-keyword heads never
@@ -716,7 +748,7 @@ inside a heredoc body, which does interpolate `$(...)`.
 ### Running scripts vs one-liners
 
 - `mix script.mix` / `mix -` (stdin) — normally a whole-file Mix **script** (`echo hi` remains a Mix parse error). An explicitly continued command line is the narrow exception: its physical lines are assembled, then the complete logical line enters the strict classifier fallback.
-- `mix -c '<line>'` — a one-liner: the **whole argument** is classified as one unit (hence the leading-comment gotcha above). Use `;` or real newlines for multiple Mix statements.
+- `mix -c '<line>'` — the **whole argument** is classified as one unit. Use `;` or real newlines for multiple Mix statements.
 - `mix -i -c '<line>'` — interactive flavour: loads `~/.mixrc` (aliases + PATH) before classifying, so an aliased head resolves.
 
 See [invocation](invocation.md) for the full launch matrix.

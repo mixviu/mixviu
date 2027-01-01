@@ -46,6 +46,9 @@
 --   agents: {claude: {argv: [...], roots: ["/home/user/src"],
 --     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
+-- An instance may set mcp: {argv: ["/absolute/program", ...]}, to have that as its
+-- sessions' tool server in place of mix-mcp, which offers the whole Bus. agentd
+-- then serves them no fs/* and no terminal/*, and attaches no other tool server.
 -- An instance may set env_file: an absolute .conf.mix strict-data map of
 -- uppercase environment names to strings, owned by this uid, mode 0600 or
 -- 0400, with no symlinks. Read afresh at each spawn and merged over env;
@@ -360,12 +363,13 @@ end
 
 -- Commands -----------------------------------------------------------------
 
-on agent.agents desc "configured agents: name, argv[0], roots, policy"
+on agent.agents desc "configured agents: name, argv[0], roots, policy, own tool server"
   $out = []
   for each $name in keys($CONF.agents)
     $c = $CONF.agents[$name]
     push($out, {agent: $name, program: $c.argv[0], roots: $c.roots, policy: $c.policy,
-      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
+      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver,
+      mcp_program: if $c.mcp != nil then $c.mcp.argv[0] else nil end})
   end
   reply(0, json_encode({agents: $out, live: live_count(), max_live: $CONF.max_live}))
 end
@@ -375,6 +379,9 @@ end
 -- a new session); $reopen is nil, or {via, acp, prior} for a resume.
 fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
   $c = $CONF.agents[$req.agent]
+  if $c.mcp != nil and len($req.mcp ?? []) > 0 then
+    raise("USAGE", "agent " .. $req.agent .. " has its own tool server; no other can be attached")
+  end
   $private = $a.instance_env($c)
   $env = $private.env
   $env.MIX_AGENTD_SESSION = $id
@@ -403,7 +410,7 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     secrets: $private.secrets, driver: $c.driver, drv: $drv, inbox: []}
   $rpc = next_rpc()
   $S.sessions[$id].pending[to_string($rpc)] = {kind: "initialize"}
-  write_frame($id, $a.initialize_frame($rpc))
+  write_frame($id, $a.initialize_frame($rpc, $c.mcp != nil))
 end
 
 on agent.session.new desc "start an agent session {agent, cwd, mode?, additional_dirs?}; replies {session} at once"
@@ -952,7 +959,7 @@ fn on_reply($id, $msg)
     $S.sessions[$id].agent_info = $res.agentInfo
     $rpc = next_rpc()
     $s = $S.sessions[$id]
-    $mcp = $a.mcp_entry($MCP_BIN, $id, $BUS_ENV)
+    $mcp = $a.mcp_entry(($CONF.agents[$s.agent].mcp ?? {argv: [$MCP_BIN]}).argv, $id, $BUS_ENV)
     $extra_mcp = $s.extra_mcp
     for $server in $extra_mcp
       if $server.type == "http" and ($res.agentCapabilities.mcpCapabilities ?? {}).http != true then
@@ -1026,16 +1033,13 @@ end
 
 fn ask_human($id, $key, $params)
   $c = $CONF.agents[$S.sessions[$id].agent]
-  $buttons = $a.permission_buttons($params.options)
-  $title = (if type($params.toolCall) == "map" then $params.toolCall.title else nil end) ?? "a tool call"
-  $req = {summary: slice($S.sessions[$id].agent .. " wants: " .. $title, 0, 120),
-    body: slice("Session " .. $id .. " in " .. $S.sessions[$id].cwd, 0, 500),
+  $secrets = $S.sessions[$id].secrets ?? []
+  $buttons = $a.permission_buttons($params.options, $secrets)
+  $card = $a.ask_card($S.sessions[$id].agent, $params.toolCall, $id, $S.sessions[$id].cwd, $secrets)
+  $req = {summary: $card.summary, body: $card.body, literal: true,
     app: "agentd", source: "agent." .. $id, human_only: true,
     actions: map($buttons, fn($b) = {id: $b.id, label: $b.label}),
     timeout_ms: $c.permission_timeout_s * 1000, request_id: $id .. "-" .. $key}
-  $req.summary = $a.redact($req.summary, $S.sessions[$id].secrets ?? [])
-  $req.body = $a.redact($req.body, $S.sessions[$id].secrets ?? [])
-  $req.actions = map($req.actions, fn($b) = {id: $b.id, label: $a.redact($b.label, $S.sessions[$id].secrets ?? [])})
   send notify notify.send body=json_encode($req) timeout=5
   if $rc == 0 and type($result) == "map" and type($result.id) == "number" then
     $S.sessions[$id].perms[$key].notify = $result.id
@@ -1055,9 +1059,9 @@ fn on_request($id, $msg)
       write_frame($id, $a.response_frame($msg.id, $a.permission_result(nil)))
       return nil
     end
-    -- This boundary owns the card's single scrub. Store and publish that
+    -- permission_topic owns the card's single scrub. Store and publish that
     -- copy directly; view() returns it without going through emit_event.
-    $card = $a.redact_envelope($a.permission_topic($id, $key, $msg.params), $S.sessions[$id].secrets ?? [])
+    $card = $a.permission_topic($id, $key, $msg.params, $S.sessions[$id].secrets ?? [])
     $card.asked_at = time()
     $card.expires_at = $card.asked_at + $CONF.agents[$S.sessions[$id].agent].permission_timeout_s
     $S.sessions[$id].perms[$key] = {rpc: $msg.id, options: $msg.params.options ?? [], notify: nil, card: $card}
@@ -1070,9 +1074,9 @@ fn on_request($id, $msg)
     else
       ask_human($id, $key, $msg.params)
     end
-  elif $msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file" then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and ($msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file") then
     serve_fs($id, $msg)
-  elif starts_with(to_string($msg.method), "terminal/") then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and starts_with(to_string($msg.method), "terminal/") then
     serve_terminal($id, $msg)
   else
     write_frame($id, $a.error_frame($msg.id, -32601, "agentd does not serve " .. to_string($msg.method)))

@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+$worker=require("chat-contact-job.mix")
+$pair={id:"pair",topic:"",kind:"pair",peer:$ann,lastSeq:3,newestSeq:3,unread:0,muted:false,archived:false,starred:false,lines:3}
+$pair_line=delete($theirs,"from")
+$received=[$pair_line]
+$stored={};$queries=[];$attempts=[];$lose_receipt=true
+$changed_group=merge($group,{members:concat($group.members,[merge($bob,{id:"new",name:"New",email:"new@example.com"})])})
+$other={id:"found",uid:"saved-from-dav",kind:"individual",name:{full:"Ann over DAV"},emails:{e1:{address:$ann.email}}}
+$transport=fn($packet)
+  global $stored,$queries,$attempts,$lose_receipt
+  $call=$packet.methodCalls[0];$args=$call[1];$method=$call[0]
+  $body={accountId:$args.accountId,state:"v1"}
+  push($queries,[$method,$args])
+  if $method=="Chat/lines" then
+    $body=merge($body,{chatId:$args.chatId,lines:$received,lastSeq:3,more:false})
+  elif $method=="Chat/get" then
+    $body.list=if deep_eq($args.ids,["pair"]) then [$pair] else [$changed_group] end
+    $body.notFound=[]
+  elif $method=="AddressBook/get" then
+    $body.list=[{id:"other"},{id:"home",isDefault:true}]
+  elif $method=="ContactCard/query" then
+    $body.ids=[]
+    if $args.accountId=="second" and $args.filter.email==$ann.email then $body.ids=["found"] end
+    if $args.filter.uid!=nil and $stored[$args.filter.uid]!=nil then $body.ids=[$args.filter.uid] end
+  elif $method=="ContactCard/get" then
+    $body.list=if $args.accountId=="second" and deep_eq($args.ids,["found"]) then [$other] else [] end
+  elif $method=="Contact/query" then $body.ids=[]
+  elif $method=="ContactCard/set" then
+    $card=$args.create.chat
+    push($attempts,$card)
+    if $stored[$card.uid]==nil then
+      $stored[$card.uid]=$card
+      $body.created={chat:{id:"saved",uid:$card.uid}}
+      if $lose_receipt then
+        $lose_receipt=false
+        return {status:503,body:""}
+      end
+    else $body.notCreated={chat:{type:"invalidProperties",properties:["uid"]}} end
+  end
+  return {status:200,body:json_encode({methodResponses:[[$method,$body,$call[2]]]})}
+end
+$args={receipt:{id:"pair",seq:2,group:false,emails:[$ann.email]},source:{entry:$entries[0],session:$wire_sessions.one},
+  accounts:[],known:{}}
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport).saved,true)
+$uid=$attempts[0].uid
+equal(any($queries,fn($q)=$q[0]=="ContactCard/query" and ($q[1].filter ?? {}).uid==$uid),true)
+equal([$attempts[0].name.full,$attempts[0].emails.e1.address,$attempts[0].addressBookIds],["Ann",$ann.email,{home:true}])
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport).saved,true)
+equal([$attempts[1].uid,len(keys($stored))],[$uid,1])
+$args.receipt.seq=3
+$received=[$pair_line,merge($pair_line,{seq:2,mine:true,lineId:"prior",id:"mail-prior"})]
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport),{skipped:true})
+$received=[$pair_line]
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport),{skipped:true})
+equal(len($attempts),2)
+$args.receipt.seq=1
+$args.accounts=[{entry:$entries[1],session:$wire_sessions.two,cached:true}]
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport),{skipped:true})
+equal(len($attempts),2)
+$args.receipt={id:"g",seq:1,group:true,topic:"Lunch 2",emails:[$ann.email,$bob.email]}
+equal($worker.execute($entries[1],$wire_sessions.two,$args,$transport).saved,true)
+$person=$attempts[2]
+$created_group=$attempts[3]
+equal([$person.name.full,$person.emails.e1.address,$created_group.kind,$created_group.name.full],["Bob",$bob.email,"group","Lunch 2"])
+equal(sort(keys($created_group.members)),sort(["saved-from-dav",$person.uid]))
+equal($created_group.emails,nil)
+print("ContactCard writes use maild names, home, stable UIDs, and the initial group members")

@@ -87,6 +87,9 @@ pub(super) struct Process {
     error: ChildStderr,
     diagnostics: Vec<u8>,
     error_eof: bool,
+    /// The launch goes through a jump host, whose own `ssh` writes to the
+    /// same stderr.
+    pub(super) routed: bool,
 }
 
 impl Process {
@@ -134,6 +137,7 @@ impl Process {
             }),
             diagnostics: Vec::new(),
             error_eof: false,
+            routed: false,
         };
         nonblocking(process.output.as_fd())?;
         nonblocking(process.error.as_fd())?;

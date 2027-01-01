@@ -1099,6 +1099,10 @@ impl Dispatch {
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
     fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
+        self.note_forwarded_input(
+            seat == &self.seat.seat && self.seat.human_input_dispatch,
+            surface,
+        );
         if seat != &self.seat.seat || !self.seat.human_input_dispatch {
             return;
         }
@@ -2501,10 +2505,7 @@ mod handler_impls {
             );
             data.user_data
                 .insert_if_missing_threadsafe(|| ActivationGrant::new(refusal));
-            // Launch correlation reads ActivationLog clones, never known_tokens.
-            self.xdg_activation.xdg_activation.retain_tokens(|_, data| {
-                data.timestamp.elapsed() <= std::time::Duration::from_secs(600)
-            });
+            crate::wayland::xdg::activation::dispatch::wire::prune_tokens(self);
             true
         }
         fn activation_state(&mut self) -> &mut XdgActivationState {
@@ -2524,6 +2525,11 @@ mod handler_impls {
             let grant = token_data
                 .user_data
                 .get::<protocols::xdg::activation::request::ActivationGrant>();
+            if let Some(grant) = grant.filter(|grant| grant.launch.is_some()) {
+                // The first-map consumer decides whether to spend this grant.
+                grant.note_presented();
+                return;
+            }
             let creator_focused = self
                 .seat
                 .seat
@@ -2606,6 +2612,7 @@ mod handler_impls {
             self.schedule_redraw(RedrawReason::Map);
         }
         fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+            XdgForeignState::revoke_toplevel(self, surface.wl_surface());
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                 crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
             ));
@@ -3133,6 +3140,16 @@ mod handler_impls {
             // PROTOCOL only — buffer handling + popup commit; the world effect is
             // applied at drain via `apply_commit`
             on_commit_buffer_handler::<Dispatch>(surface);
+            if compositor::get_role(surface)
+                == Some(smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE)
+                && smithay::backend::renderer::utils::with_renderer_surface_state(
+                    surface,
+                    |state| state.buffer().is_some(),
+                )
+                .unwrap_or(false)
+            {
+                protocols::xdg::activation::request::seal_first_map(surface);
+            }
             // Committed colour descriptions reach the composite with their buffer.
             crate::wire::color::on_commit(surface);
             self.popup.state.commit(surface);
@@ -3800,6 +3817,7 @@ pub mod xwm_impls {
         }
 
         fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
+            self.hover.forget_x11(window.window_id());
             // Nothing to un-index: the surface→X11 mapping the focus path reads lives
             // on the wl_surface itself (`xwayland_focus::indexed`) and goes away with it.
             self.deferred.push(Deferred::WindowDestroyed {

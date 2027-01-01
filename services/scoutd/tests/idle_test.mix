@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn idle($ctx)
+  $_ = $t.execute("scout.list")
+  -- The observer hears of the last subscription a moment after scoutd has made it.
+  $t.until(fn() = $t.sent("topic.subscribe") == 2, "one subscription for the settings and one for the topic")
+  $before = $t.traffic()
+  $t.check($t.reads() == 1, "observer saw the initial read")
+  sleep(5)
+  $t.check(process_alive($ctx.scout) and deep_eq($before, $t.traffic()), "no traffic from scoutd for five seconds")
+end
+
+$t.run_case(fn($ctx) idle($ctx) end)

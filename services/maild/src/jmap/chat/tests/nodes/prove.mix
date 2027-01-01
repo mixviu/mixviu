@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run from the repository root on a build worker. No arguments runs the
+-- whole broker suite, including optimised measurements.
+fn verify($test, $env)
+    $out = run_argv($test,{env:$env,stderr:"inherit",timeout:2400})
+    print($out.stdout)
+    return if $out.exit_code == 0 and contains($out.stdout,"test jmap::chat::tests::nodes::") then 0 else 1 end
+end
+fn profile($mode)
+    $flags = if $mode == "release" then ["--release"] else [] end
+    run_argv_must(concat(["cargo","build","--locked","-p","noded"],$flags),{stdout:"inherit",stderr:"inherit",timeout:1800})
+    return {test:concat(["cargo","test","--locked","-p","maild","--lib"],$flags),
+        env:{MIX_TEST_NATIVE_MAIL_NODED:realpath("target/" .. $mode .. "/noded")}}
+end
+$mode = args()[0] ?? "all"
+$filter = args()[1] ?? ""
+$run = profile(if $mode == "release" then "release" else "debug" end)
+$scope = "jmap::chat::tests::nodes::"
+$opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
+if $mode == "all" or $mode == "pairs" then
+    $selection = if $mode == "pairs" then concat($opts,["--skip","nodes::mesh::"]) else $opts end
+    $rc = verify(concat($run.test,[$scope],$selection,["--skip","latency"]),$run.env)
+    if $mode != "all" then exit($rc) end
+    $release = profile("release")
+    $time_rc = verify(concat($release.test,[$scope .. "timing::"],$opts,["--skip","hour_away"]),$release.env)
+    $group_rc = verify(concat($release.test,[$scope .. "mesh::load::six_people"],$opts),$release.env)
+    exit(max($rc,max($group_rc,$time_rc)))
+end
+if $mode == "groups" or $filter == "mesh::" then
+    $filter = "mesh::"
+elif $filter == "random_four_people" then
+    $filter = "random::" .. $filter
+elif $filter == "hour_away" then
+    $filter = "timing::" .. $filter
+elif $filter == "latency" then
+    $filter = "timing::"
+    $opts = concat($opts,["--skip","hour_away"])
+end
+exit(verify(concat($run.test,[$scope .. $filter],$opts),$run.env))

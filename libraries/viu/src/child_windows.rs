@@ -35,6 +35,7 @@ struct Child {
     error: String,
     size: [f32; 2],
     persist: bool,
+    focus_serial: Value,
     events: mpsc::Sender<(String, Event)>,
 }
 pub(crate) struct Windows {
@@ -202,6 +203,7 @@ impl Windows {
                             descriptor["size"][1].as_f64().unwrap() as f32,
                         ],
                         persist: descriptor["persist"] == true,
+                        focus_serial: Value::Null,
                         events: self.tx.clone(),
                     })),
                 );
@@ -263,6 +265,10 @@ impl Windows {
             c.pending = c.pending.saturating_sub(1);
         }
     }
+    pub(crate) fn menu_list(&self, key: &str, ctx: &egui::Context) -> Option<Value> {
+        Some(self.children.get(key)?.lock().unwrap().view.menu_list(ctx))
+    }
+
     pub(crate) fn request(&mut self, key: &str, request: Request, ctx: &egui::Context) {
         if let Some(child) = self.children.get(key) {
             let mut child = child.lock().unwrap();
@@ -441,6 +447,9 @@ impl Child {
         for event in self.view.show(ui) {
             self.emit(event.command, event.body, &ctx);
         }
+        if super::app_host::native_focus(&mut self.view, &self.model, &mut self.focus_serial) {
+            ctx.request_repaint();
+        }
         self.overlays.begin_frame();
         for overlay in self.model["native_overlays"]
             .as_array()
@@ -454,7 +463,7 @@ impl Child {
             for intent in self.overlays.widget(ui, &widget, &self.model) {
                 self.emit(
                     overlay["command"].as_str().unwrap().into(),
-                    intent.encode(),
+                    widget.encode_intent(&intent, &self.model),
                     &ctx,
                 );
             }
@@ -555,6 +564,7 @@ mod tests {
                 body: json!({"id":"button"}).to_string(),
                 headers: Default::default(),
                 caller: None,
+                generation: 1,
                 reply,
                 close_after_reply: Default::default(),
                 dispatch: Default::default(),
@@ -610,6 +620,71 @@ mod tests {
             0
         );
         assert!(windows.take_one().is_none());
+    }
+
+    /// The model of a child window can put the keyboard and the caret in a text,
+    /// as the main window's can. It does so once: a later model with the same
+    /// serial leaves a keyboard that has gone elsewhere alone.
+    #[test]
+    fn a_child_model_gives_a_control_the_keyboard_once() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",padding_top:50,children:[\"text\"]},text:{widget:\"control\",on_intent:\"child.intent\",definition:\"= $model.text\"}}\n```\n";
+        let mut sync = |text: &str, serial: &str| {
+            let mut model = framed_model();
+            model["text"] = json!({"id":"text","kind":"editor","label":"Body","initial":text,
+                "properties":{"native_document":true,"document":"d","language":"text"}});
+            model["native_focus"] = json!({"id":"text","selection":[3,3],"serial":serial});
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":[{"key":"new","title":"New","size":[400,300],"scene":source,"model":model}]}),
+                &Default::default(),
+                false,
+            );
+            windows.children["new"].clone()
+        };
+        let draw = |child: &Arc<Mutex<Child>>, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 300.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| child.lock().unwrap().show(ui, "child-test"),
+            )
+            .drop_without_applying_deltas();
+        };
+        let typed = |text: &str| vec![egui::Event::Text(text.into())];
+        let child = sync("Zoë wrote", "one");
+        for _ in 0..3 {
+            draw(&child, Vec::new());
+        }
+        draw(&child, typed("x"));
+        let again = sync("Zoëx wrote", "one");
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        for _ in 0..3 {
+            draw(&again, Vec::new());
+        }
+        draw(&again, typed("lost"));
+        let asked = sync("Zoëx wrote", "two");
+        for _ in 0..3 {
+            draw(&asked, Vec::new());
+        }
+        draw(&asked, typed("y"));
+        let mut seen = Vec::new();
+        while let Some((_, event)) = windows.take_one() {
+            seen.push(event.body["value"].clone());
+        }
+        assert_eq!(seen, [json!("Zoëx wrote"), json!("Zoëyx wrote")]);
     }
 
     #[test]

@@ -65,11 +65,29 @@ mod s7_preflight {
                 }))
                 .unwrap();
                 let mut snapshot = visual_colours(&current.style.visuals);
+                // A resting control's fill is the well, no longer the role.
+                let role = snapshot["inactive.bg_fill"];
+                // Its parts are held to the frozen inventory below.
+                let seen = |key: &str| {
+                    let [r, g, b, a] = snapshot[key];
+                    Color32::from_rgba_premultiplied(r, g, b, a)
+                };
+                let well = toolkit::chrome::well(
+                    seen("inactive.bg_fill"),
+                    seen("panel_fill"),
+                    seen("inactive.fg_stroke"),
+                );
+                assert_eq!(
+                    snapshot.insert("inactive.weak_bg_fill".into(), role),
+                    Some(well.to_array())
+                );
                 for (key, value) in &current.colours {
                     snapshot.insert(format!("palette.{key}"), value.to_array());
                 }
                 // The danger mark seed was added after the frozen S7 inventory.
                 assert!(snapshot.remove("palette.desktop.danger.mark").is_some());
+                // So was the panel behind a sidebar list.
+                assert!(snapshot.remove("palette.sidebar").is_some());
                 assert_house_colours("viu", scheme, mode, snapshot);
             }
         }
@@ -162,7 +180,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     )
     .map_err(str::to_owned)?;
     let mut style = egui::Style {
-        visuals: role_visuals(&roles, &tokens, context.mode),
+        visuals: role_visuals(
+            &roles,
+            &tokens,
+            context.mode,
+            context.contrast == design::Contrast::High,
+        ),
         ..Default::default()
     };
     let spacing = &mut style.spacing;
@@ -247,6 +270,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     for name in toolkit::chrome::Palette::ROLES {
         colours.insert((*name).to_owned(), palette.get(name).unwrap());
     }
+    let panel = design::seeds::derived_theme(&context).sidebar();
+    colours.insert("sidebar".to_owned(), colour(panel.to_linear()));
     for (name, role) in [
         ("control.border", "border.strong"),
         ("surface.background", "surface"),
@@ -314,7 +339,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
 }
 /// Egui colour slots are direct role reads. Viu keeps its resting control
 /// fill; toolkit intentionally keeps resting controls on the shared surface.
-fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> Visuals {
+fn role_visuals(
+    roles: &design::roles::Roles,
+    t: &ResolvedStyle,
+    mode: Mode,
+    high_contrast: bool,
+) -> Visuals {
     let get = |name| colour(roles.colour(name).expect("complete design roles"));
     let surface = get("surface");
     let rgba = egui::Rgba::from(surface);
@@ -368,6 +398,20 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
         state.fg_stroke.color = get(text);
         state.corner_radius = CornerRadius::same(t.radius_sm);
         state.expansion = 0.0;
+    }
+    // No separators: the role keeps its colour and paints nothing.
+    v.widgets.noninteractive.bg_stroke.width = 0.0;
+    v.widgets.inactive.weak_bg_fill = toolkit::chrome::well(get("control"), surface, get("ink"));
+    // A control is marked by its fill; high contrast adds the outline.
+    if !high_contrast {
+        for state in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            state.bg_stroke.width = 0.0;
+        }
     }
     v.window_corner_radius = CornerRadius::same(t.radius_lg);
     v.menu_corner_radius = CornerRadius::same(t.radius);

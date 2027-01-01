@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+
+connect_mail_fixture()
+$cap="https://mixviu.ai/jmap/chat"
+$wire_sessions.a.raw.capabilities[$cap]={version:1}
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true,people:false}
+$slot=$chat.key("a","chat-a")
+$chat_state.active=$slot
+$chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
+$line={id:"email-line",lineId:"line",seq:1,text:"A chat line",mine:true,state:"delivered",
+  files:[{blob:"b3:"..repeat("a",64),name:"note.txt",type:"text/plain",size:7}]}
+$chat_state.panes[$slot].lines=[$line]
+$mail_selection=[$slot]
+$mail_focus=$slot
+verify_scene("open chat, files off")
+$chat_state.panes[$slot].draft=repeat("雪",21846)
+verify_scene("chat draft exceeds the send budget")
+check(byte_length($chat_state.panes[$slot].draft)>65536,"display bounds must preserve the draft")
+$clipped=$chat_scene.model($chat_state).editor
+$oversized=$chat_scene.intent($chat_state,{id:$clipped.id,context:$clipped.properties.context,action:"submit",value:$clipped.initial},"oversized")
+check(byte_length($oversized.text)>65536,"the submitted text must retain the full draft for the limit check")
+$chat_state.panes[$slot].draft="A draft"
+$chat_state.panes[$slot].pending=merge($line,{state:"failed"})
+verify_scene("chat in trouble")
+$chat_state.files_enabled=true
+$chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
+verify_scene("open chat, files on")
+-- A block list scrolls unless it says not to.
+for $n in [1,3,4,10]
+  $many=$chat_state
+  $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})
+  $props=$chat_scene.model($many).draft_files.properties
+  check(if $n<=3 then $props.scroll==false else $props.max_height==200 and $props.scroll!=false end,to_string($n).." draft files: "..json_encode($props))
+end
+$one_file=$chat_state
+$chat_state.panes[$slot].files=[{id:1,path:"/tmp/film.mp4",state:"adding"},{id:2,path:"/tmp/film.mp4",state:"adding",percent:26,size:2000000000},
+  {id:3,path:"/tmp/film.mp4",state:"adding",percent:100,size:2000000000},{id:4,path:"/tmp/film.mp4",state:"failed",error:repeat("word ",60)}]
+verify_scene("four files in a draft")
+$texts=map(filter($chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
+check(deep_eq(slice($texts,0,3),["film.mp4 · Adding file…","film.mp4 · 1.9 GB · Adding 26%","film.mp4 · 1.9 GB · Finishing…"]),"how far each file is: "..json_encode($texts))
+check(ends_with($texts[3],"word…") and grapheme_count($texts[3])<=11+120,"a long refusal is cut: "..$texts[3])
+$chat_state=$one_file
+$closed_requester=$chat_state
+$chat_state=$chat.update_pane($chat_state,{kind:"pick_files"},0).state
+verify_scene("choosing files")
+$requester=$chat_scene.model($chat_state).chooser
+check($requester.initial.chooser.open and $chat_scene.model($chat_state).choosing,"the requester should be open")
+$picked=$chat_scene.intent($chat_state,{id:"chat-chooser",context:$requester.properties.context,action:"picked",value:["/tmp/a","/tmp/b"]})
+check($picked.kind=="add_files" and len($picked.paths)==2,"picked files should be added")
+check(not $chat_scene.model($chat.update_pane($chat_state,$picked,0).state).choosing,"picking closes the requester")
+check(not $chat_scene.model($chat.update_pane($chat_state,{kind:"open",account:"a",chatId:"other"},0).state).choosing,"another chat closes the requester")
+check($chat_scene.intent($closed_requester,{id:"chat-chooser",context:$requester.properties.context,action:"picked",value:["/tmp/a"]})==nil,
+  "a closed requester must not add files")
+$chat_state=$closed_requester
+$pane_a=$chat_state
+$view_a=$chat_scene.model($pane_a)
+$context_a=$view_a.editor.properties.context
+$pane_b=$pane_a
+$pane_b.active=$chat.key("a","chat-b")
+$pane_b.panes[$pane_b.active]=merge($chat.pane("a","chat-b","other@example.com"),{available:true,loaded:true,draft:"Chat B draft"})
+$context_b=$chat_scene.model($pane_b).editor.properties.context
+check($context_a!=$context_b,"different chats must carry different contexts")
+$intents=[
+  {id:"chat-editor",action:"set",value:"Late draft"},
+  {id:"chat-editor",action:"submit",value:"Late message"},
+  {id:"chat-send",action:"activate"},
+  {id:"chat-retry",action:"activate"},
+  {id:"chat-discard",action:"activate"},
+  {id:"chat-newer",action:"activate"},
+  {id:"chat-add",action:"activate"},
+  {id:"chat-lines",action:"scroll",value:{at_bottom:true,at_top:false}},
+  {id:"chat-draft-files",action:"choose",value:{choice:"remove_file",value:{id:1}}}
+]
+for $input in $intents
+  check($chat_scene.intent($pane_a,merge($input,{context:$context_a}))!=nil,"current intent should resolve: "..$input.id)
+  check($chat_scene.intent($pane_b,merge($input,{context:$context_a}))==nil,"previous chat intent reached the next chat: "..$input.id)
+  check($chat_scene.intent($pane_b,$input)==nil,"intent without context was accepted: "..$input.id)
+end
+
+$again=$chat.update_pane($chat.update_pane($pane_a,{kind:"close"},0).state,{kind:"open",account:"a",chatId:"chat-a"},0).state
+check($again.active==$pane_a.active,"the same chat should be open again")
+for $input in $intents
+  check($chat_scene.intent($again,merge($input,{context:$context_a}))==nil,"an intent from an earlier visit was accepted: "..$input.id)
+end
+
+$chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
+verify_scene("New Chat form")
+$form_context=$chat_scene.model($chat_state).address.properties.context
+$forms=[
+  {id:"chat-address",action:"set",value:"person@example.com"},
+  {id:"chat-new-topic",action:"set",value:"Lunch"},
+  {id:"chat-start",action:"activate"},
+  {id:"chat-new-email",action:"activate"}
+]
+$closed=$chat.update_pane($chat_state,{kind:"close"},0).state
+$reopened=$chat.update_pane($closed,{kind:"new",account:"a"},0).state
+$reopened_context=$chat_scene.model($reopened).address.properties.context
+check($form_context!=$reopened_context,"reopening must give the form a fresh context")
+for $input in $forms
+  $bound=merge($input,{context:$form_context})
+  check($chat_scene.intent($chat_state,$bound)!=nil,"current form intent should resolve: "..$input.id)
+  check($chat_scene.intent($chat_state,$input)==nil,"form accepted missing context: "..$input.id)
+  check($chat_scene.intent($closed,$bound)==nil,"closed form accepted a late intent: "..$input.id)
+  check($chat_scene.intent($reopened,$bound)==nil,"new form accepted a late intent: "..$input.id)
+end
+for $input in $intents
+  check($chat_scene.intent($chat_state,merge($input,{context:$context_a}))==nil,"hidden pane accepted a late intent")
+  check($chat_scene.intent($pane_b,merge($input,{context:$form_context}))==nil,"pane accepted the closed form's context")
+end
+print("email scene: every control resolves in each chat and mail state")
+print("email scene: chat and form intents require the current context")
+
+-- Times and days follow this desk’s clock, whatever zone the server writes.
+$noon=date_parse(date_format(time(),"%Y-%m-%dT12:00:00%:z"))
+$old=date_parse("2024-03-05T12:05:00Z")
+fn stamped($id,$at,$mine=false)
+  return {seq:1,id:"e",lineId:$id,mine:$mine,state:"delivered",text:$id,at:date_format($at,"%Y-%m-%dT%H:%M:%SZ",{utc:true})}
+end
+$rows=$chat_scene.line_rows([stamped("old",$old),stamped("eve",$noon-86400),stamped("early",$noon-86340),
+  stamped("now",$noon),{lineId:"mine",mine:true,state:"waiting",text:"Hi",at_ms:($noon+60)*1000},{lineId:"odd",mine:false,state:"delivered",text:"?",at:"soon"}],
+  "Sam",false,nil,{},$noon)
+$days=filter($rows,fn($row)=starts_with($row.id,"day:"))
+check(deep_eq(map($days,fn($row)=$row.text),[date_format($old,"%A %-d %B 2024"),"Yesterday","Today"]),"each day is named once: "..json_encode($days))
+$times=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside)
+check(deep_eq($times,[date_format($old,"%H:%M"),"12:00","12:01","12:00","12:01",""]),"each line has its time: "..json_encode($times))
+$ids=map($rows,fn($row)=$row.id)
+check(len(unique($ids))==len($ids),"row IDs are unique")
+print("chat scene: times and days pass")
+$tips=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside_tip)
+check($tips[0]==date_format($old,"%A %-d %B 2024, %H:%M:%S"),"the time tells the full date and time: "..to_string($tips[0]))
+check($tips[5]==nil,"a time that can't be told has no tooltip")
+
+-- One file: Open and Save beside the time. More: each beside its own file.
+fn with_files($names,$enabled,$transfers={})
+  $line=merge(stamped("f",$noon),{files:map($names,fn($n)={name:$n,size:53,blob:$n})})
+  return map(filter($chat_scene.message_rows($line,"Sam",$enabled,nil,$transfers,"12:00"),fn($r)=len($r.choices ?? [])>0),
+    fn($r)=[split($r.id,":")[0],map($r.choices,fn($c)=$c.label),map($r.choices,fn($c)=$c.value.index)])
+end
+check(deep_eq(with_files(["a.txt"],true),[["who",["Open a.txt","Save a.txt"],[0,0]]]),"one file has its tools beside the time")
+check(deep_eq(with_files(["a.txt","b.txt"],true),[["file",["Open a.txt","Save a.txt"],[0,0]],["file",["Open b.txt","Save b.txt"],[1,1]]]),"two files have their own tools")
+check(len(with_files(["a.txt"],false))==0,"no tools while files are off")
+print("chat scene: file tools and full times pass")

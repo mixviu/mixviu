@@ -1,23 +1,28 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Registry data adapted from the pinned gold actions/theme catalogue.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
+$kinds=require("item-kinds.mix")
 fn registry($s)
   $out=[]
+  $selection=$s.selection ?? {}
+  $mail={}
+  for $action in $kinds.catalogue("mail") $mail[$action.id]=$action end
   for $a in $base
+    if $mail[$a.id]!=nil then $a.label=$mail[$a.id].label end
     if $s.bindings[$a.id]!=nil then $a.shortcut=$s.bindings[$a.id].shortcut end
     -- The initial flags are a gold no-account readback. Connection-dependent
     -- command policy is refined alongside the full feature port.
     if $s.dialog!=nil then $a.enabled=false end
     if starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.") then $a.enabled=true end
     if $a.id=="help.macros" then $a.enabled=$s.macros_open or $s.dialog==nil end
-    if $a.id=="mail.compose" then $a.enabled=$s.composable==true and $s.dialog==nil and $s.form==nil end
+    if $a.id=="mail.compose" then $a.label="New Message";$a.enabled=$s.composable==true and $s.dialog==nil and $s.form==nil end
     if $a.id=="compose.new" then $a.enabled=($s.accounts ?? 0)>0 and $s.dialog==nil end
     if contains(["mail.flag","mail.mark_unread"],$a.id) then $a.enabled=$s.targeted==true and $s.dialog==nil and $s.form==nil end
     if contains(["mail.delete","mail.move","mail.junk","mail.not_junk"],$a.id) then $a.enabled=$s.targeted==true and $s.dialog==nil and $s.form==nil end
     if $a.id=="calendar.new_event" then $a.enabled=$s.connected and ($s.calendars ?? 0)>0 and $s.dialog==nil and $s.form==nil end
     if $a.id=="contacts.new_contact" then $a.enabled=$s.connected and ($s.books ?? 0)>0 and $s.dialog==nil and $s.form==nil end
     if starts_with($a.id,"mail.reply") or $a.id=="mail.forward" then $a.enabled=$s.reading==true and $s.dialog==nil and $s.form==nil end
-    if $a.id=="mail.send_as_new" then $a.enabled=$s.reading==true and $s.dialog==nil and $s.form==nil end
+    if $a.id=="mail.send_as_new" then $a.enabled=$s.reading==true and ($s.send_as_new ?? true) and $s.dialog==nil and $s.form==nil end
     if $a.id=="mail.flag" then $a.label=if $s.all_flagged==true then "Remove Star" else "Star" end end
     if $a.id=="mail.mark_unread" then $a.label=if $s.some_unread==true then "Mark as Read" else "Mark as Unread" end end
     if $a.id=="mail.junk" then $a.enabled=$a.enabled and $s.in_junk!=true and $s.has_junk==true;$a.label=if $s.has_junk==false then "Junk (this account has no Junk folder)" else "Junk" end end
@@ -28,6 +33,9 @@ fn registry($s)
     if contains(["view.next_account","view.previous_account"],$a.id) then $a.enabled=($s.accounts ?? 0)>1 and $s.dialog==nil end
     if $a.id=="view.reader.markdown" then $a.enabled=$s.reading==true and $s.has_text==true and $s.dialog==nil;$a.checked=$s.markdown==true end
     if $a.id=="view.attachments_inline" then $a.checked=$s.attachments_inline!=false end
+    if $selection.mixed and $mail[$a.id]!=nil and not any($selection.actions,fn($entry)=$entry.id==$a.id) then $a.enabled=false end
+    if (($selection.counts ?? {}).event!=nil or ($selection.counts ?? {}).held!=nil) and $mail[$a.id]!=nil and not $selection.mixed then $a.enabled=false end
+    if $a.id=="mail.delete" and event_delete($s) then $a.enabled=true end
     $a.reason=if $a.enabled then nil else "disabled" end
     for $axis in [["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
       $prefix="view."..$axis[0].."."
@@ -38,7 +46,48 @@ fn registry($s)
     end
     push($out,$a)
   end
+  push($out,{id:"contacts.use_home",label:"Use this account for new contacts",enabled:$s.connected==true and $s.dialog==nil and $s.form==nil,class:"intent"})
+  push($out,{id:"contacts.new_group",label:"New group",enabled:($s.books ?? 0)>0 and $s.dialog==nil and $s.form==nil,class:"intent"})
+  $allowed=$s.composable==true and $s.dialog==nil and $s.form==nil
+  push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
+  $chat=$s.chat ?? {}
+  if $chat.people then
+    push($out,{id:"email.person.show",label:"Show person",enabled:true,palette:false,class:"intent"})
+  end
+  if $chat.send then
+    push($out,{id:"mail.chat",label:"Chat",enabled:$s.reading==true and $s.dialog==nil and $s.form==nil,palette:false,class:"intent"})
+  end
+  if $chat.read or $chat.offered then
+    $commands=concat([{id:"email.chat.open",label:"Open Chat",when:"read"},{id:"email.chat.new",label:"New Chat",when:"send"}],
+      $kinds.catalogue("chat"),[{id:"email.list.show",label:"Choose Inbox View",when:"list"}])
+    for $command in $commands
+      if contains(["add","change"],$command.when) and not $chat.groups then continue end
+      $allowed=$chat[$command.when]==true and $s.dialog==nil and $s.form==nil
+      if $selection.mixed and $command.undo!=nil and not any($selection.actions,fn($entry)=$entry.id==$command.id) then $allowed=false end
+      $new=$command.id=="email.chat.new"
+      push($out,{id:$command.id,label:$command.label,enabled:$allowed,shortcut:nil,palette:$new,class:"intent",menu:if $new then "File" else nil end,
+        reason:if $allowed then nil elif $command.when=="send" and not $chat.send then "The selected account can’t send chats." else "This chat command is unavailable." end})
+    end
+  end
   return $out
+end
+fn choice_label($action,$session)
+  if $action.id=="email.chat.new" and not ($session.chat ?? {}).send then
+    return "New Chat (this account can’t send chats)"
+  end
+  return $action.label
+end
+fn for_agents($s)
+  $info={}
+  for $kind in ["mail","chat"]
+    for $action in $kinds.catalogue($kind)
+      $info[$action.id]={kind:$kind,icon:$action.icon,undo:$action.undo}
+    end
+  end
+  return map(registry($s),fn($action)=merge($action,$info[$action.id] ?? {}))
+end
+fn palette($s)
+  return map(filter(registry($s),fn($a)=$a.palette!=false),fn($a)={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled and $a.id!="view.search"})
 end
 $repeating=["view.next_account","view.previous_account","mail.delete","mail.junk","mail.not_junk"]
 fn binding_defaults() return $base end
@@ -52,8 +101,12 @@ fn shortcuts($s)
   end
   return $out
 end
+fn event_delete($s)
+  $counts=($s.selection ?? {}).counts ?? {}
+  return ($counts.event!=nil or $counts.held!=nil) and $s.dialog==nil and $s.form==nil
+end
 fn menus($s)
-  $actions=registry($s);$by={};for $a in $actions $by[$a.id]={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut} end
+  $actions=registry($s);$by={};for $a in $actions $by[$a.id]={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut} end
   $theme=[];$last=nil
   for $a in $actions
     if not (starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode.") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.")) then continue end
@@ -63,13 +116,14 @@ fn menus($s)
   end
   $groups=[
     {name:"File",groups:[["file.refresh"],["file.accounts"],["file.quit"]]},
-    {name:"Mail",groups:[["mail.compose"]]},
     {name:"Message",groups:[["mail.reply","mail.reply_all","mail.forward","mail.send_as_new"],["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],["mail.flag","mail.mark_unread"],["mail.junk","mail.not_junk"],["mail.move","mail.delete"],["mail.print","mail.attachments","mail.save_attachments"]]},
     {name:"Calendar",groups:[["calendar.new_event"]]},
-    {name:"Contacts",groups:[["contacts.new_contact"]]},
+    {name:"Contacts",groups:[["contacts.new_contact","contacts.new_group"],["contacts.use_home"]]},
     {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
+  $new=if $by["email.chat.new"]!=nil then ["mail.compose","email.message.new","email.chat.new"] else ["mail.compose"] end
+  $groups[0].groups=concat([$new],$groups[0].groups)
   for $menu in $groups
     $children=[];$first=true
     for $group in $menu.groups

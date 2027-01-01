@@ -4,6 +4,87 @@
 $op=require("operations.mix");$states=require("state.mix");$registry=require("registry.mix");$store=require("storage.mix")
 $journal=require("journal.mix")
 $macros=require("macros.mix")
+$record=require("recording.mix")
+fn recording_completed($s,$d)
+  $out=$d.body;$held=$s.pending_reply;$op_name=$s.job
+  $s.busy=false;$s.job=nil;$s.pending=nil;$s.pending_reply=nil
+  $ok=$d.rc==0 and $out.rc==0
+  if $op_name=="record-start" then
+    $edge=$s.record_edge;$s.record_edge=nil
+    if $ok then
+      $s.take=$out.take;$s.record_phase="recording";$s.status="Recording…"
+      if $held!=nil then viu_reply("send",$held,0,$states.info($s)) end
+      if $s.record_close then return $op.record_stop($s) end
+      if $edge!=nil then return $op.record_event($s,$edge) end
+    else
+      $code=$out.error_code ?? "FAILED"
+      $message=$out.message ?? "The recording could not start"
+      $s.status=if $code=="record_busy" then "Another recording is already running" elif $out.cancelled or contains($message,"selection cancelled") then "Recording cancelled" else $message end
+      if $out.uncertain or $d.rc!=0 then
+        $s.record_phase="checking";$s.status="Checking whether the recording started"
+        $s=$op.recover_recording($s,false)
+      else $s=$op.forget_recording($s) end
+      if $held!=nil then
+        if $s.record_phase=="recording" then viu_reply("send",$held,0,$states.info($s))
+        else viu_reply("send",$held,10,{error_code:$code,message:$message,hint:$op.record_hint($s,"screenshot.record.start",$code)}) end
+      end
+      if $s.record_close then
+        if $s.record_phase=="recording" then return $op.record_stop($s) end
+        if $s.record_phase=="checking" then
+          return $op.raise_window($op.warn_close($s))
+        end
+        $s=$op.perform($s,{op:"quit"})
+      end
+    end
+  elif $op_name=="record-stop" then
+    if $ok then
+      if $out.terminal.error!=nil then
+        $s.record_error=$out.terminal.error;$s.record_reason=$record.reason($s.record_error)
+        eprint("Screenshot recording ended: "..$s.record_error)
+      end
+      $s.take.recovery_path=$out.terminal.recovery_path ?? $s.take.recovery_path
+      $s=$op.raise_window($s)
+      if $out.terminal.manual_cleanup_required then
+        $s.take.stopped=true;$s.record_close=false
+        $s.record_phase="checking";$s.status="The compositor could not close the take safely. The take was kept."
+      elif $s.record_recovery and $record.take_source($s.take)!=nil then
+        $s.record_recovery=false
+        $s=$op.record_waiting($s,"A previous recording was kept. Try again or discard it.")
+      else
+        $s.record_recovery=false
+        $s=$op.record_video($s)
+      end
+    else
+      -- Ask how it is now. Just going on as recording, the window could never close without an answer.
+      $close=$s.record_close;$s.record_close=false
+      $s.record_phase="checking";$s=$op.recover_recording($s,false,true)
+      if contains(["recording","checking"],$s.record_phase) then $s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.") end
+      if $close then
+        $told=$s.record_phase=="checking" and $s.record_warned==$s.take.id
+        if $s.record_phase=="idle" or $told then return $op.perform($s,{op:"quit"}) end
+        if $s.record_phase=="checking" then $s=$op.warn_close($s) end
+        return $op.raise_window($s)
+      end
+    end
+  elif $ok then
+    $s=$op.forget_recording($s)
+    if $out.empty then $s.status="Nothing was recorded"
+    else
+      if $out.source_error!=nil then
+        $s.record_error=$out.source_error;$s.record_reason=$record.reason($out.source_error)
+        eprint("Screenshot recording source: "..$out.source_error)
+      end
+      $s=$states.replace_document($s,nil,nil,$out.path,nil,nil,$out.preview)
+      $s.video={path:$out.path,seconds:$out.seconds,bytes:$out.bytes,width:$out.width,height:$out.height}
+      $s.status=$s.record_reason ?? "Video ready"
+    end
+    if $s.record_close then $s=$op.perform($s,{op:"quit"}) end
+  else
+    $s.record_progress=nil
+    $s=$op.record_waiting($s,if $out.error_code=="CANCELLED" then "Video cancelled. The take was kept." else "Could not make the video. The take was kept. "..($out.message ?? "") end)
+  end
+  return $s
+end
 fn completed($s,$d,$service)
   if $d.tag.id=="screenshot-raise" then return $s end
   if starts_with($d.tag.id,"screenshot-macro-") then return $macros.completed($s,$d) end
@@ -12,15 +93,16 @@ fn completed($s,$d,$service)
     if not ($s.rendering ?? false) or $d.tag.owner!=$s.render_revision then return $s end
     $s.rendering=false
     if $d.rc==0 and $d.body.rc==0 then
-      if $s.handle==$s.render_handle and $s.revision==$s.render_revision then
-        if $s.preview!=nil then try remove($s.preview) catch $m end end
-        $s.preview=$d.body.path
+      if not $s.quitting and $s.handle==$s.render_handle and $s.revision==$s.render_revision then
+        $s=$states.retire_preview($s)
+        $s.preview=$d.body.path;$s.preview_revision=$s.revision
       else try remove($d.body.path) catch $m end end
     end
-    if $s.handle!=nil and $s.revision!=$s.render_revision then $s=$op.render($s) end
+    if not $s.quitting and $s.handle!=nil and $s.revision!=$s.render_revision then $s=$op.render($s) end
     return $s
   end
   if not $s.busy or $d.tag.owner!=$s.serial then return $s end
+  if starts_with($s.job ?? "","record-") then return recording_completed($s,$d) end
   $out=$d.body;$held=$s.pending_reply;$pending=$s.pending
   $s.busy=false;$s.job=nil;$s.pending=nil;$s.pending_reply=nil
   $rc=if $d.rc==0 then $out.rc else 10 end
@@ -28,6 +110,7 @@ fn completed($s,$d,$service)
     if contains(["capture","open"],$out.op) then
       $s=$states.replace_document($s,$out.handle,$out.document,$out.path,if $out.op=="capture" then $out.metadata else nil end,if $out.op=="capture" then $out.path else nil end,$out.preview)
       $s.revision=($s.revision ?? 0)+1
+      $s.preview_revision=$s.revision
       $s.status=if $out.op=="capture" then "Screenshot ready" else "Ready" end
     elif $out.op=="export" then
       $doc=viu_document("saved",{handle:$s.handle});$s.document=$doc.document
@@ -55,6 +138,13 @@ fn completed($s,$d,$service)
   if $s.ui.dialog==nil and $s.after!=nil then
     $after=$s.after;$s.after=nil;$s=$op.request($s,$after)
   end
+  if $s.record_phase=="recording" then
+    if $s.record_close then return $op.record_stop($s) end
+    if $s.record_edge!=nil then
+      $edge=$s.record_edge;$s.record_edge=nil
+      return $op.record_event($s,$edge)
+    end
+  end
   return $s
 end
 fn shown_path($path)
@@ -67,11 +157,10 @@ fn canvas($s,$a)
   $v=$a.value
   if $a.action=="pan" then $s.ui.pan.x=$s.ui.pan.x+$v.x;$s.ui.pan.y=$s.ui.pan.y+$v.y;return $s end
   if $a.action=="zoom" then $s.ui.zoom=clamp($s.ui.zoom*$v.factor,0.1,8);return $s end
-  $s.view_scale=$v.scale
   $points=if $a.action=="pick" then [$v.point,$v.point] else $v.points end
   $first=$points[0];$last=$points[len($points)-1];$tool=$s.ui.tool
   if $tool=="select" then
-    $hit=viu_document("hit",{handle:$s.handle,point:$first,tolerance:6/$v.scale});$s.ui.selected=$hit.id
+    $hit=viu_document("hit",{handle:$s.handle,point:$first,tolerance:$registry.hit_tolerance/$v.scale});$s.ui.selected=$hit.id
     if $a.action=="gesture" and $hit.id!=nil then
       $r=$op.edited($s,"move",{id:$hit.id,dx:$last.x-$first.x,dy:$last.y-$first.y});$s=$r.state
     end
@@ -104,7 +193,9 @@ end
 fn intent($s,$a)
   $s.origin=if $a.id=="gold-menu" then $a.value.origin ?? "menu" else "ui" end
   try
-    if $a.action=="command" then $r=$op.execute($s,$a.value.command,nil,false);$s=$r.state
+    -- The drag handle is not an action: a click only says what it is for.
+    if $a.action=="command" and $a.value.command=="file.drag" then $s.status=if $s.video==nil then "Drag this handle onto another app to give it the picture" else "Drag this handle onto another app to give it the video" end
+    elif $a.action=="command" then $r=$op.execute($s,$a.value.command,nil,false);$s=$r.state
     elif $a.id=="preview" then $s=canvas($s,$a)
     elif $a.id=="macros" then $s.ui.macros_open=false
     elif $a.id=="dialog" then
@@ -125,6 +216,26 @@ fn intent($s,$a)
     $s.status=$message
   end
   return $s
+end
+fn drag_started($s,$a)
+  for $path in $a.paths
+    if $path==$s.preview then $s.transfers[$path]=($s.transfers[$path] ?? 0)+1 end
+  end
+  return $s
+end
+fn drag_ended($s,$a)
+  for $path in $a.paths
+    if has_key($s.transfers,$path) then
+      $s.transfers[$path]=$s.transfers[$path]-1
+      if $s.transfers[$path]==0 then $s.transfers=delete($s.transfers,$path) end
+      if $a.result=="dropped" then $s=$states.retain_drop($s,$path)
+      elif $s.quitting or $path!=$s.preview then $states.discard($s,$path) end
+    end
+  end
+  if $a.result=="dropped" then
+    $s.status=if $s.video==nil then "Picture dropped" else "Video dropped" end
+  else $s.status="Drag cancelled" end
+  return $states.prune_drops($s)
 end
 fn key($s,$a)
   $s.origin="shortcut"

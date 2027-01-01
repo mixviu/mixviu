@@ -24,6 +24,49 @@ pub fn follow_occlusion(ctx: &egui::Context) {
     crate::window_frame::hidden_input(ctx);
 }
 
+fn window_hidden_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("toolkit.window-hidden", viewport))
+}
+
+fn window_shown_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("toolkit.window-shown", viewport))
+}
+
+/// What the compositor said last: minimised, covered or on no screen. True
+/// when this shows a window that was hidden.
+#[doc(hidden)]
+pub fn set_window_hidden(
+    data: &mut egui::util::IdTypeMap,
+    viewport: egui::ViewportId,
+    hidden: bool,
+) -> bool {
+    let key = window_hidden_key(viewport);
+    let shown = !hidden && data.get_temp::<bool>(key) == Some(true);
+    data.insert_temp(key, hidden);
+    if shown {
+        let times = data.get_temp_mut_or_default::<u64>(window_shown_key(viewport));
+        *times = times.wrapping_add(1);
+    }
+    shown
+}
+
+/// Nobody can see this window. It needs no opt-in and changes no painting: an
+/// app can use it to leave out work that is only for the eye. It is false when
+/// the compositor has not said, so that work is never left out by mistake.
+pub fn window_hidden(ctx: &egui::Context) -> bool {
+    let key = window_hidden_key(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
+}
+
+/// How many times this window was shown again after it was hidden, or its
+/// follower ended, after which nobody can say that it is hidden. No pass runs
+/// when a window is hidden, so an app that rests can miss that it was; the
+/// count tells it afterwards.
+pub fn times_shown(ctx: &egui::Context) -> u64 {
+    let key = window_shown_key(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<u64>(key)).unwrap_or_default()
+}
+
 /// Only opted-in native windows can advance background drive gestures.
 pub(crate) fn background_input(ctx: &egui::Context) -> bool {
     let key = egui::Id::unique(("toolkit.follow-occlusion", ctx.viewport_id()));
@@ -33,12 +76,16 @@ pub(crate) fn background_input(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Install root-window integration while retaining the native window owner.
-/// This is a no-op without the optional shadow feature or on other backends.
+/// Install frame tracking for a native surface without a winit shadow owner.
+pub fn initialise_frame(ctx: &egui::Context) {
+    crate::window_frame::install(ctx);
+}
+
+/// Install frame tracking and retain the root window for native shadows.
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::Window>>) {
     if let Some(window) = window {
-        crate::window_frame::install(ctx);
+        initialise_frame(ctx);
         crate::shadow::install(ctx, window);
     }
 }
@@ -46,7 +93,7 @@ pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::
 #[cfg(not(all(target_os = "linux", feature = "shadow")))]
 pub fn initialise_window<W>(ctx: &egui::Context, window: Option<Arc<W>>) {
     if window.is_some() {
-        crate::window_frame::install(ctx);
+        initialise_frame(ctx);
     }
 }
 

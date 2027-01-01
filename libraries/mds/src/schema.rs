@@ -34,6 +34,7 @@ const DATA_V1_6_SQL: &str = include_str!("schema/v1_6.sql");
 const DATA_V1_7_SQL: &str = include_str!("schema/v1_7.sql");
 const DATA_V1_8_SQL: &str = include_str!("schema/v1_8.sql");
 const DATA_V1_9_SQL: &str = include_str!("schema/v1_9.sql");
+const DATA_V1_10_SQL: &str = include_str!("schema/v1_10.sql");
 const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 
 /// Latest per-set `data.sqlite` schema version.
@@ -64,7 +65,8 @@ const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 ///   v10 — v1.9 (mail_retrain_outbox.created_us: microsecond enqueue
 ///        instant so maild can supersede only the queued rows OLDER than
 ///        an inline training event; NULL on pre-existing rows).
-const DATA_LATEST: u32 = 10;
+///   v11 — v1.10 (nullable mail_envelopes.verified_from).
+pub(crate) const DATA_LATEST: u32 = 11;
 const BLOBS_LATEST: u32 = 1;
 
 pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
@@ -85,6 +87,7 @@ pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
             8 => Some(DATA_V1_7_SQL),
             9 => Some(DATA_V1_8_SQL),
             10 => Some(DATA_V1_9_SQL),
+            11 => Some(DATA_V1_10_SQL),
             _ => None,
         },
     )
@@ -304,6 +307,39 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "missing v1.1 index {idx}");
         }
+    }
+
+    #[test]
+    fn data_migration_preserves_unknown_item_sidecar() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        set_pragmas(&conn).unwrap();
+        conn.execute_batch(DATA_V1_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 1u32).unwrap();
+        conn.pragma_update(None, "application_id", DATA_APPLICATION_ID)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO item (id, blob_hash, size_bytes, received_at)
+             VALUES ('line-item', 'deadbeef', 42, 0);
+             CREATE TABLE extension_receipts (
+                 id TEXT PRIMARY KEY, item_id TEXT REFERENCES item(id) ON DELETE SET NULL
+             );
+             INSERT INTO extension_receipts VALUES ('receipt', 'line-item');",
+        )
+        .unwrap();
+
+        apply_data_migrations(&mut conn).unwrap();
+        let item = || {
+            conn.query_row(
+                "SELECT item_id FROM extension_receipts WHERE id='receipt'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(item().as_deref(), Some("line-item"));
+        conn.execute("DELETE FROM item WHERE id='line-item'", [])
+            .unwrap();
+        assert_eq!(item(), None);
     }
 
     /// Simulate an existing v1 database (built by a prior release that
@@ -1017,6 +1053,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn old_envelopes_have_no_verified_from_after_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mail_envelopes DROP COLUMN verified_from;
+             PRAGMA user_version = 10;
+             INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
+             INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.com');",
+        )
+        .unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        let proof: Option<String> = conn.query_row(
+            "SELECT verified_from FROM mail_envelopes WHERE item_id='i1' AND from_addr='old@example.com'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(proof, None);
+    }
+
     /// v9→v10 adds a nullable `created_us`; rows queued before the
     /// migration keep NULL (read by maild as "older than any event").
     #[test]
@@ -1057,7 +1113,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, DATA_LATEST);
         let old: Option<i64> = conn
             .query_row(
                 "SELECT created_us FROM mail_retrain_outbox WHERE stamp_id = 's1';",

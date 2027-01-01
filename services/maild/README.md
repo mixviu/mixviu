@@ -21,6 +21,29 @@ worker; parser nesting tests require the workspace's patched mail-parser.
 
 ## JMAP front doors
 
+The `https://mixviu.ai/jmap/pim` capability advertises `Item/query`.
+It gives one keyset-paged list of mail, chats and events on each requested
+side of the server's `now`. Ahead contains events until they end and held
+sends until they leave. Past contains mail and chats, with events for a
+person or for `show: ["event"]`. An event has one row per side, with the
+occurrence's original local start when the event repeats. An all-day event
+has `start: {date}`. A text search covers mail and chats.
+
+The first page of each side includes a total, capped at 200 for text searches.
+The opaque cursor carries the side, filters and clock for that page. A page
+can have a cursor even if it has fewer rows than requested or no rows. The
+reply includes event index bounds and readiness, push tokens for `Email`,
+`Chat`, `Calendar`, `CalendarEvent` and `EmailSubmission`. The first ahead
+page includes `nextChange` in Unix milliseconds so the client can refresh
+when the earliest ahead event ends.
+Set the account's default calendar zone through `Account/set` with an IANA
+name or `null` to inherit the server zone.
+Held sends use the source Email id for the row and the submission id for
+`held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
+new Email id.
+Mail rows whose previews read only the first 1 MiB carry
+`attachmentsPartial: true` if the attachment list may be incomplete.
+
 Email/set composition from bodyValues supports plain ASCII dot-atom
 `local@domain` addresses, including plus-addressing. Quoted local parts,
 domain literals such as `user@[192.0.2.1]`, and SMTPUTF8/EAI addresses are
@@ -69,7 +92,136 @@ when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
 
+## Local chat addresses
+
+Chat is on by default for each mailbox, and an operator can set `accounts.chat`
+to `false` with `maild.props.set` and `merge=patch`.
+The change takes effect immediately, leaves mail and chat history intact, and
+asks local chat senders in the same chat group to use email.
+Set `accounts.chat` back to `true` to resume chat with new lines.
+
+Two people on one maild can chat using their mailbox addresses or exact,
+enabled aliases that each lead to one local mailbox. A mailbox takes
+precedence when an address is also an alias key. Catch-alls, disabled aliases,
+aliases with several targets and aliases without a local mailbox target get
+the same refusal as an unknown address. A temporary alias store error asks
+the client to retry.
+
+Send a first line with the `https://mixviu.ai/jmap/chat` property of
+`Email/set`. The `from` address is optional and defaults to your mailbox.
+An explicit `from` must belong to your mailbox.
+
+```json
+{
+  "https://mixviu.ai/jmap/chat": {
+    "from": "alice@example.net",
+    "to": "sales@example.org",
+    "lineId": "b0d6724a-6f60-44ae-a199-0b81463eec4b",
+    "text": "Are you free this afternoon?"
+  }
+}
+```
+
+`Chat/lookup` takes the same `to` and optional `from`. Use `topic` and
+`lineId` together to recover a chat after losing the response to its first
+send. A recovery hit uses no slot while the account is below the limit of 30
+lookups per minute. Once the limit is reached, every lookup returns `rateLimit`.
+A standing chat has no topic and belongs to one pair of
+addresses and the mailboxes behind them.
+Writing to `sales@example.org` and to its mailbox starts two standing chats.
+A contact with both addresses can query both in one mixed `Email/query`
+using the chat property's `person` list.
+
+Later lines supply the chat `id`, their own UUID `lineId` and `text`. The
+chat keeps its first addresses in both directions. `Chat/get` gives the
+caller's `myAddress` and the peer's chat address. An alias appears without the
+mailbox's display name. `Chat/lines` gives `from` and `to` on lines in chats
+that use an alias. Mail headers, mixed list rows, sorting, search and
+`Chat/people` also use the chat addresses.
+
+Every send, including a retry, checks that both addresses still lead to the
+same mailboxes and that the domains of both addresses and both mailboxes
+share the sender's `chat_group`. A limited account's recipient list checks the
+address used in the chat. An alias to your own mailbox counts as yourself.
+Removing, disabling or repointing an alias leaves its chat readable. If the
+alias moves to another mailbox, a first line starts a separate chat. Bringing
+back the original mapping restores sending in the old chat. Retry a failed
+line with its original UUID and content. Rate limits, quota and read marks
+belong to the mailboxes.
+
+Group sends and lookups accept mailbox addresses, including between machines. An alias pair cannot be
+promoted to a group. Local pair lookup only resolves targets on this maild,
+so an alias cannot start a chat between machines.
+
+## Files in chats
+
+People can send each other files of any size in chats. This is off until the
+node's Mix config turns it on (standalone config has the same key at its top
+level):
+
+```mix
+maild: {
+    files: true
+}
+```
+
+The files themselves are in blobd, which must run on the same node and must have
+no lane. While it doesn't answer or has a lane, the session leaves out the
+account capability `https://mixviu.ai/jmap/files`, and the rest of maild works
+as before. Before you turn files on:
+
+- set blobd's limits for the store and for one owner. Each account is an owner
+  of its own, and those limits are all that bounds what it can keep;
+- maild must be able to read blobd's files through the group `blob`;
+- uploads land in `MAILD_STAGE_DIRECTORY` first, or else in `stage` beside the
+  database. blobd must be able to read it, and it belongs on the file system of
+  blobd's store, so that taking a file over costs no second copy. maild empties
+  it when it starts.
+
+Files are off by default because blobd trusts every program on the node's Bus:
+any of them can list these pins, take them away and so have files deleted. Leave
+files off on a node where other people can use the Bus, such as a shared or
+demonstration desk.
+
+maild pins each file for every account that has it in a chat line, and for 24
+hours after an upload. It gives the pin back when the last of these is gone, also
+after files are turned off again. A deleted account's files go the same way.
+
+The warning "an account with files is not in the accounts database" means that
+an account's mail store has files, but the accounts database neither has that
+account nor recorded its deletion. Most likely it is the wrong database, or an
+old copy. maild then gives back none of that account's files: they stay in blobd
+and count as that owner's. With the right database, the next start of maild goes
+on as usual. For an account that is gone for good there is no supported way yet
+to give them back.
+
+An account can have four uploads in progress, and they count against its share.
+Each may take ten minutes and the time its length needs at 256 KiB a second. A
+download may take ten minutes and the time that the bytes sent so far need at
+64 KiB a second, so one that the client doesn't read ends after about ten
+minutes. The client can go on with a range. Until a download ends, its file
+counts in the account's share, also when it has been deleted.
+
 ## Ingress authentication
+
+Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`
+property by default or by name. It is null unless maild verified the single
+From address at delivery. An empty envelope sender (`MAIL FROM:<>`) marks
+automatic mail and always gives null, even if DKIM passes or a local
+account may send as that address. A verified result contains the lower-case
+`address` and `how`. For `local`, the submitting account may send as that address.
+For outside mail, **verification proves the domain, not the person**.
+The exact From domain must pass DKIM with From, To, Cc and Subject named
+in the signature, even when a field is absent, or pass MAIL FROM SPF.
+The signature must also cover `Date` and every Content-Type,
+Content-Transfer-Encoding, Content-Disposition, Sender and Bcc line of the
+mail's own header: they decide how the signed body is read and which people
+are shown, so whoever holds the mail could otherwise change what it says. Its
+`Date` may be at most 7 days before the arrival and 1 day after it.
+DKIM takes precedence when the header block has unambiguous field names
+and boundaries. Addresses use lower-case DNS A-labels for the domain.
+Copies and moves within the account retain the result.
+Uploads, imports, APPEND and older messages have no result.
 
 SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
 configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
@@ -110,3 +262,11 @@ exact matching. Token ingress applies opted-in sender checks before 250 and
 emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
 message bytes and verifier_call_succeeded), including failed verifier calls. It never keys
 this work or the measurement on token validity.
+
+### `maild.submit`
+
+Mail sent with the Bus command `maild.submit` has `verifiedFrom` set to
+null on local delivery, including queue retries. The command names an
+account without signing in to it.
+Mail sent to another machine is signed with the domain's DKIM key like its
+other mail and is verified there as mail from that domain.

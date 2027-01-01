@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- version: 0.1.0
+-- Standalone job entry for the pane owner.
+$email_protocol_transport={tokens:{},ambiguous:true}
+$chat_protocol=require("protocol.mix")
+$chat_wire=require("chat-wire.mix")
+on job.run
+  $a=$event.args
+  try
+    $session=$a.session ?? $chat_protocol.connect($a.entry)
+    $answer=$chat_wire.execute($a.entry,$session,$a.op,$a.args)
+    $answer.session=$chat_protocol.receipt($a.entry,$session)
+    reply(0,json_encode($answer))
+  catch $message
+    reply(0,json_encode($chat_wire.failure("CHAT_TRANSPORT")))
+  end
+end

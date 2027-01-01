@@ -25,6 +25,11 @@ answers with, except that mix names itself `mix` rather than its crate
 machine-readably (`component`, `version`, `git_sha`, `git_sha_full`,
 `git_dirty`, `build_time`).
 
+A debug build answers all zeros for the sha, `unknown` for the build time and
+`false` for `git_dirty` whatever the tree holds, so that a new commit alone
+rebuilds nothing. Set `MIX_BUILD_STAMP=1` in Cargo's environment to stamp one.
+Release profiles are always stamped.
+
 Release builds can set `MIX_RELEASE_VERSION` in Cargo's environment. After
 trimming, the value can be up to 64 bytes of printable ASCII without spaces
 or quotes. A non-empty value produces
@@ -289,7 +294,7 @@ word (after skipping `KEY=VALUE` env prefixes and expanding any alias) routes
 the line:
 
 1. **Starts with `$`** → Mix code (e.g. `$x = 1`), with a shell-chain fallback.
-2. **A Mix statement-keyword head** (`print`, `if`, `for`, `send`, `function`, `try`, …) → Mix, also with the shell-chain fallback. `true` / `false` / `nil` are deliberately **not** keyword heads (since 0.21.0): a bare `true` or `false` line routes to `/usr/bin/{true,false}` so `false` exits **1** like every shell, and `nil` (no external binary) falls through to the Mix parse. Inside Mix source the lexer still owns all three literals (`$x = true`).
+2. **A Mix statement-keyword head** (`print`, `if`, `for`, `send`, `on`, `function`, `try`, …) → Mix, also with the shell-chain fallback. `true` / `false` / `nil` are deliberately **not** keyword heads (since 0.21.0): a bare `true` or `false` line routes to `/usr/bin/{true,false}` so `false` exits **1** like every shell, and `nil` (no external binary) falls through to the Mix parse. Inside Mix source the lexer still owns all three literals (`$x = true`).
 3. **A shell builtin head** (`cd`, `pushd`, `popd`, `history`, `exit`, `exec`, `which`, `type`, `jobs`, `mix`, …) → shell dispatch.
 4. **A tight-hyphenated command-shaped head** (`mix-comp`, `systemd-nspawn`) → external command before Mix can parse it as subtraction, whether or not it is on `PATH`. The rule is statement-head-only and requires an ASCII letter/`_` start with only ASCII letters/digits/`_`/`-`; spaced `a - b`, sigil/numeric subtraction, and expression-position `print(a-b)` stay Mix. Scope does not affect the decision: bare `a` is the string `"a"`, not `$a`, so `a-b` remains a command when `$a` is live.
 5. **First word found on `PATH` or is a path** (`./x`, `/bin/ls`) → external command (design principle: shell-first). Routing is head-first — `&&` / `||` / `;` never force the shell path by themselves: a Mix-keyword head with a chain stays Mix (Mix has native statement chaining), an external head parses the chain on the shell path.
@@ -463,11 +468,11 @@ $ mix --no-prelude -c 'print("" .. range(1, 3))'   # range is a builtin, still w
 [1, 2, 3]
 ```
 
-The prelude source is `mix-lib-mix/std/prelude.mix`, compiled into the binary.
-A user override at `<base>/prelude.mix` is honoured if it exists, where `<base>`
-is `$MIX_SRC` when that variable is set, otherwise `$MIX_ROOT`. (Setting
-`$MIX_SRC` *replaces* the base — `$MIX_ROOT/prelude.mix` is then not consulted.)
-Otherwise the built-in prelude is used.
+The prelude source is `libraries/mix/std/prelude.mix`, compiled into the binary.
+A `prelude.mix` of your own replaces it, if there is one in the configuration
+directory: `$MIX_ETC` when that is set, else `$MIX_ROOT/etc` when that is set,
+else `~/.config/mix`. Without a `$HOME` it is always the built-in one.
+`mix config` says which prelude a new run takes.
 
 ## `--check` — syntax check without running
 

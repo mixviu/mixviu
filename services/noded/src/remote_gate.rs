@@ -29,6 +29,7 @@ const LOCAL_ONLY: &[&str] = &[
     "noded.actions",
     "noded.execute",
     "noded.remote.status",
+    "noded.commands.owner",
     "noded.history.identities",
     "noded.observe.start",
     "noded.observe.stop",
@@ -104,8 +105,12 @@ fn sensitive(command: &str) -> bool {
 
 // Chat between two maild. Exact names: a new one is a decision of its own.
 const MAILD_PEER: &[&str] = &[
+    "maild.peer.change",
+    "maild.peer.consent",
+    "maild.peer.group",
     "maild.peer.hello",
     "maild.peer.line",
+    "maild.peer.list",
     "maild.peer.person",
     "maild.peer.withdraw",
 ];

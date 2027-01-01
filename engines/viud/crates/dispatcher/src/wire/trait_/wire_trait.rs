@@ -14,6 +14,10 @@ use smithay::xwayland::X11Surface;
 /// source; extensible — more origins (xdg-activation, urgency, etc.) will be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivationOrigin {
+    /// A returning window or a transient waiting for Xwayland association.
+    Map,
+    /// A first-map launch grant waiting for the Human keyboard guard to lift.
+    LaunchMap,
     /// A granted, fresh, one-shot xdg activation token.
     Token,
     /// Authenticated local operator Bus action.

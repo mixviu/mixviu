@@ -111,6 +111,10 @@ pub trait Rows {
     /// Row `row`'s stable key (the selection holds keys).
     fn key(&self, row: usize) -> String;
 
+    fn form(&self, _row: usize) -> RowForm<'_> {
+        RowForm::Item
+    }
+
     /// Row `row`'s cell in column `column` (a [`Column::id`]).
     fn cell(&self, row: usize, column: &str) -> Cell;
 
@@ -124,6 +128,16 @@ pub trait Rows {
         false
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowForm<'a> {
+    Item,
+    Divider(&'a str),
+    Action { id: &'a str, label: &'a str },
+}
+
+mod viewport;
+use viewport::Viewport;
 
 /// One row of [`TextRows`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -178,13 +192,30 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-fn metrics(density: Density) -> design::collection::Metrics {
+pub fn metrics(density: Density) -> design::collection::Metrics {
     match density {
         Density::Compact => design::collection::COMPACT,
         Density::Comfortable => design::collection::COMFORTABLE,
     }
 }
 
+pub fn cell_font(
+    ui: &Ui,
+    metrics: design::collection::Metrics,
+    weak: bool,
+    strong: bool,
+) -> FontId {
+    let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
+    if strong {
+        crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
+    } else {
+        body
+    }
+}
+
+pub fn cell_insets(metrics: design::collection::Metrics, markers: usize) -> f32 {
+    2.0 * metrics.pad + markers as f32 * (metrics.icon + metrics.gap)
+}
 /// The height of one row, including any room needed by accessibility text scaling.
 pub fn row_height(ui: &Ui, density: Density) -> f32 {
     collection::height(ui, metrics(density))
@@ -236,6 +267,11 @@ struct Pass<'p> {
     body: f32,
     focused: bool,
     scroll_to: Option<usize>,
+    scroll_offset: Option<f32>,
+    forms: &'p [RowForm<'p>],
+    tops: &'p [f32],
+    action_focus: Option<usize>,
+    viewport_id: Id,
 }
 
 /// A table over one page of rows. Build it each frame from the app's
@@ -246,6 +282,10 @@ pub struct DataTable<'a> {
     state: &'a TableState,
     total: Total,
     strings: Option<&'a Strings>,
+    column_label: Option<&'a dyn Fn(&str) -> String>,
+    viewport: Option<(&'a str, Option<&'a str>, bool)>,
+    scroll_anchor: Option<&'a str>,
+    empty_tail: Option<&'a str>,
     allow_unsorted: bool,
     selection: SelectionMode,
     page_sizes: &'a [u32],
@@ -285,6 +325,10 @@ impl<'a> DataTable<'a> {
             state,
             total: Total::Unknown { more: false },
             strings: None,
+            column_label: None,
+            viewport: None,
+            scroll_anchor: None,
+            empty_tail: None,
             allow_unsorted: false,
             selection: SelectionMode::Single,
             page_sizes: &[],
@@ -339,6 +383,32 @@ impl<'a> DataTable<'a> {
     /// The app's catalogue, for the column labels (else the toolkit's).
     pub fn strings(mut self, strings: &'a Strings) -> Self {
         self.strings = Some(strings);
+        self
+    }
+
+    /// Display plain column text supplied by a scene, without compiling it
+    /// as a translation catalogue.
+    pub fn column_labels(mut self, label: &'a dyn Fn(&str) -> String) -> Self {
+        self.column_label = Some(label);
+        self
+    }
+
+    /// Keep the viewport by row key. A new table key optionally opens at a
+    /// named row. Near-end notifications are opt-in.
+    pub fn viewport(mut self, key: &'a str, start: Option<&'a str>, near_end: bool) -> Self {
+        self.viewport = Some((key, start, near_end));
+        self
+    }
+
+    /// Prefer this row to the first visible row if it is already on screen.
+    pub fn scroll_anchor(mut self, key: Option<&'a str>) -> Self {
+        self.scroll_anchor = key;
+        self
+    }
+
+    /// Empty-state text below the last row, outside the selectable rows.
+    pub fn empty_tail(mut self, text: &'a str) -> Self {
+        self.empty_tail = Some(text);
         self
     }
 
@@ -398,18 +468,45 @@ impl<'a> DataTable<'a> {
     pub fn show(mut self, ui: &mut Ui, rows: &dyn Rows) -> Vec<TableEvent> {
         let mut events = Vec::new();
         let mut context = self.context.take();
-        let columns = self.state.visible(self.columns);
+        let mut columns = self.state.visible(self.columns);
+        if columns.is_empty() {
+            let Some(first) = self.columns.first() else {
+                return events;
+            };
+            columns.push(first.clone());
+        }
         let builder = UiBuilder::new().id_salt(("toolkit.datatable", self.id));
         ui.scope_builder(builder, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
                 node.set_label(self.id);
-                node.set_row_count(rows.len());
+                node.set_row_count((0..rows.len()).filter(|row| rows.form(*row) == RowForm::Item).count());
                 node.set_column_count(columns.len());
             });
             let height = row_height(ui, self.state.density);
             let keys: Vec<String> = (0..rows.len()).map(|row| rows.key(row)).collect();
+            let forms: Vec<_> = (0..rows.len()).map(|row| rows.form(row)).collect();
+            let inline = forms.iter().any(|form| *form != RowForm::Item);
+            let small = row_height(ui, Density::Compact);
+            let mut tops = vec![0.0];
+            for form in &forms {
+                tops.push(tops.last().copied().unwrap_or(0.0) + if *form == RowForm::Item { height } else { small });
+            }
             let focus = focus_id(self.id);
+            let viewport_id = ui.make_persistent_id("viewport");
+            let previous: Viewport = ui.data(|data| data.get_temp(viewport_id)).unwrap_or_default();
+            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, self.scroll_anchor, &keys, &tops));
+            let action_id = viewport_id.with("action");
+            let mut action_focus = ui.data(|data| data.get_temp::<String>(action_id))
+                .and_then(|key| keys.iter().position(|candidate| *candidate == key))
+                .filter(|index| matches!(forms[*index], RowForm::Action { .. }));
+            if self.viewport.is_some_and(|(key, _, _)| key != previous.key) {
+                action_focus = None;
+                ui.data_mut(|data| {
+                    data.remove::<String>(action_id);
+                    data.remove::<String>(viewport_id.with("range"));
+                });
+            }
             let focused = ui.memory(|m| m.has_focus(focus));
             // The table takes the keyboard from under its rows (registered
             // first, so a row's click wins and hands the focus here).
@@ -452,15 +549,45 @@ impl<'a> DataTable<'a> {
                         && press != TableKey::Enter
                         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key))
                     {
-                        if let Some(event) = self.state.extend(press, &keys, visible) {
+                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state, &keys);
+                        let event = if inline {
+                            inline_move(press, self.state.focus, visible, &forms, true)
+                                .and_then(|index| from.range_to(index, &keys))
+                        } else {
+                            from.extend(press, &keys, visible)
+                        };
+                        if let Some(event) = event {
                             if let TableEvent::SelectionChanged { focus, .. } = &event {
                                 scroll_to = *focus;
                             }
+                            action_focus = None;
+                            ui.data_mut(|data| data.remove::<String>(action_id));
                             events.push(event);
                         }
                         continue;
                     }
                     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                        if inline {
+                            let at = action_focus.or(self.state.focus);
+                            if press == TableKey::Enter {
+                                match at.and_then(|i| forms.get(i)) {
+                                    Some(RowForm::Action { id, .. }) => events.push(TableEvent::Action { id: (*id).to_owned() }),
+                                    Some(RowForm::Item) => events.extend(self.state.key(press, &keys, visible)),
+                                    _ => {}
+                                }
+                            } else if let Some(index) = inline_move(press, at, visible, &forms, false) {
+                                scroll_to = Some(index);
+                                if matches!(forms[index], RowForm::Action { .. }) {
+                                    action_focus = Some(index);
+                                    ui.data_mut(|data| data.insert_temp(action_id, keys[index].clone()));
+                                } else {
+                                    action_focus = None;
+                                    ui.data_mut(|data| data.remove::<String>(action_id));
+                                    events.push(TableEvent::Selected { index, key: keys[index].clone(), pick: Pick::Only });
+                                }
+                            }
+                            continue;
+                        }
                         for event in self.state.key(press, &keys, visible) {
                             if let TableEvent::Selected { index, .. } = &event {
                                 scroll_to = Some(*index);
@@ -489,13 +616,50 @@ impl<'a> DataTable<'a> {
                 body,
                 focused,
                 scroll_to,
+                scroll_offset,
+                forms: &forms,
+                tops: &tops,
+                action_focus,
+                viewport_id,
             };
-            self.table(ui, rows, &layout, &mut context, &mut events);
+            let (offset, view_height) = self.table(ui, rows, &layout, &mut context, &mut events);
+            if inline {
+                let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
+                for event in &mut events {
+                    if let TableEvent::SelectionChanged { keys: selected, focus } = event {
+                        selected.retain(|key| keys.iter().position(|candidate| candidate == key).is_some_and(item));
+                        if focus.is_some_and(|index| !item(index)) {
+                            *focus = forms.iter().position(|form| *form == RowForm::Item);
+                        }
+                    }
+                }
+            }
+            if inline {
+                events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
+            }
+            // A row picked by itself starts the next range.
+            if events.iter().any(|event| matches!(event, TableEvent::Selected { .. })) {
+                ui.data_mut(|data| data.remove::<String>(viewport_id.with("range")));
+            }
+            if let Some((key, _, near_end)) = self.viewport
+                && !ui.is_sizing_pass()
+                && !ui.ctx().will_discard()
+            {
+                let mut end_sent = previous.key == key && previous.keys == keys && previous.end_sent;
+                if near_end && !end_sent && offset + view_height + height * 3.0 >= tops[rows.len()] {
+                    events.push(TableEvent::NearEnd);
+                    end_sent = true;
+                }
+                ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
+                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
+                }));
+            }
             self.drag_preview(ui);
+            let shown = forms.iter().filter(|form| **form == RowForm::Item).count();
             if self.pager {
-                self.footer(ui, rows.len(), height, &mut events);
+                self.footer(ui, shown, height, &mut events);
             } else if noted {
-                self.note_bar(ui, rows.len(), height, &mut events);
+                self.note_bar(ui, shown, height, &mut events);
             }
         });
         events
@@ -508,7 +672,7 @@ impl<'a> DataTable<'a> {
         pass: &Pass,
         context: &mut Option<ContextMenu<'a>>,
         events: &mut Vec<TableEvent>,
-    ) {
+    ) -> (f32, f32) {
         let Pass {
             columns,
             keys,
@@ -516,6 +680,11 @@ impl<'a> DataTable<'a> {
             body,
             focused,
             scroll_to,
+            scroll_offset,
+            forms,
+            tops,
+            action_focus,
+            viewport_id,
         } = *pass;
         let metrics = metrics(self.state.density);
         // TableBuilder owns the row backgrounds, including across cell gaps.
@@ -538,8 +707,32 @@ impl<'a> DataTable<'a> {
         };
         // The column set is part of the id: hiding one starts its widths over.
         let shape: Vec<&str> = columns.iter().map(|c| c.id).collect();
+        let salt = ("toolkit.datatable.columns", self.id, shape);
+        // Whether somebody holds a column's edge, by the ID egui gives it:
+        // the builder salts with the `IdSalt` it makes of `salt`.
+        let edges = ui
+            .scope_id()
+            .with(egui::IdSalt::new(&salt))
+            .with("resize_column");
+        let dragged = (0..columns.len()).any(|i| {
+            ui.ctx()
+                .read_response(edges.with(i))
+                .is_some_and(|r| r.is_pointer_button_down_on() || r.drag_stopped())
+        });
+        // egui keeps a resizable column's width in points. Place the shared
+        // columns again when the table's width or a dragged width changes,
+        // but not under somebody's hand.
+        let shares = share_widths(columns, self.state, available, 2.0 * half_gap);
+        let place = !ui.is_sizing_pass()
+            && !dragged
+            && ui.data_mut(|d| {
+                let key = focus_id(self.id).with("shares");
+                let last = d.get_temp::<Vec<f32>>(key);
+                d.insert_temp(key, shares.clone());
+                last.is_none_or(|last| last != shares)
+            });
         let mut builder = TableBuilder::new(ui)
-            .id_salt(("toolkit.datatable.columns", self.id, shape))
+            .id_salt(salt)
             .striped(self.striped)
             .resizable(true)
             .sense(sense)
@@ -547,8 +740,11 @@ impl<'a> DataTable<'a> {
             .auto_shrink(false)
             .min_scrolled_height(body)
             .max_scroll_height(body);
-        for column in columns {
-            builder = builder.column(egui_column(column, self.state, available));
+        for (column, share) in columns.iter().zip(&shares) {
+            builder = builder.column(egui_column(column, self.state, *share, place));
+        }
+        if let Some(offset) = scroll_offset {
+            builder = builder.vertical_scroll_offset(offset);
         }
         if let Some(row) = scroll_to {
             builder = builder.scroll_to_row(row, None);
@@ -564,7 +760,9 @@ impl<'a> DataTable<'a> {
                         .as_ref()
                         .filter(|s| s.column == column.id)
                         .map(|s| s.order);
-                    let label = self.label(column.label);
+                    let label = self
+                        .column_label
+                        .map_or_else(|| self.label(column.label), |label| label(column.id));
                     let mut whole = Rect::NOTHING;
                     let (_, response) = header.col(|ui| {
                         whole = ui.max_rect();
@@ -589,10 +787,7 @@ impl<'a> DataTable<'a> {
                         column.align == Align::End,
                         sorted.map(|order| order == Order::Descending),
                         metrics,
-                        collection::HeaderSurface {
-                            rect: surface,
-                            divider: n < last,
-                        },
+                        surface,
                     );
                     if column.sortable && response.clicked() {
                         events.extend(self.state.header_clicked(
@@ -605,9 +800,39 @@ impl<'a> DataTable<'a> {
             })
             .body(|table| {
                 widths = table.widths().to_vec();
-                table.rows(height, rows.len(), |mut row| {
+                let empty_tail = self.empty_tail.filter(|_| !rows.is_empty());
+                let paint = |mut row: egui_extras::TableRow<'_, '_>| {
                     let index = row.index();
+                    if let Some(text) = empty_tail.filter(|_| index == rows.len()) {
+                        let mut rect = Rect::NOTHING;
+                        let mut clip = Rect::NOTHING;
+                        row.set_hovered(false);
+                        for _ in columns {
+                            row.col(|cell| {
+                                rect = rect.union(cell.max_rect());
+                                clip = clip.union(cell.clip_rect());
+                            });
+                        }
+                        collection::empty(&header_ui, rect.intersect(clip), text, metrics);
+                        return;
+                    }
                     let key = &keys[index];
+                    if forms[index] != RowForm::Item {
+                        if let Some(event) = inline_row(
+                            &header_ui,
+                            &mut row,
+                            columns.len(),
+                            forms[index],
+                            focused && action_focus == Some(index),
+                        ) {
+                            header_ui.ctx().memory_mut(|m| m.request_focus(focus));
+                            header_ui.ctx().data_mut(|data| {
+                                data.insert_temp(viewport_id.with("action"), key.clone())
+                            });
+                            events.push(event);
+                        }
+                        return;
+                    }
                     let selected = self.state.is_selected(key);
                     row.set_selected(selected);
                     let style = rows.style(index);
@@ -653,7 +878,13 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            events.extend(self.state.range_to(index, keys));
+                            let from = range_start(
+                                &response.ctx,
+                                viewport_id.with("range"),
+                                self.state,
+                                keys,
+                            );
+                            events.extend(from.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
                             events.push(TableEvent::Selected {
@@ -718,8 +949,11 @@ impl<'a> DataTable<'a> {
                         || response.secondary_clicked()
                     {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
+                        response
+                            .ctx
+                            .data_mut(|data| data.remove::<String>(viewport_id.with("action")));
                     }
-                    if focused && self.state.focus == Some(index) {
+                    if focused && action_focus.is_none() && self.state.focus == Some(index) {
                         let painter = response
                             .ctx
                             .layer_painter(response.layer_id)
@@ -727,18 +961,29 @@ impl<'a> DataTable<'a> {
                         collection::focus_at(
                             &painter,
                             whole,
-                            design::collection::ROW_RADIUS,
+                            // TableBuilder's own row fill is square.
+                            f32::from(chrome.style.square_radius),
                             &chrome,
                         );
                     }
-                });
+                };
+                if empty_tail.is_some() || forms.iter().any(|form| *form != RowForm::Item) {
+                    let tail = empty_tail.map(|_| height);
+                    table.heterogeneous_rows(
+                        tops.windows(2).map(|pair| pair[1] - pair[0]).chain(tail),
+                        paint,
+                    );
+                } else {
+                    table.rows(height, rows.len(), paint);
+                }
             });
         if rows.is_empty()
             && let Some(text) = &self.empty
         {
             collection::empty(ui, output.inner_rect, text, metrics);
         }
-        self.resized(ui, columns, &widths, events);
+        self.resized(ui, columns, &widths, place, events);
+        (output.state.clamped_offset().y, output.inner_rect.height())
     }
 
     /// The count badge by the pointer while this table's rows are dragged.
@@ -767,42 +1012,42 @@ impl<'a> DataTable<'a> {
         painter.galley(rect.min + pad, galley, p.primary_text);
     }
 
-    /// Report a resizable column whose width changed since the last frame,
-    /// once the drag that changed it ends.
-    fn resized(&self, ui: &Ui, columns: &[Column], widths: &[f32], events: &mut Vec<TableEvent>) {
-        let focus = focus_id(self.id);
-        let (seen, waiting) = (focus.with("widths"), focus.with("resized"));
+    /// Report a resizable column whose width changed, once no button is down.
+    /// `placed`: the table set the shared columns' widths in this frame, so
+    /// a change of theirs is nobody's choice.
+    fn resized(
+        &self,
+        ui: &Ui,
+        columns: &[Column],
+        widths: &[f32],
+        placed: bool,
+        events: &mut Vec<TableEvent>,
+    ) {
+        let seen = focus_id(self.id).with("widths");
+        let down = ui.input(|i| i.pointer.any_down());
         // By column id, so showing or hiding a column moves nothing.
-        let now: Vec<(&'static str, f32)> = columns
-            .iter()
-            .map(|c| c.id)
-            .zip(widths.iter().copied())
-            .collect();
-        let last: Vec<(&'static str, f32)> = ui.data(|d| d.get_temp(seen)).unwrap_or_default();
-        let mut pending: Vec<&'static str> = ui.data(|d| d.get_temp(waiting)).unwrap_or_default();
-        for (column, (id, width)) in columns.iter().zip(&now) {
-            let moved = last
-                .iter()
-                .find(|(seen, _)| seen == id)
-                .is_some_and(|(_, before)| (width - before).abs() > 0.5);
-            if column.width.resizable() && moved && !pending.contains(id) {
-                pending.push(id);
+        let mut settled: Vec<(&'static str, f32)> =
+            ui.data(|d| d.get_temp(seen)).unwrap_or_default();
+        settled.retain(|(id, _)| columns.iter().any(|c| c.id == *id));
+        for (column, width) in columns.iter().zip(widths.iter().copied()) {
+            let placed = placed && matches!(column.width, Width::Share { .. });
+            let Some((_, before)) = settled.iter_mut().find(|(id, _)| *id == column.id) else {
+                settled.push((column.id, width));
+                continue;
+            };
+            // A drag counts from where it began, however slowly it goes.
+            if down && !placed {
+                continue;
             }
-        }
-        if !ui.input(|i| i.pointer.any_down()) {
-            for id in pending.drain(..) {
-                if let Some((_, width)) = now.iter().find(|(c, _)| *c == id) {
-                    events.push(TableEvent::ColumnResized {
-                        column: id.to_owned(),
-                        width: width.round(),
-                    });
-                }
+            if column.width.resizable() && !placed && (width - *before).abs() > 0.5 {
+                events.push(TableEvent::ColumnResized {
+                    column: column.id.to_owned(),
+                    width: width.round(),
+                });
             }
+            *before = width;
         }
-        ui.data_mut(|d| {
-            d.insert_temp(seen, now);
-            d.insert_temp(waiting, pending);
-        });
+        ui.data_mut(|d| d.insert_temp(seen, settled));
     }
 
     /// The pager: the shown range on the left; the page size picker and
@@ -935,9 +1180,173 @@ impl<'a> DataTable<'a> {
     }
 }
 
-/// The egui column for `column`, starting at the width the person last
-/// dragged it to.
-fn egui_column(column: &Column, state: &TableState, available: f32) -> egui_extras::Column {
+/// `state` with the row a Shift range starts from: its own anchor, else the
+/// row remembered under `id` from the last range, else the focus. An app that
+/// passes its state in anew each pass has no anchor, and the focus moves with
+/// the range. The remembered row counts only while it is selected: any other
+/// selection, by the person or the app, ends that range.
+fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String]) -> TableState {
+    let mut state = state.clone();
+    if !state.anchor.as_ref().is_some_and(|key| keys.contains(key)) {
+        state.anchor = ctx
+            .data(|data| data.get_temp::<String>(id))
+            .filter(|key| state.is_selected(key) && keys.contains(key))
+            .or_else(|| state.focus.and_then(|index| keys.get(index).cloned()));
+    }
+    if let Some(anchor) = &state.anchor {
+        ctx.data_mut(|data| data.insert_temp(id, anchor.clone()));
+    }
+    state
+}
+
+fn inline_move(
+    press: TableKey,
+    at: Option<usize>,
+    visible: usize,
+    forms: &[RowForm<'_>],
+    range: bool,
+) -> Option<usize> {
+    let indices: Vec<_> = forms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, form)| match form {
+            RowForm::Item => Some(index),
+            RowForm::Action { .. } if !range => Some(index),
+            _ => None,
+        })
+        .collect();
+    let state = TableState {
+        focus: at.and_then(|at| indices.iter().position(|index| *index == at)),
+        ..Default::default()
+    };
+    state
+        .moved(press, indices.len(), visible)
+        .map(|index| indices[index])
+}
+
+fn inline_row(
+    ui: &Ui,
+    row: &mut egui_extras::TableRow<'_, '_>,
+    columns: usize,
+    form: RowForm<'_>,
+    focused: bool,
+) -> Option<TableEvent> {
+    let (label, action) = match form {
+        RowForm::Divider(label) => (label, None),
+        RowForm::Action { id, label } => (label, Some(id)),
+        RowForm::Item => return None,
+    };
+    let mut rect = Rect::NOTHING;
+    let mut clip = Rect::NOTHING;
+    row.set_hovered(action.is_some() && focused);
+    for _ in 0..columns {
+        row.col(|cell| {
+            rect = rect.union(cell.max_rect());
+            clip = clip.union(cell.clip_rect());
+        });
+    }
+    let response = row.response();
+    let painter = ui.painter().with_clip_rect(clip);
+    let metrics = design::collection::COMPACT;
+    let chrome = Chrome::of(ui.ctx());
+    let ink = collection::row_ink(ui, false, true);
+    let left = rect.left() + metrics.pad;
+    let galley = line(
+        ui,
+        label,
+        collection::font(ui, metrics.caption),
+        ink,
+        rect.right() - metrics.pad - left,
+        true,
+    );
+    let centre = rect.center().y;
+    let right = left + galley.size().x + metrics.gap;
+    painter.galley(pos2(left, centre - galley.size().y / 2.0), galley, ink);
+    if let Some(id) = action {
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        response
+            .ctx
+            .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
+        if focused {
+            collection::focus_at(&painter, rect, design::collection::ROW_RADIUS, &chrome);
+        }
+        return response
+            .clicked()
+            .then(|| TableEvent::Action { id: id.to_owned() });
+    }
+    if right < rect.right() {
+        painter.line_segment(
+            [pos2(right, centre), pos2(rect.right(), centre)],
+            egui::Stroke::new(1.0 / ui.ctx().pixels_per_point(), chrome.palette.separator),
+        );
+    }
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Splitter);
+        node.set_label(label);
+        node.clear_actions();
+        node.set_bounds(bounds(rect));
+    });
+    None
+}
+
+/// The width of each [`Width::Share`] column (0 for the others) in a table
+/// `available` points wide: the width the person dragged it to, or its share.
+/// The shared columns give way, down to their minimum, before a column after
+/// them is pushed out of the table.
+fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
+    let dragged = |column: &Column| state.widths.get(column.id).copied();
+    let mut taken = gap * columns.len().saturating_sub(1) as f32;
+    let mut widths = Vec::with_capacity(columns.len());
+    for column in columns {
+        let mut width = 0.0;
+        match column.width {
+            Width::Fixed(fixed) => taken += fixed,
+            Width::Resizable { initial, min } => {
+                taken += dragged(column).unwrap_or(initial).max(min);
+            }
+            Width::Remainder { min } => taken += min,
+            Width::Share { share, min } => {
+                width = dragged(column).unwrap_or(available * share).max(min);
+            }
+        }
+        widths.push(width);
+    }
+    let mut room = (available - taken).max(0.0);
+    // One that would go below its minimum keeps that, and the others share
+    // the room that is left.
+    let mut held = vec![false; columns.len()];
+    loop {
+        let open = widths.iter().zip(&held).filter(|(_, held)| !**held);
+        let wanted: f32 = open.map(|(width, _)| width).sum();
+        let scale = if wanted > room { room / wanted } else { 1.0 };
+        let mut again = false;
+        for (i, column) in columns.iter().enumerate() {
+            if let Width::Share { min, .. } = column.width
+                && !held[i]
+                && widths[i] * scale < min
+            {
+                (widths[i], held[i], again) = (min, true, true);
+                room = (room - min).max(0.0);
+            }
+        }
+        if !again {
+            for (width, _) in widths.iter_mut().zip(&held).filter(|(_, held)| !**held) {
+                *width *= scale;
+            }
+            return widths;
+        }
+    }
+}
+
+/// The egui column for `column`. A shared one starts at `share` points, and is
+/// put back there when `place` is set: egui gives a column that can't be
+/// resized its first width again.
+fn egui_column(
+    column: &Column,
+    state: &TableState,
+    share: f32,
+    place: bool,
+) -> egui_extras::Column {
     let dragged = state.widths.get(column.id).copied();
     let out = match column.width {
         Width::Fixed(width) => egui_extras::Column::exact(width).resizable(false),
@@ -946,11 +1355,9 @@ fn egui_column(column: &Column, state: &TableState, available: f32) -> egui_extr
                 .at_least(min)
                 .resizable(true)
         }
-        Width::Share { share, min } => {
-            egui_extras::Column::initial(dragged.unwrap_or(available * share).max(min))
-                .at_least(min)
-                .resizable(true)
-        }
+        Width::Share { min, .. } => egui_extras::Column::initial(share)
+            .at_least(min)
+            .resizable(!place),
         Width::Remainder { min } => egui_extras::Column::remainder()
             .at_least(min)
             .resizable(false),
@@ -1022,22 +1429,10 @@ fn paint_cell(
     let pad = metrics.pad;
     let colour = collection::row_ink(ui, selected, style.weak || cell.weak);
     let marker = collection::row_ink(ui, selected, true);
-    let body = collection::font(
-        ui,
-        if style.weak || cell.weak {
-            metrics.caption
-        } else {
-            metrics.body
-        },
-    );
-    let font = if style.strong {
-        crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
-    } else {
-        body
-    };
+    let font = cell_font(ui, metrics, style.weak || cell.weak, style.strong);
     let side = metrics.icon;
-    let icons = cell.icons.len() as f32 * (side + metrics.gap);
-    let (left, right) = (rect.left() + pad, rect.right() - pad - icons);
+    let left = rect.left() + pad;
+    let right = rect.right() + pad - cell_insets(metrics, cell.icons.len());
     let galley = line(ui, &cell.text, font, colour, right - left, column.elide);
     let elided = galley.elided;
     let x = start(column.align, left, right, galley.size().x);

@@ -10,7 +10,7 @@
 -- previous values for undo. Undo and restore pause it until
 -- exportd.kde.reconcile, so the next revision does not write the look back.
 --
--- Environment: MIX_SETTINGS_INSTANCE (default: this node's name),
+-- Environment: MIX_SETTINGS_INSTANCE (default: the hostname),
 -- MIX_EXPORTD_KDE_DRY=1 (plan only), MIX_EXPORTD_KDE_HOME=1 (allow writing the
 -- home directory's own .config; otherwise a dry run), MIX_EXPORTD_KDE_STATE (undo record),
 -- MIX_EXPORTD_KDE_RECONFIGURE=0 (no D-Bus calls), and for tests
@@ -18,10 +18,8 @@
 $map = require("lib/kde_map.mix")
 $app = require("lib/kde_apply.mix")
 
-$node_config = env("MIX_NODE_CONFIG", mix_path("etc") .. "/node.conf.mix")
-$node = if is_file($node_config) then load_data($node_config).node else nil end
-$instance = env("MIX_SETTINGS_INSTANCE", $node ?? "")
-if $instance == "" then raise("BINDING", "kde-export needs MIX_SETTINGS_INSTANCE or the node identity") end
+$instance = env("MIX_SETTINGS_INSTANCE", "")
+if $instance == "" then $instance = hostname() end
 -- The topic names in the `on` lines below are static, so the profile is too.
 $binding = {instance: $instance, profile: "default"}
 $dry = env("MIX_EXPORTD_KDE_DRY", "0") == "1"

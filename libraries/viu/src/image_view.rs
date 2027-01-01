@@ -2,6 +2,7 @@
 //! Capped PNG preview display. The application chooses a cache entry; decoding
 //! and GPU texture ownership belong to this shared renderer primitive.
 use egui::{TextureHandle, Ui};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Key = (String, String);
@@ -251,7 +252,10 @@ impl Images {
             );
         }
         let gesture_id = egui::Id::unique(("canvas-points", id));
-        let mut points = ui.data_mut(|d| d.get_temp::<Vec<Point>>(gesture_id).unwrap_or_default());
+        let (mut points, mut press_scale) = ui.data(|d| {
+            d.get_temp::<(Vec<Point>, f32)>(gesture_id)
+                .unwrap_or_default()
+        });
         let panning = ui.input(|i| {
             i.pointer.button_down(egui::PointerButton::Middle) || i.key_down(egui::Key::Space)
         });
@@ -267,8 +271,12 @@ impl Images {
             ui.data_mut(|d| d.insert_temp(scale_id, view.scale));
             emit("viewport", serde_json::json!({"scale":view.scale}));
         }
+        // Before the first press, so the host has connected its data device.
+        if value["drag_paths"].is_array() {
+            crate::drag_paths::declare(ui.ctx());
+        }
         if value["enabled"] != true {
-            ui.data_mut(|d| d.remove::<Vec<Point>>(gesture_id));
+            ui.data_mut(|d| d.remove::<(Vec<Point>, f32)>(gesture_id));
             return response;
         }
         if response.hovered() {
@@ -296,14 +304,29 @@ impl Images {
             }
             points.clear();
         } else {
-            if response.drag_started_by(egui::PointerButton::Primary) {
+            if response.is_pointer_button_down_on()
+                && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            {
                 points.clear();
                 if let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
                     .filter(|p| image_rect.contains(*p))
                 {
+                    press_scale = view.scale;
                     points.push(point(p));
                 }
+            }
+            // The view may have moved before egui recognised the drag.
+            let offer = response.drag_started_by(egui::PointerButton::Primary)
+                && points
+                    .first()
+                    .is_some_and(|&p| !on_object(value, p, press_scale));
+            crate::drag_paths::offer(&response, id, value, offer);
+            // A drag handed to another application ends without a release.
+            if !response.drag_stopped_by(egui::PointerButton::Primary)
+                && !ui.input(|i| i.pointer.primary_down())
+            {
+                points.clear();
             }
             if response.dragged_by(egui::PointerButton::Primary)
                 && !points.is_empty()
@@ -318,7 +341,7 @@ impl Images {
                 }
                 emit(
                     "gesture",
-                    serde_json::json!({"points":points,"scale":view.scale}),
+                    serde_json::json!({"points":points,"scale":press_scale}),
                 );
                 points.clear();
             }
@@ -364,7 +387,7 @@ impl Images {
                 }
             }
         }
-        ui.data_mut(|d| d.insert_temp(gesture_id, points));
+        ui.data_mut(|d| d.insert_temp(gesture_id, (points, press_scale)));
         response
     }
     fn draw_internal(
@@ -835,8 +858,40 @@ fn draw_guide(
         }
     }
 }
+/// Whether a press at `p`, in picture pixels, picks up one of the canvas's
+/// `objects`. `hit_tolerance` is in screen points.
+fn on_object(value: &Value, p: crate::annotation::document::Point, scale: f32) -> bool {
+    let tolerance = value["hit_tolerance"].as_f64().unwrap_or(0.0) as f32 / scale;
+    value["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| crate::annotation::document::Shape::deserialize(o).ok())
+        .any(|shape| shape.hit(p, tolerance))
+}
 pub fn validate_canvas(value: &Value) -> Result<(), String> {
     validate_fill(value)?;
+    if value["navigation"] == true && !value["drag_paths"].is_null() {
+        return Err("navigation uses canvas drags for panning. Put drag_paths on a button or set navigation to false".into());
+    }
+    crate::drag_paths::validate(value.get("drag_paths"))?;
+    if !value["objects"].is_null() {
+        for object in value["objects"]
+            .as_array()
+            .ok_or("objects must be a list")?
+        {
+            crate::annotation::document::Shape::deserialize(object)
+                .map_err(|e| e.to_string())?
+                .validate()?;
+        }
+    }
+    if !value["hit_tolerance"].is_null()
+        && value["hit_tolerance"]
+            .as_f64()
+            .is_none_or(|n| !(0.0..=1000.0).contains(&n))
+    {
+        return Err("invalid canvas hit tolerance".into());
+    }
     for key in ["selection", "guide"] {
         if !value[key].is_null() {
             let shape: crate::annotation::document::Shape =
@@ -1045,6 +1100,19 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn navigation_canvas_refuses_drag_paths() {
+        let mut value = serde_json::json!({
+            "phase":"ready", "path":"/home/user/picture.png", "canvas":true,
+            "navigation":true, "enabled":true, "zoom":1, "pan":{"x":0,"y":0},
+            "width":16, "height":16, "colour":"design.canvas", "fit":"fit"
+        });
+        validate_canvas(&value).unwrap();
+        value["drag_paths"] = serde_json::json!(["/home/user/picture.png"]);
+        let error = validate_canvas(&value).unwrap_err();
+        assert!(error.contains("drag_paths") && error.contains("button"));
+    }
 
     #[test]
     fn successful_surface_retry_clears_previous_decode_error() {

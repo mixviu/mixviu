@@ -654,38 +654,24 @@ fn encode_tags_for_membership(tags: &Tags) -> Result<Option<String>> {
     ))
 }
 
-/// Single-membership keyword write — IMAP STORE per-mailbox semantics.
-/// Allocates one `set_change` row of kind `METADATA_CHANGED`.
-///
-/// **Not the JMAP fan-out path.** JMAP `Email/set keywords` must apply
-/// to *all* current memberships in one transaction (spec §3 line 335);
-/// per-membership commits would let pagination interleave a partial
-/// update and silently desync `Email/changes` consumers. The
-/// flags-only JMAP fan-out is [`store_item_flags_in_tx`] (;
-/// rewrites `flags`, leaves `tags` alone); the older flags+tags
-/// fan-out is [`store_item_keywords`] and is retained for callers
-/// that wrote per-membership Tags before split them out.
-/// This function remains for direct IMAP STORE on a single
-/// (item, mailbox) pair.
 /// Flags + tags pair stored on a single membership row.
 pub(crate) struct Keywords<'a> {
     pub flags: Flags,
     pub tags: &'a Tags,
 }
 
-pub(crate) fn store_membership_keywords(
-    conn: &mut Connection,
-    notifier: &Notifier,
-    sink: &EventSink,
+/// IMAP STORE per-mailbox semantics. Allocates one `METADATA_CHANGED` row.
+/// JMAP keyword updates use [`store_item_keywords_in_tx`] to apply flags and
+/// tags to all memberships in the same transaction.
+pub(crate) fn store_membership_keywords_in_tx(
+    tx: &Transaction,
+    events: &mut BufferedEvents,
     set: &SetId,
     item_id: &ItemId,
     container_id: &ContainerId,
     keywords: Keywords<'_>,
 ) -> Result<ChangeToken> {
     let Keywords { flags, tags } = keywords;
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| map_sql_err("BEGIN store_membership_keywords", e))?;
     let row: Option<(i64, i64)> = tx
         .query_row(
             "SELECT flags, seq FROM membership WHERE item_id = ?1 AND container_id = ?2",
@@ -751,11 +737,9 @@ pub(crate) fn store_membership_keywords(
             changed_at: now_ms(),
         },
     )?;
-    tx.commit()
-        .map_err(|e| map_sql_err("commit store_membership_keywords", e))?;
-    notifier.publish(
-        set,
-        container_id,
+    events.push_notifier(
+        *set,
+        *container_id,
         ContainerEvent::FlagsChanged {
             item_id: *item_id,
             change_seq: new_change_seq,
@@ -766,7 +750,7 @@ pub(crate) fn store_membership_keywords(
     // to react. Subscribers wanting the full keyword set re-fetch via
     // `item_memberships`. A dedicated keywords-changed Bus event can
     // land later if a real consumer asks for the diff in-band.
-    sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
+    events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
         set_id: *set,
         item_id: *item_id,
         container_id: *container_id,
@@ -788,21 +772,17 @@ pub(crate) fn store_membership_keywords(
 /// with no current memberships returns `Ok(vec![])` and writes nothing
 /// — no transaction, no notifier traffic.
 ///
-/// Use `store_membership_keywords` for IMAP STORE per-mailbox
+/// Use [`store_membership_keywords_in_tx`] for IMAP STORE per-mailbox
 /// semantics, where the caller intentionally diverges keywords across
 /// mailboxes.
-pub fn store_item_keywords(
-    conn: &mut Connection,
-    notifier: &Notifier,
-    sink: &EventSink,
+pub(crate) fn store_item_keywords_in_tx(
+    tx: &Transaction,
+    events: &mut BufferedEvents,
     set: &SetId,
     item_id: &ItemId,
     flags: Flags,
     tags: &Tags,
 ) -> Result<Vec<(ContainerId, ChangeToken)>> {
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| map_sql_err("BEGIN store_item_keywords", e))?;
     let rows: Vec<(ContainerId, Flags, Seq)> = {
         let mut stmt = tx
             .prepare(
@@ -832,8 +812,6 @@ pub fn store_item_keywords(
         out
     };
     if rows.is_empty() {
-        // No memberships → no work, no commit. Drop the empty IMMEDIATE
-        // tx silently; SQLite reverts the reservation on drop.
         return Ok(Vec::new());
     }
     let tags_json = encode_tags_for_membership(tags)?;
@@ -876,19 +854,17 @@ pub fn store_item_keywords(
         )?;
         updates.push((container_id, old_flags, flags, new_change_seq));
     }
-    tx.commit()
-        .map_err(|e| map_sql_err("commit store_item_keywords", e))?;
     let mut out = Vec::with_capacity(updates.len());
     for (container_id, old_flags, new_flags, new_change_seq) in updates {
-        notifier.publish(
-            set,
-            &container_id,
+        events.push_notifier(
+            *set,
+            container_id,
             ContainerEvent::FlagsChanged {
                 item_id: *item_id,
                 change_seq: new_change_seq,
             },
         );
-        sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
+        events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
             set_id: *set,
             item_id: *item_id,
             container_id,
@@ -914,13 +890,8 @@ pub fn store_item_keywords(
 /// item with no current memberships returns `Ok(vec![])` and writes
 /// nothing.
 ///
-/// **Why flags-only.** `MailStore::set_keywords` (Phase 1) is
-/// the JMAP `Email/set keywords` migration entry point; for the
-/// initial maild surface we only model system flags, leaving
-/// user-defined keyword Tags for a follow-on. The peer
-/// `store_item_keywords` (no `_in_tx`) also rewrites the `tags`
-/// column; this primitive deliberately omits `tags = ?` from the
-/// UPDATE so per-membership Tags are preserved.
+/// The UPDATE preserves each membership's tags. Use
+/// [`store_item_keywords_in_tx`] when the operation replaces flags and tags.
 pub fn store_item_flags_in_tx(
     tx: &Transaction<'_>,
     events: &mut BufferedEvents,
@@ -1683,7 +1654,7 @@ fn allocate_seq_and_change(
     unread_delta: i64,
 ) -> Result<(Seq, ChangeToken)> {
     let row: Option<(i64, i64)> = tx
-        .query_row(
+        .prepare_cached(
             "UPDATE container SET \
                 next_seq      = next_seq + 1, \
                 change_seq    = change_seq + 1, \
@@ -1691,9 +1662,11 @@ fn allocate_seq_and_change(
                 unread_count  = unread_count + ?1 \
              WHERE id = ?2 \
              RETURNING (next_seq - 1) AS allocated_seq, change_seq",
-            params![unread_delta, container_id.0.to_string()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
+        .map_err(|e| map_sql_err("prepare allocate_seq", e))?
+        .query_row(params![unread_delta, container_id.0.to_string()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
         .optional()
         .map_err(|e| map_sql_err("allocate_seq", e))?;
     let (seq, change_seq) =
@@ -1770,27 +1743,30 @@ fn allocate_set_change(
     )
     .map_err(|e| map_sql_err("set_state self-heal", e))?;
     let new_seq: i64 = tx
-        .query_row(
+        .prepare_cached(
             "UPDATE set_state SET set_change_seq = set_change_seq + 1 \
              WHERE set_id = ?1 RETURNING set_change_seq;",
-            params![set_id_str],
-            |r| r.get(0),
         )
+        .map_err(|e| map_sql_err("prepare set_change_seq", e))?
+        .query_row(params![set_id_str], |r| r.get(0))
         .map_err(|e| map_sql_err("allocate set_change_seq", e))?;
-    tx.execute(
+    // Set owners can project changes with triggers. Keep the compiled
+    // trigger programs with the insert across successive deliveries.
+    tx.prepare_cached(
         "INSERT INTO set_change \
          (set_change_seq, container_id, container_change_seq, item_id, kind, seq, changed_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
-        params![
-            new_seq,
-            container_id.0.to_string(),
-            container_change_seq.0 as i64,
-            item_id.0.to_string(),
-            change_kind_to_sql(kind),
-            seq.0 as i64,
-            changed_at,
-        ],
     )
+    .map_err(|e| map_sql_err("prepare set_change", e))?
+    .execute(params![
+        new_seq,
+        container_id.0.to_string(),
+        container_change_seq.0 as i64,
+        item_id.0.to_string(),
+        change_kind_to_sql(kind),
+        seq.0 as i64,
+        changed_at,
+    ])
     .map_err(|e| map_sql_err("insert set_change", e))?;
     Ok(SetChangeToken(new_seq as u64))
 }
@@ -1990,20 +1966,21 @@ fn insert_membership(
                 .map_err(|e| Error::Other(format!("encode tags: {e}")))?,
         )
     };
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO membership \
          (item_id, container_id, seq, change_seq, flags, tags, added_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            item_id.0.to_string(),
-            container_id.0.to_string(),
-            seq.0 as i64,
-            change_seq.0 as i64,
-            flags.0 as i64,
-            tags_json,
-            added_at,
-        ],
     )
+    .map_err(|e| map_sql_err("prepare membership", e))?
+    .execute(params![
+        item_id.0.to_string(),
+        container_id.0.to_string(),
+        seq.0 as i64,
+        change_seq.0 as i64,
+        flags.0 as i64,
+        tags_json,
+        added_at,
+    ])
     .map_err(|e| map_sql_err("insert membership", e))?;
     insert_change_row(
         tx,

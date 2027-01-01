@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$wire=require("chat-wire.mix")
+$cap=$wire.capability()
+$session={account:"a",using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+$session.raw.capabilities[$cap]={version:1}
+$session.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+$file={blob:"b3:"..repeat("a",64),name:"plan.pdf",type:"application/pdf",size:48213}
+$line={seq:4,lineId:"line",id:"email",mine:true,state:"delivered",at:"2026-12-27T00:00:00Z",text:"  One\n\n    Two",files:[$file]}
+$row={id:"chat",kind:"pair",topic:"Lunch",peer:{email:"b@example.com",name:nil,available:true},lastSeq:4,
+  newestSeq:4,newestAt:"2026-12-27T00:00:00Z",unread:0,muted:false,archived:false,starred:false,stuck:nil,matchSeq:nil,lines:1}
+$get={accountId:"a",state:"1",list:[$row],notFound:[]}
+$page={accountId:"a",chatId:"chat",lastSeq:4,more:false,lines:[$line]}
+$send={accountId:"a",oldState:"0",newState:"1",created:{line:{id:"email",chatId:"chat",lineId:"line",seq:4,state:"delivered"}}}
+$set={accountId:"a",oldState:"0",newState:"1",updated:{chat:$row},notUpdated:{}}
+$query={accountId:"a",position:0,total:2,queryState:"q",ids:["email","ordinary"]}
+$query[$cap]={chats:{email:merge($row,{preview:"  One"})}}
+
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn run_wire($op,$args,$method,$parameters,$body,$name=nil)
+  $transport=fn($request)
+    global $last_packet
+    $last_packet=$request
+    return {status:200,body:json_encode({methodResponses:[[$name ?? $method,$body,"chat-0"]]})}
+  end
+  $result=$wire.execute({},$session,$op,$args,$transport)
+  equal($last_packet.using,concat($session.using,[$cap]))
+  equal($last_packet.methodCalls,[[$method,merge($parameters,{accountId:"a"}),"chat-0"]])
+  return $result
+end
+fn bad_page($page)
+  $args={chatId:"chat",after:2,limit:1}
+  $result=run_wire("lines",$args,"Chat/lines",$args,$page)
+  equal($result.body.error_code,"CHAT_REPLY")
+end
+
+equal(run_wire("get",{ids:["chat"]},"Chat/get",{ids:["chat"]},$get).body,$get)
+equal(run_wire("get",{ids:nil},"Chat/get",{ids:nil},$get).body,$get)
+equal(run_wire("get",{ids:["elsewhere"]},"Chat/get",{ids:["elsewhere"]},$get).body.error_code,"CHAT_REPLY")
+for $key in ["after","before","around","tail"]
+  $args={chatId:"chat",limit:100}
+  if $key!="tail" then $args[$key]=if $key=="before" then 8 else 2 end end
+  equal(run_wire("lines",$args,"Chat/lines",$args,$page).body,$page)
+end
+bad_page(merge($page,{chatId:"wrong"}))
+bad_page(merge($page,{accountId:"wrong"}))
+bad_page(merge($page,{lines:"wrong"}))
+bad_page(merge($page,{lines:[$line,$line]}))
+bad_page(merge($page,{lines:[merge($line,{seq:2})]}))
+bad_page(merge($page,{lines:[merge($line,{text:repeat("x",65537)})]}))
+bad_page(merge($page,{lines:[merge($line,{files:map(split(repeat("x,",10).."x",","),fn($item)=$file)})]}))
+bad_page(merge($page,{lines:[merge($line,{files:[merge($file,{blob:"other"})]})]}))
+bad_page(merge($page,{oversize:repeat("x",1048576)}))
+equal(run_wire("lines",{chatId:"chat",limit:1},"Chat/lines",{chatId:"chat",limit:1},merge($page,{lines:[delete($line,"files")]})).rc,0)
+
+for $patch in [{readTo:4},{muted:true,starred:false},{archivedTo:4},{trashTo:4},{discard:"line"}]
+  $answer=$set
+  if $patch.discard!=nil then $answer.updated.chat.discard="delivered" end
+  equal(run_wire("set",{chatId:"chat",patch:$patch},"Chat/set",{update:{chat:$patch}},$answer).body,$answer.updated.chat)
+end
+$args={to:"b@example.com"}
+equal(run_wire("lookup",$args,"Chat/lookup",$args,{available:false,chatId:nil}).rc,0)
+$args={to:"b@example.com",topic:"Lunch",lineId:"line"}
+for $chatId in [nil,"chat"]
+  equal(run_wire("lookup",$args,"Chat/lookup",$args,{chatId:$chatId}).body.chatId,$chatId)
+end
+$args={id:"chat",lineId:"line",text:"",files:[$file]}
+$vendor={}
+$vendor[$cap]=$args
+$params={create:{line:$vendor}}
+equal(run_wire("send",$args,"Email/set",$params,$send).body,$send.created.line)
+equal(run_wire("send",$args,"Email/set",$params,merge($send,{created:{}})).body.error_code,"OUTCOME_UNKNOWN")
+equal(run_wire("send",$args,"Email/set",$params,merge($send,{accountId:"other"})).body.error_code,"OUTCOME_UNKNOWN")
+for $reason in ["Full",{},repeat("x",4097)]
+  $receipt=$send
+  $receipt.created.line.reason=$reason
+  $r=run_wire("send",$args,"Email/set",$params,$receipt)
+  equal(if $reason=="Full" then $r.body.reason else $r.body.error_code end,if $reason=="Full" then "Full" else "OUTCOME_UNKNOWN" end)
+end
+$rejected=merge($send,{created:{},notCreated:{line:{type:"forbiddenToSend",description:"Private server detail",hint:"Private hint"}}})
+$r=run_wire("send",$args,"Email/set",$params,$rejected)
+equal($r,{rc:10,body:{error_code:"ROUTE",message:"You can’t reach this person by chat.",hint:"Write an email"}})
+for $status in [408,500,502]
+  equal($wire.execute({},$session,"send",$args,fn($request)={status:$status}).body.error_code,"OUTCOME_UNKNOWN")
+end
+equal($wire.execute({},$session,"send",$args,fn($request)={status:200,body:"{"}).body.error_code,"OUTCOME_UNKNOWN")
+$lost=fn($request)
+  raise("TEST_LOST","Transport lost the reply")
+end
+equal($wire.execute({},$session,"send",$args,$lost).body.error_code,"OUTCOME_UNKNOWN")
+equal($wire.execute({},$session,"send",merge($args,{text:repeat("雪",21846)})).body.error_code,"TOO_LONG")
+equal($wire.execute({},$session,"send",merge($args,{text:" \n ",files:[]})).body.error_code,"REFUSED")
+$quiet=$session
+$quiet.raw.capabilities[$cap].version=2
+equal($wire.execute({},$quiet,"get",{ids:["chat"]}).body.error_code,"CAPABILITY_CHANGED")
+$q={filter:{inMailbox:"inbox",text:"lunch"},sort:[{property:"receivedAt",isAscending:false}],position:0,limit:100}
+$q[$cap]={show:"all"}
+$params=merge($q,{calculateTotal:true})
+$r=run_wire("query",$q,"Email/query",$params,$query)
+equal($r.body,{ids:$query.ids,chats:$query[$cap].chats,queryState:"q",position:0,total:2})
+$wrong=$query
+$wrong[$cap].chats.ordinary=$row
+equal(run_wire("query",$q,"Email/query",$params,$wrong).body.error_code,"CHAT_REPLY")
+$q[$cap].show="chats"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),merge($query,{ids:["email"],total:1})).rc,0)
+$q[$cap].show="mail"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$query).body.error_code,"CHAT_REPLY")
+$only_mail=merge($query,{ids:["ordinary"],total:1})
+$only_mail[$cap]={chats:{}}
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.ids,["ordinary"])
+-- maild leaves the chat property out of an answer for mail alone.
+$only_mail=delete($only_mail,$cap)
+$r=run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail)
+equal($r,{rc:0,body:{ids:["ordinary"],chats:{},queryState:"q",position:0,total:1}})
+$q[$cap].show="all"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.error_code,"CHAT_REPLY")
+$q[$cap].show="mail"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.ids,["ordinary"])
+
+$session.raw.capabilities["urn:ietf:params:jmap:core"]={maxCallsInRequest:2}
+$calls=[]
+$transport=fn($request)
+  global $calls
+  push($calls,$request.methodCalls)
+  $responses=[]
+  for $call in $request.methodCalls
+    push($responses,[$call[0],if $call[0]=="Chat/get" then $get else $page end,$call[2]])
+  end
+  return {status:200,body:json_encode({methodResponses:$responses})}
+end
+$r=$wire.execute({},$session,"events",{chatId:"chat",metadata:true,seqs:[3,4]},$transport)
+equal($r.body,{chatId:"chat",pages:[$page,$page],meta:$get})
+equal(map($calls,fn($batch)=len($batch)),[2,1])
+equal([$calls[0][1][1].after,$calls[1][0][1].after],[2,3])
+$mailbox={id:"inbox",role:"inbox",unreadEmails:0}
+$mailbox[$cap]={unreadChats:1}
+$mailbox_reply={accountId:"a",list:[$mailbox]}
+$calls=[]
+$live_transport=fn($request)
+  global $calls
+  push($calls,$request.methodCalls)
+  return {status:200,body:json_encode({methodResponses:[["Chat/get",$get,"chat-0"],["Mailbox/get",$mailbox_reply,"chat-1"]]})}
+end
+equal($wire.execute({},$session,"live",{ids:["chat"],inbox:"inbox"},$live_transport).body,{meta:$get,mailbox:$mailbox})
+equal(len($calls),1)
+equal(map($calls[0],fn($call)=$call[0]),["Chat/get","Mailbox/get"])
+equal($calls[0][1][1][$cap],{})
+print("chat wire: calls, limits, refusal, wrong chat and lost send reply pass")

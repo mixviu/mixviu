@@ -3,6 +3,7 @@
 -- version: 0.2.0
 $state=require("state.mix");$core=require("core.mix");$store=require("storage.mix");$registry=require("registry.mix");$model=require("model.mix")
 $journal=require("journal.mix")
+$record=require("recording.mix")
 fn refresh($s)
   try
     send $s.comp "comp.windows.list" body={} timeout=5
@@ -23,6 +24,11 @@ fn refresh($s)
   end
   return $s
 end
+-- A dropped preview stays after Screenshot closes, so a later run with the
+-- same process ID must not meet its name.
+fn preview_path($s,$serial)
+  return path_join($s.raw,"preview-"..date_format(time(),"%Y%m%d_%H%M%S").."-"..to_string(pid()).."-"..$serial..".png")
+end
 fn work($s,$payload,$hold)
   if $s.busy then raise("BUSY","Another operation is still running") end
   $s.serial=$s.serial+1;$s.pending=$payload;$s.busy=true
@@ -31,9 +37,9 @@ fn work($s,$payload,$hold)
   if contains(["open","copy"],$payload.op) then $s.status="Working…" end
   $payload.pid=pid();$payload.comp=$s.comp
   $payload.hide=not ($s.headless ?? false)
-  $payload.preview=path_join($s.raw,"preview-"..to_string(pid()).."-"..to_string($s.serial)..".png")
+  $payload.preview=preview_path($s,to_string($s.serial))
   $path=path_join(dirname(script_path()),"job.mix")
-  send "viu-local" "jobs.start" body={id:"screenshot-work",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:$payload,timeout:180}
+  send "viu-local" "jobs.start" body={id:"screenshot-work",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:$payload,timeout_seconds:if $payload.op=="record-video" then 86400 else 180 end}
   if $rc!=0 then raise("FAILED",to_string($result)) end
   $s.pending_reply=if $hold then viu_reply("keep") else nil end
   return $s
@@ -45,7 +51,7 @@ fn render($s)
   if $s.handle==nil then return $s end
   $s.rendering=true;$s.render_revision=$s.revision;$s.render_handle=$s.handle
   $path=path_join(dirname(script_path()),"job.mix")
-  $output=path_join($s.raw,"preview-"..to_string(pid()).."-r"..to_string($s.revision)..".png")
+  $output=preview_path($s,"r"..to_string($s.revision))
   send "viu-local" "jobs.start" id="screenshot-preview" owner=$s.render_revision path=$path source=read_file($path) command="job.run" args={op:"render",handle:$s.handle,path:$output}
   if $rc!=0 then $s.rendering=false end
   return $s
@@ -88,6 +94,153 @@ fn capture($s,$r,$hold,$focus)
   $p=path_join($s.raw,"capture-"..to_string(pid()).."-"..to_string($s.serial+1)..".png")
   return work($s,{op:"capture",request:$r,path:$p,focus:$focus},$hold)
 end
+fn record_start($s,$r,$hold)
+  if $s.take!=nil then raise("RECORD_PENDING","Resolve the current recording first") end
+  $id=uuid()
+  $dir=$record.directory($s.raw,$id)
+  mkdir($dir,{parents:false});chmod($dir,0o700)
+  $take={id:$id,dir:$dir,comp:$s.comp,started_at:time(),format:$s.ui.record_format ?? "webm",full:$s.ui.record_full ?? false}
+  $s.take=$take;$s.record_phase="starting";$s.record_error=nil;$s.record_reason=nil;$s.record_progress=nil
+  $s.ui.mode=$r.mode;$s.ui.cursor=$r.cursor;$s.ui.delay=$r.delay
+  if $r.mode=="window" then $s.ui.window=$r.window else $s.ui.output=$r.output end
+  $s.status=if $r.mode=="region" and $r.region==nil then "Drag to select an area · Esc to cancel" else "Starting recording…" end
+  try
+    $record.receipt($take)
+    return work($s,{op:"record-start",request:$r,take:$take,path:path_join($dir,"take.vfl"),focus:true},$hold)
+  catch $message,$error
+    $record.cleanup($s.raw,$take)
+    raise($error.code,$message)
+  end
+end
+fn record_stop($s)
+  if not $record.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
+  $s.record_phase="stopping";$s.status="Stopping recording…"
+  return work($s,{op:"record-stop",take:$s.take},false)
+end
+fn record_video($s)
+  $s.record_phase="encoding";$s.record_progress=nil
+  $s.status=record_progress_text($s)
+  try
+    return work($s,{op:"record-video",take:$s.take,videos:$store.recordings_directory()},false)
+  catch $message
+    return record_waiting($s,"Could not make the video. The take was kept. "..$message)
+  end
+end
+fn record_progress_text($s)
+  $line="Making the video…"
+  $p=$s.record_progress ?? {}
+  if ($p.total ?? 0)>0 and $p.frames!=nil then $line=$line.." "..to_string(min(100,floor(100*$p.frames/$p.total))).."%" end
+  if $s.record_reason!=nil then $line=$line.." "..$s.record_reason end
+  return $line
+end
+fn record_waiting($s,$message)
+  $s.record_phase="waiting";$s.status=$message
+  return $s
+end
+fn forget_recording($s)
+  $record.cleanup($s.raw,$s.take)
+  $s.take=nil;$s.record_phase="idle";$s.record_progress=nil
+  return $s
+end
+fn record_hint($s,$command,$code)
+  if $s.record_phase=="recording" then return "Call screenshot.record.stop to make the video." end
+  if $s.record_phase=="waiting" then return "Run screenshot.execute with record.retry or record.discard." end
+  if $s.record_phase=="checking" and $command=="screenshot.quit" then return "Run screenshot.execute with record.retry to ask the compositor again, or call screenshot.quit again to leave the recording." end
+  if $s.record_phase=="checking" then return "Run screenshot.execute with record.retry to ask the compositor again." end
+  if $s.busy then return "Use screenshot.info to check the current job or screenshot.cancel to cancel a capture or video." end
+  if $code=="UNSAVED" then return "Save or undo the annotations, then call screenshot.record.start." end
+  if $code=="record_busy" then return "End the other recording, then call screenshot.record.start again." end
+  return if $command=="screenshot.record.stop" then "Call screenshot.record.start first." else "Use screenshot.info to check the capture targets, then call screenshot.record.start again." end
+end
+fn record_event($s,$a)
+  if $s.record_phase=="checking" and not $s.busy then return recover_recording($s,false) end
+  if $s.take==nil or not contains(["finishing","idle","failed"],$a.state) then return $s end
+  if $s.record_phase=="starting" then
+    $s.record_edge=$a
+    return $s
+  end
+  if $s.record_phase!="recording" or $a.session!=$s.take.session then return $s end
+  if $s.busy then $s.record_edge=$a;return $s end
+  $s.record_reason=$record.reason($a.error);$s.record_error=$a.error
+  if $a.error!=nil then eprint("Screenshot recording: "..$a.error) end
+  try return record_stop($s)
+  catch $message
+    $s.status=$message
+    return $s
+  end
+end
+fn recording_status($s,$session)
+  $args=if $session==nil then {} else {session:$session} end
+  send $s.comp "comp.record.status" body=$args timeout=5
+  return {rc:$rc,body:$reply}
+end
+fn unsure($s)
+  $s.record_phase="checking";$s.status="Waiting for the compositor to check the recording"
+  return $s
+end
+-- Closing while nobody knows whether a recording runs: say so once, then let go.
+fn warn_close($s)
+  $s.record_close=false;$s.record_warned=$s.take?.id
+  $s.status="The compositor does not answer, so a recording may still run. Close again to leave it."
+  return $s
+end
+-- $stopped: a stop has just failed, so this must not begin the next one.
+fn recover_recording($s,$boot,$stopped=false)
+  if $boot and $s.take==nil then
+    $takes=$record.recover($s.raw,$s.comp)
+    if len($takes)>0 then $s.take=$takes[0] end
+  end
+  if $s.take==nil or $s.busy or (not $boot and not contains(["recording","checking"],$s.record_phase)) then return $s end
+  $answer=recording_status($s,$s.take.session)
+  if $answer.rc<0 then
+    $s.record_phase=if $boot then "checking" else $s.record_phase end
+    $s.status="Waiting for the compositor to check the recording"
+    return $s
+  end
+  $known=$answer.rc==0;$seen=$answer.body
+  if $known and contains(["recording","finishing"],$seen.state) then
+    $kept=if $s.take.session==nil then $record.kept($s.take) else {} end
+    if $kept.request!=nil and $record.own_request($kept) then
+      -- The answer to this start was lost. The same request gets the same answer again, and a refusal when
+      -- the recording is somebody else's. Only while one runs: otherwise it would start another.
+      send $s.comp "comp.record.start" body=$kept.request timeout=5
+      if $rc<0 then return unsure($s) end
+      if $rc==0 then
+        $s.take=merge($s.take,{session:$reply.session,recovery_path:$reply.recovery_path,started_at:$kept.started_at,own:$kept.own,request:$kept.request})
+        try $record.receipt($s.take)
+        catch $message eprint("Screenshot recording receipt: "..$message) end
+        if $s.take.session!=$seen.session then
+          -- The other recording may have ended in between, and this start begun a new one.
+          $answer=recording_status($s,$s.take.session)
+          if $answer.rc!=0 then return unsure($s) end
+          $known=$answer.rc==0;$seen=$answer.body
+        end
+      end
+    end
+    if $known and $s.take.session==$seen.session and contains(["recording","finishing"],$seen.state) then
+      $s.record_phase="recording";$s.status="Recording…"
+      return $s
+    end
+  end
+  $s.record_error=if $s.take.session==nil then nil else $seen?.error end
+  if $known and $seen.state=="failed" and $s.take.session!=nil and not ($s.take.stopped ?? false) and ($boot or $s.record_phase=="checking") then
+    -- A failed edge can precede writer finalisation. Wait for Stop's receipt
+    -- before the take can be offered for Discard or cleaned up.
+    if $stopped then return unsure($s) end
+    if $boot then $s.record_recovery=true end
+    $s.record_phase="recording"
+    return record_stop($s)
+  end
+  if not $boot and $s.record_phase=="recording" then
+    return record_event($s,{session:$s.take.session,state:"idle",error:$seen?.error})
+  end
+  if $record.take_source($s.take)==nil then
+    $record.cleanup($s.raw,$s.take);$s.take=nil;$s.record_phase="idle"
+    $s.status="Nothing was recorded"
+    return $s
+  end
+  return record_waiting($s,"A previous recording was kept. Try again or discard it.")
+end
 fn save($s,$path,$hold,$replace=false)
   $state.require_document($s)
   $payload={op:"export",handle:$s.handle}
@@ -116,11 +269,23 @@ fn perform($s,$pending)
   elif $pending.op=="open-dialog" then $s=open_dialog($s,"open")
   elif $pending.op=="open" then $s=work($s,{op:"open",path:$pending.path},false)
   elif $pending.op=="capture" then $s=capture($s,$pending.request,false,true)
+  elif $pending.op=="record-start" then $s=record_start($s,$pending.request,false)
   end
   return $s
 end
 fn request($s,$pending)
-  if $s.ui.dialog!=nil then $s.after=$pending
+  if $pending.op=="quit" and $s.record_phase=="checking" and not $s.busy then
+    $s=recover_recording($s,false)
+    if $s.record_phase=="checking" and $s.record_warned!=$s.take.id then return warn_close($s) end
+  end
+  if $pending.op=="quit" and $s.record_phase=="recording" then
+    $s.record_close=true
+    if $s.busy then return $s end
+    return record_stop($s)
+  elif $pending.op=="quit" and starts_with($s.job ?? "","record-") then
+    $s.record_close=true
+    return $s
+  elif $s.ui.dialog!=nil then $s.after=$pending
   elif $s.busy then
     if $pending.op=="quit" then
       $s.after=$pending
@@ -132,17 +297,17 @@ fn request($s,$pending)
   return $s
 end
 fn cancel($s)
-  if $s.busy and $s.job=="capture" then
+  if $s.busy and contains(["capture","record-start","record-video"],$s.job) then
     send "viu-local" "jobs.signal" id="screenshot-work" signal="cancel"
   end
   return $s
 end
+-- The job makes at most seven calls of 15 seconds, and raises requesters for 15.
 fn raise_window($s)
-  -- While the file requester is up, this window would cover it.
-  if ($s.headless ?? false) or $s.chooser!=nil then return $s end
+  if $s.headless ?? false then return $s end
   $path=path_join(dirname(script_path()),"job.mix")
   try
-    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid()},timeout:30}
+    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid(),asks:$s.chooser?.window},timeout:125}
   catch $message end
   return $s
 end
@@ -219,7 +384,7 @@ fn execute($s,$id,$params,$alias)
       $code=if $entry.reason=="no image" then "NO_IMAGE" elif $entry.reason=="dialog open" then "DIALOG" elif $entry.reason=="busy" then "BUSY" else "DISABLED" end
       raise($code,$entry.reason)
     end
-    raise("DISABLED","That command cannot run now")
+    raise("DISABLED",if $entry.reason=="disabled" then "That command cannot run now" else $entry.reason end)
   end
   $action_result=nil
   if contains(["edit.annotate","edit.move","edit.delete","edit.crop","edit.undo","edit.redo"],$id) then
@@ -229,6 +394,21 @@ fn execute($s,$id,$params,$alias)
     if $s.saved!=nil and not $s.document.dirty then $s.status="Already saved to "..$s.saved.path else $s=save($s,nil,false) end
   elif $id=="file.save_as" then $s=open_dialog($s,"save_as")
   elif $id=="file.copy" then $s=work($s,{op:"copy",handle:$s.handle,path:path_join($s.raw,"clipboard-"..to_string(pid()).."-"..to_string($s.serial+1)..".png")},false)
+  elif $id=="file.show_video" then
+    send "apps" "apps.launch" body={id:"mix.dopus",uris:[dirname($s.video.path)]} timeout=10
+    if $rc!=0 then raise("FAILED","Could not open Files") end
+  elif $id=="record.start" then $s=request($s,{op:"record-start",request:$core.request(capture_request($s,nil))})
+  elif $id=="record.stop" then $s=record_stop($s)
+  elif $id=="record.retry" then $s=if $s.record_phase=="checking" then recover_recording($s,false) else record_video($s) end
+  elif $id=="record.discard" then
+    $s=forget_recording($s);$s.status="Recording discarded"
+    if $s.record_close then $s=perform($s,{op:"quit"}) end
+  elif starts_with($id,"record.format.") then
+    $s.ui.record_format=slice($id,14)
+    if $s.take!=nil then $s.take.format=$s.ui.record_format end
+  elif $id=="record.full" then
+    $s.ui.record_full=not ($s.ui.record_full ?? false)
+    if $s.take!=nil then $s.take.full=$s.ui.record_full end
   elif $id=="file.quit" then $s=request($s,{op:"quit"})
   elif $id=="edit.delete_selected" then $r=edited($s,"delete",{id:$s.ui.selected});$s=$r.state
   elif $id=="edit.uncrop" then $r=edited($s,"crop",{crop:nil});$s=$r.state
@@ -291,17 +471,25 @@ fn dispatch($s,$command,$a)
   $body=nil;$deferred=false;$rc=0
   try
     $state.check_fields($a,keys($a))
-    if contains(["screenshot.ping","screenshot.info","screenshot.cancel","screenshot.undo","screenshot.redo","screenshot.save","screenshot.actions","screenshot.show","screenshot.quit"],$command) and len(keys($a))>0 then raise("ARGUMENT","this command takes an empty object") end
+    if contains(["screenshot.ping","screenshot.info","screenshot.recording","screenshot.record.stop","screenshot.cancel","screenshot.undo","screenshot.redo","screenshot.save","screenshot.actions","screenshot.show","screenshot.quit"],$command) and len(keys($a))>0 then raise("ARGUMENT","this command takes an empty object") end
     if $command=="HELP" then $body=surface($s).commands
     elif $command=="app.describe" then $body=surface($s)
     elif $command=="screenshot.ping" then $body={schema:"screenshot.v1",version:"0.1.2",comp:$s.comp,headless:$s.headless ?? false}
     elif $command=="screenshot.info" then $body=$state.info($s)
+    elif $command=="screenshot.recording" then $body=$record.state_view($s)
+    elif $command=="screenshot.record.stop" then $s=record_stop($s);$body={stopping:true}
+    elif $command=="screenshot.quit" and ($s.record_phase=="recording" or starts_with($s.job ?? "","record-")) then
+      $s=request($s,{op:"quit"});$body={closing_after_recording:true}
+    elif $command=="screenshot.quit" and $s.record_phase=="checking" then
+      $state.clean($s);$s=request($s,{op:"quit"})
+      if $s.record_phase=="checking" and not $s.quitting then raise("RECORDING",$s.status) end
+      $body=if $s.quitting then {quitting:true} else {closing_after_recording:true} end
     elif $command=="screenshot.actions" then $body={actions:$registry.describe($s)}
     elif $command=="screenshot.recent" then
       $limit=if has_key($a,"limit") then $a.limit else 10 end
       if type($limit)!="number" or floor($limit)!=$limit or $limit<1 or $limit>100 then raise("ARGUMENT","limit must be 1..100") end
       $body={folder:$s.folder,shots:$store.recent($s.state_dir,$limit)}
-    elif $command=="screenshot.cancel" then $body={cancelling:$s.busy and $s.job=="capture"};$s=cancel($s);if $body.cancelling then $s=$journal.record_action($s,"capture.cancel",nil,nil) end
+    elif $command=="screenshot.cancel" then $body={cancelling:$s.busy and contains(["capture","record-start","record-video"],$s.job)};$s=cancel($s);if $body.cancelling then $s=$journal.record_action($s,"capture.cancel",nil,nil) end
     elif $command=="screenshot.theme" then
       for $key in ["scheme","mode"]
         if has_key($a,$key) and $a[$key]!=nil and not any($registry.definitions,fn($r)=$r.id==(if $key=="scheme" then "view.theme." else "view.mode." end)..to_string($a[$key])) then raise("ARGUMENT","unknown "..$key.." "..json_encode($a[$key])) end
@@ -323,7 +511,8 @@ fn dispatch($s,$command,$a)
       $mode=$a.mode ?? $s.ui.mode
       if has_key($a,"window") and $mode!="window" then raise("ARGUMENT","window only applies to window mode") end
       if has_key($a,"region") and $mode!="region" then raise("ARGUMENT","region only applies to region mode") end
-      if $s.ui.dialog!=nil then $s=raise_window($s);$body={state:"asking"}
+      if $s.record_phase=="recording" then $s=raise_window($s);$body={state:"recording",hint:"Call screenshot.record.stop to make the video."}
+      elif $s.ui.dialog!=nil then $s=raise_window($s);$body={state:"asking"}
       elif $s.busy then $s.status=if $s.job=="capture" then "Capture in progress" else "Another operation is still running" end;$body={state:"in_progress",job:$s.job}
       else
         if ($s.headless ?? false) and $s.document!=nil and $s.document.dirty then raise("UNSAVED","Save or undo the unsaved annotations first") end
@@ -351,6 +540,7 @@ fn dispatch($s,$command,$a)
       elif has_key($a,"path") then raise("ARGUMENT","path goes with answer") end
       $body={dialog:dialog_view($s)}
     else
+      if $s.record_phase=="recording" and not contains(["screenshot.show","screenshot.targets"],$command) then raise("RECORDING","A recording is in progress") end
       if $command=="screenshot.show" then
         if $s.busy or $s.quitting then raise("BUSY","Another operation is still running") end
       else $state.idle($s) end
@@ -359,6 +549,10 @@ fn dispatch($s,$command,$a)
       elif $command=="screenshot.capture" then
         try $r=$core.request($a) catch $m raise("ARGUMENT",$m) end
         $state.clean($s);$s=capture($s,$r,true,false);$deferred=true
+      elif $command=="screenshot.record.start" then
+        if not $s.connected then raise("DISCONNECTED","Screenshot is disconnected from the compositor") end
+        try $r=$core.request($a) catch $m raise("ARGUMENT",$m) end
+        $state.clean($s);$s=record_start($s,$r,true);$deferred=true
       elif $command=="screenshot.open" then
         $state.check_fields($a,["path"]);$path=$state.path($a.path);$state.clean($s)
         $s=work($s,{op:"open",path:$path},true);$deferred=true
@@ -370,7 +564,7 @@ fn dispatch($s,$command,$a)
       elif $command=="screenshot.select" then $s=select_ui($s,$a);$body={ui:$s.ui}
       elif $command=="screenshot.show" then
         if $s.headless ?? false then raise("HEADLESS","a headless instance has no window") end
-        $s=work($s,{op:"show"},true);$deferred=true
+        $s=work($s,{op:"show",asks:$s.chooser?.window},true);$deferred=true
       elif $command=="screenshot.quit" then $state.clean($s);$s=perform($s,{op:"quit"});$s=$journal.record_action($s,"file.quit",nil,nil);$body={quitting:true}
       elif $command=="screenshot.targets" then $s=refresh($s);$body={windows:$s.windows,outputs:$s.outputs}
       else raise("UNKNOWN_COMMAND","unknown screenshot command") end
@@ -380,6 +574,7 @@ fn dispatch($s,$command,$a)
     if contains(["DELAY","OUTPUT","WINDOW","REGION"],$code) then $code="ARGUMENT" end
     if contains(["screenshot.annotate","screenshot.move","screenshot.delete","screenshot.crop"],$command) and $code=="FAILED" then $code="ARGUMENT" end
     $body={error_code:$code,message:$message}
+    if starts_with($command,"screenshot.record.") or $code=="RECORDING" then $body.hint=record_hint($s,$command,$code) end
   end
   return {state:$s,rc:$rc,body:$body,deferred:$deferred}
 end

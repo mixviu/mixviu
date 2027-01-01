@@ -49,6 +49,58 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
+    if request.launch {
+        let refused = |reason, hint| ControlReply::refused(reason, json!({"hint": hint}));
+        if world::comp::session_lock::active(lp) {
+            return refused("locked", "Unlock the session before launching with focus.");
+        }
+        let key = (request.output.clone(), request.edge.clone());
+        let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
+            return refused(
+                "unknown_panel",
+                "Report the panel mode before asking for a token.",
+            );
+        };
+        if !keyboard_reporter_matches(panel, request) {
+            return refused(
+                "panel_reporter_mismatch",
+                "Use the current panel reporter connection and generation.",
+            );
+        }
+        let id = resolve_panel_surface(candidates(lp, &request.surface, &request.output))
+            .ok()
+            .flatten()
+            .filter(|id| panel.id == Some(*id));
+        let Some((true, Some(owner))) = id.and_then(|id| layer_facts(lp, id)) else {
+            return refused(
+                "unknown_panel_surface",
+                "Map the reported panel layer before asking for a token.",
+            );
+        };
+        if panel.owner.as_ref() != Some(&owner) {
+            return refused(
+                "panel_owner_mismatch",
+                "Use the layer bound to the current panel reporter.",
+            );
+        }
+        return match lp.state.mint_launch_token(owner) {
+            Some(token) => {
+                // In one step with the mint, and only for the press that asked:
+                // a newer one may have opened a page that needs the keyboard.
+                if let Some(serial) = request.release_serial
+                    && lp.state.hover.newest_press(serial.into())
+                    && let Some(id) = id
+                {
+                    give_keyboard_back(lp, &key, id);
+                }
+                ControlReply::Body(json!({"token": token}))
+            }
+            None => refused(
+                "no_launch_press",
+                "Ask once within three seconds of a Human press on this panel.",
+            ),
+        };
+    }
     // session_lock::enter clears pending panel grants on lock entry.
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
@@ -581,6 +633,32 @@ fn service_panel_focus(lp: &mut Loop) {
     }
 }
 
+/// End the edge layer of a panel as keyboard holder. The caller has checked
+/// that the request came from its reporter.
+fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
+    let Some(generation) = lp.inner.comp.registry.get(id).map(|r| r.generation()) else {
+        return;
+    };
+    let live = prepare_keyboard_request(lp, id, generation);
+    lp.inner.comp.panels.focus_owed.remove(key);
+    lp.inner
+        .comp
+        .panels
+        .corner_focus
+        .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
+    if live && surface.is_alive() {
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        if keyboard_guarded(lp) {
+            lp.inner.comp.panels.released_returns.insert(id);
+        } else {
+            release_keyboard(lp, id);
+        }
+    }
+}
+
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
@@ -610,21 +688,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     };
     let generation = lp.inner.comp.registry.get(id).unwrap().generation();
     if request.acquire == Some(false) {
-        let live = prepare_keyboard_request(lp, id, generation);
-        lp.inner.comp.panels.focus_owed.remove(&key);
-        lp.inner
-            .comp
-            .panels
-            .corner_focus
-            .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
-        if live && surface.is_alive() {
-            world::comp::panels::consume_input(&mut lp.inner.comp, id);
-            if keyboard_guarded(lp) {
-                lp.inner.comp.panels.released_returns.insert(id);
-            } else {
-                release_keyboard(lp, id);
-            }
-        }
+        give_keyboard_back(lp, &key, id);
         return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
     }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
@@ -634,11 +698,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
-        if !world::comp::panels::input_is_current(
-            &surface,
-            &lp.inner.comp,
-            lp.state.keyboard_focus_serial,
-        ) {
+        if keyboard_grant_source(lp, &key, id, &surface).is_none() {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         if !prepare_keyboard_request(lp, id, generation) || !surface.is_alive() {
@@ -647,14 +707,14 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         if keyboard_guarded(lp) {
             return ControlReply::refused("keyboard_unavailable", json!({}));
         }
-        if !world::comp::panels::input_is_current(
-            &surface,
-            &lp.inner.comp,
-            lp.state.keyboard_focus_serial,
-        ) {
+        let Some(source) = keyboard_grant_source(lp, &key, id, &surface) else {
             return ControlReply::refused("panel_input_superseded", json!({}));
-        }
+        };
         remember_keyboard(lp, id);
+        if source != id {
+            world::comp::panels::consume_input(&mut lp.inner.comp, source);
+            lp.inner.comp.panels.sibling_grants.insert(id, source);
+        }
         world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         lp.state.focus_keyboard(
             &keyboard,
@@ -663,6 +723,64 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+fn keyboard_grant_source(
+    lp: &Loop,
+    key: &(String, String),
+    id: SurfaceId,
+    surface: &WlSurface,
+) -> Option<SurfaceId> {
+    let comp = &lp.inner.comp;
+    let focus_serial = lp.state.keyboard_focus_serial;
+    if world::comp::panels::input_is_current(surface, comp, focus_serial) {
+        return Some(id);
+    }
+    let current = lp.state.seat.seat.get_keyboard()?.current_focus();
+    let target = comp
+        .panels
+        .holders
+        .get(key)
+        .filter(|holder| holder.id == Some(id))?;
+    let target_pid = panel_peer_pid(lp, target, surface);
+    let (Some(recipient), _) = comp.panels.latest_input.as_ref()? else {
+        return None;
+    };
+    let source = comp
+        .registry
+        .id_for_handle(&SurfaceHandle::Wl(recipient.clone()))?;
+    if source == id {
+        return None;
+    }
+    let peer = surface_of(lp, source)?;
+    let focused = current.as_ref() == Some(&peer);
+    if !world::comp::panels::sibling_press_is_current(&peer, comp, focus_serial, focused) {
+        return None;
+    }
+    comp.panels
+        .holders
+        .values()
+        .any(|holder| {
+            holder.id == Some(source)
+                && target.sibling_reporter(holder, target_pid, panel_peer_pid(lp, holder, &peer))
+        })
+        .then_some(source)
+}
+
+fn panel_peer_pid(lp: &Loop, holder: &Holders, surface: &WlSurface) -> Option<i32> {
+    let client = surface.client()?;
+    let owner = holder.owner.as_ref()?;
+    if *owner != client.id()
+        || !client_alive(lp, owner)
+        || !surface.is_alive()
+        || world::comp::panels::concealed(surface)
+    {
+        return None;
+    }
+    client
+        .get_credentials(&lp.state.output.display_handle)
+        .ok()
+        .map(|cred| cred.pid)
 }
 
 /// Flush queued events only after preflight, then check the same layer is live.
@@ -792,7 +910,12 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     let focus = keyboard.current_focus();
-    if focus.as_ref() == Some(&surface) {
+    let sibling = world::comp::panels::sibling_close_source(&lp.inner.comp, id);
+    lp.inner.comp.panels.sibling_grants.remove(&id);
+    if let Some(source) = sibling {
+        world::comp::panels::consume_input(&mut lp.inner.comp, source);
+        restore_keyboard(lp, source);
+    } else if focus.as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
     } else {
         let current = focus.as_ref().and_then(|surface| {

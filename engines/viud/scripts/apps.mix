@@ -372,8 +372,21 @@ fn open_local_file($request)
   if $id == nil then
     $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types ?? [], $mime)), fn($entry) = $entry.id))
     $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
-    $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
-    $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
+    -- A kind of text opens with what opens plain text, so that default will do.
+    $wanted = $mime
+    if $usable == nil and $type.text then
+      $usable = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), false, true)
+      if $usable != nil then $wanted = "text/plain" end
+    end
+    $line = $wanted .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
+    -- Name the application that would do: a person reads this, not the hint.
+    $message = "No usable default application is configured for " .. $mime .. "."
+    if $usable != nil then
+      $message = $a.find_app($apps, $usable).name .. " can open this, but no usable default application is set for " .. $wanted .. "."
+    elif len($candidates) == 0 then
+      $message = "No installed application can open this (" .. $mime .. ")."
+    end
+    $r = file_open_error("no_default", $message, "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
     return $r
   end
@@ -475,6 +488,7 @@ fn stop_apps($request)
   $timeout = ($request.timeout_ms ?? 5000) / 1000
   -- Commit state before any comp send. Never write a copied
   -- table or row back after a send: proc.exited may have deleted it.
+  $marked = []
   for $r in $selected
     push($stopping, {handle: $r.handle, pid: $r.pid})
     if $live[$r.handle] == nil then continue end
@@ -487,12 +501,24 @@ fn stop_apps($request)
     $live[$r.handle].reason = $force ? "force" : "stop"
     $live[$r.handle].stop_token = uuid()
     $live[$r.handle].deadline = monotonic() + $timeout
-    save_live()
-    record_row("stop_request", $live[$r.handle])
+    push($marked, $r.handle)
+  end
+  -- One write for the whole request, before any signal. A write per app made a
+  -- stop of 120 apps write all 120 rows 120 times before it answered.
+  if len($marked) > 0 then save_live() end
+  $unrecorded = nil
+  for $handle in $marked
+    -- Every marked app is stopped, also when history cannot take its row. The
+    -- reply says so: an error would read as if nothing had been stopped.
+    try
+      record_row("stop_request", $live[$handle])
+    catch $why
+      $unrecorded = $unrecorded ?? $why
+    end
     if $force then
-      signal_app($r.handle, 9)
+      signal_app($handle, 9)
     else
-      push($pending, {handle: $r.handle, token: $live[$r.handle].stop_token})
+      push($pending, {handle: $handle, token: $live[$handle].stop_token})
     end
   end
   if len($pending) > 0 then
@@ -517,7 +543,9 @@ fn stop_apps($request)
       end
     end
   end
-  return {rc: 0, body: {stopping: $stopping}}
+  if $unrecorded == nil then return {rc: 0, body: {stopping: $stopping}} end
+  eprint("apps.stop: not in the history: " .. $unrecorded)
+  return {rc: 0, body: {stopping: $stopping, history_error: $unrecorded}}
 end
 
 fn adopt_live()

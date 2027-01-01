@@ -870,11 +870,36 @@ pub(crate) fn anchored_keyboard(ctx: &Context) {
     });
 }
 
+/// egui turns the frame's last arrow or Tab press into a focus move before the
+/// frame begins. An arrow pressed while a menu is open belongs to the menu,
+/// also one it has no use for; otherwise the focus wanders through the content
+/// behind it. This follows the events in order and says whose the last was.
+fn note_focus_key(event: &egui::Event, menu_open: bool, menus_arrow: &mut bool) {
+    if let egui::Event::Key {
+        key, pressed: true, ..
+    } = event
+    {
+        match key {
+            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                *menus_arrow = menu_open;
+            }
+            Key::Tab => *menus_arrow = false,
+            _ => {}
+        }
+    }
+}
+
+fn keep_content_focus(ctx: &Context) {
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+}
+
 fn anchored_keys(ctx: &Context, nav: &mut Nav, menus: &[Menu]) -> (Option<Pick>, bool) {
     let mut pick = None;
     let mut keyed = false;
+    let mut menus_arrow = false;
     ctx.input_mut(|input| {
         input.events.retain(|event| {
+            note_focus_key(event, nav.open_menu().is_some(), &mut menus_arrow);
             if nav.open_menu().is_none() {
                 return true;
             }
@@ -910,6 +935,9 @@ fn anchored_keys(ctx: &Context, nav: &mut Nav, menus: &[Menu]) -> (Option<Pick>,
             }
         })
     });
+    if menus_arrow {
+        keep_content_focus(ctx);
+    }
     (pick, keyed)
 }
 
@@ -1507,11 +1535,19 @@ pub fn context_with_tooltips(
     entries: &[Entry],
     tooltips: &[(&'static str, String)],
 ) -> Option<Cow<'static, str>> {
+    with_tooltips(ui, tooltips, |ui| context(ui, response, entries))
+}
+
+/// Attach the same disabled-row hints to a standalone menu.
+pub fn with_tooltips<T>(
+    ui: &mut Ui,
+    tooltips: &[(&'static str, String)],
+    draw: impl FnOnce(&mut Ui) -> T,
+) -> T {
     let ctx = ui.ctx().clone();
-    // The rows read the same place as an anchored menu's.
     let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
     ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));
-    let picked = context(ui, response, entries);
+    let picked = draw(ui);
     ctx.data_mut(|d| d.remove::<Vec<(&'static str, String)>>(key));
     picked
 }
@@ -1968,9 +2004,11 @@ fn render_picked(
         && chrome.narrow_form != NarrowForm::Cascade
         && narrow::active(ui, &chrome, &st.nav, menus);
     let mut keyed = false;
+    let mut menus_arrow = false;
     if st.nav.open.is_some() {
         ui.input_mut(|i| {
             i.events.retain(|event| {
+                note_focus_key(event, st.nav.open.is_some(), &mut menus_arrow);
                 if !typing
                     && st.nav.open_menu().is_some()
                     && let egui::Event::Text(text) = event
@@ -2051,6 +2089,9 @@ fn render_picked(
                 false
             });
         });
+    }
+    if menus_arrow {
+        keep_content_focus(&ctx);
     }
 
     let (pressed, released, moved, pointer) = ui.input(|i| {
@@ -3067,14 +3108,8 @@ fn paint(
     let highlighted = nav.highlight().get(level).copied().flatten();
     for (index, ((entry, rect), line)) in entries.iter().zip(rows).zip(&layout.lines).enumerate() {
         match (entry, line) {
-            (Entry::Separator, _) => {
-                let y = painter.round_to_pixel_center(rect.center().y);
-                painter.hline(
-                    rect.x_range(),
-                    y,
-                    Stroke::new(chrome.style.hairline_width as f32, p.separator),
-                );
-            }
+            // The band's own height is the gap between two groups.
+            (Entry::Separator, _) => {}
             (Entry::Row(row), Some((label, right))) => {
                 let lit = highlighted == Some(index) && row.enabled;
                 let parent = lit && nav.submenu_open(level);

@@ -26,10 +26,16 @@ pub fn text(
     id: egui::Id,
     label: egui::Id,
     buffer: &mut String,
+    hint: &str,
     width: f32,
 ) -> egui::Response {
-    ui.add(field::text_edit(buffer, "", width).id(id))
-        .labelled_by(label)
+    let response = ui.add(field::text_edit(buffer, hint, width).id(id));
+    // A hint already names the field; an empty caption must not take that away.
+    if hint.is_empty() {
+        response.labelled_by(label)
+    } else {
+        response
+    }
 }
 
 /// One form row as Thunderbird lays it out: the label outside the field,
@@ -49,6 +55,11 @@ pub fn row_of<R>(
     add: impl FnOnce(&mut Ui, egui::Id) -> R,
 ) -> R {
     ui.horizontal(|ui| {
+        // Without captions the fields start where everything else does.
+        if text.is_empty() && column == 0.0 {
+            let id = ui.id();
+            return add(ui, id);
+        }
         ui.spacing_mut().item_spacing.x = GAP;
         let label = ui
             .allocate_ui_with_layout(
@@ -78,7 +89,7 @@ pub fn attachment_chip(
     // Decide wrapping before Frame::group consumes the row remainder. A
     // long name gets the full row's label budget, rather than shrinking
     // into the space left after the preceding chip.
-    let frame = egui::Frame::group(ui.style());
+    let frame = egui::Frame::group(ui.style()).fill(ui.visuals().widgets.inactive.weak_bg_fill);
     let margin = frame.total_margin().sum().x;
     let spacing = ui.spacing().item_spacing.x;
     let font = egui::TextStyle::Body.resolve(ui.style());

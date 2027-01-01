@@ -182,7 +182,13 @@ pub fn refresh_default_output(lp: &mut Loop) {
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     if !matches!(
         op,
-        WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. } | WindowOp::Decorations { .. }
+        WindowOp::PlacementMenu { .. }
+            | WindowOp::Menu { .. }
+            | WindowOp::Decorations { .. }
+            | WindowOp::Action {
+                menu_serial: Some(_),
+                ..
+            }
     ) && let Some(id) = named_window(op)
     {
         world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
@@ -214,6 +220,17 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         WindowOp::Restore { target, .. } => target.map(|(id, _)| id),
         WindowOp::Place(spec) => Some(spec.id),
         _ => None,
+    }
+}
+
+/// The program an app action is for, or `None` for the person at the desk.
+/// Only the shell passes a person's menu click on, and only it may name somebody
+/// else. Any other caller is itself.
+fn action_caller(asked_by: &comp_model::request::ActionSender, from_menu: bool) -> Option<String> {
+    if from_menu && asked_by.sender == comp_model::request::SHELL_SERVICE {
+        asked_by.driver.clone()
+    } else {
+        Some(format!("local:{}", asked_by.sender))
     }
 }
 
@@ -581,8 +598,46 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             id,
             generation,
             command,
+            menu_serial: Some(serial),
+            asked_by,
+        } => {
+            let caller = action_caller(asked_by, true);
+            Some(
+                if world::comp::placement_menu::pick_app(
+                    lp,
+                    SurfaceId(*id),
+                    *generation,
+                    *serial,
+                    command,
+                    caller.as_deref(),
+                ) {
+                    ControlReply::Body(
+                        serde_json::json!({"id":id,"generation":generation,"queued":true}),
+                    )
+                } else {
+                    ControlReply::refused(
+                        "menu_unavailable",
+                        serde_json::json!({
+                            "id":id,"hint":"Reopen the target window's menu and choose an available action."
+                        }),
+                    )
+                },
+            )
+        }
+        WindowOp::Action {
+            id,
+            generation,
+            command,
+            menu_serial: None,
+            asked_by,
         } => Some(match motion_window(lp, *id, *generation) {
-            Ok((_, window)) if decor::window::execute_action(&window, command) => {
+            Ok((_, window))
+                if decor::window::execute_action(
+                    &window,
+                    command,
+                    action_caller(asked_by, false).as_deref(),
+                ) =>
+            {
                 ControlReply::Body(
                     serde_json::json!({"id":id, "generation":generation, "queued":true}),
                 )

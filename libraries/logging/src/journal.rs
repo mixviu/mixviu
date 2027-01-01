@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Open journald only when an admitted event reaches the sink.
+use std::io::Write;
 use std::sync::Mutex;
 use tracing::{
     Event, Subscriber,
@@ -13,6 +14,8 @@ pub(crate) struct LazyJournal<S: Subscriber> {
     fallback: Option<Box<dyn Layer<S> + Send + Sync>>,
     // Serialises first-use span replay with record/event callbacks. No worker.
     sink: Mutex<Option<Result<tracing_journald::Layer, std::io::Error>>>,
+    // Replaced in tests, which run where a journal is present.
+    connect: fn() -> std::io::Result<tracing_journald::Layer>,
 }
 
 #[derive(Default)]
@@ -74,6 +77,7 @@ impl<S: Subscriber> LazyJournal<S> {
             identity: identity.into(),
             fallback,
             sink: Mutex::new(None),
+            connect: tracing_journald::layer,
         }
     }
 }
@@ -120,11 +124,15 @@ where
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut slot = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         let sink = slot.get_or_insert_with(|| {
-            tracing_journald::layer()
+            (self.connect)()
                 .map(|layer| layer.with_syslog_identifier(self.identity.clone()))
                 .inspect_err(|error| {
                     if event.metadata().target() != crate::debug::FAILURE_TARGET {
-                        eprintln!("logging: journald sink disabled: {error}");
+                        // `eprintln!` would panic when stderr cannot be written.
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "logging: journald sink disabled: {error}"
+                        );
                     }
                 })
         });
@@ -173,7 +181,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::sync::Arc;
     use tracing_subscriber::prelude::*;
 
@@ -186,6 +193,49 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Without a journal the first event reports that and falls back to stderr.
+    /// Neither may end a program whose stderr cannot be written.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_full_stderr_does_not_end_the_program() {
+        const CHILD: &str = "LOGGING_FIXTURE_FULL_STDERR";
+        if std::env::var_os(CHILD).is_some() {
+            for format in [crate::LogFormat::Human, crate::LogFormat::Json] {
+                let fallback = crate::init::make_fmt_layer(
+                    format,
+                    false,
+                    std::io::stderr as fn() -> std::io::Stderr,
+                );
+                let mut layer = LazyJournal::new("fixture", Some(fallback));
+                layer.connect = || Err(std::io::ErrorKind::NotFound.into());
+                let subscriber = tracing_subscriber::registry().with(layer);
+                tracing::subscriber::with_default(subscriber, || {
+                    tracing::error!("first event: the note and the fallback");
+                    crate::debug::failure("fixture", &"fatal");
+                });
+            }
+            println!("CHILD_DONE");
+            return;
+        }
+        let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") else {
+            println!("skipped: no /dev/full");
+            return;
+        };
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "journal::tests::a_full_stderr_does_not_end_the_program",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stderr(full)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}\n{text}", output.status);
+        assert!(text.contains("CHILD_DONE"), "{text}");
     }
 
     #[test]

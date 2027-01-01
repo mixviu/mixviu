@@ -178,6 +178,25 @@ show_work();$active="other";$box="far"
 wire_refresh_boxes("local");finish_boxes(0,without_work())
 equal([$wire_data.local.box,$wire_data.local.message,$box,wanted(),$status],["",nil,"far",nil,""],"another account forgets it quietly")
 $active="local";$box=$box_kept;$rows=$rows_kept;$message=$message_kept;$wire_data.local=$shown_kept;$boxes=$answer_boxes.mailboxes;$wire_pending={};$wire_waiting=[];$wire_list_targets={}
+-- It comes back, here under another ID: the line about it goes, another line stays.
+fn with_new_work()
+  return {mailboxes:map($answer_boxes.mailboxes,fn($b)=if $b.id=="work" then merge($b,{id:"work-2"}) else $b end)}
+end
+show_work();$box="work";$status=""
+wire_refresh_boxes("local");finish_boxes(0,with_new_work())
+equal([$status,$box,wanted().args.mailbox],["","","in"],"made again between two lists: the inbox opens and nothing is said to be gone")
+for $line in [nil,"Message sent"]
+  show_work();$box="work"
+  wire_refresh_boxes("local");finish_boxes(0,without_work())
+  equal($status,"The folder Work is no longer on the server","gone again")
+  if $line!=nil then $status=$line end
+  wire_refresh_boxes("local");finish_boxes(0,without_work())
+  equal($status,$line ?? "The folder Work is no longer on the server","still gone, the line stays")
+  wire_refresh_boxes("local");finish_boxes(0,with_new_work())
+  equal($status,$line ?? "","once it is back only its own line goes")
+end
+$status=""
+$active="local";$box=$box_kept;$rows=$rows_kept;$message=$message_kept;$wire_data.local=$shown_kept;$boxes=$answer_boxes.mailboxes;$wire_pending={};$wire_waiting=[];$wire_list_targets={}
 -- Answers can come in any order: what counts is when each was asked for.
 fn ask_boxes()
   wire_refresh_boxes("local")
@@ -279,10 +298,10 @@ equal($wire_views.local.state,"failed","the connect failed")
 wire_refresh("local")
 equal(asked(),["email.account.connect"],"so the next refresh tries again")
 wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
-equal(sort(asked()),["email.books","email.calendars"],"connecting asks for the rest")
+equal(sort(asked()),["contacts.books","email.calendars"],"connecting asks for the rest")
 $wire_pending={};$wire_waiting=[]
 wire_refresh("local")
-equal(sort(asked()),["email.books","email.calendars","email.mailboxes"],"a connected account is asked for its lists")
+equal(sort(asked()),["contacts.books","email.calendars","email.mailboxes"],"a connected account is asked for its lists")
 $wire_pending={};$wire_waiting=[];$active="local"
 -- On screen, a search in a folder is asked for again, not the inbox.
 fn connected($id)

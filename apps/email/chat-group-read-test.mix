@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-fixture.mix"
+$shape=require("chat-shape.mix")
+$view=require("item-list.mix")
+$scene=require("chat-scene.mix")
+fn accepted($row,$line)
+  try
+    $shape.row($row,true)
+    $shape.page(page_of([$line]),{chatId:"g",limit:1},true)
+    return true
+  catch $bad
+    return false
+  end
+end
+equal(accepted($group,$mine),true)
+equal(accepted($group,$theirs),true)
+for $bad in [{left:1},{parentId:"g"},{parentId:[]},{members:[$ann]}, {members:[$me,$ann,$ann]},
+    {members:[$me,merge($bob,{available:1})]},{kind:"pair"},{members:concat($group.members,$group.members,[$me])}]
+  equal(accepted(merge($group,$bad),$mine),false)
+end
+for $bad in [{from:nil},{from:{email:2}},{event:{add:[$ann],remove:[$bob]}},{event:{remove:[]}},
+    {copies:nil},{copies:{of:6,delivered:6,missing:[]}},{copies:merge($mine.copies,{delivered:2})},
+    {copies:merge($mine.copies,{missing:[{email:$bob.email,state:"ok"}]})}]
+  equal(accepted($group,merge($mine,$bad)),false)
+end
+equal(accepted($group,merge($theirs,{copies:$mine.copies})),false)
+fn column($row)
+  return $view.rows("local",{ids:["e"],chats:{e:$row}},[],fn($stamp)="Today")[0].cells[1]
+end
+equal(column($group),"Ann, Bob")
+equal(column(merge($group,{left:true,members:[]})),"You’re out")
+$live=require("chat-live.mix")
+equal($live.sort_values("e",$group,nil,"from").primary,"me, ann, bob")
+$six=merge($group,{members:concat($group.members,[
+  merge($ann,{id:"c",name:"A\n\u{202e}nn",email:"c@example.com"}),
+  merge($ann,{id:"d",name:nil,email:"d@example.com",available:false}),
+  merge($ann,{id:"e",name:repeat("長",300),email:"e@example.com"})])})
+equal(accepted($six,$mine),true)
+equal(column($six),"Ann (a@example.com), Bob, Ann (c@example.com), d@example.com, "..repeat("長",39).."…")
+fn line_words($line)
+  return map($scene.message_rows($line,"",true,nil,{},"10:00",$group.members),fn($r)=$r.text)
+end
+$then=merge($theirs,{from:{email:$ann.email,name:"Anne\n\u{202e}\u{2028}"}})
+equal(line_words(merge($then,{event:{add:[$bob]}})),["Anne added Bob","Anne","Yes"])
+equal(line_words(merge($then,{event:{remove:[$bob]}}))[0],"Anne took Bob out")
+equal(line_words(merge($then,{event:{remove:[$me]}}))[0],"Anne took you out")
+equal(line_words(merge($theirs,{event:{remove:[$ann]}}))[0],"Ann left")
+equal(line_words(merge($mine,{event:{remove:[$me]}}))[0],"You left")
+equal(line_words(merge($mine,{copies:{of:5,delivered:4,missing:$mine.copies.missing}}))[0],"You · Delivered to 4 of 5 · waiting for Bob")
+equal(line_words(merge($mine,{copies:{of:2,delivered:2,missing:[]}}))[0],"You · Delivered")
+$lost={of:2,delivered:0,missing:[{email:$ann.email,state:"gone"},{email:"d@example.com",state:"dropped"}]}
+equal(line_words(merge($mine,{copies:$lost}))[0],"You · Delivered to 0 of 2 · Ann’s account is gone · couldn’t deliver to d@example.com")
+print("Group rows, names, dividers, delivery and reply checks pass")

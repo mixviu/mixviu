@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn surface($ctx)
+  $rows = $t.call("scout", "scout.actions").actions
+  $t.check(deep_eq(map(filter($rows, fn($row) = $row.class == "query"), fn($row) = $row.id), ["scout.list", "scout.get"]) and
+    deep_eq(map(filter($rows, fn($row) = $row.class == "intent"), fn($row) = $row.id), ["scout.create", "scout.pause", "scout.resume", "scout.delete", "scout.dismiss"]), "advertise the queries and the writing verbs")
+  $t.check(not any($rows, fn($row) = $row.enabled == (type($row.reason) == "string") or ($row.id != "scout.list" and $row.schema == nil)),
+    "a row that is off says why, and each with parameters has its schema")
+  $t.check(deep_eq(map(filter($rows, fn($row) = not $row.enabled), fn($row) = $row.id), ["scout.dismiss"]), "only dismiss is off")
+  $t.check(len($t.execute($rows[0].id).scouts) == 2, "execute list")
+  $d = $t.execute($rows[1].id, {scout: "mail"}).definition
+  $t.check($d.title == "mail" and $d.cooldown_s == 300 and $d.check.kind == "match", "execute get includes defaults")
+  for $id in ["run_now", "approve", "confirm", "finding", "history"]
+    $r = $t.request("scout", "scout.execute", {id: "scout." .. $id})
+    $t.check($r.rc != 0 and $r.value.error_code == "UNKNOWN_ACTION" and len($r.value.hint) > 0, "unknown " .. $id)
+    $t.check(contains($r.value.hint, "not available yet") == contains(["approve", "confirm"], $id), "what comes later says so: " .. $id)
+  end
+  $reads = $t.reads()
+  $_ = $t.request("scout", "timer.tick", {tag: "scouts.read"})
+  sleep(0.5)
+  $t.check($t.reads() == $reads, "a local timer.tick request starts no read")
+  $file = $ctx.vars.MIX_SCOUTD_DB
+  $db = sqlopen($file, "rw")
+  $t.check(stat($file).perm == 0o600 and sqlexec($db, "PRAGMA user_version")[0].user_version == 2, "private versioned database")
+  $t.check(len($t.call("scout", "scout.history").rows) == 0, "no history on load")
+  $bad = $t.request("scout", "scout.history", {limit: -1})
+  $t.check($bad.rc != 0 and $bad.value.error_code == "ARGUMENT", "reject unbounded history requests")
+  for $id in ["mail", "old", "mail", "mail"]
+    sqlexec($db, "INSERT INTO history(ts_utc,node,kind,class,scout,data) VALUES(?,?,?,?,?,?)",
+      [date_format(time(), "%Y-%m-%dT%H:%M:%SZ", {utc: true}), "fixture", "error", "system", $id, json_encode({scout: $id, error_code: "TEST", text: "private"})])
+  end
+  sqlclose($db)
+  $page = $t.call("scout", "scout.history", {scout: "mail", since_seq: 1, limit: 1})
+  $r = $page.rows[0]
+  $t.check($page.oldest_seq == 1 and len($page.rows) == 1 and $r.seq == 3 and $r.source == "scout" and
+    deep_eq($r.data, {scout: "mail", error_code: "TEST"}), "filtered history page contains only public metadata")
+
+  $local = $t.serve($ctx, "helper", "../../agentd/tests/fixtures/impostor.mix")
+  try
+    $answer = $t.call("helper", "impostor.call", {service: "scout", command: "scout.execute", body: {id: "scout.list"}})
+    $t.check($answer.rc == 0, "a registered local service is answered")
+  finally
+    kill($local, 9)
+  end
+
+  -- A registered TCP client on the private broker is stamped as mesh.
+  $peer = $t.serve($ctx, "remote", "../../agentd/tests/fixtures/impostor.mix", true)
+  try
+    for $command in ["scout.actions", "scout.execute", "scout.history"]
+      $answer = $t.call("remote", "impostor.call", {service: "scout", command: $command, body: {id: "scout.list"}})
+      $v = $answer.result
+      if type($v) == "string" then $v = json_parse($v) end
+      if $answer.rc == 21 then $v = $v.context.reply end
+      $t.check($answer.rc != 0 and $v.error_code == "LOCAL_ONLY" and len($v.message) > 0 and len($v.hint) > 0,
+        $command .. " refuses off-node caller with a hint")
+    end
+    $reads = $t.reads()
+    $_ = $t.request("remote", "impostor.call", {service: "scout", command: "timer.tick", body: {tag: "scouts.read"}})
+    sleep(0.5)
+    $t.check($t.reads() == $reads, "an off-node timer.tick request starts no read")
+  finally
+    kill($peer, 9)
+  end
+end
+
+$t.run_case(fn($ctx) surface($ctx) end)

@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$states=require("state.mix")
+$events=require("events.mix")
+$root=path_join("/var/tmp","screenshot-drag-"..uuid())
+fn age($path)
+  run_argv_must(["touch","-m","-d","8 days ago","--",$path])
+end
+try
+  $s=$states.initial("comp",$root,$root)
+  $names=[]
+  for $i=1 to 25
+    $s=$states.retire_preview($s)
+    $s.preview=path_join($root,"preview-"..$i..".png")
+    write_file($s.preview,"x");push($names,$s.preview)
+    $s=$events.drag_started($s,{paths:[$s.preview]})
+    $s=$events.drag_ended($s,{paths:[$s.preview],result:"dropped"})
+  end
+  if len($s.dragged)!=20 or len(ls($root))!=20 or any(slice($names,5),fn($p)=not exists($p)) then
+    raise("DRAG","25 drops left "..len($s.dragged).." entries and "..len(ls($root)).." files")
+  end
+  age($s.preview)
+  $s=$events.drag_started($s,{paths:[$s.preview]})
+  $s=$events.drag_ended($s,{paths:[$s.preview],result:"dropped"})
+  if len($s.dragged)!=20 or stat($s.preview).mtime<time()-60 then raise("DRAG","repeat drop must refresh one entry") end
+  age($names[7])
+  $states.dispose($s)
+  if exists($names[7]) or len(ls($root))!=19 or not exists($s.preview) then raise("DRAG","close missed the age limit") end
+  $s=$states.initial("comp",$root,$root)
+  $s.preview=$names[24]
+  $a={paths:[$s.preview],result:"cancelled"}
+  $s=$events.drag_started($s,$a)
+  $s=$events.drag_ended($s,$a)
+  $s=$states.retire_preview($s)
+  if not exists($names[24]) then raise("DRAG","cancellation lost a previous drop") end
+  $held=path_join($root,"preview-held.png")
+  $s.preview=$held;write_file($held,"x")
+  $a={paths:[$held],result:"cancelled"}
+  $s=$events.drag_started($s,$a)
+  $s=$events.drag_started($s,$a)
+  age($held)
+  $s=$states.retire_preview($s)
+  $s=$events.drag_ended($s,$a)
+  if not exists($held) then raise("DRAG","another transfer still needs the old picture") end
+  $s=$events.drag_ended($s,$a)
+  if exists($held) then raise("DRAG","cancelled picture survived") end
+  $s.preview=$held;write_file($held,"x")
+  $s=$events.drag_started($s,$a)
+  $s=$states.retire_preview($s)
+  $s.preview=path_join($root,"preview-local.png");write_file($s.preview,"x")
+  $states.dispose($s)
+  if not exists($held) or exists($s.preview) or len(ls($root))!=20 then raise("DRAG","wrong pictures kept on close") end
+  $s.quitting=true;$s.rendering=true;$s.render_revision=3
+  write_file($s.preview,"late")
+  $s=$events.completed($s,{tag:{id:"screenshot-preview",owner:3},rc:0,body:{rc:0,path:$s.preview}},"screenshot")
+  if $s.rendering or exists($s.preview) then raise("DRAG","late render survived close") end
+  -- A preview's parent can become a regular file after a receiver opens it.
+  $s=$states.initial("comp",$root,$root)
+  $parent=path_join($root,"moving");mkdir($parent)
+  $s.preview=path_join($parent,"preview.png");write_file($s.preview,"x")
+  $s=$events.drag_started($s,{paths:[$s.preview]})
+  remove($s.preview);remove_dir($parent);write_file($parent,"x")
+  $s=$events.drag_ended($s,{paths:[$s.preview],result:"dropped"})
+  if $s.status!="Picture dropped" or len(keys($s.transfers))!=0 or not contains($s.dragged,$held) or not exists($held) then
+    raise("DRAG","a failed touch lost the drop")
+  end
+  -- Feed prune a listing containing an entry that has already disappeared.
+  $storage_source=read_file(path_join(dirname(script_path()),"storage.mix"))
+  $stale_listing=replace($storage_source,'in ls($root)','in concat(ls($root),["capture-gone.png","preview-gone.png"])')
+  if $stale_listing==$storage_source then raise("DRAG","could not inject the stale listing") end
+  $fixture=path_join($root,"storage.mix")
+  write_file($fixture,$stale_listing)
+  $stale_store=require($fixture)
+  if not contains($stale_store.prune($root),$held) then raise("DRAG","a stale listing lost the retained preview") end
+  print("Screenshot keeps the newest twenty drops for a week")
+finally
+  if is_dir($root) then remove_dir($root) end
+end

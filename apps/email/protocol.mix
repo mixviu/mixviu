@@ -10,6 +10,34 @@ fn session($s)
   if contains(keys(($email_protocol_transport ?? {}).tokens ?? {}),$s.api) then $s.token=$email_protocol_transport.tokens[$s.api] end
   return $s
 end
+-- Every answer names the state of the session it was given under (RFC 8620, 3.4).
+fn note_state($reply)
+  global $email_protocol_transport
+  $state=$reply.sessionState
+  if type($state)!="string" or $state=="" or byte_length($state)>1024 then return end
+  $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
+  $email_protocol_transport.state=$state
+end
+-- The session a job hands back. If an answer named another state than the one in hand, the
+-- server has changed what it offers: read the session again, once for each new state.
+-- Not after a write: that one is done and must not wait. The next read does it.
+fn receipt($e,$s)
+  $s=session($s)
+  $state=($email_protocol_transport ?? {}).state
+  if $state==nil or $email_protocol_transport.wrote==true or contains([$s.seen_state,($s.raw ?? {}).state],$state) then return $s end
+  if ($s.retry_at ?? 0)>monotonic() then return $s end
+  try
+    $fresh=opened($e,session_answer($e,$s.token),$s.token)
+    -- Another account under the same sign-in needs a new connection, not a new session.
+    if $fresh.account==$s.account then $s=$fresh end
+    $s.seen_state=$state
+  catch $ignored
+    -- The answer in hand still counts. An answer after a minute's pause tries again, so a
+    -- session page that hangs does not hold up every read.
+    $s.retry_at=monotonic()+60
+  end
+  return $s
+end
 fn ambiguous()
   return ($email_protocol_transport ?? {}).ambiguous ?? true
 end
@@ -37,10 +65,12 @@ fn pointer($id)
   return replace(replace($id,"~","~0"),"/","~1")
 end
 -- All slice reads honour maxObjectsInGet, which may be smaller than set.
-fn slice_get($e,$s,$ids,$properties)
+fn slice_get($e,$s,$ids,$properties,$transport=nil)
   $out={list:[],notFound:[]};$at=0;$limit=object_limit($s,"maxObjectsInGet")
   while $at<len($ids)
-    $r=call($e,$s,"Email/get",{ids:slice($ids,$at,$at+$limit),properties:$properties});$at=$at+$limit
+    $args={ids:slice($ids,$at,$at+$limit),properties:$properties}
+    $r=if $transport==nil then call($e,$s,"Email/get",$args) else call($e,$s,"Email/get",$args,$transport) end
+    $at=$at+$limit
     $out.list=concat($out.list,$r.list ?? []);$out.notFound=concat($out.notFound,$r.notFound ?? [])
   end
   return $out
@@ -103,9 +133,14 @@ fn exchange($e)
   elif not contains([404,405],$issued.status) then raise(status_code($issued.status),"Token exchange HTTP "..to_string($issued.status)) end
   return $token
 end
+fn session_url($e)=rtrim($e.url,"/").."/.well-known/jmap"
+-- A finished answer waits for this one, so it gets less time than a request of its own.
+fn session_answer($e,$token)=viu_http(merge(request($e,session_url($e),"GET","",$token),{timeout:15}))
 fn connect($e)
-  $base=rtrim($e.url,"/");$token=exchange($e)
-  $r=http_read($e,$base.."/.well-known/jmap","GET","",$token)
+  $token=exchange($e)
+  return opened($e,http_read($e,session_url($e),"GET","",$token),$token)
+end
+fn opened($e,$r,$token)
   if $r.status!=200 then raise(status_code($r.status),"Session HTTP "..to_string($r.status)) end
   $s=json_parse($r.body)
   for $key in ["apiUrl","uploadUrl","downloadUrl"]
@@ -121,6 +156,7 @@ fn post($e,$s,$body,$read=false)
   global $email_protocol_transport
   $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
   $email_protocol_transport.ambiguous=true;$s=session($s)
+  if not $read then $email_protocol_transport.wrote=true end
   $r=if $read then http_read($e,$s.api,"POST",$body,$s.token) else http($e,$s.api,"POST",$body,$s.token) end
   if $r.status==401 and $s.token!=nil then
     try $token=exchange($e)
@@ -136,16 +172,21 @@ fn post($e,$s,$body,$read=false)
   if $r.status>=400 and $r.status<500 and $r.status!=408 then $email_protocol_transport.ambiguous=false end
   return $r
 end
-fn call($e,$s,$method,$args)
+fn call($e,$s,$method,$args,$transport=nil)
   global $email_protocol_transport
   $args.accountId=$s.account
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
+  $packet={using:$s.using,methodCalls:[[$method,$args,"c0"]]}
+  $r=if $transport==nil then post($e,$s,json_encode($packet),re_match($method,"/(get|query)$")) else $transport($packet) end
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
-  $reply=json_parse($r.body)
+  $reply=json_parse($r.body);note_state($reply)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(method_code($v[1].type),redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
+  if $v[0]=="error" then
+    $email_protocol_transport.ambiguous=false
+    $code=if $method=="Item/query" and $v[1].type=="invalidArguments" then "INVALID_ARGUMENT" else method_code($v[1].type) end
+    raise($code,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s))
+  end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end
@@ -155,7 +196,8 @@ fn chained($e,$s,$kind,$query)
   $calls=[[$kind.."/query",$query,"q0"],[$kind.."/get",$get,"g0"]]
   $r=post($e,$s,json_encode({using:$s.using,methodCalls:$calls}),true)
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
-  $response=json_parse($r.body).methodResponses
+  $reply=json_parse($r.body);note_state($reply)
+  $response=$reply.methodResponses
   if type($response)!="list" or len($response)!=2 then raise("SERVER","Invalid JMAP response count") end
   for $i=0 to 1
     $reply=$response[$i]
@@ -182,18 +224,25 @@ end
 fn emails($raw)
   return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),bcc:(.bcc|addresses),replyTo:(.replyTo|addresses),messageId:(.messageId // null),date:(.sentAt // .date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
 end
-fn list($e,$s,$a)
+fn list_query($s,$a)
   $filter={}
   if $a.mailbox!=nil then $filter.inMailbox=$a.mailbox end
   if $a.query!=nil and $a.query!="" then $filter.text=$a.query end
   $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
-  $q=call($e,$s,"Email/query",{filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true})
-  if type($q.ids)!="list" or len($q.ids)>$limit or len(unique($q.ids))!=len($q.ids) then raise("SERVER","Invalid query identities") end
-  if len($q.ids)==0 then return {emails:[],total:$q.total ?? 0,offset:$offset} end
-  $get=call($e,$s,"Email/get",{ids:$q.ids})
+  return {filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true}
+end
+fn list_emails($e,$s,$ids,$transport=nil)
+  if len($ids)==0 then return [] end
+  $get=call($e,$s,"Email/get",{ids:$ids},$transport)
   $by={};for $m in $get.list $by[$m.id]=$m end
-  if not deep_eq(sort(keys($by)),sort($q.ids)) then raise("SERVER","Query/get identities changed") end
-  return {emails:emails(map($q.ids,fn($id)=$by[$id])),total:$q.total ?? len($q.ids),offset:$offset}
+  if not deep_eq(sort(keys($by)),sort($ids)) then raise("SERVER","Query/get identities changed") end
+  return emails(map($ids,fn($id)=$by[$id]))
+end
+fn list($e,$s,$a)
+  $query=list_query($s,$a)
+  $q=call($e,$s,"Email/query",$query)
+  if type($q.ids)!="list" or len($q.ids)>$query.limit or len(unique($q.ids))!=len($q.ids) then raise("SERVER","Invalid query identities") end
+  return {emails:list_emails($e,$s,$q.ids),total:$q.total ?? len($q.ids),offset:$query.position}
 end
 fn get($e,$s,$id)
   if type($id)!="string" or $id=="" then raise("INVALID_ARGUMENT","An email id is required") end
@@ -219,9 +268,13 @@ fn get($e,$s,$id)
   end
   return $m
 end
-fn batch($e,$s,$command,$a)
+fn batch_ids($a)
   $ids=$arguments.list($a,"ids") ?? $arguments.list($a,"id")
   if $ids==nil or len($ids)==0 then raise("INVALID_ARGUMENT","ids is required") end
+  return unique($ids)
+end
+fn batch($e,$s,$command,$a,$ids=nil,$transport=nil)
+  $ids=$ids ?? batch_ids($a)
   $patch={};$done=[];$failed=[];$destroy=$command=="email.delete" and ($arguments.flag($a,"destroy") ?? false)
   if $command=="email.mark" then
     if not contains(keys($a),"read") and not contains(keys($a),"flagged") then raise("INVALID_ARGUMENT","read or flagged is required") end
@@ -236,7 +289,7 @@ fn batch($e,$s,$command,$a)
     $destination=$a.mailbox
     if $command=="email.delete" or $command=="email.junk" then
       $role=if $command=="email.delete" then "trash" elif $a.junk==true then "junk" else "inbox" end
-      $boxes=call($e,$s,"Mailbox/get",{}).list
+      $boxes=call($e,$s,"Mailbox/get",{},$transport).list
       $found=filter($boxes,fn($b)=$b.role==$role)
       if len($found)==0 then raise("SERVER","no mailbox has the "..$role.." role") end
       $destination=$found[0].id
@@ -246,7 +299,7 @@ fn batch($e,$s,$command,$a)
     if $from!=nil then $patch["mailboxIds/"..pointer($from)]=nil end
     $patch["mailboxIds/"..pointer($destination)]=true
   end
-  $ids=unique($ids);$at=0;$limit=object_limit($s,"maxObjectsInSet")
+  $at=0;$limit=object_limit($s,"maxObjectsInSet")
   -- JMAP Email ids are immutable (RFC 8621 §4.1.1); moves need no id remapping.
   while $at<len($ids)
     $part=slice($ids,$at,$at+$limit);$at=$at+$limit
@@ -258,7 +311,7 @@ fn batch($e,$s,$command,$a)
       if not $destroy then
         $members={}
         if $command!="email.mark" and $from==nil then
-          $current=slice_get($e,$s,$part,["mailboxIds"])
+          $current=slice_get($e,$s,$part,["mailboxIds"],$transport)
           for $m in $current.list $members[$m.id]=$m.mailboxIds ?? {} end
         end
         for $id in $part
@@ -274,7 +327,7 @@ fn batch($e,$s,$command,$a)
         $part=filter($part,fn($id)=contains(keys($args.update),$id))
         if len($part)==0 then continue end
       end
-      $r=call($e,$s,"Email/set",$args)
+      $r=call($e,$s,"Email/set",$args,$transport)
       $unknown=[]
       for $id in $part
         $error=if $destroy then ($r.notDestroyed ?? {})[$id] else ($r.notUpdated ?? {})[$id] end
@@ -285,7 +338,7 @@ fn batch($e,$s,$command,$a)
       end
       if len($unknown)>0 then
         try
-          $checked=slice_get($e,$s,$unknown,["id"])
+          $checked=slice_get($e,$s,$unknown,["id"],$transport)
           for $id in $unknown
             if contains($checked.notFound,$id) then
               if $destroy then push($done,$id) else push($failed,{id:$id,reason:"notFound"}) end

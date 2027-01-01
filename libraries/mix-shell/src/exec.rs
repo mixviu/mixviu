@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
+use std::borrow::Cow;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -172,6 +173,7 @@ pub enum Connector {
 
 /// Parse a raw command line into a Pipeline.
 pub fn parse_pipeline(line: &str, vars: &dyn ShellVarResolver) -> Result<Pipeline, String> {
+    refuse_bash_heredoc(line)?;
     let trimmed = line.trim();
     let (line, background) = if let Some(stripped) = trimmed.strip_suffix('&') {
         (stripped.trim(), true)
@@ -220,8 +222,9 @@ pub fn exit_code(status: ExitStatus) -> i32 {
 /// `|` pipes and a trailing `&` stay inside each pipeline (handled by
 /// `parse_pipeline`). Callers expand `$VAR`s PER-PIECE after this split so a
 /// variable's value can never introduce a control operator (no injection).
-/// A single trailing `;` is allowed (drops its empty tail); any other empty
-/// piece (leading/interior, or a dangling `&&`/`||`) is an error.
+/// Blank lines are skipped. A single trailing `;` is allowed (drops its empty
+/// tail); an empty piece before an explicit separator or a dangling
+/// `&&`/`||` is an error.
 pub fn parse_command_list(
     line: &str,
     vars: &dyn ShellVarResolver,
@@ -233,6 +236,9 @@ pub fn parse_command_list(
     // callers passing `NoVars`, or single-shot uses — execution paths with a
     // live resolver must use `split_command_list` + `execute_command_list_outcome`
     // so a `$(...)` in a short-circuited branch never runs.
+    // Before the split: quotes, a bash assignment or a blank line in the text
+    // of a heredoc must not fail first.
+    refuse_bash_heredoc(line)?;
     let items = split_command_list(line)?;
     if let Some(refusal) = items
         .iter()
@@ -249,8 +255,8 @@ pub fn parse_command_list(
 /// Split a command line into `&&`/`||`/`;` list items WITHOUT resolving or
 /// expanding anything — the structural half of `parse_command_list`. Each item
 /// is the trimmed RAW piece text plus its preceding connector. A single
-/// trailing `;` is allowed (its empty tail is dropped); any other empty piece
-/// (leading/interior, or a dangling `&&`/`||`) is an error. Because no resolver
+/// trailing `;` is allowed (its empty tail is dropped). Blank lines are
+/// skipped, but explicit separators still require a command. Because no resolver
 /// runs here, this is the safe entry for execution paths: callers expand and
 /// run each piece via `execute_command_list_outcome` only when its connector
 /// selects it, so a `$(...)` in a skipped branch is never executed.
@@ -278,10 +284,6 @@ pub fn split_command_list(line: &str) -> Result<Vec<(Connector, &str)>, String> 
     Ok(out)
 }
 
-/// Split on unquoted top-level `&&`, `||`, and `;`. Single `&` (background)
-/// and `|` (pipe) are NOT split points. Backslash escapes are honoured only
-/// OUTSIDE single quotes (shell single quotes are fully literal); inside any
-/// quotes, operators are not split points.
 /// Given `bytes` and the index `open` of the first byte INSIDE a `$( ... )`
 /// command substitution (i.e. just past the `$(`), return the index one past
 /// the matching `)`, scanning QUOTE-AWARELY exactly like `lex_dollar`: parens
@@ -292,6 +294,11 @@ pub fn split_command_list(line: &str) -> Result<Vec<(Connector, &str)>, String> 
 /// following `;`/`|`/`&&` would mis-split a command that is really one span.
 /// Delimiters are ASCII (<0x80), so byte-wise scanning is correct for UTF-8.
 fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
+    closed_span_end(bytes, open).unwrap_or(bytes.len())
+}
+
+/// The same scan, with `None` for a span that is never closed.
+fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 1usize;
     let mut in_single = false;
     let mut in_double = false;
@@ -311,16 +318,77 @@ fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
             ')' if !in_single && !in_double => {
                 depth -= 1;
                 if depth == 0 {
-                    return i + 1;
+                    return Some(i + 1);
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    bytes.len()
+    None
 }
 
+/// Remove unquoted, unescaped shell comments at word boundaries, keeping
+/// their newlines. Substitutions own their contents.
+pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
+    let bytes = source.as_bytes();
+    let mut clean = None;
+    let mut start = 0;
+    let mut i = 0;
+    let mut quote = None;
+    let mut word_start = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quote != Some(b'\'') => {
+                if bytes.get(i + 1) != Some(&b'\n') {
+                    word_start = false;
+                }
+                i += 2;
+                continue;
+            }
+            b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
+            b if quote == Some(b) => quote = None,
+            b'$' if quote != Some(b'\'') && bytes.get(i + 1) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 2);
+                word_start = false;
+                continue;
+            }
+            b'`' if quote != Some(b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'`' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'#' if quote.is_none() && word_start => {
+                clean
+                    .get_or_insert_with(|| String::with_capacity(source.len()))
+                    .push_str(&source[start..i]);
+                i = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
+                start = i;
+                continue;
+            }
+            b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' if quote.is_none() => {
+                word_start = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        word_start = false;
+        i += 1;
+    }
+    match clean {
+        Some(mut clean) => {
+            clean.push_str(&source[start..]);
+            Cow::Owned(clean)
+        }
+        None => Cow::Borrowed(source),
+    }
+}
+
+/// Split on unquoted top-level `&&`, `||`, `;` and newlines.
+/// A newline with no command before it has no effect on the list, and neither
+/// has one after a `|`: the pipeline goes on, as in sh.
 pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -328,6 +396,8 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escape = false;
+    // The byte after the last unquoted `|`.
+    let mut pipe_end = 0;
     let bytes = s.as_bytes();
     let mut i = 0;
 
@@ -369,8 +439,15 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
             // filename contained the newline, never running `rm`, exiting 0 —
             // the same trap as the login-shell two-line command.
             '\n' if !in_double => {
-                parts.push((conn, &s[start..i]));
-                conn = Connector::Always;
+                if pipe_end > start && s[pipe_end..i].trim().is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let piece = &s[start..i];
+                if !piece.trim().is_empty() {
+                    parts.push((conn, piece));
+                    conn = Connector::Always;
+                }
                 start = i + 1;
             }
             '&' if !in_double && bytes.get(i + 1) == Some(&b'&') => {
@@ -387,6 +464,7 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
                 i += 2;
                 continue;
             }
+            '|' if !in_double => pipe_end = i + 1,
             _ => {}
         }
         i += 1;
@@ -494,8 +572,8 @@ pub fn execute_command_list_outcome(
 /// `trap`, `eval`, `command`, `source`, `.`) stay shell-path commands:
 /// `FOO=bar export x || fallback` is a working shell line (semicolon_
 /// process pins it), and a bare `set -e` still fails visibly at 127
-/// instead of silently at 0. The builtin traps get their Mix forms with
-/// the shell-compatibility helpers (P7).
+/// instead of silently at 0. When a word in [`BASH_BUILTINS`] does not
+/// start, [`launch_error`] names its Mix form.
 const BASH_KEYWORDS: &[(&str, &str)] = &[
     ("for", "write `for $i = 1 to N … end`"),
     ("do", "drop it — blocks close with `end`"),
@@ -581,6 +659,56 @@ fn bare_dollar_question(piece: &str) -> Option<usize> {
     None
 }
 
+/// Refuse a bash heredoc (`cat <<EOF`) or here-string (`cat <<< text`) on a
+/// shell line. Read as redirects they name a missing file, and each line of
+/// the text then runs as a command of its own. The scan stops at the opener,
+/// so nothing in the text can fail first. A `$(...)` span is skipped: its text
+/// belongs to the command inside.
+pub fn refuse_bash_heredoc(source: &str) -> Result<(), String> {
+    if let Some(tail) = unquoted_input_operator(source, b'<') {
+        let (operator, name) = if tail.starts_with("<<<") {
+            ("<<<", "here-string")
+        } else {
+            ("<<", "heredoc")
+        };
+        return Err(format!(
+            "{}`{operator}` after a program is a bash {name}, not Mix — give the program \
+             its input with `run_argv([\"PROGRAM\"], {{stdin: TEXT}})`, or write a file \
+             with `write_file(\"PATH\", TEXT)`. The whole command list was refused.",
+            line_prefix(Some(source), &tail[..2])
+        ));
+    }
+    Ok(())
+}
+
+fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if !in_single => i += 1,
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'$' if !in_single && bytes.get(i + 1) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 2);
+                continue;
+            }
+            b'<' if !in_single
+                && !in_double
+                && bytes.get(i + 1) == Some(&second)
+                && (second != b'(' || closed_span_end(bytes, i + 2).is_some()) =>
+            {
+                return Some(&source[i..]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// B3 (TODO-mix 2026-09-24) + 09-29 #1: the whole-list refusal, run on the
 /// STRUCTURAL items before anything spawns (both the lone-command `-c` path
 /// and the multi-piece executor call this, so no shape can skip it).
@@ -600,6 +728,19 @@ pub fn refuse_bash_keywords_in(
     items: &[(Connector, &str)],
 ) -> Result<(), String> {
     let at = |piece: &str| line_prefix(source, piece);
+    let process_substitution = match source {
+        Some(line) => unquoted_input_operator(line, b'('),
+        None => items
+            .iter()
+            .find_map(|(_, piece)| unquoted_input_operator(piece, b'(')),
+    };
+    if let Some(tail) = process_substitution {
+        return Err(format!(
+            "{}`<(…)` is bash process substitution. Use a pipe, as in `echo a | sort -u`, \
+             or use a file. The whole command list was refused.",
+            at(&tail[..2])
+        ));
+    }
     for (_, piece) in items {
         if let Some(mix_form) = foreign_assignment(piece) {
             return Err(format!(
@@ -613,13 +754,12 @@ pub fn refuse_bash_keywords_in(
         }
     }
     for (_, piece) in items {
-        // A literal `$?` is bash's last-status — Mix has `$rc` and
-        // `.exit_code`. Quote-aware: inside single quotes `$?` is literal
-        // text, so it stays.
+        // Inside single quotes `$?` is literal text and stays.
         if let Some(pos) = bare_dollar_question(piece) {
             return Err(format!(
-                "{}`$?` at byte {pos} is bash syntax — in Mix read `$rc` (or a run result's \
-                 `.exit_code`); the whole command list was refused",
+                "{}`$?` at byte {pos} is bash syntax. `$rc` is empty in this shell list unless \
+                 set separately. `mix -c` exits with the status of its last command. In Mix code, \
+                 use `$r = run_argv([\"git\", \"--version\"])` and read `$r.exit_code`.",
                 at(piece)
             ));
         }
@@ -639,6 +779,22 @@ pub fn refuse_bash_keywords_in(
             {
                 return Err(error.to_string());
             }
+            if let Some(refusal) = refuse_programs_in_mix(source, items) {
+                return Err(refusal);
+            }
+            // A sigil in the loop header identifies Mix. Try this after
+            // checking for shell commands embedded in a Mix loop.
+            if let Some(source) = source
+                && head == "for"
+                && let Some(rest) = piece.strip_prefix("for")
+                && rest
+                    .split_whitespace()
+                    .find(|word| *word != "each")
+                    .is_some_and(|word| word.starts_with('$'))
+                && let Err(error) = crate::shell::probe_parse_mix_result(source)
+            {
+                return Err(error.to_string());
+            }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
                  write the Mix form instead.",
@@ -647,6 +803,116 @@ pub fn refuse_bash_keywords_in(
         }
     }
     Ok(())
+}
+
+/// The refusal of a text that is Mix but for the programs in it, such as
+/// `git status; if $a then … end`. Its block is in Mix form already, so naming
+/// the keyword would tell the author to write what they wrote.
+///
+/// The advice is tried first: `None` unless the text parses as Mix once each
+/// program on PATH stands as `sh '…'`. So real Bash, a program that doesn't
+/// exist, a shell builtin (`sh 'cd /'` moves another process) and a program
+/// line that `sh` may read in another way keep the hint about the keyword.
+fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> Option<String> {
+    let source = source?;
+    // The split doesn't know a comment: what follows a `#` may be no program.
+    if source.contains('#') {
+        return None;
+    }
+    let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
+    let is_mix_sh = |piece: &str| {
+        piece.strip_prefix("sh").is_some_and(|rest| {
+            rest.trim_start().starts_with(['\'', '"', '$', '(']) && is_mix(piece)
+        })
+    };
+    let mut rewritten = String::with_capacity(source.len());
+    let mut copied = 0;
+    let mut programs = Vec::new();
+    for (index, (connector, piece)) in items.iter().enumerate() {
+        // `ls -l` alone parses as Mix, a subtraction; the author means the
+        // program. Only `sh '…'` is Mix although `sh` is on PATH.
+        let head = head_word(piece);
+        if matches!(*piece, "true" | "false") {
+            continue;
+        }
+        // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
+        // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
+        // can't do its work.
+        if matches!(head, "[[" | "fi" | "esac" | "done" | "!" | "time")
+            || crate::shell::SHELL_BUILTINS.contains(&head)
+        {
+            return None;
+        }
+        if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
+            // This piece stays as it is. In Mix a `--` hides the rest of the
+            // line from the trial, and `head` doesn't show the program in
+            // `pwd|tee x`, `"/bin/ls"` or `$TOOL`. `date>stamp`
+            // parses as a comparison, `(ls -l)` as a subtraction.
+            let name = head.split(['<', '>']).next().unwrap_or("");
+            if piece.contains('|')
+                || piece.contains("--")
+                || piece.starts_with(['\'', '"', '$', '('])
+                || (name != head && crate::shell::is_external_command(name))
+            {
+                return None;
+            }
+            continue;
+        }
+        // `&&` and `||` go by a program's exit code, `sh` gives its output.
+        let next = items.get(index + 1).map(|(next, _)| next);
+        if [Some(connector), next]
+            .into_iter()
+            .flatten()
+            .any(|c| !matches!(c, Connector::Always))
+        {
+            return None;
+        }
+        if !reads_the_same_in_sh(piece) {
+            return None;
+        }
+        let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
+        rewritten.push_str(source.get(copied..start)?);
+        rewritten.push_str("sh ''");
+        copied = start + piece.len();
+        programs.push(*piece);
+    }
+    let program = *programs.first()?;
+    rewritten.push_str(source.get(copied..)?);
+    if !is_mix(&rewritten) {
+        return None;
+    }
+    // `sh` would not know a Mix variable, and would split the value of another
+    // one at its spaces. Only the name of the builtin: no one form fits a pipe
+    // and a variable inside a word.
+    let write = if programs.iter().any(|program| program.contains('$')) {
+        "use `run_argv` (`mix builtins run_argv`), which gives a program the value of a variable"
+            .to_string()
+    } else {
+        format!("write `sh '{program}'`")
+    };
+    let others = match programs.len() - 1 {
+        0 => String::new(),
+        n => format!(", and the same for {n} more"),
+    };
+    Some(format!(
+        "{}`{program}` is a program in a text of Mix code, and one text is read as shell or as \
+         Mix, not both — {write}{others}. Nothing was run.",
+        line_prefix(Some(source), program)
+    ))
+}
+
+/// Whether a program line means the same to `sh` as it does here, but for a
+/// `$`: one program with plain words. A wildcard finds hidden files here, a
+/// pipe stops when one of its programs is missing, and `sh` has some programs
+/// of its own, such as `printf`, and its own options of `echo`.
+fn reads_the_same_in_sh(program: &str) -> bool {
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
+    program.chars().all(known)
+        && match head_word(program) {
+            "printf" | "test" | "kill" | "pwd" | "true" | "false" => false,
+            "echo" => !program.contains(" -"),
+            _ => true,
+        }
 }
 
 fn has_mix_statement_head(piece: &str) -> bool {
@@ -985,7 +1251,7 @@ fn split_on_pipes(s: &str) -> Vec<&str> {
         }
         match ch {
             '\\' => escape = true,
-            '\'' => in_single = true,
+            '\'' if !in_double => in_single = true,
             '"' => in_double = !in_double,
             // A `|` inside an open `$( ... )` belongs to the inner command, so
             // consume the whole span quote-awarely (see `cmdsubst_span_end`).
@@ -2112,8 +2378,49 @@ fn at_stage(segment: &PipeSegment, source: io::Error) -> io::Error {
     io::Error::new(source.kind(), StageError { program, source })
 }
 
+/// The bash builtins that people type out of habit, each with the Mix form of
+/// what they usually want. Not a refusal: a program of that name still runs.
+const BASH_BUILTINS: &[(&str, &str)] = &[
+    ("export", "for one program write `NAME=value program`"),
+    ("unset", "for one program write `env -u NAME program`"),
+    (
+        "set",
+        "to stop at the first failure join the commands with `&&`",
+    ),
+    (
+        "source",
+        "in Mix it is a statement, not for a list with programs; to only run a script write `mix FILE`",
+    ),
+    (
+        ".",
+        "to only run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
+    ),
+    ("local", "write `$name = value`"),
+    ("declare", "write `$name = value`"),
+    (
+        "readonly",
+        "Mix has no read-only variables; write `$name = value`",
+    ),
+    ("command", "to find a program: `print(which(\"NAME\"))`"),
+    ("type", "to find a program: `print(which(\"NAME\"))`"),
+    ("eval", "to run a line held in a text write `mix -c TEXT`"),
+    (
+        "trap",
+        "to clean up whatever happens write `try … finally … end` in Mix",
+    ),
+    (
+        "shopt",
+        "Mix has no shell options; `glob(\"*.txt\")` gives an empty list when nothing matches",
+    ),
+    (
+        "alias",
+        "in Mix it is a statement, not for a list with programs; put it in `~/.mixrc`",
+    ),
+];
+
 /// `PROGRAM: why` for a pipeline that did not start. An error that belongs to no
-/// one program names the first.
+/// one program names the first. A bash builtin that is not installed as a
+/// program is named as one, with its Mix form.
 pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
     let program = error
         .get_ref()
@@ -2121,6 +2428,15 @@ pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
         .map(|stage| stage.program.as_str())
         .or_else(|| pipeline.segments.first().map(|s| s.program.as_str()))
         .unwrap_or("command");
+    // Asked of PATH, not of the error: a program whose interpreter is missing
+    // gives the same "No such file".
+    if let Some((_, mix_form)) = BASH_BUILTINS.iter().find(|(name, _)| *name == program)
+        && !crate::shell::is_external_command(program)
+    {
+        return format!(
+            "{program}: {error}; `{program}` is a bash builtin, not a program: {mix_form}"
+        );
+    }
     format!("{program}: {error}")
 }
 
@@ -2642,6 +2958,85 @@ mod refusal_tests {
     }
 
     #[test]
+    fn shell_comments_end_at_the_physical_newline() {
+        for (source, expected) in [
+            ("# header\necho hi", "\necho hi"),
+            ("# only a comment", ""),
+            ("echo hi # note", "echo hi "),
+            ("echo hi # a <b", "echo hi "),
+            ("echo hi # a | b; false", "echo hi "),
+            ("false # x", "false "),
+            ("echo hi # cat <<EOF", "echo hi "),
+            ("echo hi # it's", "echo hi "),
+            ("echo hi\t# café\necho bye # second", "echo hi\t\necho bye "),
+            ("echo hi;# first\necho bye", "echo hi;\necho bye"),
+            ("sleep 0 &# note", "sleep 0 &"),
+            ("sleep 0 & # note", "sleep 0 & "),
+            ("true |# note", "true |"),
+            ("(# one\n)# two", "(\n)"),
+            (
+                r#"echo "$(echo # inside)" $((1 # inside)) `echo # inside` # outside"#,
+                r#"echo "$(echo # inside)" $((1 # inside)) `echo # inside` "#,
+            ),
+        ] {
+            let result = strip_shell_comments(source);
+            assert_eq!(result, expected, "{source:?}");
+            assert!(matches!(result, Cow::Owned(_)), "{source:?}");
+        }
+        for source in [
+            "a#b",
+            "'# x'",
+            "\"# x\"",
+            r"\# x",
+            r"echo a\ #b",
+            "$#",
+            "${#name}",
+            "${x#y}",
+            "https://example.com/#part",
+            "$(echo # inside\necho hi)",
+            r#"$(echo ")" # inside)"#,
+            "$((1 # inside))",
+            "`echo # inside`",
+            r"`echo \` # inside`",
+            "git log -- path",
+            "cargo test -- --nocapture",
+        ] {
+            let result = strip_shell_comments(source);
+            assert_eq!(result, source, "{source:?}");
+            assert!(matches!(result, Cow::Borrowed(_)), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_unquoted_heredoc_opener_is_refused() {
+        for source in [
+            "cat <<EOF",
+            "cat << EOF",
+            "cat <<-'EOF'\n\tit's\n\tEOF",
+            "true && cat <<EOF",
+            "echo \"a\" <<EOF",
+            "echo $(date) <<EOF",
+        ] {
+            let err = refuse_bash_heredoc(source).unwrap_err();
+            assert!(err.contains("`<<` after a program"), "{source}: {err}");
+            assert!(parse_pipeline(source, &NoVars).is_err(), "{source}");
+        }
+        let err = refuse_bash_heredoc("true\ncat <<< hello").unwrap_err();
+        assert!(err.starts_with("line 2: `<<<` after a program"), "{err}");
+        for source in [
+            "cat < file",
+            "echo '<<EOF'",
+            "echo \"<<EOF\"",
+            "echo \\<\\<EOF",
+            "echo $((1<<2))",
+            "echo $(cat <<EOF\nhi\nEOF\n)",
+            "echo \"$(cat <<'EOF'\nsay \"hi\" <<x\nEOF\n)\"",
+        ] {
+            assert_eq!(refuse_bash_heredoc(source), Ok(()), "{source}");
+        }
+    }
+
+    #[test]
     fn a_comparison_is_not_a_mix_statement() {
         for head in ["$x =~ y", "$x == y", "$x => y"] {
             assert!(!has_mix_statement_head(head), "{head}");
@@ -2658,6 +3053,154 @@ mod refusal_tests {
             "line 2: `for` is bash, not Mix — write `for $i = 1 to N … end`. \
              The whole command list was refused; write the Mix form instead."
         );
+    }
+
+    #[test]
+    fn a_program_in_mix_code_is_named_with_its_form() {
+        for (source, program, write) in [
+            (
+                "echo hi; if 1 == 1 then print(\"ok\") end",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "if 1 == 1 then; print(1); end; print(2); ls a.txt",
+                "`ls a.txt`",
+                "`sh 'ls a.txt'`",
+            ),
+            (
+                "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
+                "line 1: `echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "echo hi; echo é; if 1 == 1 then; print(1); end; echo b",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 2 more",
+            ),
+            (
+                "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
+                "`ls -l`",
+                "`sh 'ls -l'`, and the same for 1 more",
+            ),
+            (
+                "if 1 == 1 then; true; else; false; end; echo hi",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "echo hi; sh -l; if 1 == 1 then print(1) end",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 1 more",
+            ),
+        ] {
+            assert_eq!(
+                command_refusal(source),
+                format!(
+                    "{program} is a program in a text of Mix code, and one text is read as shell \
+                     or as Mix, not both — write {write}. Nothing was run."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_with_a_mix_variable_is_sent_to_run_argv() {
+        for source in [
+            "for $x in [1, 2]; echo $x; end",
+            "for $x in [1, 2]; ls; echo $x; end",
+            "for $n in [1, 2]; echo n=$n; end",
+        ] {
+            let refusal = command_refusal(source);
+            assert!(
+                refusal.contains("use `run_argv` (`mix builtins run_argv`), which gives"),
+                "{refusal}"
+            );
+            assert!(!refusal.contains("`sh '"), "{refusal}");
+        }
+        assert!(
+            !command_refusal("echo hi; if 1 == 1 then print(1) end").contains("run_argv"),
+            "no variable, no such advice"
+        );
+    }
+
+    #[test]
+    fn a_bash_word_that_parses_as_mix_keeps_its_own_hint() {
+        for (source, word) in [
+            ("echo hi; [[ 1 == 1 ]]", "`[[`"),
+            ("echo hi; fi; echo b", "`fi`"),
+            ("echo hi; esac; echo b", "`esac`"),
+            ("echo hi; done; echo b", "`done`"),
+            // Mix takes a `--` and the rest of its line as a comment.
+            ("echo hi\nwhile true --; do break\ndone", "`while`"),
+            (
+                "echo hi\nwhile true --; do(printf x); break\ndone",
+                "`while`",
+            ),
+        ] {
+            let refusal = command_refusal(source);
+            assert!(
+                refusal.contains(&format!("{word} is bash, not Mix")),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_that_sh_would_not_mend_keeps_the_bash_hint() {
+        for source in [
+            "echo hi; if [ -f x ]; then echo y; fi",
+            "if ls; then ls; end; git status; fi",
+            // `&&` goes by the exit code, which `sh` doesn't give.
+            "echo hi && if 1 == 1 then print(1) end",
+            "echo hi || if 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end && echo hi",
+            // `sh` can't change this process's directory.
+            "cd /; echo hi; if 1 == 1 then print(1) end",
+            "cd; echo hi; if 1 == 1 then print(1) end",
+            "no-such-program-here; if 1 == 1 then print(1) end",
+            // A piece that may hold more than its program, or less.
+            "echo hi & echo b; if 1 == 1 then print(1) end",
+            "echo `echo a; echo b`; if 1 == 1 then print(1) end",
+            "echo hi; ! ls; if 1 == 1 then print(1) end",
+            "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
+            "echo a\\\\; if 1 == 1 then print(1) end",
+            // `sh` may read these in another way.
+            "ls a\\ b; if 1 == 1 then print(1) end",
+            "ls {a,b}; if 1 == 1 then print(1) end",
+            "ls > out; if 1 == 1 then print(1) end",
+            "echo hi; ls 'a b'; if 1 == 1 then print(1) end",
+            "echo \"it's\" | cat; if 1 == 1 then print(1) end",
+            "ls *.txt; if 1 == 1 then print(1) end",
+            "ls a?; if 1 == 1 then print(1) end",
+            "echo -e hi; if 1 == 1 then print(1) end",
+            "echo  -e hi; if 1 == 1 then print(1) end",
+            "echo \"-e\" hi; if 1 == 1 then print(1) end",
+            "printf %q a; if 1 == 1 then print(1) end",
+            "test -a a.txt; if 1 == 1 then print(1) end",
+            "echo hi | cat; if 1 == 1 then print(1) end",
+            "ls ~root; if 1 == 1 then print(1) end",
+            // A program that its first word doesn't show.
+            "echo hi; ls|sort; if 1 == 1 then print(1) end",
+            "echo hi; date>stamp; if 1 == 1 then print(1) end",
+            "echo hi; sort<stamp; if 1 == 1 then print(1) end",
+            "echo hi; $1>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $TOOL>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $(cat tool)>stamp; if 1 == 1 then print(1) end",
+            "pwd --physical; if 1 == 1 then print(1) end",
+            "true --version; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
+            "echo hi; (ls -l); if 1 == 1 then print(1) end",
+            "time; echo hi; if 1 == 1 then print(1) end",
+            "pwd; if 1 == 1 then print(1) end",
+        ] {
+            assert!(
+                command_refusal(source).contains("`if` is bash, not Mix"),
+                "{source}"
+            );
+        }
     }
 }
 
@@ -3259,6 +3802,47 @@ mod redirect_tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_pipeline_goes_on_after_a_line_end() {
+        use Connector::{Always, And, Or};
+        for (line, expected) in [
+            ("a |\nb", vec![(Always, "a |\nb")]),
+            (
+                "a | \n\n\t\nb\nc",
+                vec![(Always, "a | \n\n\t\nb"), (Always, "c")],
+            ),
+            (
+                "a |\nb |\nc && d",
+                vec![(Always, "a |\nb |\nc"), (And, "d")],
+            ),
+            ("a ||\nb |\nc", vec![(Always, "a"), (Or, "b |\nc")]),
+            // Only an open `|` right before the line end carries it.
+            ("a | b\nc", vec![(Always, "a | b"), (Always, "c")]),
+            ("a \\|\nb", vec![(Always, "a \\|"), (Always, "b")]),
+            ("a '|'\nb", vec![(Always, "a '|'"), (Always, "b")]),
+            ("a \"|\"\nb", vec![(Always, "a \"|\""), (Always, "b")]),
+            (
+                "a $(b |\nc)\nd",
+                vec![(Always, "a $(b |\nc)"), (Always, "d")],
+            ),
+            ("a | ;\nb", vec![(Always, "a |"), (Always, "b")]),
+        ] {
+            assert_eq!(split_command_list(line), Ok(expected), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_in_double_quotes_does_not_hide_a_pipe() {
+        for (line, expected) in [
+            (r#"a "it's" | b"#, vec![r#"a "it's" "#, " b"]),
+            (r#"a "it's | b" | c"#, vec![r#"a "it's | b" "#, " c"]),
+            (r#"a '"' | b"#, vec![r#"a '"' "#, " b"]),
+            (r#"a 'x | "y' | b"#, vec![r#"a 'x | "y' "#, " b"]),
+        ] {
+            assert_eq!(split_on_pipes(line), expected, "{line:?}");
+        }
     }
 
     // --- splitters treat a `$(...)` span as opaque ---

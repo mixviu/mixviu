@@ -51,6 +51,19 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+fn launch($ctx, $apps, $id)
+  $args = {id: $id}
+  try
+    $out = call($ctx.host, $ctx.host .. ".launch.token", {})
+    if $out.ok and type($out.value) == "map" and type($out.value.token) == "string" then
+      $args.activation_token = $out.value.token
+    end
+  catch $e
+    -- Focus is optional even when the host connection fails.
+  end
+  return call($apps, "apps.launch", $args)
+end
+
 -- Only the panel requests the second-line switches. All scenes share the
 -- existing time topic and read on startup, on its events and when arrived().
 $CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
@@ -125,10 +138,14 @@ fn clock_minute($read)
   end
 end
 
--- Whether a props.changed delivery says that $name has just registered.
+-- Whether a props.changed delivery says that $name has just registered: it
+-- is in `new` and was not in `old`, or noded's `reregistered` lists it, so
+-- it registered again inside noded's cap and both lists hold it. Without
+-- the field (an older noded), or when it is not a list, it reads as before.
 fn arrived($a, $name)
   if $a.path != "services.registered" or type($a.new) != "list" then return false end
-  return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
+  $again = type($a.reregistered) == "list" ? $a.reregistered : []
+  return contains($a.new, $name) and (contains($again, $name) or not contains(type($a.old) == "list" ? $a.old : [], $name))
 end
 
 -- The async entry records demand. The plain entry takes it under the

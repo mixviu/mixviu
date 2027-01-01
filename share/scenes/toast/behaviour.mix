@@ -1,12 +1,15 @@
--- version: 0.1.0
+-- version: 0.2.0
 -- The toast: notifyd's notifications in the top right corner, on the host's
 -- toast seat (shell.toast.show/hide), which never takes keyboard focus and
 -- never competes with a dialog. A question (a notification with buttons)
 -- stays until it has an outcome; the oldest open question shows first, with
 -- "+N more" for the rest. A non-critical passive notice shows for FLASH_S seconds,
--- then the toast hides (it stays on the Notifications page).
+-- then the toast hides (it stays on the Notifications page). A critical notice
+-- without buttons is news, not a question: it shows until it is closed, for a
+-- day at most, and then stays on the Notifications page too.
 -- A button answers through notify.action; × dismisses a question
 -- (notify.dismiss, never an answer) and only hides a non-critical passive one.
+-- A click anywhere else on the card opens the Notifications panel with it first.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
 $p = require($LIB .. "/plain.mix")
@@ -14,9 +17,14 @@ $notifications = require($LIB .. "/notify-cache.mix")
 $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
+$CRITICAL_S = 86400
 -- flash: the passive notification on show and when it hides (time()).
-$state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  panel_visible: false, flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+-- opened: the card that was clicked, until the panel has it, and when to forget it.
+-- age_at: when the running toast.age_end task looks at the ages again.
+-- visible: a card may be on screen. True at the start too: the run before this
+-- one may have left its card. Only a hide that worked clears it.
+$state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: true,
+  panel_visible: false, flash: nil, opened: nil, age_at: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 $state.notify = $notifications.empty()
 
 fn schedule()
@@ -33,6 +41,42 @@ fn schedule()
   end
 end
 
+-- Until when this card may have the toast (time()); nil: until it has an
+-- outcome. The age is that of the record, so a restart of the scene or the desk
+-- does not begin a new day. A time that cannot be read counts as new.
+fn ends_at($note, $now)
+  if len($note.actions ?? []) > 0 then return nil end
+  if $note.urgency != "critical" then return 0 end
+  $made = $now
+  try $made = date_parse($note.created_at) catch $message $made = $now end
+  return $made + $CRITICAL_S
+end
+
+fn claims($note, $now)
+  $end = ends_at($note, $now)
+  return $end == nil or $end > $now
+end
+
+-- One local timer, for the next card whose day ends. It does not count while the
+-- machine is suspended or the clock is set; the next refresh then sees the age.
+fn watch_age($open, $now)
+  $next = nil
+  for each $n in $open
+    $end = ends_at($n, $now)
+    if $end != nil and $end > $now and ($next == nil or $end < $next) then $next = $end end
+  end
+  if $next == nil or ($state.age_at != nil and $state.age_at > $now and $state.age_at <= $next) then return end
+  $state.age_at = $next
+  task_start("toast.age_end", json_encode({at: $next, delay: $next - $now}))
+end
+
+fn age_ended($at)
+  -- A task that a nearer one has replaced.
+  if $state.age_at != $at then return end
+  $state.age_at = nil
+  schedule()
+end
+
 -- What to show from the open list: the oldest critical card (a MixViu
 -- question such as a desk restart, `notify --ask`), else the oldest other card
 -- with buttons (an app's new-mail actions), else the passive notification still
@@ -40,7 +84,7 @@ end
 -- question under "+N more" (desk4 gold questions timed out three times behind
 -- Thunderbird cards, 2026-12-19). {note, more} or nil.
 fn pick($open, $flash, $now)
-  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
+  $questions = filter($open, fn($n) = claims($n, $now))
   $critical = filter($questions, fn($n) = $n.urgency == "critical")
   -- An answerable critical card (a notify --ask question) outranks a
   -- buttonless critical one, which cannot be answered from the toast.
@@ -67,12 +111,15 @@ fn model_of($note, $more)
     end
     $i = $i + 1
   end
-  $body = $p.plain($note.body ?? "")
-  $summary = $p.plain($note.summary ?? "")
+  -- A literal note (an agent's request) shows its text as it is, and all of it:
+  -- the host scrolls what doesn't fit. 1024 is the most lines a scene takes.
+  $literal = $note.literal == true
+  $body = if $literal then $note.body ?? "" else $p.plain($note.body ?? "") end
+  $summary = if $literal then $note.summary ?? "" else $p.plain($note.summary ?? "") end
   $app = $note.app ?? ""
   if $app == "" then $app = "Notification" end
   if $note.read != true then $app = $app .. " · New" end
-  return {id: $note.id, app: $app, summary: $summary, body: $body,
+  return {id: $note.id, app: $app, summary: $summary, body: $body, lines: if $literal then 1024 else 3 end,
     labels: $labels, shown: $shown,
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
 end
@@ -104,10 +151,16 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
-  $featured = if $absorbed and not $state.panel_visible then $state.shown_id else 0 end
+  -- The toast may have moved on while the panel opened: the clicked card wins.
+  $clicked = if $state.opened != nil and time() < $state.opened.until then $state.opened.id else $state.shown_id end
+  $featured = if $absorbed and not $state.panel_visible then $clicked else 0 end
+  if $absorbed then $state.opened = nil end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
-  $choice = $absorbed ? nil : pick($notifications.ordered($state.notify), $state.flash, time())
+  $open = $notifications.ordered($state.notify)
+  $now = time()
+  watch_age($open, $now)
+  $choice = $absorbed ? nil : pick($open, $state.flash, $now)
   if $choice == nil then
     disarm()
     $state.snapshot = ""
@@ -119,8 +172,11 @@ fn refresh()
       if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
     end
     if $state.visible then
-      $state.visible = false
-      return $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
+      $hidden = $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
+      -- A hide that failed may have left the card there: the next refresh hides
+      -- it again. With nothing on screen a hide does no harm.
+      if $hidden.ok then $state.visible = false end
+      return $hidden
     end
     return {ok: true, rc: 0, value: {}}
   end
@@ -137,6 +193,16 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
+  -- The card may have been closed meanwhile; the next refresh shows what is open.
+  if $sequence != $state.sequence then
+    disarm()
+    $state.shown_id = 0
+    $state.snapshot = ""
+    return $r.failure("superseded", "Toast changed before it was presented")
+  end
+  -- From here a card may be on screen, also when a newer event replaces it
+  -- meanwhile or the answer is lost. A refused show leaves the card before it.
+  $state.visible = true
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
   if $sequence != $state.sequence then
     disarm()
@@ -150,13 +216,13 @@ fn refresh()
     $state.rendered = $rendered
     $state.shown_id = $model.id
     $state.actions = $choice.note.actions ?? []
-    $state.visible = true
   else
     disarm()
-    -- Not on screen: no button may answer it. The next event retries.
+    -- Not on screen: no button may answer it. The next event retries, and an
+    -- empty snapshot makes that a change.
     $state.shown_id = 0
     $state.actions = []
-    $state.visible = false
+    $state.snapshot = ""
   end
   return $shown
 end
@@ -240,6 +306,13 @@ on toast.flash_end
   schedule()
 end
 
+on toast.age_end async
+  sleep($r.event_args($event).delay)
+end
+on toast.age_end
+  age_ended($r.event_args($event).at)
+end
+
 fn disarm()
   $state.armed = nil
   $state.arm_token = $state.arm_token + 1
@@ -308,6 +381,25 @@ fn press($index, $now = time(), $input = "bus")
   return $out
 end
 
+-- The refresh after the panel's change hands this card over (notes.feature).
+-- open, not toggle: a second click must not close the panel again.
+fn open_notes($output = nil, $now = time())
+  if $state.shown_id < 1 then return $r.failure("not_shown", "no notification is showing") end
+  -- As for a button: the card may have just replaced the one aimed at.
+  if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
+  $args = {name: "notes"}
+  if $output != nil then $args.output = $output end
+  $id = $state.shown_id
+  $state.opened = {id: $id, until: $now + 5}
+  $out = $r.call($ctx.loader, "scenes.open", $args)
+  if not $out.ok and $state.opened != nil and $state.opened.id == $id then $state.opened = nil end
+  return $out
+end
+
+on toast.open async
+  $r.respond(open_notes($r.event_args($event).output))
+end
+
 on toast.press0 async
   $r.respond(press(0, time(), $r.scene_input($ctx, $event)))
 end
@@ -356,8 +448,11 @@ on bus.connected
   if $event.args.generation == 1 and $state.ready then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   disarm()
+  $state.opened = nil
+  $state.age_at = nil
   $state.shown_id = 0
-  $state.visible = false
+  $state.visible = true
+  $state.snapshot = ""
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok

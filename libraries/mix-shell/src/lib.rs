@@ -1075,7 +1075,11 @@ fn run_meta_subcommand(sub_args: &[String]) -> i32 {
         let mut eval = Evaluator::new();
         eval.set_bus_handler(std::rc::Rc::new(bus::MixBusHandler::new()));
         mix::interrupt::init(eval.interrupt_flag());
-        if let Err(e) = eval.load_prelude().await {
+        // `mix check` and `mix self check` parse and run nothing, so a prelude
+        // neither prints in front of them nor decides their exit code.
+        let command = sub_args.first().map(String::as_str);
+        let parses_only = matches!(command, Some("check" | "self"));
+        if !parses_only && let Err(e) = eval.load_prelude().await {
             eprintln!("{e}");
             return 1;
         }
@@ -1467,6 +1471,12 @@ fn run_command_line(
             }
             shell::InputKind::Incomplete => {
                 eprintln!("mix: -c: incomplete input (unterminated block, string, or expression)");
+                // The parser knows which block is open, and since which line.
+                if let Err(error) = shell::probe_parse_mix_result(&line)
+                    && shell::is_incomplete_error(&error)
+                {
+                    eprintln!("{error}");
+                }
                 1
             }
             shell::InputKind::MixCode(stmts) => {

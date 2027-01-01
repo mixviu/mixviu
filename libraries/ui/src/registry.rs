@@ -1132,8 +1132,8 @@ impl UiRegistry {
 
     /// Bind a surface to a physical output (or unbind with `None`). A bound
     /// screen surface is drawn — and hit-tested — only on that output, so an
-    /// overlay can be replicated once per monitor (e.g. the capture stop button)
-    /// without the others picking it up. See [`UiItem::output`].
+    /// overlay can be replicated once per monitor without the others picking it
+    /// up. See [`UiItem::output`].
     pub fn set_output_affinity_by_id(&mut self, id: HandleId, output: Option<String>) -> bool {
         match self.get_mut(id) {
             Some(item) => {
@@ -1532,9 +1532,6 @@ impl ui_surface::UiSurfaces for UiRegistry {
     fn retain_backing_by_id(&mut self, id: HandleId, retain: bool) -> bool {
         UiRegistry::retain_backing_by_id(self, id, retain)
     }
-    fn set_output_affinity_by_id(&mut self, id: HandleId, output: Option<String>) -> bool {
-        UiRegistry::set_output_affinity_by_id(self, id, output)
-    }
     fn output_affinity(&self, id: HandleId) -> Option<String> {
         UiRegistry::output_affinity(self, id)
     }
@@ -1577,35 +1574,3 @@ impl ui_surface::UiSurfaces for UiRegistry {
 }
 
 use crate::TypedSurfaces as _;
-
-impl ui_surface::capture::CaptureUi for UiRegistry {
-    fn setup(&self, id: HandleId) -> Option<ui_surface::capture::CaptureSetup> {
-        let item = self.get(id)?;
-        let mut setup = item.inner.capture_setup()?;
-        setup.output = item.output().map(str::to_owned);
-        Some(setup)
-    }
-    fn save_choice(&self, id: HandleId) -> Option<ui_surface::capture::SaveChoice> {
-        self.get(id)?.inner.capture_save_choice()
-    }
-    fn capture_message(&mut self, id: HandleId, message: ui_surface::capture::CaptureMessage) {
-        if let Some(item) = self.get_mut(id) {
-            item.inner.capture_message(message);
-        }
-    }
-    fn open(
-        &mut self,
-        program: ui_surface::capture::CaptureProgram,
-        node: &str,
-        renderer: &mut GlesRenderer,
-        bounds: Rectangle<i32, Physical>,
-        space: UiSpace,
-        layer: u64,
-        emit: ui_surface::capture::EmitCapture,
-    ) -> Option<HandleId> {
-        ui_surface::capture::factory()?(self, program, node, renderer, bounds, space, layer, emit)
-    }
-    fn close(&mut self, id: HandleId) {
-        self.destroy_by_id(id);
-    }
-}

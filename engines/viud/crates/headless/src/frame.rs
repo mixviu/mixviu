@@ -479,7 +479,7 @@ fn compose(
                 })?
             };
             if recording {
-                recorder::interface::render::bus_window_elements(renderer, &window, scale)
+                recorder::render::bus_window_elements(renderer, &window, scale)
             } else {
                 world::window::draw::frame::scene::capture(renderer, &window, scale)
             }
@@ -679,10 +679,6 @@ mod tests {
         }
         assert_eq!(screencopy::file::testing::poll_count(), polls);
         assert!(!screencopy::file::testing::take_wake());
-        assert_eq!(
-            graphics::capture::vaapi::renderer_render_node(&renderer).unwrap(),
-            node,
-        );
         let got = result.clone();
         let token = "/parked-fence-test";
         screencopy::file::raw_answer(token.into(), move |answer| *got.borrow_mut() = Some(answer));

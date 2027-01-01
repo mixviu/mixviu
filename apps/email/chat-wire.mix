@@ -1,0 +1,301 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$shape=require("chat-shape.mix")
+$addresses=require("addresses.mix")
+
+fn capability()
+  return "https://mixviu.ai/jmap/chat"
+end
+
+fn support($session)
+  if $session==nil then return {read:false,send:false} end
+  $cap=capability()
+  $raw=$session.raw ?? {}
+  $server=($raw.capabilities ?? {})[$cap] ?? {}
+  $member=($raw.accounts ?? {})[$session.account] ?? {}
+  $account=($member.accountCapabilities ?? {})[$cap] ?? {}
+  $support={read:$server.version==1 and type($account.maySend)=="bool",send:$server.version==1 and $account.maySend==true}
+  if $support.read and $account.groupMembers==6 then $support.groups=true end
+  if $support.read and $account.people==true then $support.people=true end
+  return $support
+end
+
+fn refusal($row)
+  $shape.need(type($row)=="map" and $shape.id_ok($row.type))
+  if $row.description!=nil then $shape.need($shape.string_ok($row.description,4096)) end
+  if $row.hint!=nil then $shape.need($shape.string_ok($row.hint,4096)) end
+  if $row.type=="invalidProperties" then
+    if starts_with($row.description ?? "","Six people at most.") then raise("FULL","This group is full.") end
+    if starts_with($row.description ?? "","You have left this group.") then raise("LEFT","You’re no longer in this chat.") end
+  end
+  $code=if contains(["unknownMethod","unknownCapability"],$row.type) then "CAPABILITY_CHANGED"
+    elif $row.type=="notFound" then "NOT_FOUND"
+    elif $row.type=="forbiddenToSend" then "ROUTE"
+    elif contains(["rateLimit","tooManyRequests"],$row.type) then "RATE"
+    elif $row.type=="overQuota" then "QUOTA"
+    elif contains(["serverFail","serverUnavailable","serverPartialFail"],$row.type) then "CHAT_TRANSPORT"
+    else "REFUSED" end
+  raise($code,"Chat request refused.")
+end
+
+fn exchange($entry,$session,$calls,$write,$max_bytes,$transport)
+  $packet={using:unique(concat($session.using,[capability()])),methodCalls:[]}
+  $methods=[]
+  for $call in $calls
+    $id="chat-"..to_string(len($methods))
+    push($methods,$call[0])
+    $packet.methodCalls=concat($packet.methodCalls,[[$call[0],merge($call[1],{accountId:$session.account}),$id]])
+  end
+  try
+    $reply=if $transport==nil then $protocol.post($entry,$session,json_encode($packet),not $write) else $transport($packet) end
+  catch $message
+    if $transport==nil and not $protocol.ambiguous() then raise("REFUSED","Chat request refused.") end
+    raise("CHAT_TRANSPORT","The mail server did not answer.")
+  end
+  $shape.need(type($reply)=="map" and $shape.seq_ok($reply.status))
+  if $reply.status>=400 and $reply.status<500 and $reply.status!=408 then raise("REFUSED","Chat request refused.") end
+  if $reply.status!=200 then raise("CHAT_TRANSPORT","The mail server did not answer.") end
+  $shape.need($shape.string_ok($reply.body,$max_bytes))
+  $answer=json_parse($reply.body)
+  $protocol.note_state($answer)
+  $responses=$answer.methodResponses
+  $shape.need(type($responses)=="list" and len($responses)==len($methods))
+  $out=[]
+  for $i=0 to len($methods)-1
+    $part=$responses[$i]
+    $shape.need(type($part)=="list" and len($part)==3 and $part[2]=="chat-"..to_string($i) and type($part[1])=="map")
+    if $part[0]=="error" then refusal($part[1]) end
+    $shape.need($part[0]==$methods[$i])
+    if $methods[$i]!="Chat/lookup" or $part[1].accountId!=nil then
+      $shape.need($part[1].accountId==$session.account)
+    end
+    push($out,$part[1])
+  end
+  return $out
+end
+
+fn get_answer($r,$ids)
+  $shape.need($shape.id_ok($r.state) and type($r.list)=="list" and type($r.notFound)=="list")
+  $limit=if $ids==nil then 500 else len($ids) end
+  $shape.need(len($r.list)+len($r.notFound)<=$limit)
+  $found=[]
+  for $row in $r.list
+    $shape.row($row,true)
+    push($found,$row.id)
+  end
+  for $id in $r.notFound
+    $shape.need($shape.id_ok($id))
+    push($found,$id)
+  end
+  $shape.need(len(unique($found))==len($found))
+  if $ids!=nil then $shape.need(deep_eq(sort($found),sort($ids))) end
+  return $r
+end
+
+fn set_answer($r,$id,$patch)
+  $shape.need($shape.id_ok($r.oldState) and $shape.id_ok($r.newState))
+  $updated=$r.updated ?? {}
+  $failed=$r.notUpdated ?? {}
+  $shape.need(type($updated)=="map" and type($failed)=="map")
+  if deep_eq(keys($failed),[$id]) and len(keys($updated))==0 then refusal($failed[$id]) end
+  $shape.need(deep_eq(keys($updated),[$id]) and len(keys($failed))==0)
+  $row=$shape.row($updated[$id],true)
+  $shape.need($row.id==$id)
+  if $patch.discard!=nil then $shape.need(contains(["delivered","discarded","mayHaveArrived"],$row.discard)) end
+  return $row
+end
+
+fn send_answer($r,$args)
+  $created=$r.created ?? {}
+  $failed=$r.notCreated ?? {}
+  $shape.need($shape.id_ok($r.oldState) and $shape.id_ok($r.newState) and type($created)=="map" and type($failed)=="map")
+  if deep_eq(keys($failed),["line"]) and len(keys($created))==0 then refusal($failed.line) end
+  $shape.need(deep_eq(keys($created),["line"]) and len(keys($failed))==0)
+  $line=$created.line
+  $shape.need(type($line)=="map" and $shape.id_ok($line.id) and $shape.id_ok($line.chatId))
+  $shape.need($line.lineId==$args.lineId and $shape.seq_ok($line.seq) and $line.seq>0 and $shape.state_ok($line.state))
+  $shape.need($args.id==nil or $args.id==$line.chatId)
+  $shape.need($shape.reason_ok($line.reason))
+  return $line
+end
+
+fn query_answer($r,$args)
+  $cap=capability()
+  $shape.need(type($r.ids)=="list" and len($r.ids)<=$args.limit and $shape.id_ok($r.queryState))
+  $shape.need($shape.seq_ok($r.position) and $shape.seq_ok($r.total))
+  for $id in $r.ids
+    $shape.need($shape.id_ok($id))
+  end
+  $shape.need(len(unique($r.ids))==len($r.ids))
+  -- maild answers `mail` without the chat property. Any other view must name its chats.
+  $chats=if $args[$cap].show=="mail" and $r[$cap]==nil then {} else ($r[$cap] ?? {}).chats end
+  $shape.need(type($chats)=="map" and len(keys($chats))<=len($r.ids))
+  $seen={}
+  for $email in keys($chats)
+    $shape.need(contains($r.ids,$email))
+    $chat=$shape.row($chats[$email],false)
+    $shape.need($seen[$chat.id]==nil and $chat.newestSeq>0)
+    $seen[$chat.id]=true
+  end
+  if $args[$cap].show=="chats" then $shape.need(len(keys($chats))==len($r.ids)) end
+  if $args[$cap].show=="mail" then $shape.need(len(keys($chats))==0) end
+  return {ids:$r.ids,chats:$chats,queryState:$r.queryState,position:$r.position,total:$r.total}
+end
+
+-- Many named events use one pane request. Honour the session's JMAP batch cap.
+fn events($entry,$session,$args,$transport)
+  $calls=[]
+  if $args.metadata then push($calls,["Chat/get",{ids:[$args.chatId]}]) end
+  for $seq in $args.seqs
+    push($calls,["Chat/lines",{chatId:$args.chatId,after:$seq-1,limit:1}])
+  end
+  $cap=min(16,$protocol.object_limit($session,"maxCallsInRequest"))
+  $out={chatId:$args.chatId,pages:[],meta:nil}
+  $at=0
+  while $at<len($calls)
+    $batch=slice($calls,$at,$at+$cap)
+    $answers=exchange($entry,$session,$batch,false,1048576*$cap,$transport)
+    for $i=0 to len($batch)-1
+      $query=$batch[$i][1]
+      if $batch[$i][0]=="Chat/get" then
+        $out.meta=get_answer($answers[$i],$query.ids)
+      else
+        $out.pages=concat($out.pages,[$shape.page($answers[$i],$query)])
+      end
+    end
+    $at=$at+len($batch)
+  end
+  return $out
+end
+
+fn dispatch($entry,$session,$op,$args,$transport)
+  $support=support($session)
+  if not $support.read then raise("CAPABILITY_CHANGED","Chat is unavailable.") end
+  if (not $support.groups and (type($args.to)=="list" or $args.parentId!=nil or $args.parent!=nil or
+      $args.add!=nil or $args.remove!=nil)) then raise("REFUSED","Write an email.") end
+  if $op=="lines" and $args.parent!=nil then
+    $page=delete($args,"parent")
+    $ids=[$args.parent]
+    $parts=exchange($entry,$session,[["Chat/lines",$page],["Chat/get",{ids:$ids}]],false,2097152,$transport)
+    return merge($shape.page($parts[0],$page),{parent:get_answer($parts[1],$ids).list[0]})
+  end
+  if $op=="people" then
+    if not $support.people then raise("CAPABILITY_CHANGED","Contact history is unavailable.") end
+    $shape.need($shape.seq_ok($args.limit) and $args.limit>=1 and $args.limit<=100)
+    $r=exchange($entry,$session,[["Chat/people",{limit:$args.limit}]],false,1049600,$transport)[0]
+    $shape.need(type($r.more)=="bool" and type($r.people)=="list" and len($r.people)<=$args.limit)
+    $seen={}
+    for $p in $r.people
+      $shape.need($shape.id_ok($p.email) and $shape.seq_ok($p.unread) and $shape.string_ok($p.newestAt,128))
+      $shape.need($p.name==nil or (type($p.name)=="string" and len($p.name)<=200))
+      $address=$addresses.decode($p.email)
+      $shape.need(len($address)==1 and $address[0].email==$p.email and $seen[lower($p.email)]==nil)
+      $seen[lower($p.email)]=true
+    end
+    return $r
+  end
+  if $op=="events" then return events($entry,$session,$args,$transport) end
+  if $op=="live" then
+    $calls=[["Chat/get",{ids:$args.ids}]]
+    if $args.inbox!=nil then
+      $boxes={ids:[$args.inbox]}
+      $boxes[capability()]={}
+      push($calls,["Mailbox/get",$boxes])
+    end
+    $parts=exchange($entry,$session,$calls,false,2097152,$transport)
+    $mailbox=nil
+    if $args.inbox!=nil then
+      $list=$parts[1].list
+      $shape.need(type($list)=="list" and len($list)==1 and $list[0].id==$args.inbox and $list[0].role=="inbox")
+      $mailbox=$list[0]
+    end
+    return {meta:get_answer($parts[0],$args.ids),mailbox:$mailbox}
+  end
+  $write=contains(["set","send"],$op)
+  $cap=capability()
+  $params=$args
+  $method="Chat/"..$op
+  $max=1049600
+  if $op=="send" then
+    if not $support.send then raise("ROUTE","Chat is unavailable.") end
+    if not $shape.string_ok($args.text,65536) then raise("TOO_LONG","This line is too long for chat.") end
+    $change=$args.add!=nil or $args.remove!=nil
+    if $change then
+      $items=$args.add ?? $args.remove
+      if (not $support.groups or ($args.add!=nil and $args.remove!=nil) or not $shape.id_ok($args.id) or
+          type($items)!="list" or len($items)!=1 or not $shape.id_ok($items[0])) then
+        raise("REFUSED","Choose one person to add or take out.")
+      end
+    end
+    if not $shape.files_ok($args.files ?? []) or (not $change and trim($args.text)=="" and len($args.files ?? [])==0) then
+      raise("REFUSED","Chat request refused.")
+    end
+    $method="Email/set"
+    $params={create:{line:{}}}
+    $params.create.line[$cap]=$args
+  elif $op=="set" then
+    $params={update:{}}
+    $params.update[$args.chatId]=$args.patch
+  elif $op=="query" then
+    $method="Email/query"
+    $params=merge($args,{calculateTotal:true})
+  elif not contains(["get","lines","lookup"],$op) then
+    raise("REFUSED","Chat request refused.")
+  end
+  $r=exchange($entry,$session,[[$method,$params]],$write,$max,$transport)[0]
+  if $op=="send" then return send_answer($r,$args) end
+  if $op=="lines" then return $shape.page($r,$args) end
+  if $op=="get" then
+    $result=get_answer($r,$args.ids)
+    if not $support.groups and any($result.list,fn($row)=$row.kind=="group") then raise("NOT_FOUND","Chat is unavailable.") end
+    return $result
+  end
+  if $op=="set" then return set_answer($r,$args.chatId,$args.patch) end
+  if $op=="query" then return query_answer($r,$params) end
+  $shape.need((type($args.to)=="list" and $args.lineId==nil or contains(keys($r),"chatId")) and ($r.chatId==nil or $shape.id_ok($r.chatId)))
+  if $args.lineId==nil then
+    $shape.need(type($r.available)=="bool" and ($r.available or $r.chatId==nil) and $shape.reason_ok($r.reason))
+  end
+  return $r
+end
+
+fn failure($code)
+  $words={
+    OUTCOME_UNKNOWN:["We couldn’t tell if the line arrived.","Retry checks before sending again."],
+    CAPABILITY_CHANGED:["Chat is unavailable.","Reconnect to check whether chat is available."],
+    ROUTE:["You can’t reach this person by chat.","Write an email"],
+    FULL:["Six people are already here.","Start a new chat or reply to fewer people."],
+    LEFT:["You’re no longer in this chat.","Start a new chat."],
+    RATE:["Too many chat requests. Try again shortly.",""],
+    QUOTA:["There’s no room to save this chat line.",""],
+    TOO_LONG:["This line is too long for chat.","Write an email"],
+    NOT_FOUND:["This chat is no longer available.",""],
+    REFUSED:["The mail server refused the chat request.",""],
+    CHAT_REPLY:["The mail server sent an unreadable chat reply.",""],
+    CHAT_TRANSPORT:["The mail server did not answer.",""]
+  }
+  $pair=$words[$code] ?? $words.CHAT_REPLY
+  return {rc:10,body:{error_code:$code,message:$pair[0],hint:$pair[1]}}
+end
+
+fn execute($entry,$session,$op,$args,$transport=nil)
+  try
+    $answer=dispatch($entry,$session,$op,$args,$transport)
+    return {rc:0,body:$answer}
+  catch $message,$error
+    $code=$error.code
+    if not contains(["CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","REFUSED","CHAT_TRANSPORT","LEFT","FULL"],$code) then
+      $code="CHAT_REPLY"
+    end
+    if $op=="send" and contains(["CHAT_REPLY","CHAT_TRANSPORT"],$code) then $code="OUTCOME_UNKNOWN" end
+    $receipt=failure($code)
+    if $code=="REFUSED" and $op=="query" then
+      $receipt.body.hint="Use Inbox or text search, and sort by date, subject or sender."
+    end
+    if $code=="REFUSED" and $op=="set" then
+      $receipt.body.hint="Use Send to write a line and chat actions to change the chat."
+    end
+    return $receipt
+  end
+end

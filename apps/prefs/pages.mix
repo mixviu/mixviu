@@ -89,6 +89,7 @@ end
 fn stored($s,$key)
   if $key=="shell.panels.top.enabled" then return ($s.panel ?? {}).enabled end
   if $key=="shell.panels.top.edge" then return ($s.panel ?? {}).edge end
+  if $key=="scenes.topbar.enabled" then return ($s.topbar ?? {}).enabled end
   if $key=="appearance.mode" then return $look.preview_mode($s) end
   if $displays.is_scale($key) then
     $d=$s.displays ?? $displays.initial()
@@ -119,8 +120,12 @@ fn store_view($s)
 end
 $writes=require("write-policy.mix")
 fn row_blocked($s,$p,$r)
-  if $p.id=="panel" and contains(["enabled","edge"],$r.id) then
+  if $p.id=="panel" and contains(["enabled","edge","topbar"],$r.id) then
+    if $r.id=="topbar" and not $s.connected then return $n.text_for("store-disconnected") end
     if ($s.panel_error ?? nil)!=nil then return $s.panel_error end
+    if $r.id=="topbar" then
+      return if ($s.topbar ?? nil)==nil then $n.text_for("topbar-unavailable") else nil end
+    end
     if ($s.panel ?? nil)==nil or not $s.connected then return $n.text_for("panel-unavailable") end
     if $r.id=="edge" and not $s.panel.position_supported then return $n.text_for("panel-position-unsupported") end
     return nil
@@ -269,6 +274,9 @@ fn browser_row($s,$p,$r)
     $v.kind=if $kind=="slider" then "slider" else "number" end
     $v.min=$c.min;$v.max=$c.max;$v.step=$c.step;$v.scale=$c.scale ?? 1;$v.show_value=$c.show_value ?? false
     $v.start=if $c.start!=nil then $n.text_for($c.start) else nil end;$v.end=if $c.end!=nil then $n.text_for($c.end) else nil end
+  elif $kind=="number_entry" then
+    -- A slider in steps a person can feel; the registry steps by one.
+    $v.kind="slider";$v.min=$meta.min ?? $c.min;$v.max=$meta.max ?? $c.max;$v.step=50;$v.scale=1;$v.show_value=true
   elif $kind=="steps" then
     $v.kind="steps";$v.steps=$c.steps;$v.start=$n.text_for($c.start);$v.end=$n.text_for($c.end)
   elif $kind=="ordered" then
@@ -415,5 +423,5 @@ fn browser($s)
   $extras=if $p.id=="wifi" then [{label:$n.text_for("extra-wifi-add_network"),enabled:false,link:true}] else [] end
   $notices=if ($s.store_error ?? nil)==nil then [] else [$s.store_error] end
   if ($s.panel_error ?? nil)!=nil then push($notices,$s.panel_error) end
-  return {search_groups:if $s.nav.searching then search_groups($s) else [] end,search_empty:$n.text_for("search-none"),search_clear:$n.text_for("search-clear"),notices:$notices,focus_row:if $s.nav.focus!=nil then $s.nav.focus[1] else nil end,end_space:$p.kind!="custom",scroll_content:$p.id!="software",title:$p.title,page:$p.id,root:$root.id,parent:$p.parent,parent_title:if $p.parent!=nil then $n.page($p.parent).title else "" end,query:$s.nav.query,query_epoch:$s.query_epoch ?? 0,search_hint:$n.text_for("search-hint"),searching:$s.nav.searching,search_focus:$s.ui.search_focus,sidebar_open:$s.nav.sidebar,results_title:$n.text_for("search-results"),hits:$n.search_view($s,$s.nav.query).hits,pages:map($n.pages,fn($p)={id:$p.id,title:$p.title,parent:$p.parent,icon:$p.icon}),sections:$sections,children:if $p.kind=="list" then map(filter($n.pages,fn($x)=$x.parent==$p.id),fn($x)={id:$x.id,title:$x.title,icon:$x.icon,description:$n.translated("page-"..$x.id.."-desc")}) else [] end,drawer:$drawer,drawer_close:$n.text_for("drawer-close"),notice:$notice,settings:$visual,extras:$extras,pending:if $p.kind=="pending" then {title:$n.text_for("page-pending"),description:$n.text_for("page-pending-desc")} else nil end}
+  return {search_groups:if $s.nav.searching then search_groups($s) else [] end,search_empty:$n.text_for("search-none"),search_clear:$n.text_for("search-clear"),notices:$notices,focus_row:if $s.nav.focus!=nil and $s.nav.focus[0]==$p.id then $s.nav.focus[1] else nil end,end_space:$p.kind!="custom",scroll_content:$p.id!="software",title:$p.title,page:$p.id,root:$root.id,parent:$p.parent,parent_title:if $p.parent!=nil then $n.page($p.parent).title else "" end,query:$s.nav.query,query_epoch:$s.query_epoch ?? 0,search_hint:$n.text_for("search-hint"),searching:$s.nav.searching,search_focus:$s.ui.search_focus,search_serial:$s.ui.search_serial ?? 0,sidebar_open:$s.nav.sidebar,results_title:$n.text_for("search-results"),hits:$n.search_view($s,$s.nav.query).hits,pages:map($n.pages,fn($p)={id:$p.id,title:$p.title,parent:$p.parent,icon:$p.icon}),sections:$sections,children:if $p.kind=="list" then map(filter($n.pages,fn($x)=$x.parent==$p.id),fn($x)={id:$x.id,title:$x.title,icon:$x.icon,description:$n.translated("page-"..$x.id.."-desc")}) else [] end,drawer:$drawer,drawer_close:$n.text_for("drawer-close"),notice:$notice,settings:$visual,extras:$extras,pending:if $p.kind=="pending" then {title:$n.text_for("page-pending"),description:$n.text_for("page-pending-desc")} else nil end}
 end

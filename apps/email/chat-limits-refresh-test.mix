@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A long refresh of a chat, and my line that waits for its receipt.
+-- lint: ignore MIX-W2401
+include "tests/fixtures/chat-limits-fixture.mix"
+
+-- A refresh that finds hundreds of lines stops once it has what the pane shows. My line that waits past that
+-- point was not in the pages, but it is not gone.
+fn refresh($bottom,$seq=900,$mine=0)
+  start()
+  open_chat(rows(1,100),1000)
+  go({kind:"scroll",at_bottom:$bottom,at_top:false})
+  $s.panes[$s.active].pending={lineId:"mine",seq:$seq,mine:true,text:"Mine",files:[],state:if $seq==nil then "unknown" else "failed" end,at_ms:$epoch}
+  notice(1000,"lines")
+  answer_ok({list:[row("c",1000,1000)]})
+  for $i=0 to 3
+    equal([running().purpose,running().args.after],["sync",$i*100])
+    $found=map(rows($i*100+1,$i*100+100),fn($line)=if $line.seq==$mine then merge($line,{lineId:"mine",mine:true,text:"Mine"}) else $line end)
+    answer_ok(page("c",$found,1000,true))
+  end
+end
+refresh(false)
+equal([len(current().lines),current().upper,current().detached,current().scan,current().pending.lineId],[400,400,true,nil,"mine"])
+equal([shown().has_newer,running()],[true,nil])
+-- At the end of the chat it asks for the end instead.
+refresh(true)
+equal([running().args,current().scan,current().pending.lineId],[{chatId:"c",limit:100},nil,"mine"])
+answer_ok(page("c",rows(901,1000),1000,true))
+equal([len(current().lines),chat_last(),current().detached,running().args.seqs],[100,1000,false,[900]])
+-- The answer to my line was lost, and the pages it was in are not shown: it still counts as sent.
+refresh(true,nil,150)
+equal(current().pending,nil)
+-- The end can fail to load. Then New lines asks for it again.
+fail()
+equal([current().loaded,running()],[false,nil])
+go({kind:"newer"})
+equal(running()!=nil,true)
+-- Further on than the refresh would stop, it reads on for the line, and keeps none of the pages.
+refresh(true,nil,450)
+equal([current().scan.lines,running().args.after],[[],400])
+answer_ok(page("c",map(rows(401,500),fn($line)=if $line.seq==450 then merge($line,{lineId:"mine",mine:true,text:"Mine"}) else $line end),1000,true))
+equal([current().pending,current().scan,running().args],[nil,nil,{chatId:"c",limit:100}])
+
+-- A failed read of the end during a flood does not forget my line that waits.
+refresh(true)
+for $i=1001 to 1064 notice($i) end
+fail()
+answer_ok({list:[row("c",1065,1065)]})
+equal([keys(current().events),running().args],[["900"],{chatId:"c",limit:100}])
+
+-- The end failed to load and my line was found: the end is asked for again, once.
+refresh(true)
+fail()
+equal([current().loaded,running().args.seqs],[false,[900]])
+answer_ok({chatId:"c",pages:[page("c",[merge(line(900,"delivered",true),{lineId:"mine",text:"Mine"})],1000)]})
+equal([current().pending,running().args],[nil,{chatId:"c",limit:100}])
+fail()
+equal([current().loaded,running()],[false,nil])
+print("chat limits: long refresh and a lost receipt pass")

@@ -8,6 +8,7 @@ use maild_auth::Verifier;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ::props::store::StoreError;
 use ::props::{RecordKey, Runtime};
@@ -38,6 +39,9 @@ pub(super) type TlsPair = (Arc<SniCertResolver>, Arc<ServerConfig>);
 /// this is accept-and-dropped (250, never 451/552) uniformly by SHAPE — not a
 /// validity oracle. Bounds the accept-everything surface alongside the rate cap.
 const TOKEN_NAMESPACE_MAX_BYTES: usize = 256 * 1024;
+// RFC 5321 §4.5.3.2.7 requires at least five minutes for the next command.
+const LINE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const TIMEOUT_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// SMTP session state.
 struct Session {
@@ -91,6 +95,30 @@ struct Session {
 }
 
 impl Session {
+    async fn read_line<R, W>(
+        &self,
+        reader: &mut R,
+        writer: &mut W,
+        buf: &mut Vec<u8>,
+    ) -> Result<usize>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        match tokio::time::timeout(LINE_TIMEOUT, read_line(reader, buf)).await {
+            Ok(result) => result,
+            Err(_) => {
+                let reply = format!(
+                    "421 4.4.2 {} Timeout, closing connection",
+                    self.negotiated_hostname
+                );
+                let _ =
+                    tokio::time::timeout(TIMEOUT_REPLY_TIMEOUT, write_line(writer, &reply)).await;
+                bail!("Timeout, closing connection");
+            }
+        }
+    }
+
     fn new(
         state: Arc<SmtpState>,
         peer: SocketAddr,
@@ -260,11 +288,9 @@ pub async fn handle(
             .as_ref()
             .map(|(_, cfg)| cfg.clone())
             .expect("STARTTLS without per-connection TLS pair");
-        let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
-
         // Reassemble the TcpStream from split halves
         let tcp_stream = reader.into_inner().reunite(writer)?;
-        let tls_stream = acceptor.accept(tcp_stream).await?;
+        let tls_stream = crate::tls::accept(tcp_stream, server_config).await?;
         // Recover the SNI the client sent so the post-STARTTLS EHLO
         // hostname matches the cert that was actually served. Done
         // before `tokio::io::split` because the split halves drop the
@@ -344,7 +370,7 @@ where
 
     loop {
         buf.clear();
-        let n = read_line(reader, &mut buf).await?;
+        let n = session.read_line(reader, writer, &mut buf).await?;
         if n == 0 {
             break;
         }
@@ -402,6 +428,9 @@ where
                             .await
                 {
                     let reply = match error.downcast_ref::<crate::submission_guard::Refusal>() {
+                        Some(crate::submission_guard::Refusal::Locked) => {
+                            "550 5.7.1 Account is locked"
+                        }
                         Some(crate::submission_guard::Refusal::Recipient) => {
                             "550 5.7.1 recipientNotAllowed"
                         }
@@ -679,7 +708,7 @@ where
                 }
 
                 let mechanism = args.split(' ').next().unwrap_or("").to_uppercase();
-                let result = handle_auth(args, &session.state, reader, writer).await?;
+                let result = handle_auth(args, session, reader, writer).await?;
 
                 match result {
                     Some((account_id, account_email)) => {
@@ -907,7 +936,7 @@ where
 /// Handle AUTH PLAIN or AUTH LOGIN.
 async fn handle_auth<R, W>(
     args: &str,
-    state: &SmtpState,
+    session: &Session,
     reader: &mut R,
     writer: &mut W,
 ) -> Result<Option<(i32, String)>>
@@ -928,7 +957,7 @@ where
             } else {
                 write_line(writer, "334 ").await?;
                 let mut buf = Vec::new();
-                read_line(reader, &mut buf).await?;
+                session.read_line(reader, writer, &mut buf).await?;
                 String::from_utf8_lossy(&buf).trim().to_string()
             };
 
@@ -941,23 +970,23 @@ where
             let username = std::str::from_utf8(parts[1])?;
             let password = std::str::from_utf8(parts[2])?;
 
-            authenticate(state, username, password).await
+            authenticate(&session.state, username, password).await
         }
 
         "LOGIN" => {
             // Ask for username
             write_line(writer, "334 VXNlcm5hbWU6").await?; // "Username:" in base64
             let mut buf = Vec::new();
-            read_line(reader, &mut buf).await?;
+            session.read_line(reader, writer, &mut buf).await?;
             let username = String::from_utf8(b64.decode(String::from_utf8_lossy(&buf).trim())?)?;
 
             // Ask for password
             write_line(writer, "334 UGFzc3dvcmQ6").await?; // "Password:" in base64
             buf.clear();
-            read_line(reader, &mut buf).await?;
+            session.read_line(reader, writer, &mut buf).await?;
             let password = String::from_utf8(b64.decode(String::from_utf8_lossy(&buf).trim())?)?;
 
-            authenticate(state, &username, &password).await
+            authenticate(&session.state, &username, &password).await
         }
 
         _ => {

@@ -281,8 +281,18 @@ mod native_bus {
         assert_eq!(actions["actions"].as_array().unwrap().len(), 10);
         let (rc, menus) = call(&mut host, &rt, &client, "calc.ui.menu.list", json!({}));
         assert_eq!(rc, 0);
+        let (rc, bar) = call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.menu.list",
+            json!({"bar":true}),
+        );
+        assert_eq!(rc, 0);
         let mut count = 0;
-        for menu in menus["menus"].as_array().unwrap() {
+        for (index, menu) in menus["menus"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(bar["menus"][index]["title"], menu["title"]);
+            assert_eq!(bar["menus"][index]["rows"], menu["rows"]);
             for row in menu["rows"].as_array().unwrap() {
                 let registered = actions["actions"]
                     .as_array()
@@ -1018,6 +1028,132 @@ fn footer_margin_matches_keypad_sides_after_resize() {
                 view.geometry["key-0"].height() >= 54.,
                 "{:?}",
                 view.geometry["key-0"]
+            );
+        }
+    }
+}
+
+#[test]
+fn large_text_keeps_every_digit_and_key_whole() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+    let scene = std::fs::read_to_string(root.join("scene.mix")).unwrap();
+    let frame =
+        std::fs::read_to_string(root.join("../../libraries/viu/mix/gold-frame.scene.mix")).unwrap();
+    let (tx, ready) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        Services::default(),
+    );
+    runtime
+        .load(Bundle::load(&root, &[]).unwrap().program)
+        .unwrap();
+    completed(&mut runtime, &ready);
+    let mut call = |command: &str, args: Value| {
+        runtime.event(command.into(), args).unwrap();
+        completed(&mut runtime, &ready)
+    };
+    for scale in [1., 1.5, 2., 3.] {
+        let look = json!({"scheme":"studio","mode":"dark"});
+        let mut session = look.clone();
+        session["text_scale"] = json!(scale);
+        call("viu.session", json!({ "appearance": session }));
+        // It follows each session, without the text size.
+        call("viu.theme.changed", look);
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::from_name("studio").unwrap(),
+            mode: design::Mode::from_name("dark").unwrap(),
+            ..Default::default()
+        })
+        .with_ui(toolkit::ui_scale::CommonUi {
+            text_scale: scale,
+            ..Default::default()
+        });
+        viu::appearance::install_theme(&ctx, &theme).unwrap();
+        for (expression, digits, normal) in [
+            ("7+0", "7", 46.),
+            ("1234567+0", "1234567", 46.),
+            ("12345678+0", "12345678", 46.),
+            ("1234567890+0", "1234567890", 46.),
+            ("12345678901+0", "12345678901", 34.),
+            ("0-12345678901.2", "-12345678901.2", 34.),
+            ("0-1/3", "-0.333333333333", 28.),
+            ("0-999999999999*999999999999", "-9.99999999998e+23", 28.),
+        ] {
+            let model = call("calc.expression", json!({"expression":expression}))
+                .model
+                .unwrap();
+            assert_eq!(model["display"], digits);
+            let grown = f64::from(scale.min(1.5));
+            let drawn_size = |name: &str| model[name].as_f64().unwrap() * f64::from(scale);
+            for (name, size) in [("key_size", 23.), ("pending_size", 12.), ("hint_size", 11.)] {
+                assert!(
+                    (drawn_size(name) - size * grown).abs() < 0.01,
+                    "{scale}: {name} is drawn at {}",
+                    drawn_size(name)
+                );
+            }
+            let room = if scale > 1. {
+                300. / (0.6 * digits.len() as f64)
+            } else {
+                normal
+            };
+            assert!(
+                (drawn_size("display_size") - (normal * grown).min(room)).abs() < 0.01,
+                "{scale}: {digits} is drawn at {}",
+                drawn_size("display_size")
+            );
+            let mut view = SceneView::with_frame(&scene, model, &frame).unwrap();
+            let mut drawn = Vec::new();
+            for _ in 0..6 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 553.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                );
+                drawn = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(text) => Some((
+                            text.galley.job.text.clone(),
+                            text.galley.elided,
+                            s.clip_rect.contains_rect(text.visual_bounding_rect()),
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                output.drop_without_applying_deltas();
+            }
+            for text in [
+                digits, "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "%", "+", "−", "×",
+                "÷", "=", "±", "AC", "STANDARD",
+            ] {
+                let shown: Vec<_> = drawn.iter().filter(|(job, ..)| job == text).collect();
+                assert!(!shown.is_empty(), "{scale}: no {text} in {drawn:?}");
+                assert!(
+                    shown.iter().all(|(_, elided, whole)| !elided && *whole),
+                    "{scale}: {text} is cut: {shown:?}"
+                );
+            }
+            let hint = drawn
+                .iter()
+                .find(|(job, ..)| job.starts_with("Tab to focus"));
+            assert!(
+                hint.is_some_and(|(_, _, whole)| *whole),
+                "{scale}: {hint:?}"
             );
         }
     }

@@ -1,5 +1,18 @@
 $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $probe = require("tests/probe.mix")
+-- An icon that the catalogue lacks is drawn as a missing picture, with no error anywhere.
+$catalogue = map(filter(lines(read_file($root .. "/libraries/icons/src/lib.rs")), fn($l) = re_match($l, "^    [A-Z][A-Za-z0-9]* => \".*\",$")), fn($l) = split($l, "\"")[1])
+$named = 0
+for $file in glob($root .. "/share/scenes/*/scene.mix")
+  for $part in slice(re_split(read_file($file), "[\"']icon:"), 1)
+    $name = re_split($part, "[\"'\\\\]")[0]
+    if $name != "" then
+      $named = $named + 1
+      if not contains($catalogue, $name) then raise("APPLICATIONS_TEST", $file .. " names an unknown icon: " .. $name) end
+    end
+  end
+end
+if $named < 10 then raise("APPLICATIONS_TEST", "found only " .. to_string($named) .. " icon names: the pattern no longer fits") end
 $probe.run_case($root, '
 check($state.tab=="mixviu", "MixViu is the default")
 -- launcher.search before the first refresh reads the owners live and leaves
@@ -52,7 +65,7 @@ check(deep_eq(slice($nodes.app_row.children,4),["app_open","app_badge","app_remo
 check($nodes.app_open.on_click=="primary" and $nodes.app_badge.on_click=="row_action" and $nodes.app_remove.on_click=="remove","row icons route to the existing actions")
 check(not has_key($nodes,"views") and not has_key($header,"view"),"one list without view state")
 check($nodes.app_badge_i.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
-check($nodes.app_running_i.src=="icon:dot" and $nodes.app_running_i.color=="panel.accent" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
+check($nodes.app_running_i.widget=="row" and $nodes.app_running_i.background=="panel.accent" and $nodes.app_running_i.radius=="design.radius_pill" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
 $got = collect()
 check($got.ok, "fixture registry and releases reply collected")
 $state.entries = $got.value.entries
@@ -129,4 +142,93 @@ check(all(model().rows,fn($row)=all($row.cells,fn($cell)=type($cell)=="string"))
 $dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"mix.term",name:"Current"}],[],$prefix)
 check(len($dupes)==1 and $dupes[0].title=="Current","canonical duplicate retains current entry")
 print("PASS Applications unified lists, badges, search, recency, name ties and canonical identity")
+')
+
+-- What the launcher reads again when something comes or goes on the Bus.
+$probe.run_case($root, '
+$icon = {"hicolor:photo": "/icons/photo.svg"}
+fn notice($old, $new) return {args: {path: "services.registered", old: $old, new: $new}, headers: {}} end
+fn seen($event, $handler, $ready = true)
+  $state.ready = $ready
+  $state.icons = $icon
+  $before = $state.sequence
+  $handler($event)
+  return {reads: $state.sequence - $before, icons: len(keys($state.icons))}
+end
+$props = fn($event) = ui_props_changed($event)
+$apps = fn($event) = ui_apps_changed($event)
+$base = ["comp", $APPS, $REL]
+check(deep_eq(seen(notice($base, concat($base, ["calc"])), $props), {reads: 0, icons: 1}), "another program came: nothing to read")
+check(deep_eq(seen(notice(concat($base, ["calc"]), $base), $props), {reads: 0, icons: 1}), "another program left: nothing to read")
+check(deep_eq(seen(notice($base, ["comp", $REL]), $props), {reads: 0, icons: 1}), "the apps service left: the list stays")
+check(deep_eq(seen(notice(["comp", $REL], $base), $props), {reads: 1, icons: 0}), "the apps service came back: list and icons")
+check(deep_eq(seen(notice(["comp", $APPS], $base), $props), {reads: 1, icons: 1}), "the release service came back: the list, not the icons")
+check(deep_eq(seen(notice($base, $base), $props), {reads: 1, icons: 0}), "equal lists hide a restart")
+$state.open = true
+check(deep_eq(seen(notice($base, concat($base, ["calc"])), $props), {reads: 1, icons: 1}), "an open panel looks each time and keeps its icons")
+$state.open = false
+check(deep_eq(seen({args: {gap: true}, headers: {gap: "true"}}, $props), {reads: 1, icons: 0}), "a gap may hide any of them")
+$snapshot = $r.popup_snapshot
+$r.popup_snapshot = fn($c) = true
+seen({args: {gap: true}, headers: {gap: "true"}}, $props)
+check($state.open, "a gap may hide that the panel opened")
+$r.popup_snapshot = fn($c) = nil
+seen({args: {gap: true}, headers: {gap: "true"}}, $props)
+check($state.open, "no answer leaves it as it was")
+$r.popup_snapshot = $snapshot
+$state.open = false
+check(deep_eq(seen({args: {path: "apps.running"}, headers: {}}, $props), {reads: 1, icons: 1}), "a program started: the list, not the icons")
+check(deep_eq(seen({args: {path: "clients.count"}, headers: {}}, $props), {reads: 0, icons: 1}), "not about services")
+check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {}}, $apps), {reads: 1, icons: 1}), "a hidden entry changes no icon")
+for $reason in ["reload", "watch", "icon_theme"]
+  check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
+end
+check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {gap: "true"}}, $apps), {reads: 1, icons: 0}), "a gap before a hidden entry may hide a new icon theme")
+check(deep_eq(seen({args: {}, headers: {}}, fn($event) = ui_bus_connected($event)), {reads: 1, icons: 0}), "nobody announced here what changed while the Bus was away")
+$r.popup_event = fn($c, $e) = nil
+for $name, $handler in {releases: fn($event) = ui_releases_changed($event), progress: fn($event) = ui_releases_progress($event), exited: fn($event) = ui_apps_exited($event), scenes: fn($event) = ui_scenes_changed($event), apps: fn($event) = ui_apps_changed(merge($event, {args: {reason: "hidden_entries"}}))}
+  $state.open = false
+  $r.popup_snapshot = fn($c) = true
+  $after = seen({args: {}, headers: {gap: "true"}}, $handler)
+  check($after.icons == 0 and $after.reads > 0 and $state.open, "a gap on " .. $name .. " may hide anything")
+  $r.popup_snapshot = $snapshot
+  $state.open = false
+  check(seen({args: {}, headers: {}}, $handler).icons == 1, $name .. " alone changes no icon")
+end
+$state.icons = {}
+$good = $r.call
+$r.call = fn($t, $c, $a) = overtaken()
+fn overtaken()
+  drop_icons()
+  return {ok: true, rc: 0, value: {path: "/icons/old/calc.svg"}}
+end
+check(deep_eq(icon_path("calc"), {path: "/icons/old/calc.svg", missed: false}) and len(keys($state.icons)) == 0, "an answer from before the icons were dropped is not kept")
+$r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {}}
+check(deep_eq(icon_path("calc"), {path: "", missed: true}) and len(keys($state.icons)) == 0, "a call that failed is asked again")
+$r.call = fn($t, $c, $a) = {ok: true, rc: 0, value: {}}
+check(deep_eq(icon_path("calc"), {path: "", missed: true}) and len(keys($state.icons)) == 0, "an answer without a path is asked again")
+$r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {error_code: "upstream_refused", context: {rc: 14, reply: "not_found"}}}
+check(deep_eq(icon_path("calc"), {path: "", missed: false}) and len(keys($state.icons)) == 0, "an icon that is not there is no failure, and can still arrive")
+$r.call = $good
+-- The loader can be ready later than the launcher, with the panel open already.
+$r.ensure_ready = fn($c, $was) = true
+$r.popup_snapshot = fn($c) = true
+for $name, $handler in {registration: fn($event) = ui_props_changed(notice($base, concat($base, ["calc"]))), running: fn($event) = ui_props_changed({args: {path: "apps.running"}, headers: {}}), apps: $apps, releases: fn($event) = ui_releases_changed($event), refresh: fn($event) = refresh()}
+  $state.open = false
+  seen({args: {}, headers: {}}, $handler, false)
+  check($state.ready and $state.open, $name .. " finds the loader ready and the panel open")
+end
+$state.open = false
+seen({args: {}, headers: {}}, $apps)
+check(not $state.open, "a launcher that is ready does not ask about its panel each time")
+$r.popup_snapshot = fn($c) = nil
+$state.open = true
+seen({args: {}, headers: {}}, $apps, false)
+check($state.open, "no answer about the panel leaves it as it was")
+$r.ensure_ready = fn($c, $was) = false
+$r.popup_snapshot = fn($c) = true
+$state.open = false
+seen({args: {}, headers: {}}, $apps, false)
+check(not $state.ready and not $state.open, "a loader that is not ready is not asked for the panel")
+print("PASS launcher reads again only when its own services come back")
 ')

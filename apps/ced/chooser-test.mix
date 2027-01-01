@@ -10,6 +10,7 @@ try
   $clock=path_join($dir,"clock")
   $receipt=path_join($dir,"receipt.json")
   $reply_file=path_join($dir,"reply.json")
+  $command_file=path_join($dir,"command.json")
   write_file($clock,"100")
   write_file(path_join($dir,"core.mix"),"
 fn current($s) = $s.tabs[$s.active]
@@ -20,7 +21,12 @@ fn queue_job($s,$kind,$payload)
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
   return $s
 end
+fn lone_placeholder($s) = false
 fn operation($s,$op,$a)
+  if $op==\"close\" then
+    $s.close_prompt=$a.prompt
+    return $s
+  end
   $s.opened=push($s.opened,$a.path)
   $s.last_open=to_string(len($s.tabs)+len($s.opened))
   return $s
@@ -44,7 +50,9 @@ end
       $source=$source.."  write_file("..json_encode($receipt)..",json_encode(merge($value,{verb:$verb,token:$token})))\n  return true\nend\n"
     elif $f=="actions" then
       $source=replace($source,"viu_document(","fake_document(")
-      $source=$source.."fn fake_document($op,$doc,$args) = if $op==\"command\" and $args.name==\"save\" then {op_id:\"save-op\"} else {} end\n"
+      $source=$source.."fn fake_document($op,$doc,$args)\n"
+      $source=$source.."  if $op==\"command\" then write_file("..json_encode($command_file)..",json_encode($args)) end\n"
+      $source=$source.."  return if $op==\"command\" and $args.name==\"save\" then {op_id:\"save-op\"} else {} end\nend\n"
     end
     write_file(path_join($dir,$f..".mix"),$source)
   end
@@ -67,6 +75,8 @@ end
   $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
+  verify(not has_key($chooser.request_body($job.payload,nil),"parent_window") and $chooser.request_body($job.payload,"wayland:fixture").parent_window=="wayland:fixture","Send only an available window handle")
+  verify(not has_key($r.state.chooser.body,"parent_window"),"The pending chooser state holds no window handle")
   verify($r.kind=="chooser" and $job.kind=="choose" and not $r.state.open_dialog,"Open queues a shared request")
   $deadline=json_parse(read_file(path_join($dir,"timer.json")))
   verify($deadline.id=="file-chooser-deadline" and $deadline.delay==90000 and $deadline.value.correlation==$job.payload.correlation,"Open arms the overall deadline before the acknowledgement")
@@ -277,6 +287,54 @@ end
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
   $mail_receipt=json_parse(read_file($receipt))
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
+  -- A window menu pick asks the person about unsaved changes, also when a program made it. A program that closes the tab itself is refused.
+  $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
+  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"local",from:"example",comp_caller:"local:agent"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
+    $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
+    verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks the person only behind a menu pick at this desk: "..json_encode($case[0]))
+  end
+  $forced={command:"ced.execute",args:{id:"file.close",params:{args:{force:true}}},headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"force-call"}}
+  verify($bus.bus_command($closing,$forced).close_prompt==false,"A forced close asks nobody")
+  $own={command:"ced.execute",args:{id:"file.close",params:{args:{prompt:true}}},headers:{broker_origin:"local",from:"example","viu-call":"own-call"}}
+  verify($bus.bus_command($closing,$own).close_prompt==nil,"A program cannot ask for the dialog itself")
+  -- The dialog of a menu pick stays until it is answered: no call waits that would time out and close it.
+  $menu_call={command:"ced.execute",args:{id:"file.save"},headers:{broker_origin:"local",from:"comp","viu-call":"menu-save"}}
+  $naming=merge($s,{actions:[{id:"file.save"},{id:"file.save_as"}],tabs:[{document:"1",idle:true,phase:"live"}],queue:[],waits:{}})
+  $named=$bus.bus_command($naming,$menu_call)
+  $answered=json_parse(read_file($reply_file))
+  $program=merge($menu_call,{headers:{broker_origin:"local",from:"example","viu-call":"program-save"}})
+  verify($named.save_dialog and $named.dialog_call==nil and len(keys($named.waits))==0,"Save from the window menu opens a name dialog that no call closes")
+  verify($answered.rc==0 and $answered.body.id=="file.save" and $answered.body.ok,"The compositor is answered at once")
+  verify($bus.bus_command($naming,$program).dialog_call.token=="program-save","A program's Save still holds its call")
+  $driven=merge($menu_call,{headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"driven-save"}})
+  write_file($reply_file,"{}")
+  $timer_file=path_join($dir,"timer.json")
+  write_file($timer_file,"{}")
+  $named=$bus.bus_command($naming,$driven)
+  $answered=json_parse(read_file($reply_file))
+  verify($named.save_dialog and $named.dialog_call==nil and len(keys($named.waits))==0,"A menu pick that a program made opens a name dialog that no call closes")
+  verify($answered.rc==0 and $answered.body.id=="file.save" and $answered.body.ok,"The compositor is answered at once for a program's pick")
+  verify(read_file($timer_file)=="{}","No timer is set that could close the dialog of a program's menu pick")
+  $saved=$ui.ced_ui_intent($named,{id:"save-dialog",action:"answer",value:{choice:"ok",field:"/tmp/driven.txt"}})
+  $command=json_parse(read_file($command_file))
+  verify(not $saved.save_dialog and $command.name=="save" and $command.path=="/tmp/driven.txt","The answered dialog of a program's pick saves")
+  -- The file requester, and the dialog that stands in for it, hold no call either.
+  write_file($reply_file,"{}")
+  $asked=$bus.bus_command($naming,merge($driven,{args:{id:"file.save_as"}}))
+  $answered=json_parse(read_file($reply_file))
+  verify($asked.chooser!=nil and $asked.chooser.call==nil and $asked.chooser.caller=="local:agent" and len(keys($asked.waits))==0,"A program's Save As pick keeps its name and holds no call")
+  verify($answered.rc==0 and $answered.body.id=="file.save_as" and $answered.body.ok,"The compositor is answered at once for a program's Save As pick")
+  $stand_in=$chooser.fallback($asked,$asked.chooser,"No file requester.")
+  verify($stand_in.save_dialog and $stand_in.dialog_call==nil,"The stand-in dialog of a program's pick belongs to no call")
+  verify($chooser.expire($asked).chooser==nil,"A requester that nobody answers still ends")
+  $picked=$chooser.chosen($asked,{request:"driven",correlation:$asked.chooser.body.correlation,response:0,uris:["file:///tmp/picked.txt"]})
+  $command=json_parse(read_file($command_file))
+  verify($picked.chooser==nil and $picked.status_failure==nil and $command.name=="save" and $command.path=="/tmp/picked.txt" and $command.caller=="local:agent","The answered requester of a program's pick saves under its name")
+  -- The name still decides whose edit it is.
+  $edited=$bus.bus_command(merge($naming,{actions:[{id:"edit.duplicate_line"}]}),merge($driven,{args:{id:"edit.duplicate_line"}}))
+  $command=json_parse(read_file($command_file))
+  verify($command.name=="duplicate-line" and $command.caller=="local:agent","A program's menu pick edits under that program's name")
+  verify($bus.caller($driven.headers)=="local:agent" and $bus.caller(merge($driven.headers,{from:"example"}))=="local:example","Only the compositor may name another caller")
   -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
   $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
   for $action in ["next","prev","replace","replace-all"]

@@ -104,7 +104,7 @@ pub struct State {
     /// Every toplevel configure as `(width, height, maximized)`.
     pub configures: Vec<(i32, i32, bool)>,
     pub popup_done: u64,
-    last_press: Option<(u32, WlSeat)>,
+    pub last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
@@ -306,6 +306,18 @@ impl Pattern {
     }
     pub fn another_window(&self, name: &str) -> Self {
         Self::from_connection(self.conn.clone(), name, false, false, (200, 160))
+    }
+    pub fn window_with_token(&self, name: &str, token: String) -> Self {
+        Self::from_connection_requests(
+            self.conn.clone(),
+            name,
+            false,
+            false,
+            (200, 160),
+            &[],
+            false,
+            Some(token),
+        )
     }
     pub fn hide_cursor(&mut self) {
         let (serial, pointer) = self.state.last_enter.clone().expect("cursor enter");
@@ -580,7 +592,7 @@ impl Pattern {
         decorated: bool,
         size: (i32, i32),
     ) -> Self {
-        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[], false)
+        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[], false, None)
     }
 
     pub fn premap_fullscreen(stream: UnixStream, requests: &[bool]) -> Self {
@@ -594,6 +606,7 @@ impl Pattern {
             (1280, 720),
             requests,
             false,
+            None,
         )
     }
 
@@ -608,9 +621,11 @@ impl Pattern {
             (200, 160),
             &[],
             true,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_connection_requests(
         conn: Connection,
         name: &str,
@@ -619,6 +634,7 @@ impl Pattern {
         size: (i32, i32),
         requests: &[bool],
         scale_probe: bool,
+        token: Option<String>,
     ) -> Self {
         let mut queue = conn.new_event_queue::<State>();
         let qh = queue.handle();
@@ -723,6 +739,9 @@ impl Pattern {
             _top: top,
             _decoration: decoration,
         };
+        if let Some(token) = token {
+            client.present_launch_token(token);
+        }
         client.commit(true);
         mapping_trace!(
             "PATTERN initial buffer attached, committed and flushed app_id={name} size={:?}",
@@ -830,14 +849,21 @@ impl Pattern {
     }
 
     pub fn remap(&mut self) {
-        self.surface.attach(None, 0, 0);
-        self.surface.commit();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        self.unmap();
+        self.roundtrip();
+        self.map_again();
+    }
+
+    /// Map a window that `unmap` already took down. The first commit after
+    /// an unmap gets the one configure, so `remap` would miss it here.
+    pub fn map_again(&mut self) {
         self.state.configured = false;
         self.state.configured_surface = None;
         self.surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "configure after unmap timed out");
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
@@ -1063,15 +1089,7 @@ impl Pattern {
     }
 
     pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
-        self.state.locked = false;
-        let (n, _, v) = self
-            .state
-            .globals
-            .iter()
-            .find(|(_, name, _)| name == "ext_session_lock_manager_v1")
-            .unwrap();
-        let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
-        let lock = manager.lock(&self.queue.handle(), ());
+        let lock = self.request_lock();
         while !self.state.locked {
             assert!(
                 Instant::now() < deadline,
@@ -1081,6 +1099,25 @@ impl Pattern {
             thread::sleep(Duration::from_millis(5));
         }
         lock
+    }
+
+    /// Ask for a lock and give it up in the same breath: the compositor reads
+    /// both before its next pass.
+    pub fn give_up_lock(&mut self) {
+        self.request_lock().destroy();
+        self.pump();
+    }
+
+    fn request_lock(&mut self) -> ExtSessionLockV1 {
+        self.state.locked = false;
+        let (n, _, v) = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "ext_session_lock_manager_v1")
+            .unwrap();
+        let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
+        manager.lock(&self.queue.handle(), ())
     }
 }
 

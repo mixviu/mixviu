@@ -517,7 +517,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
     }
     if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
-        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+        generate_bounce(state, &ndr.from, ndr.recipients(), &ndr.error).await
     })
     .await
     {
@@ -563,17 +563,32 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             continue;
         }
         let local_pending = queue::pending_local(&state.db.conn, entry.id).await?;
+        let scheduled = if entry.blob_hash.is_none() && entry.blob_id.is_none() {
+            queue::scheduled_payload(&state.db, entry.id, state.mailstore.authserv_id()).await?
+        } else {
+            None
+        };
         if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
-            let result = match entry.blob_hash {
-                Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
-                    Some(_) => {
-                        queue::deliver_local(
+            let submitter =
+                entry
+                    .submitter
+                    .as_deref()
+                    .map(|email| super::inbound::LocalSubmitter {
+                        email,
+                        aliases: &state.aliases_runtime,
+                    });
+            let result = if let Some(data) = &scheduled {
+                match db::account::get_by_id(&state.db.conn, account_id).await? {
+                    Some(account) => {
+                        queue::deliver_local_bytes(
                             &state.db,
                             &state.mailstore,
-                            account_id,
-                            hash,
+                            &account,
+                            data,
                             &entry.from_addr,
                             &local_pending[0],
+                            Some(crate::sieve::delivery::ScheduledAttempt::new(entry.id)),
+                            submitter,
                         )
                         .await
                     }
@@ -581,8 +596,29 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                         "550 5.1.1 Local target account no longer exists".into(),
                     )
                     .into()),
-                },
-                None => Err(anyhow::anyhow!("local retry has no blob hash")),
+                }
+            } else {
+                match entry.blob_hash {
+                    Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
+                        Some(_) => {
+                            queue::deliver_local(
+                                &state.db,
+                                &state.mailstore,
+                                account_id,
+                                hash,
+                                &entry.from_addr,
+                                &local_pending[0],
+                                submitter,
+                            )
+                            .await
+                        }
+                        None => Err(PermanentFailure(
+                            "550 5.1.1 Local target account no longer exists".into(),
+                        )
+                        .into()),
+                    },
+                    None => Err(anyhow::anyhow!("local retry has no blob hash")),
+                }
             };
             match result {
                 Ok(reply) => {
@@ -664,71 +700,77 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         // pre-migration in-flight rows that still carry only `blob_id`.
         // After Phase 6 retires `db::blob`, the fallback arm goes away
         // along with the `blob_id` column.
-        let data = match (&entry.blob_hash, entry.blob_id) {
-            (Some(hash), _) => {
-                let mds = state.mailstore.mds().clone();
-                let hash_owned = *hash;
-                match tokio::task::spawn_blocking(move || mds.get_blob(&hash_owned)).await {
-                    Ok(Ok(bytes)) => Some(bytes),
-                    Ok(Err(mds::Error::BlobNotFound(_))) => {
-                        // CAS doesn't have it — permanent: nothing to
-                        // retry. Fall through to the `None` arm below
-                        // which emits `mark_permanent_failure`.
-                        None
-                    }
-                    Ok(Err(e)) => {
-                        // Transient (IO, lock, etc): bump the retry
-                        // counter and move on. `fetch_ready` filters
-                        // `attempts < 10`, so we must escalate to
-                        // `mark_permanent_failure` at the boundary
-                        // ourselves — `mark_failed` alone leaves the
-                        // row stuck and invisible to future polls.
-                        // Mirrors the `entry.attempts >= 9` ladder on
-                        // `deliver_to_domain` errors below.
-                        tracing::error!(queue_id = entry.id, error = %e, "CAS get_blob failed transiently");
-                        if entry.attempts >= 9 {
-                            queue::mark_permanent_failure(
-                                &state.db.conn,
-                                entry.id,
-                                queue::IO_FAILED_REPLY,
-                            )
-                            .await?;
-                        } else {
-                            queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY).await?;
+        let data = if scheduled.is_some() {
+            scheduled
+        } else {
+            match (&entry.blob_hash, entry.blob_id) {
+                (Some(hash), _) => {
+                    let mds = state.mailstore.mds().clone();
+                    let hash_owned = *hash;
+                    match tokio::task::spawn_blocking(move || mds.get_blob(&hash_owned)).await {
+                        Ok(Ok(bytes)) => Some(bytes),
+                        Ok(Err(mds::Error::BlobNotFound(_))) => {
+                            // CAS doesn't have it — permanent: nothing to
+                            // retry. Fall through to the `None` arm below
+                            // which emits `mark_permanent_failure`.
+                            None
                         }
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::error!(queue_id = entry.id, error = %e, "spawn_blocking failed");
-                        if entry.attempts >= 9 {
-                            queue::mark_permanent_failure(
-                                &state.db.conn,
-                                entry.id,
-                                queue::IO_FAILED_REPLY,
-                            )
-                            .await?;
-                        } else {
-                            queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY).await?;
+                        Ok(Err(e)) => {
+                            // Transient (IO, lock, etc): bump the retry
+                            // counter and move on. `fetch_ready` filters
+                            // `attempts < 10`, so we must escalate to
+                            // `mark_permanent_failure` at the boundary
+                            // ourselves — `mark_failed` alone leaves the
+                            // row stuck and invisible to future polls.
+                            // Mirrors the `entry.attempts >= 9` ladder on
+                            // `deliver_to_domain` errors below.
+                            tracing::error!(queue_id = entry.id, error = %e, "CAS get_blob failed transiently");
+                            if entry.attempts >= 9 {
+                                queue::mark_permanent_failure(
+                                    &state.db.conn,
+                                    entry.id,
+                                    queue::IO_FAILED_REPLY,
+                                )
+                                .await?;
+                            } else {
+                                queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY)
+                                    .await?;
+                            }
+                            continue;
                         }
-                        continue;
+                        Err(e) => {
+                            tracing::error!(queue_id = entry.id, error = %e, "spawn_blocking failed");
+                            if entry.attempts >= 9 {
+                                queue::mark_permanent_failure(
+                                    &state.db.conn,
+                                    entry.id,
+                                    queue::IO_FAILED_REPLY,
+                                )
+                                .await?;
+                            } else {
+                                queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY)
+                                    .await?;
+                            }
+                            continue;
+                        }
                     }
                 }
-            }
-            (None, Some(blob_id)) => {
-                db::blob::load(&state.db.conn, &state.db.blob_dir, blob_id).await?
-            }
-            (None, None) => {
-                tracing::error!(
-                    queue_id = entry.id,
-                    "Queue entry missing both blob_hash and blob_id"
-                );
-                queue::mark_permanent_failure(
-                    &state.db.conn,
-                    entry.id,
-                    "queue entry missing blob reference",
-                )
-                .await?;
-                continue;
+                (None, Some(blob_id)) => {
+                    db::blob::load(&state.db.conn, &state.db.blob_dir, blob_id).await?
+                }
+                (None, None) => {
+                    tracing::error!(
+                        queue_id = entry.id,
+                        "Queue entry missing both blob_hash and blob_id"
+                    );
+                    queue::mark_permanent_failure(
+                        &state.db.conn,
+                        entry.id,
+                        "queue entry missing blob reference",
+                    )
+                    .await?;
+                    continue;
+                }
             }
         };
         let Some(data) = data else {
@@ -876,7 +918,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
     }
 
     if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
-        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+        generate_bounce(state, &ndr.from, ndr.recipients(), &ndr.error).await
     })
     .await
     {

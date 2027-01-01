@@ -708,7 +708,9 @@ still runs every job, just no more than 256 at once); a top-level `timeout`
 (`timeout: 0` is refused): one never-exiting job would park a worker forever and,
 because the call waits for all workers, hostage the whole batch. A parse error in
 **any** job fails the whole call before a single process spawns, exactly as
-`run_argv` validates before spawning.
+`run_argv` validates before spawning. When the system refuses a worker
+thread, the call goes on with fewer jobs at once; a job that lacks threads of its
+own says so in its result.
 
 **This is PROCESS-level fan-out, not in-language concurrency.** The evaluator is
 single-threaded by construction and Mix `Value`s are never shared across
@@ -1374,7 +1376,7 @@ pid()           this process's PID (number)
 uid()           this process's EFFECTIVE user id (number)
 gid()           this process's EFFECTIVE group id (number)
 groups()        every group id this process is in (sorted list of numbers)
-hostname()      the system hostname (from /etc/hostname)
+hostname()      the running hostname (the kernel's, else /etc/hostname, else "unknown")
 cwd()           current working directory
 chdir(path)     change the working directory (raises on failure)
 platform()      {os, arch} map

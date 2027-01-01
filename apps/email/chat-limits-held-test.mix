@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A held place in a chat, and each way that it ends.
+-- lint: ignore MIX-W2401
+include "tests/fixtures/chat-limits-fixture.mix"
+
+-- A named read failed before the place was held. Only the last page fills in the hole.
+scrolled_up(290)
+notice(291)
+fail()
+arrive(292,302)
+equal([current().detached,current().upper,any(current().lines,fn($row)=$row.seq==291)],[true,302,false])
+bottom()
+last_page(rows(203,302),302)
+
+-- Details know the last line was deleted, but the sync that would remove it failed.
+held(400)
+notice(400,"lines")
+answer_ok({list:[row("c",399,399)]})
+equal(running().purpose,"sync")
+fail()
+equal(chat_last(),400)
+bottom()
+last_page(rows(300,399),400)
+
+-- Wait for the details on their way, then ask for the last page instead of the refresh they were part of.
+held(400)
+notice(400,"lines")
+bottom()
+answer_ok({list:[row("c",400,400)]})
+equal([current().detached,len(current().lines)],[true,400])
+last_page(rows(301,400),400)
+
+-- Ten scroll reports cost one request. The held lines stay on screen, and an unchanged end does not jump.
+held(400)
+$jump=current().jump
+$serial=$s.serial
+for $i=1 to 10 bottom() end
+equal([$s.serial-$serial,current().detached,current().lines,current().jump],[1,true,rows(1,400),$jump])
+-- The server can return a short last page when the lines are large. The lines above it are asked for at once.
+answer_ok(page("c",rows(391,400),400,true))
+equal([current().detached,running().purpose,running().args],[false,"fill",{chatId:"c",before:391,limit:90}])
+answer_ok(page("c",rows(301,390),400,true))
+bottom()
+equal([$s.serial-$serial,current().jump,current().more,current().lines,running()],[2,$jump,true,rows(301,400),nil])
+
+-- An older page that did not come says nothing about newer lines.
+held(400)
+$s.panes[$s.active].more=true
+$s.panes[$s.active].lines=rows(101,400)
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().purpose,"before")
+fail()
+equal([current().note,shown().has_newer],["Couldn’t load the chat.",false])
+
+-- Leave the bottom before the reply. The stale answer can neither replace the lines nor start another read.
+held(400)
+bottom()
+bottom(false)
+answer_ok(page("c",rows(311,410),410,true))
+equal([current().detached,len(current().lines),chat_last(),running()],[true,400,400,nil])
+
+-- Reaching the bottom again before the stale reply needs a fresh read.
+held(400)
+bottom()
+$old=running()
+bottom(false)
+bottom()
+answer_to($old,ok(page("c",rows(311,410),410,true)))
+equal([current().detached,current().lines,running().ticket],[true,rows(1,400),$old.ticket+1])
+last_page(rows(301,400),400)
+
+-- Failure leaves the same page, a note and a retry button. More bottom reports do not retry it.
+held(400)
+bottom()
+fail()
+equal([current().detached,current().lines,current().note,shown().has_newer],
+  [true,rows(1,400),"Couldn’t load the chat.",true])
+equal(shown().notice.initial,"Couldn’t refresh the chat.")
+bottom()
+equal(running(),nil)
+bottom(false)
+bottom()
+last_page(rows(302,401),401)
+equal(current().note,"")
+
+held(400)
+bottom()
+fail()
+go({kind:"newer"})
+equal([current().detached,current().lines],[true,rows(1,400)])
+last_page(rows(301,400),400)
+equal(current().note,"")
+
+-- New lines, then up to the top before the answer: the older page of the place we left is not asked for.
+held(400)
+$s.panes[$s.active].lines=rows(101,400)
+$s.panes[$s.active].more=true
+go({kind:"newer"})
+go({kind:"scroll",at_bottom:false,at_top:true})
+last_page(rows(601,700),700)
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().args,{chatId:"c",before:601,limit:100})
+
+-- A later search document keeps its own place. The old last page does not land there.
+held(400)
+bottom()
+$old=running()
+answer_to(merge($old,{slot:$chat.key("a","d")}),ok(page("d",[line(1)],1)))
+equal([current().detached,running().ticket],[true,$old.ticket])
+go({kind:"open",account:"a",chatId:"c",matchSeq:250})
+answer_to($old,ok(page("c",rows(311,410),410,true)))
+equal([current().match,running().args],[250,{chatId:"c",around:250,limit:100}])
+answer_ok(page("c",rows(240,260),410,true))
+bottom()
+equal([current().detached,running()],[true,nil])
+
+-- Once details say the chat is gone there is no held place or phantom New lines.
+held(400)
+arrive(450,450)
+answer_details(450)
+equal(shown().has_newer,true)
+notice(0,"chat")
+answer_ok({chatId:"c",pages:[],meta:{list:[]}})
+bottom()
+equal([current().gone,current().detached,shown().has_newer,running()],[true,false,false,nil])
+
+-- It can also disappear between the last details and the last-page request.
+held(400)
+bottom()
+answer_to(running(),{rc:10,body:{error_code:"NOT_FOUND"}})
+equal([current().gone,current().detached,shown().has_newer,running()],[true,false,false,nil])
+
+-- A search match that is gone says nothing about the chat.
+start()
+open_chat(rows(1,100),400)
+go({kind:"open",account:"a",chatId:"c",matchSeq:250})
+while (running() ?? {}).purpose!="around" answer_ok({list:[row("c",400,400)]}) end
+answer_to(running(),{rc:10,body:{error_code:"NOT_FOUND"}})
+equal([current().gone==true,current().note],[false,"Couldn’t load the chat."])
+
+-- The server skipped 401. Deleting 402 must not invent a newer line at 401.
+held(400)
+arrive(402,402)
+notice(402)
+answer_ok({chatId:"c",pages:[page("c",[],402)]})
+answer_details(400)
+equal(shown().has_newer,false)
+bottom()
+last_page(rows(301,400),402)
+print("chat limits: every end of a held place passes")

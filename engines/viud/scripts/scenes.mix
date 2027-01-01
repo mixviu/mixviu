@@ -643,7 +643,7 @@ end
 
 on scenes.open desc "Request mutually exclusive popup {name}; completion via scenes.changed"
   settle_rescan()
-  $state = $loader.request($state, "open", $event.args ?? {})
+  $state = $loader.request($state, "open", $loader.popup_args($state, $event))
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
@@ -657,7 +657,7 @@ end
 
 on scenes.toggle desc "Toggle popup {name}"
   settle_rescan()
-  $state = $loader.request($state, "toggle", $event.args ?? {})
+  $state = $loader.request($state, "toggle", $loader.popup_args($state, $event))
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end

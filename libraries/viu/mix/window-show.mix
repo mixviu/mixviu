@@ -13,7 +13,15 @@ end
 fn value($body)
   return if type($body)=="string" then json_parse($body) else $body end
 end
-fn perform($app_id,$pid,$call,$available=true)
+-- $asks is the window of another program that this app waits for, such as a
+-- file requester: {app_id,title}. Only matching transients of the app window
+-- come to the front and receive the keyboard. The reply names it as asks when
+-- there is one match. If several match, all come to the front, newest last,
+-- and the reply names none. After 15 seconds no
+-- further one is begun, so that a caller can bound its wait. asks_unchecked says
+-- that the windows could not be listed again: a requester may still be covered.
+-- This match relies on the app window being Wayland, since X11 clients can name any X11 window as their parent.
+fn perform($app_id,$pid,$call,$available=true,$asks=nil)
   -- Launch can precede compositor registration. Do not turn that into a notice.
   if not $available then return unavailable() end
   try
@@ -32,7 +40,29 @@ fn perform($app_id,$pid,$call,$available=true)
     $answer=$call("comp.window.focus",merge($target,{raise:true}))
     $focused=value($answer.body)
     if $answer.rc!=0 or type($focused)!="map" or $focused.focused!=true then return failure(raw_body($answer.body)) end
-    return {rc:0,body:{shown:true,target:$focused}}
+    $body={shown:true,target:$focused}
+    if $asks!=nil and type($target.id)=="number" then
+      -- It may have opened, or been replaced, since the first list.
+      $answer=$call("comp.windows.list",{})
+      $list=if $answer.rc==0 then value($answer.body) else nil end
+      $listed=type($list)=="map" and type($list.windows)=="list"
+      if not $listed then $body.asks_unchecked=true end
+      $windows=if $listed then $list.windows else [] end
+      $fronts=sort_by(filter($windows,fn($w)=type($w)=="map" and $w.transient_for==$target.id and $w.app_id==$asks.app_id and $w.title==$asks.title),fn($w)=$w.id)
+      $until=monotonic()+15
+      for $w in $fronts
+        $front={id:$w.id,generation:$w.generation}
+        if monotonic()<$until and $call("comp.window.restore",$front).rc==0 then
+          $answer=$call("comp.window.focus",merge($front,{raise:true}))
+          $raised=if $answer.rc==0 then value($answer.body) else nil end
+          if type($raised)=="map" and $raised.focused==true then
+            $body.target.focused=false
+            if len($fronts)==1 then $body.asks=$raised end
+          end
+        end
+      end
+    end
+    return {rc:0,body:$body}
   catch $message return failure($message) end
 end
 fn completion($done)

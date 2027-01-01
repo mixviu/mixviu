@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure observation policy. Retain metadata only, never payloads.
 fn initial($limits={})
-  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,drop_cursor:0,last_seq:0,retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
+  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,last_seq:0,missing:{},retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,rested:false,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
 end
 fn who($value) return $value ?? "(anon)" end
 fn own_traffic($r)
@@ -27,8 +27,9 @@ fn visible($r,$f)
   if len($f.directions)>0 and not contains($f.directions,$r.direction) then return false end
   return contains(lower($r.from.." "..$r.to.." "..($r.command ?? "")),lower($f.text))
 end
+fn visible_rows($rows,$f) return filter($rows,fn($r)=visible($r,$f)) end
 fn rows($s,$limit=2000)
-  $out=filter($s.rows,fn($r)=visible($r,$s.filter))
+  $out=visible_rows($s.rows,$s.filter)
   return slice($out,max(0,len($out)-$limit))
 end
 fn filter_edit($f,$a)
@@ -51,8 +52,7 @@ fn clear_rows($s)
   $s.rows=[];$s.selected=nil;$s.evicted=0
   return $s
 end
-fn tick_rate($s,$now)
-  -- Sweep once per tick, not once per incoming frame.
+fn sweep($s,$now)
   -- Rebuild survivors once: deleting each expired key copies the map each time.
   $pending={};$replies={}
   for $k in keys($s.pending)
@@ -62,15 +62,26 @@ fn tick_rate($s,$now)
     if $now-$s.unmatched_replies[$k]<=30 then $replies[$k]=$s.unmatched_replies[$k] end
   end
   $s.pending=$pending;$s.unmatched_replies=$replies
+  return $s
+end
+-- The first message after a rest does what the missing ticks would have done: old
+-- keys make room, and the rate counts from one tick ago, not over the whole rest.
+fn wake($s,$now)
+  if not $s.rested then return $s end
+  $s=sweep($s,$now)
+  $s.rested=false;$s.rate_at=max($s.rate_at,$now-0.25);$s.rate_seen=$s.seen
+  return $s
+end
+fn tick_rate($s,$now)
+  -- Sweep once per tick, not once per incoming frame.
+  $s=sweep($s,$now)
   if $s.rate_at>0 and $now>$s.rate_at then $s.rate=($s.seen-$s.rate_seen)/($now-$s.rate_at) end
   $s.rate_at=$now;$s.rate_seen=$s.seen
   return $s
 end
 fn observed($s,$f,$now)
-  $drops=$f.dropped_count ?? 0
-  if $drops>$s.drop_cursor then $s.dropped=$s.dropped+$drops-$s.drop_cursor end
-  $s.drop_cursor=max($drops,$s.drop_cursor)
   if not $s.filter.own and own_traffic($f) then return $s end
+  $s=wake($s,$now)
   $s.seen=$s.seen+1
   $request=$f.message_type=="request"
   $service=if $request then $f.to else $f.from end
@@ -156,20 +167,59 @@ fn retire_slot($s)
   end
   return $s
 end
+-- noded numbers every message it means to send, before any queue. So a hole in
+-- seq is a message lost on the way, in the broker or in this app's own inbox;
+-- noded's dropped_count knows only the first kind, and starts again at 0 after
+-- each delivery. Two busy senders can swap neighbours: small holes among the
+-- newest 64 numbers are remembered, so that a late message is not counted lost.
+fn holes($missing,$last,$seq)
+  $n=$seq-$last-1
+  if $n>0 and $n<=8 then
+    for $i=$last+1 to $seq-1 $missing[to_string($i)]=true end
+  end
+  if len($missing)>64 then
+    for each $k in keys($missing)
+      if to_number($k)<$seq-64 then $missing=delete($missing,$k) end
+    end
+  end
+  return $missing
+end
 fn received($s,$f,$now,$id)
   -- noded event_wire_template always stamps subscription_id in the header.
   -- Refuse headerless/unknown notifications rather than treating them as current.
   if type($id)!="string" or type($f.seq)!="number" then return $s end
   if $id==$s.subscription_id then
-    if $f.seq<=$s.last_seq then return $s end
-    $s.last_seq=$f.seq
+    if $f.seq<=$s.last_seq then
+      $late=to_string($f.seq)
+      if $s.missing[$late]==nil then return $s end
+      $s.missing=delete($s.missing,$late);$s.dropped=$s.dropped-1
+      return observed($s,$f,$now)
+    end
+    $s.dropped=$s.dropped+$f.seq-$s.last_seq-1
+    $s.missing=holes($s.missing,$s.last_seq,$f.seq);$s.last_seq=$f.seq
     return observed($s,$f,$now)
   elif $s.retired[$id]!=nil then
-    if $f.seq<=$s.retired[$id].seq then return $s end
-    $s.retired[$id].seq=$f.seq
-    $n=$f.dropped_count ?? 0
-    if $n>$s.retired[$id].cursor then $s.dropped=$s.dropped+$n-$s.retired[$id].cursor;$s.retired[$id].cursor=$n end
+    $old=$s.retired[$id];$missing=$old.missing ?? {}
+    if $f.seq<=$old.seq then
+      $late=to_string($f.seq)
+      if $missing[$late]==nil then return $s end
+      $s.retired[$id].missing=delete($missing,$late);$s.dropped=$s.dropped-1
+    else
+      $s.dropped=$s.dropped+$f.seq-$old.seq-1
+      $s.retired[$id].missing=holes($missing,$old.seq,$f.seq);$s.retired[$id].seq=$f.seq
+    end
     $s=poison_reply($s,$f,$now)
   end
+  return $s
+end
+-- Nothing left for a tick to do: the next message or click starts them again.
+-- Old keys need no tick: `wake` clears them. An error waits for the tick that takes it away.
+fn rests($s)
+  return $s.connected and $s.subscription_id!=nil and $s.rate==0 and $s.error==nil and not stop_warning($s)
+end
+-- The end of a tick: remember the answer, so that `wake` follows a real rest and
+-- never a tick that is only late.
+fn settle($s)
+  $s.rested=rests($s)
   return $s
 end

@@ -268,8 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // here so the slot exists. wgpu runs on GL over the renderer's own EGL
     // context, which only exists with that context current, so the scene's GLES
     // phase fills this slot on the first frame (`scene.frame` `gpu::ensure_gpu`)
-    // along with the capture registry and every world's UI
-    // registry.
+    // along with every world's UI registry.
     kernel_data.insert(&world::surface::system::base::UI_CONTEXT, None);
     // The effects host. `NullEffects` by default: the scene asks
     // it for elements every output frame and gets none. An effects crate (Bevy, or
@@ -685,7 +684,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // ping-driven via `state.inner.ping_control()`, drained in the backend's
         // control-plane ping source, NOT polled per dispatch. Foreign-toplevel
         // re-advertisement is event-driven off the `WORLD_SWITCHED` bus channel above.)
-        if state.state.protocol_pending {
+        let mut protocol_activity = state.state.protocol_pending;
+        if protocol_activity {
             state.drain_protocol();
         }
         policy_host::remember::closed(state);
@@ -734,6 +734,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // One pending-gated pass publishes their final decision before Bus
         // reads; do not spin to empty or run another lifecycle pass here.
         if state.state.protocol_pending {
+            protocol_activity = true;
             state.drain_protocol();
         }
         policy_host::remember::closed(state);
@@ -761,6 +762,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(scenes) = scenes_port.as_mut() {
             scenes.service(state);
         }
+        // Physical input and protocol handlers arm the drain above. A Bus
+        // input or panel release can also arm it during service. Either can
+        // remove the last launch guard without scheduling a frame.
+        if protocol_activity || state.state.protocol_pending {
+            frames::hook::window::interface::retry_launch_maps(state);
+        }
         comp::reconcile_scene_geometry(state);
         policy_host::tiling::service(state);
         tiling_wakeup.rearm(&tiling_handle, policy_host::tiling::deadline(&state.inner.comp), |_| {});
@@ -779,7 +786,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             worlds.kernel_mut().dispatch(kernel);
         }
         // Input (or a message) this pass queued for a compositor-owned UI
-        // surface — the Mix Scenes host, the capture dialogs — is applied only
+        // surface — the Mix Scenes host — is applied only
         // when a frame ticks the registry, and nothing else owes one when the
         // cursor is the host's (nested) or simply moves. One frame drains it, but
         // only a frame that runs: while frames are parked (session paused, panel

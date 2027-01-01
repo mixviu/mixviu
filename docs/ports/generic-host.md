@@ -10,6 +10,10 @@ visual acceptance claim for these application specimens.
 Each tick redraws the window, so a `viu.tick` handler with nothing left to do or
 wait for answers `reply(0, json_encode({rest: true}))`: the ticks stop until
 another event (a topic, a job, a timer or input) has been handled.
+`$event.args.hidden` is true while the compositor says that nobody can see the
+window (minimised, fully covered or on no screen). Leave out what is only for
+the eye, such as reading a service again. When the window is shown again a tick
+comes at once, also after `{rest: true}`, to catch up. It is false when the compositor has not said.
 Arguments arrive as `$app_args`. Behaviour paths stay within the bundle.
 `--service`, `--comp`, `--noded-url`, `--app-id` and `--title` are host
 options removed before application argument parsing. `--` ends host option
@@ -152,6 +156,12 @@ deadlines and bounded image export are counted in
 in [screenshot.md](screenshot.md) and [prefs.md](prefs.md).
 
 ## Dopus migration
+
+`viu_window_handle()` returns the app window's xdg-foreign v2 capability in
+`wayland:HANDLE` form. Pass it as `parent_window` in a `files.choose` request
+and omit the field when the primitive returns `nil`. Headless hosts and
+windows without a usable export return `nil`. Keep the capability out of
+models, history and logs. Viu owns the export until the app window closes.
 
 Dopus now uses `viu run apps/dopus`. Its per-app Rust host and comparator
 are retired. Mix owns CLI policy, file actions, forms, configuration, chooser

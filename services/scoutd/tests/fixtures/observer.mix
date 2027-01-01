@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$sent = []
+$subscription = nil
+$lost = 0
+on bus.connected
+  send noded noded.observe.start body={filter: {services: ["scout"]}, body: "none", capacity: 1024}
+  if $rc != 0 then raise("OBSERVE", to_string($result)) end
+  $subscription = $reply.subscription_id
+end
+on noded.observe.event
+  $row = $event.args
+  $lost = $lost + $row.dropped_count
+  if $row.from == "scout" and $row.message_type != "response" then push($sent, $row.command) end
+end
+$events = []
+on scout.triggered
+  push($events, {topic: $event.headers.topic, body: $event.args})
+end
+on scout.completed
+  push($events, {topic: $event.headers.topic, body: $event.args})
+end
+on fixture.events kind "query"
+  reply(0, json_encode({events: $events}))
+end
+subscribe("scout.triggered")
+subscribe("scout.completed")
+
+on fixture.traffic kind "query"
+  reply(0, json_encode({sent: $sent, lost: $lost, subscription: $subscription}))
+end

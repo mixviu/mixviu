@@ -4,7 +4,7 @@ $g = getopt(args(), {mix: {arg: true}, bin: {arg: true}, service: {arg: true}, "
 if len($g.errors) != 0 or $g.opts.mix == nil or $g.opts.bin == nil then
   raise("USAGE", "mix_services_test.mix --mix EXE --bin DIR [--service NAME]")
 end
-if $g.opts.service != nil and not contains(["agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "scenes", "clipd", "dlnad", "exportd", "notifyd", "udev-forwarder"], $g.opts.service) then
+if $g.opts.service != nil and not contains(["agentd", "agentmail", "scoutd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "scenes", "clipd", "dlnad", "exportd", "maild", "notifyd", "udev-forwarder"], $g.opts.service) then
   raise("USAGE", "unknown --service")
 end
 $mix = realpath($g.opts.mix)
@@ -12,7 +12,7 @@ $bin = realpath($g.opts.bin)
 -- About 6 seconds on a quiet worker. Its output goes straight through, so a failure keeps its reason.
 $stage = run_argv([$mix, "tools/release_stage_test.mix"], {timeout:180, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix}})
 if not $stage.ok then
-  raise("RELEASE_STAGE", if $stage.timed_out then "no answer in 180 seconds" else "release_stage_test failed: rc=" .. to_string($stage.exit_code ?? "none, signal " .. to_string($stage.signal)) end)
+  raise("RELEASE_STAGE", if $stage.timed_out then "no answer in 180 seconds" else "release_stage_test failed: rc=" .. to_string($stage.exit_code ?? "none, " .. to_string($stage.error ?? "signal " .. to_string($stage.signal))) end)
 end
 $lifetime = run_argv([$mix, "tests/private_bus_parent_death_test.mix"], {timeout:15,
   env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"},
@@ -24,7 +24,7 @@ end
 $bundle = run_argv([$mix, "tests/mix_services_bundle_test.mix"], {timeout: 30, stdout: "inherit", stderr: "inherit", env: {MIX_TEST_MIX_EXE: $mix}})
 if not $bundle.ok then raise("BUNDLE", "installed template closure failed") end
 for $case in ["services/udev-forwarder/tests/layout.mix", "services/udev-forwarder/tests/install.mix"]
-  $result = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit"})
+  $result = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix}})
   if not $result.ok then raise("FORWARDER_TEST", $case) end
 end
 for $selection in load_data("tools/ci/service-tests.conf.mix").selections
@@ -40,7 +40,7 @@ for $selection in load_data("tools/ci/service-tests.conf.mix").selections
   end
 end
 $failed = []
-for $svc in ["agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
+for $svc in ["agentd", "scoutd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
   if $g.opts.service != nil and $g.opts.service != $svc then continue end
   $passed_checks = 0
   $failed_checks = 0
@@ -105,6 +105,8 @@ for $case in [
   "share/scenes/launcher/craft-actions-test.mix",
   "share/scenes/launcher/update-all-test.mix",
   "share/scenes/launcher/precache-test.mix",
+  "share/scenes/launcher/read-again-test.mix",
+  "share/scenes/topbar/recording-test.mix",
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",

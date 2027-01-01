@@ -1,5 +1,26 @@
 # Application control
 
+## App menu
+
+Super+right-click opens viud's window menu. Its first row hides or shows
+viud and viu title bars for the selected window, including viu's menus and
+captions. Use **Always hide for this app** to remember the choice. A window
+that manages its own bar without following viud shows a disabled toggle
+with a hint.
+
+Open **App Menu** at the bottom to read the app's menu bar, even when hidden.
+The shell asks `<app>.ui.menu.list` with `{"bar":true}` once on first expansion,
+including the viewport for a child window. A missing menu or a reply taking
+longer than 150 ms disables that row with a hint. Reopen the window menu to retry.
+
+Agents open `comp.window.placement_menu` with `{"id":7}` and use `shell.ui.menu`
+with `{"op":"list"}` to inspect it. Include the returned `serial` with
+`open`, `pick` or `close`. Open the path `["App Menu"]`, then list again
+after **Loading…** clears. Picking `["App Menu","File","Open"]` runs the
+app's own `<app>.execute` once viud verifies the menu and window target.
+
+## App host
+
 App-host deadline replies retain `TIMEOUT` (deferred behaviour) or
 `OWNER_TIMEOUT` (host admission/reply deadline) and add `dispatched`,
 `outcome`, `effect` and `safe_to_retry`. `outcome: "dropped"` means the
@@ -12,15 +33,19 @@ not be blindly retried after dispatch. Check state before repeating an edit.
 An outer caller/transport deadline without these fields proves neither case.
 
 Each app-host process installs one panic hook. It omits the complete panic
-payload, including user text. For a valid app ID, the hook saves a forced
-backtrace under `Var/apps/<app>/crashes` (directory mode 0700, files mode
-0600). The hook also sees panics the app catches. It does no Bus work and
-replaces the default hook, which could print user text.
+payload, including user text. For a valid app ID, the hook saves the place of
+the panic and a forced backtrace under `Var/apps/<app>/crashes` (directory
+mode 0700, files mode 0600). The hook also sees panics the app catches. It
+does no Bus work and replaces the default hook, which could print user text.
 On the next launch, the host publishes each pending record on `<app>.history`
 through its native Bus connection. The row envelope is `ts_utc`, `node`,
 `source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
-data contains only the process id. No payload, backtrace or document text
-crosses the Bus. Broker acknowledgement marks the local record reported.
+data contains the process id and, in `at`, the file, line and column of the
+panic in our own source (`libraries/viu/src/run.rs:120:9`) or the standard
+library. Any other path, such as a dependency's, names folders of the machine
+that built the program: it stays in the local record, and the row has no
+`at`. No payload, backtrace or document text crosses the Bus. Broker
+acknowledgement marks the local record reported.
 Failed publications and acknowledgement timeouts leave the record pending
 with a delay before retry. An acknowledgement timeout or a restart before
 marking can repeat a row. Consumers can deduplicate by source, node and seq.
@@ -55,7 +80,9 @@ starting with ELF or `#!` bytes, even when the name identifies another
 type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
 `text/plain` default, and an execute bit alone doesn't stop a picture or
-a PDF. Binary programs are refused in both modes, including a Windows
+a PDF. A file counts as a launcher by its name, its type or its content; by
+content only if nothing but comments, blank lines and a byte order mark
+stands before `[Desktop Entry]`. Binary programs are refused in both modes, including a Windows
 program under another name (`MZ` at the start and a NUL). An executable
 text file with a NUL in its first 64 KiB is refused as well, unless it is
 marked as UTF-16. JSON is
@@ -67,7 +94,8 @@ CSV or SVG file, uses the default for `text/plain`. The handler's Exec must cont
 `%f`, `%F`, `%u` or `%U` and pass the expanded argv checks below.
 `Terminal=true` entries are excluded. Success returns the START reply plus
 `mime`. A refusal includes `error_code`, `message` and `hint`. The
-`no_default` refusal also returns `mime`, `candidates` (installed desktop
+`no_default` refusal names in `message` an installed application that can
+open the file, if there is one. It also returns `mime`, `candidates` (installed desktop
 ids declaring it) and `mimeapps_line` for the default setting. The open
 history records the MIME type, handler id and handle. The pathname stays
 out of history and the service journal.

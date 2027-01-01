@@ -51,10 +51,10 @@ for $bad in [{own:1},{text:[]},{hide:"example"},{services:[1]},{directions:["inv
   check($failed,"invalid filter refused")
 end
 $s=$core.initial();$s.paused=true
-$r=frame("request");$r.dropped_count=7
-$s=$core.observed($s,$r,1);$s=$core.observed($s,$r,2)
+$s.subscription_id="a";$r=frame("request")
+$r.seq=8;$s=$core.received($s,$r,1,"a");$r.seq=9;$s=$core.received($s,$r,2,"a")
 check($s.dropped==7 and len($s.rows)==0 and $s.seen==2,"pause preserves cumulative loss and totals")
-$s.drop_cursor=0;$r.dropped_count=2;$s=$core.observed($s,$r,3)
+$s.subscription_id="b";$s.last_seq=0;$s.missing={};$r.seq=3;$s=$core.received($s,$r,3,"b")
 check($s.dropped==9,"new subscription retains lifetime loss")
 $s=$core.clear_rows($s);check($s.dropped==9,"clear preserves loss")
 $s.paused=false;$s.limits.history=8
@@ -109,8 +109,8 @@ $s=$core.initial({pending:2,tombstones:2})
 $s.pending={old:{arrival:1},fresh:{arrival:30}};$s.unmatched_replies={old:1,fresh:30}
 $s=$core.tick_rate($s,33)
 check(len($s.pending)==1 and $s.pending.fresh.arrival==30 and len($s.unmatched_replies)==1 and $s.unmatched_replies.fresh==30,"expiry rebuild preserves fresh survivors")
-$s=$core.initial();$r=frame("request","bustap");$r.dropped_count=5
-$s=$core.observed($s,$r,1);$s=$core.tick_rate($s,1);$s=$core.tick_rate($s,2)
+$s=$core.initial();$s.subscription_id="a";$r=frame("request","bustap");$r.seq=6
+$s=$core.received($s,$r,1,"a");$s=$core.tick_rate($s,1);$s=$core.tick_rate($s,2)
 check($s.seen==0 and len($s.rows)==0 and len($s.counts)==0 and $s.rate==0 and $s.dropped==5,"own frames account loss only")
 $s.filter.own=true;$s=$core.observed($s,$r,3)
 check($s.seen==1 and len($s.rows)==1 and $s.counts.example==1,"show own counts frames")
@@ -119,14 +119,14 @@ $s=$core.received($s,$r,1,nil);check($s.seen==0,"headerless notification refused
 $s=$core.received($s,$r,1,"a");$s=$core.received($s,$r,2,"a")
 $r.seq=0;$s=$core.received($s,$r,3,"a")
 check($s.seen==1 and len($s.rows)==1,"duplicate and out of order sequence ignored")
-$s.retired.a={cursor:0,seq:1,live:true};$s.subscription_id="b";$s.last_seq=0;$r.seq=1
+$s.retired.a={seq:1,live:true};$s.subscription_id="b";$s.last_seq=0;$r.seq=1
 $s=$core.received($s,$r,4,"b");check($s.seen==2,"new subscription resets sequence")
-$s.retired.b={cursor:0,seq:1,live:true};$s.subscription_id="c"
-$r.seq=2;$r.dropped_count=3;$s=$core.received($s,$r,5,"a")
-$r.dropped_count=7;$s=$core.received($s,$r,5,"b")
+$s.retired.b={seq:1,live:true};$s.subscription_id="c"
+$r.seq=5;$s=$core.received($s,$r,5,"a")
+$r.seq=9;$s=$core.received($s,$r,5,"b")
 $s=$core.received($s,$r,5,"b")
-check($s.dropped==10 and $s.seen==2,"all retired IDs retain independent loss cursors and dedupe")
-for $i=1 to 62 $s.retired[to_string($i)]={cursor:0,seq:0,live:true} end
+check($s.dropped==10 and $s.seen==2,"all retired IDs retain their own count of loss and dedupe")
+for $i=1 to 62 $s.retired[to_string($i)]={seq:0,live:true} end
 $failed=false;try $unused=$core.retire_slot($s) catch $why $failed=true end
 check($failed and len($s.retired)==64,"retired live map refuses overflow")
 $s.retired.a.live=false;$s=$core.retire_slot($s)
@@ -166,7 +166,7 @@ for $mode in ["clear","replacement"]
   $s=$core.clear_rows($s);check(len($s.unmatched_replies)==1,"clear preserves existing tombstones")
 end
 for $pending in [true,false]
-  $s=$core.initial();$s.subscription_id="new";$s.retired.old={cursor:0,seq:0,live:false}
+  $s=$core.initial();$s.subscription_id="new";$s.retired.old={seq:0,live:false}
   if $pending then $s=$core.observed($s,frame("request"),1) end
   $s=$core.received($s,frame("response"),1.1,"old")
   check($s.seen==(if $pending then 1 else 0 end) and len($s.counts)==(if $pending then 1 else 0 end),"retired reply only affects ambiguity/loss")
@@ -209,3 +209,111 @@ $s=$core.initial({tombstones:1})
 $s.pending.keep={arrival:1};$s.unmatched_replies.keep=1
 $s=$core.remember_reply($s,"other",2)
 check($s.unmatched_replies.keep==1 and len($s.unmatched_replies)==1,"eviction protects pending tombstones")
+
+-- The kept table rows are the ones a fresh drawing gives, whatever happened between.
+$s=$core.initial();$s.limits.history=40;$held=nil;$seen=[]
+fn redraw($what)
+  global $held,$seen
+  $held=$view.shown($held,$s)
+  check(deep_eq($held.rows,$view.shown(nil,$s).rows),"kept rows: "..$what)
+  check(deep_eq($view.project($s,$held.rows),$view.project($s)),"kept model: "..$what)
+  $now=$view.signature($s)
+  check(len($seen)==0 or not deep_eq($now,$seen[len($seen)-1]),"a change shows in the signature: "..$what)
+  push($seen,$now)
+end
+fn more($n)
+  global $s
+  for $i=1 to $n
+    $r=frame(if $s.seen%2==0 then "request" else "response" end,"client"..to_string($s.seen%3),to_string($s.seen))
+    if $s.seen%5==0 then $r.rc=10;$r.outcome="rejected" end
+    $s=$core.observed($s,$r,$s.seen)
+  end
+end
+redraw("empty")
+more(3);redraw("first rows")
+more(30);redraw("more rows")
+more(20);redraw("the oldest leave")
+more(95);redraw("all of them replaced at once")
+$s.selected=to_string($s.rows[20].id);redraw("a row selected")
+more(5);redraw("rows after a selection")
+more(30);check($s.selected==nil,"the selected row left");redraw("the selected row leaves")
+$s.filter.text="client1";redraw("filter text")
+more(9);redraw("rows under a filter")
+$s.filter.hide=["client1"];redraw("nothing passes the filter")
+more(4);redraw("nothing passes it still")
+$s.filter.text="";$s.filter.hide=[];redraw("filter off")
+$s.paused=true;redraw("paused")
+more(6);redraw("messages while paused")
+$s.paused=false;more(2);redraw("going again after a gap")
+$s=$core.clear_rows($s);redraw("cleared")
+check(len($held.rows)==0,"cleared table is empty")
+more(2);redraw("rows after a clear")
+check(len($held.rows)==2,"only the new rows")
+check(deep_eq($view.signature($s),$view.signature($s)),"nothing new, nothing to send")
+
+-- Ticks stop only when nothing waits for one.
+$s=$core.initial();check(not $core.rests($s),"no rest before the Bus answers")
+$s.connected=true;check(not $core.rests($s),"nor without a subscription")
+$s.subscription_id="a";check($core.rests($s),"quiet and subscribed: rest")
+$s=$core.tick_rate($s,1);$s=$core.observed($s,frame("request"),1)
+$s=$core.tick_rate($s,2);check($s.rate==1 and not $core.rests($s),"the rate has to come down first")
+$s=$core.tick_rate($s,3);check(len($s.pending)==1 and $core.rests($s),"then rest, though a request has no answer yet")
+$s=$core.observed($s,frame("response"),40);check($s.rows[1].latency_ms==nil,"an answer after a long rest is too old to pair")
+$s=$core.tick_rate($s,41);$s=$core.tick_rate($s,42);check(len($s.pending)==0 and $core.rests($s),"the next ticks sweep, then rest again")
+$s.retired.b={seq:0,live:true};check(not $core.rests($s),"an old subscription still to stop")
+$s.retired.b.live=false;check($core.rests($s),"a stopped one is no reason to wait")
+$s.error="Observation subscription refused";check(not $core.rests($s),"a tick has to take the error away")
+
+-- The first message after a rest finds room, and a rate of its own.
+fn live($s) $s.connected=true;$s.subscription_id="a";return $s end
+$s=live($core.initial({pending:4,tombstones:4}));$s=$core.tick_rate($s,1)
+for $i=1 to 4 $s=$core.observed($s,frame("request","client","old"..to_string($i)),1.1) end
+$s=$core.settle($core.tick_rate($s,1.25));$s=$core.settle($core.tick_rate($s,1.5));check(len($s.pending)==4 and $s.rested,"full, and at rest")
+$short=$s
+$s=$core.observed($s,frame("request","client","new"),61.249)
+check(len($s.pending)==1,"expired keys make room at once")
+$s=$core.tick_rate($s,61.25);check($s.rate>3 and $s.rate<5,"the rest does not dilute the rate")
+$s=$core.observed($s,frame("response","client","new","2026-11-15T01:02:03.020Z"),61.27)
+check($s.rows[len($s.rows)-1].latency_ms==20,"and its answer has a latency")
+check(not $s.rested,"one message ends the rest")
+$s=$core.observed($short,frame("request",nil),30.7)
+$s=$core.settle($core.tick_rate($s,30.75));$s=$core.settle($core.tick_rate($s,31));check(len($s.pending)==4 and $s.rested,"still full at a later rest")
+$s=$core.observed($s,frame("request","client","new"),31.3);check(len($s.pending)==1,"keys that end in a short rest make room too")
+
+-- A tick that is only late keeps its whole sample.
+$s=$core.settle($core.tick_rate(live($core.initial()),9.75));$s=$core.observed($s,frame("request"),9.9);$s=$core.settle($core.tick_rate($s,10))
+for $i=1 to 10 $s=$core.observed($s,frame("request","client",to_string($i)),10+$i/100) end
+$s=$core.observed($s,frame("request"),11.5);$s=$core.tick_rate($s,12)
+check($s.rate==5.5,"a late tick counts every message since the one before")
+
+-- Loss seen by an old subscription moves nothing but its own total.
+$s=$core.initial();$s.subscription_id="b";$s.retired.a={seq:0,live:true}
+$before=$view.signature($s);$r=frame("request");$r.seq=4;$s=$core.received($s,$r,1,"a")
+check($s.dropped==3 and $s.seen==0 and not deep_eq($view.signature($s),$before),"loss alone shows in the signature")
+
+-- A hole in seq is loss, whatever noded's own counter says.
+fn feed($s,$seqs)
+  for $q in $seqs $f=frame("request",nil);$f.seq=$q;$s=$core.received($s,$f,1,"a") end
+  return $s
+end
+$s=$core.initial();$s.subscription_id="a";$s=feed($s,[1,2,3]);check($s.dropped==0,"no hole, no loss")
+$s=feed($s,[7]);check($s.dropped==3 and $s.seen==4,"three missing")
+$s=feed($s,[9]);check($s.dropped==4,"a smaller loss after a larger one counts too")
+$s=feed($s,[5]);check($s.dropped==3 and $s.seen==6 and $s.last_seq==9,"a late message is taken after all")
+$s=feed($s,[5,9,3]);check($s.dropped==3 and $s.seen==6,"but only once")
+$s=feed($s,[1000]);check($s.dropped==993 and len($s.missing)==3,"a large hole is counted, not remembered")
+$s=feed($s,[500]);check($s.dropped==993 and $s.seen==7,"and nothing in it counts as late")
+for $i=1 to 200 $s=feed($s,[1000+$i*2]) end
+check($s.dropped==1193 and len($s.missing)<=72,"the memory of holes is bounded")
+$s=feed($s,[1399]);check($s.dropped==1192,"the newest holes stay when old ones are forgotten")
+$s=feed($s,[1001]);check($s.dropped==1192,"a forgotten one stays lost")
+
+-- A change of filter keeps the old subscription's holes: a late message fills
+-- its own, is not shown, and makes the pairing of replies uncertain as before.
+$s=$core.initial();$s.subscription_id="a";$s=feed($s,[1,3])
+$s.retired.a={seq:$s.last_seq,missing:$s.missing,live:true};$s.subscription_id="b";$s.last_seq=0;$s.missing={}
+$s=feed($s,[2]);check($s.dropped==0 and $s.seen==2,"late after a change of filter: not lost, not shown")
+$s=feed($s,[2]);check($s.dropped==0,"but only once")
+$s=feed($s,[5]);check($s.dropped==1,"a hole after the change counts")
+$s=feed($s,[4]);check($s.dropped==0 and len($s.missing)==0,"and is filled there, not in the new subscription")
+print("bustap rows: kept rows match a fresh drawing; ticks rest when nothing waits")

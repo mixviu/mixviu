@@ -82,7 +82,6 @@ pub struct Look {
     pub sidebar_selected: Color32,
     pub card: Color32,
     pub card_hover: Color32,
-    pub divider: Color32,
     pub text: Color32,
     pub icon: Color32,
     pub value: Color32,
@@ -138,7 +137,6 @@ impl Look {
         look.sidebar_selected = tune("row_selected").unwrap_or(look.sidebar_selected);
         look.card = tune("card").unwrap_or(look.card);
         look.card_hover = tune("hover").unwrap_or(look.card_hover);
-        look.divider = tune("separator").unwrap_or(look.divider);
         look.accent = tune("accent").unwrap_or(look.accent);
         look.on_accent = tune("primary_text").unwrap_or(look.on_accent);
         // Standard buttons are secondary, as in toolkit::button::PushButton.
@@ -267,10 +265,10 @@ impl Look {
             }
             _ => Roundness::Round.corner_radii(),
         };
-        // The sidebar is the primary container (five steps over the
+        // In dark the sidebar is the primary container (five steps over the
         // window), a list card the background component (eight): spec 4
         // measures #272727 and #2E2E2E on #1B1B1B (Fable P10).
-        let sidebar = rgba(derived.primary.base);
+        let sidebar = rgba(derived.sidebar());
         let neutral5 = rgba(p.neutral[5]);
         let text = rgba(derived.primary.on);
         Self {
@@ -282,7 +280,6 @@ impl Look {
             card: rgba(derived.background.component.base),
             card_hover: rgba(derived.background.component.hover),
             control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
-            divider: rgba(derived.primary.divider),
             text,
             icon: text.gamma_multiply(0.95),
             value: rgba(derived.primary.component.on),
@@ -635,10 +632,55 @@ fn record(geometry: &mut BTreeMap<String, Rect>, id: &str, suffix: &str, respons
         .is_some_and(|row| suffix == format!("row.{row}"))
     {
         response.scroll_to_me(Some(Align::Center));
-        response.ctx.data_mut(|d| {
+        let asked = response.ctx.data_mut(|d| {
             d.remove_temp::<String>(key);
             d.insert_temp(key.with("done"), true);
+            d.get_temp::<String>(key.with("asked"))
         });
+        if asked.is_some_and(|asked| first_time(&response.ctx, key.with("served"), asked)) {
+            focus_first_control(response, key);
+        }
+    }
+}
+/// Call it before a row is drawn: what is registered from here on may be the
+/// controls of that row. A page header can lie over a row that is scrolled up.
+fn begin_row(ui: &Ui, id: &str, row: &str) {
+    let key = egui::Id::unique((id, "browser-focus"));
+    if ui.data(|d| d.get_temp::<String>(key)).as_deref() == Some(row) {
+        let drawn = ui
+            .ctx()
+            .viewport(|v| v.this_pass.widgets.get_layer(ui.layer_id()).count());
+        ui.data_mut(|d| d.insert_temp(key.with("drawn"), drawn));
+    }
+}
+/// True once for each new `asked`. The model keeps a request for the keyboard
+/// for many frames; granting it again would undo a Tab pressed meanwhile.
+fn first_time(ctx: &egui::Context, key: egui::Id, asked: String) -> bool {
+    ctx.data_mut(|d| {
+        let first = d.get_temp::<String>(key).as_ref() != Some(&asked);
+        if first {
+            d.insert_temp(key, asked);
+        }
+        first
+    })
+}
+/// Give the keyboard to the first control drawn inside this row, the one that
+/// Tab would reach first. A row whose controls are all disabled takes nothing.
+fn focus_first_control(row: &Response, key: egui::Id) {
+    let drawn = row
+        .ctx
+        .data_mut(|d| d.remove_temp::<usize>(key.with("drawn")));
+    let first = row.ctx.viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(row.layer_id)
+            .skip(drawn.unwrap_or(0))
+            .find(|w| w.enabled && w.sense.is_focusable() && row.rect.contains(w.rect.center()))
+            .map(|w| w.id)
+    });
+    if let Some(control) = first {
+        row.ctx.memory_mut(|m| m.request_focus(control));
+        row.ctx.request_repaint();
     }
 }
 pub(crate) fn draw(
@@ -653,6 +695,12 @@ pub(crate) fn draw(
     ui.ctx().data_mut(|d| {
         if let Some(row) = value["focus_row"].as_str() {
             d.insert_temp(focus_key, row.to_owned());
+            // The row stays in the model until its owner has heard
+            // `focus.done`; the keyboard moves once for each opening.
+            d.insert_temp(
+                focus_key.with("asked"),
+                format!("{} {row}", value["query_epoch"]),
+            );
         } else {
             d.remove_temp::<String>(focus_key);
         }
@@ -712,7 +760,10 @@ pub(crate) fn draw(
             })
             .inner;
         record(geometry, id, "search", &r);
-        if value["search_focus"] == true {
+        let search_key = egui::Id::unique((id, "search-focus"));
+        if value["search_focus"] != true {
+            ui.ctx().data_mut(|d| d.remove_temp::<String>(search_key));
+        } else if first_time(ui.ctx(), search_key, value["search_serial"].to_string()) {
             r.request_focus();
         }
         if r.changed() && side.is_enabled() {
@@ -729,11 +780,14 @@ pub(crate) fn draw(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut side, |ui| {
                 use toolkit::collection;
-                let metrics = collection::metrics(ui);
+                let metrics = collection::sidebar_metrics(ui);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(inner.width(), collection::height(ui, metrics)),
+                        vec2(
+                            inner.width(),
+                            collection::height(ui, collection::metrics(ui)),
+                        ),
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
@@ -758,13 +812,19 @@ pub(crate) fn draw(
                             _ => shared,
                         }
                     };
-                    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                    let mut content = collection::sidebar_content(rect, metrics);
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
                         let slot = Rect::from_center_size(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, row_ink(true))
+                        // A chosen icon colour wins over the accent.
+                        let ink = if look.ink.is_some_and(|ink| ink.icon.is_some()) {
+                            row_ink(true)
+                        } else {
+                            collection::sidebar_icon(ui, look.sidebar, selected)
+                        };
+                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink)
                             .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
@@ -772,12 +832,12 @@ pub(crate) fn draw(
                         ui,
                         content,
                         text(p, "title"),
-                        collection::font(ui, metrics.body),
+                        collection::row_font(ui, metrics.body, selected),
                         row_ink(false),
                         false,
                     );
                     if r.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     record(geometry, id, &format!("page.{}", text(p, "id")), &r);
                     r.widget_info(|| {
@@ -794,22 +854,12 @@ pub(crate) fn draw(
                 }
             });
         content.min.x = area.left() + 296.0;
-        ui.painter().vline(
-            content.left() - 0.5,
-            area.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
     }
     if value["drawer"].is_object() {
         let width = (344.0 + 2.0 * look.l).min(content.width());
         let rect = Rect::from_min_max(pos2(content.right() - width, content.top()), content.max);
-        ui.painter().vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        // Native right panels reserve one point for their separator before
-        // handing the remaining rectangle to the drawer's own padding.
+        // Native right panels reserve one point at their edge before handing
+        // the remaining rectangle to the drawer's own padding.
         let inner = Rect::from_min_max(pos2(rect.left() + 1.0, rect.top()), rect.max);
         let mut drawer = ui.new_child(
             egui::UiBuilder::new()
@@ -927,13 +977,7 @@ pub(crate) fn draw(
                             json!({"page":group["page"],"row":group["row"]}),
                         );
                     }
-                    ui.add_space(8.0);
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        ui.cursor().min.y,
-                        Stroke::new(2.0, look.divider),
-                    );
-                    ui.add_space(2.0 + look.xs);
+                    ui.add_space(10.0 + look.xs);
                     for section in array(&group["sections"]) {
                         let before = events.len();
                         ui.horizontal(|ui| {
@@ -1308,6 +1352,7 @@ fn cards(
         }
         if section["standalone"] == true {
             for row in array(&section["rows"]).filter(|r| r["shown"] != false) {
+                begin_row(ui, id, text(row, "id"));
                 let response = ui
                     .add_enabled_ui(row["blocked"].is_null(), |ui| {
                         standard_button(ui, text(row, "title"), look)
@@ -1378,12 +1423,6 @@ fn cards(
                     .enumerate()
                 {
                     if index > 0 {
-                        let y = ui.cursor().top();
-                        ui.painter().hline(
-                            ui.min_rect().x_range(),
-                            y,
-                            Stroke::new(1.0, look.divider),
-                        );
                         ui.add_space(1.0);
                     }
                     if quiet {
@@ -1548,16 +1587,10 @@ fn radio_rows(
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
             .show(ui, |ui| browser_notice(ui, look, reason));
-        let y = ui.cursor().top();
-        ui.painter()
-            .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
         ui.add_space(1.0);
     }
     for (index, choice) in array(&row["choices"]).enumerate() {
         if index > 0 {
-            let y = ui.cursor().top();
-            ui.painter()
-                .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
             ui.add_space(1.0);
         }
         let selected = choice["value"] == row["value"];
@@ -1669,6 +1702,7 @@ fn draw_row(
             });
         return;
     }
+    begin_row(ui, id, text(row, "id"));
     if row["kind"] == "choice" && row["presentation"] == "radio" {
         radio_rows(ui, id, row, look, geometry, events);
         return;
@@ -1757,9 +1791,12 @@ fn draw_row(
             }
         })
         .response;
-    record(geometry, id, &format!("row.{key}"), &response);
     if kind == "link" || kind == "pick" {
-        let click = ui.interact(response.rect, response.id.with("go"), Sense::click());
+        let click = ui
+            .add_enabled_ui(row["blocked"].is_null(), |ui| {
+                ui.interact(response.rect, response.id.with("go"), Sense::click())
+            })
+            .inner;
         click.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Link,
@@ -1772,6 +1809,8 @@ fn draw_row(
         }
         focus_ring(ui, &click, response.rect, look.r_s, look);
     }
+    // After the click of the row itself, so that a link can take the keyboard too.
+    record(geometry, id, &format!("row.{key}"), &response);
     if let Some(value) = edited {
         emit(events, id, "edit", json!({"row":key,"value":value}));
     }
@@ -2650,6 +2689,7 @@ fn draw_inline_row(
         return;
     }
     let key = text(row, "id");
+    begin_row(ui, id, key);
     let mut edit = None;
     let response = ui
         .push_id((id, key), |ui| {
@@ -2694,12 +2734,6 @@ fn draw_inline_row(
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (position, (index, choice)) in choices.iter().enumerate() {
                                         if position > 0 {
-                                            let y = ui.cursor().top();
-                                            ui.painter().hline(
-                                                ui.min_rect().x_range(),
-                                                y,
-                                                Stroke::new(1.0, look.divider),
-                                            );
                                             ui.add_space(1.0);
                                         }
                                         let (rect, r) = ui.allocate_exact_size(
@@ -2861,7 +2895,7 @@ fn draw_inline_row(
                     if row["split"] == true {
                         toolkit::bars::hairline(ui);
                     }
-                    let shown = ui.horizontal_top(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             if row["split"] == true {
                                 ui.set_width(220.0);
@@ -2912,14 +2946,6 @@ fn draw_inline_row(
                             });
                         }
                     });
-                    if row["split"] == true {
-                        let rect = shown.response.rect;
-                        ui.painter().vline(
-                            rect.left() + 220.0 + ui.spacing().item_spacing.x * 2.0,
-                            rect.y_range(),
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                    }
                 } else if text(row, "kind") == "buttons" {
                     ui.horizontal_wrapped(|ui| {
                         for (index, item) in array(&row["choices"]).enumerate() {
@@ -3226,9 +3252,6 @@ fn append_list(
             }
             for (position, (index, choice)) in choices.iter().enumerate() {
                 if position > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter()
-                        .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                     ui.add_space(1.0);
                 }
                 let (rect, _) = ui.allocate_exact_size(
@@ -3447,12 +3470,9 @@ fn draw_ordered(
 ) {
     let key = text(row, "id");
     let items: Vec<_> = array(&row["items"]).collect();
-    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+    let list = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                let y = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                 ui.add_space(1.0);
             }
             egui::Frame::NONE
@@ -3525,6 +3545,7 @@ fn draw_ordered(
                 });
         }
     });
+    record(geometry, id, &format!("row.{key}"), &list.response);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4075,7 +4096,7 @@ mod look_tests {
             (
                 Mode::Light,
                 [
-                    "f2f2f2ff", "e4e4e4ff", "dadadaff", "36363640", "121212ff", "111111f2",
+                    "f2f2f2ff", "ecececff", "dadadaff", "36363640", "121212ff", "111111f2",
                     "070707ff",
                 ],
             ),
@@ -4156,7 +4177,7 @@ mod look_tests {
     fn preferences_use_served_chrome_colours() {
         let theme = with_text(Color32::BLACK);
         let mut overlay = theme.overlay().clone();
-        for slot in ["card", "field", "hover", "separator", "icon", "accent"] {
+        for slot in ["card", "field", "hover", "icon", "accent"] {
             overlay
                 .chrome
                 .insert(slot.into(), StyleColour(Color32::BLACK.to_array()));
@@ -4172,7 +4193,6 @@ mod look_tests {
         assert_eq!(look.button, p.field);
         assert_eq!(look.card_hover, p.hover);
         assert_eq!(look.button_hover, p.hover);
-        assert_eq!(look.divider, p.separator);
         assert_eq!(look.accent, p.accent);
     }
 }
@@ -4699,6 +4719,32 @@ mod search_input_tests {
     }
 
     #[test]
+    fn prefs_and_the_scenes_share_one_sidebar_in_every_scheme() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let look = Look::of(&theme, &Value::Null);
+                assert_eq!(
+                    look.sidebar,
+                    crate::appearance::sidebar_colour(&theme),
+                    "{scheme:?} {mode:?}"
+                );
+                let selected = toolkit::chrome::Chrome::for_theme(&theme)
+                    .palette
+                    .menu_highlight;
+                assert!(
+                    contrast(selected, look.sidebar) >= 1.19,
+                    "{scheme:?} {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn light_body_follows_live_session_and_fresh_start() {
         light_frames(|look, output| {
             assert!(!look.dark);
@@ -4740,6 +4786,165 @@ mod search_input_tests {
                 );
             }
         });
+    }
+
+    /// A row opened by name (`page.open`, a search result) has the keyboard,
+    /// whatever its control is, and gets it once for each opening.
+    #[test]
+    fn an_opened_row_has_the_keyboard_once() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let choices = json!([{"value":"a","label":"A"},{"value":"b","label":"B"}]);
+        let mut value = json!({"query":"","query_epoch":0,"pages":[],"title":"Settings","sections":[
+            {"title":"One","rows":[
+                {"id":"toggle","title":"Toggle","kind":"toggle","value":true,"blocked":null},
+                {"id":"slider","title":"Slider","kind":"slider","value":2,"min":0,"max":9,"blocked":null},
+                {"id":"number","title":"Number","kind":"number","value":2,"min":0,"max":9,"blocked":null},
+                {"id":"text","title":"Text","kind":"text","value":"x","blocked":null},
+                {"id":"list","title":"List","kind":"choice","presentation":"dropdown","value":"a","choices":choices,"blocked":null},
+                {"id":"link","title":"Link","kind":"link","blocked":null},
+                {"id":"off","title":"Off","kind":"toggle","value":true,"blocked":"Not here"},
+                {"id":"no-link","title":"No link","kind":"link","blocked":"Not here"}]},
+            {"title":"Two","rows":[
+                {"id":"radio","title":"","kind":"choice","presentation":"radio","value":"b","choices":choices,"blocked":null}]},
+            {"title":"Three","rows":[
+                {"id":"ordered","title":"","kind":"ordered","items":choices,"blocked":null}]}]});
+        let frame = |value: &Value| {
+            let mut geometry = BTreeMap::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "browser", value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            let held = ctx.memory(|m| m.focused()).map(|id| {
+                ctx.viewport(|v| v.prev_pass.widgets.get(id).copied())
+                    .expect("the control with the keyboard is drawn")
+                    .rect
+            });
+            (geometry, held)
+        };
+        let release = || {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            })
+        };
+        assert_eq!(frame(&value).1, None);
+        let opened = [
+            "toggle", "slider", "number", "text", "list", "link", "radio", "ordered",
+        ];
+        for (epoch, row) in opened.into_iter().enumerate() {
+            value["query_epoch"] = json!(epoch + 1);
+            value["focus_row"] = json!(row);
+            frame(&value);
+            let (geometry, held) = frame(&value);
+            let held = held.unwrap_or_else(|| panic!("{row}: nothing has the keyboard"));
+            let whole = geometry[&format!("browser.row.{row}")];
+            assert!(whole.contains(held.center()), "{row}: {held} in {whole}");
+        }
+        // The same opening, still in the model: the keyboard may leave.
+        release();
+        frame(&value);
+        assert_eq!(frame(&value).1, None);
+        // The same row, opened again.
+        value["query_epoch"] = json!(20);
+        frame(&value);
+        assert!(frame(&value).1.is_some());
+        // A row that cannot be used takes nothing.
+        for (epoch, row) in [(21, "off"), (22, "no-link")] {
+            release();
+            value["query_epoch"] = json!(epoch);
+            value["focus_row"] = json!(row);
+            frame(&value);
+            assert_eq!(frame(&value).1, None, "{row}");
+        }
+        // The way back to the parent page is drawn before the rows, and a row
+        // that is scrolled up lies under it.
+        let row = |n: usize| json!({"id":format!("r{n}"),"title":"Row","kind":"toggle","value":true,"blocked":null});
+        value["parent"] = json!("up");
+        value["parent_title"] = json!("Up");
+        value["scroll_content"] = json!(true);
+        value["sections"] = json!([{"title":"Many","rows":(0..60).map(row).collect::<Vec<_>>()}]);
+        value["query_epoch"] = json!(30);
+        value["focus_row"] = json!("r59");
+        for _ in 0..90 {
+            frame(&value);
+        }
+        let (geometry, _) = frame(&value);
+        let back = geometry["browser.back"].center();
+        let under = (0..60)
+            .find(|n| {
+                geometry[&format!("browser.row.r{n}")]
+                    .y_range()
+                    .contains(back.y)
+            })
+            .expect("a row lies under the way back");
+        value["query_epoch"] = json!(31);
+        value["focus_row"] = json!(format!("r{under}"));
+        for _ in 0..90 {
+            frame(&value);
+        }
+        let (geometry, held) = frame(&value);
+        let whole = geometry[&format!("browser.row.r{under}")];
+        assert!(
+            whole.contains(held.unwrap().center()),
+            "{held:?} in {whole}"
+        );
+    }
+
+    /// The search command gives the box the keyboard once: Tab leaves it, and
+    /// the command brings it back.
+    #[test]
+    fn tab_leaves_the_search_box_after_the_search_command() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let mut value = json!({"query":"","search_focus":true,"search_serial":1,"sections":[],
+            "pages":[{"id":"one","title":"One","parent":null}],"title":"Settings"});
+        let frame = |value: &Value, tab: bool| {
+            let mut geometry = BTreeMap::new();
+            let events = [true, false].into_iter().filter(|_| tab);
+            ctx.run_ui(
+                egui::RawInput {
+                    events: events
+                        .map(|pressed| egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .collect(),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 680.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "browser", value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            ctx.memory(|m| m.focused()).is_some_and(|id| {
+                ctx.viewport(|v| v.prev_pass.widgets.get(id).copied())
+                    .is_some_and(|w| w.rect.intersects(geometry["browser.search"]))
+            })
+        };
+        frame(&value, false);
+        assert!(
+            frame(&value, false),
+            "the command gives the box the keyboard"
+        );
+        frame(&value, true);
+        assert!(!frame(&value, false), "Tab leaves the box");
+        value["search_serial"] = json!(2);
+        frame(&value, false);
+        assert!(frame(&value, false), "the command, given again");
     }
 
     #[test]

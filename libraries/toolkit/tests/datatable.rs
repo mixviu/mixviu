@@ -18,8 +18,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use toolkit::Icon;
 use toolkit::datatable::{
-    Align, Cell, Column, DataTable, Order, RowStyle, RowsDrag, SelectionMode, Sort, TableEvent,
-    TableState, TextRow, TextRows, Total, Width, compare_text, page_of, sort_rows,
+    Align, Cell, Column, DataTable, Order, RowForm, RowStyle, Rows, RowsDrag, SelectionMode, Sort,
+    TableEvent, TableState, TextRow, TextRows, Total, Width, compare_text, page_of, sort_rows,
 };
 
 /// One sample message.
@@ -113,7 +113,7 @@ fn columns() -> Vec<Column> {
             .width(Width::Remainder { min: 120.0 })
             .sortable(Order::Ascending),
         Column::new("date", "Date")
-            .width(Width::Fixed(84.0))
+            .width(Width::Fixed(92.0))
             .align(Align::End)
             .sortable(Order::Descending),
     ]
@@ -450,6 +450,173 @@ fn multi_selection_takes_ctrl_a_shift_clicks_and_escape() {
     assert_eq!(h.state().state.selection.len(), 2);
 }
 
+struct DividerRows {
+    rows: TextRows,
+    /// Its place among the rows.
+    divider: Option<usize>,
+}
+
+impl DividerRows {
+    /// The message at `row`; `None` for the divider.
+    fn message(&self, row: usize) -> Option<usize> {
+        match self.divider {
+            Some(at) if row == at => None,
+            Some(at) if row > at => Some(row - 1),
+            _ => Some(row),
+        }
+    }
+}
+
+impl Rows for DividerRows {
+    fn len(&self) -> usize {
+        self.rows.len() + usize::from(self.divider.is_some())
+    }
+
+    fn key(&self, row: usize) -> String {
+        self.message(row)
+            .map_or_else(|| "divider".into(), |row| self.rows.key(row))
+    }
+
+    fn form(&self, row: usize) -> RowForm<'_> {
+        match self.message(row) {
+            None => RowForm::Divider("Now"),
+            Some(_) => RowForm::Item,
+        }
+    }
+
+    fn cell(&self, row: usize, column: &str) -> Cell {
+        self.rows
+            .cell(self.message(row).expect("a message"), column)
+    }
+}
+
+/// One gesture after the other, with a divider among the rows that goes and
+/// comes back. `kept`: the app keeps the state's anchor; else it passes the
+/// state in anew each pass, as a scene does.
+#[test]
+fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
+    for kept in [true, false] {
+        let mut h = Harness::builder()
+            .with_size(vec2(720.0, 360.0))
+            .with_step_dt(0.05)
+            .build_ui_state(
+                move |ui, (sample, divider): &mut (Sample, Option<usize>)| {
+                    let rows = DividerRows {
+                        rows: sample.rows(),
+                        divider: *divider,
+                    };
+                    for event in DataTable::new("messages", &sample.columns, &sample.state)
+                        .selection(SelectionMode::Multi)
+                        .viewport("inbox", None, false)
+                        .show(ui, &rows)
+                    {
+                        sample.state.apply(&event, SelectionMode::Multi);
+                    }
+                    if !kept {
+                        sample.state.anchor = None;
+                    }
+                },
+                (Sample::new(10), Some(2)),
+            );
+        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+        h.run();
+        let selected =
+            |h: &Harness<'_, (Sample, Option<usize>)>| h.state().0.state.selection.clone();
+        let click = |h: &mut Harness<'_, (Sample, Option<usize>)>, label: &str, modifiers| {
+            h.get_by_label_contains(label).click_modifiers(modifiers);
+            h.run();
+        };
+        let press = |h: &mut Harness<'_, (Sample, Option<usize>)>, modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+        };
+        click(&mut h, "Re: build cluster", egui::Modifiers::NONE);
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        assert_eq!(selected(&h), ["m3", "m4"], "kept {kept}");
+
+        // The divider goes: the focus is still on m3.
+        h.state_mut().1 = None;
+        h.state_mut().0.state.focus = Some(2);
+        h.run();
+        click(&mut h, "Lunch on Friday", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m1", "m2", "m3", "m4"], "kept {kept}");
+
+        // It comes back, below the focus; the range runs across it.
+        h.state_mut().1 = Some(2);
+        h.run();
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        assert_eq!(selected(&h), ["m2", "m3", "m4"], "kept {kept}");
+
+        // Ctrl+click starts anew, though m4 is still selected.
+        click(&mut h, "Photos", egui::Modifiers::COMMAND);
+        assert_eq!(selected(&h), ["m2", "m3", "m4", "m5"], "kept {kept}");
+        click(&mut h, "Minutes", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m3", "m4", "m5"], "kept {kept}");
+
+        // So does Escape, from the row with the focus.
+        press(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert_eq!(selected(&h), ["m3"], "kept {kept}");
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        press(&mut h, egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        assert_eq!(selected(&h), ["m3", "m4", "m5"], "kept {kept}");
+
+        // The app picks a row: the next range starts there.
+        h.state_mut().0.state.selection = vec!["m1".into()];
+        h.state_mut().0.state.focus = Some(0);
+        h.state_mut().0.state.anchor = None;
+        h.run();
+        click(&mut h, "Quarterly report", egui::Modifiers::SHIFT);
+        assert_eq!(selected(&h), ["m1", "m2"], "kept {kept}");
+    }
+}
+
+#[test]
+fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
+    let mut h = Harness::builder()
+        .with_size(vec2(720.0, 360.0))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, (sample, divider): &mut (Sample, bool)| {
+                let rows = DividerRows {
+                    rows: sample.rows(),
+                    divider: divider.then_some(7),
+                };
+                for event in DataTable::new("messages", &sample.columns, &sample.state)
+                    .selection(SelectionMode::Multi)
+                    .viewport("inbox", None, false)
+                    .show(ui, &rows)
+                {
+                    sample.state.apply(&event, SelectionMode::Multi);
+                }
+            },
+            (Sample::new(10), true),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h.get_by_label_contains("Lunch on Friday").click();
+    h.run();
+    h.get_by_label_contains("Minutes")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+
+    h.state_mut().1 = false;
+    h.run();
+    h.get_by_label_contains("Quarterly report").click();
+    h.run();
+    h.get_by_label_contains("Re: build cluster")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4"]);
+
+    h.state_mut().1 = true;
+    h.run();
+    h.get_by_label_contains("Photos")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
+}
+
 fn snapshot_sample() -> Sample {
     let mut sample = Sample::new(5);
     sample.state.selection = vec!["m3".into()];
@@ -471,6 +638,120 @@ fn a_sample_table_in_a_light_and_a_dark_theme() {
 }
 
 #[test]
+fn columns_fit_the_table_after_the_window_changes() {
+    let mut h = light(Sample::new(5));
+    let show = |h: &mut Harness<'static, Sample>, width: f32| {
+        h.set_size(vec2(width, 260.0));
+        h.run();
+        let [from, subject, date] = ["From", "Subject", "Date"]
+            .map(|label| h.get_by_role_and_label(Role::Button, label).rect());
+        assert!(
+            date.right() <= width + 1.0,
+            "at {width} the date ends at {}",
+            date.right()
+        );
+        assert!(from.right() <= subject.left() + 1.0 && subject.right() <= date.left() + 1.0);
+        assert!(from.width() >= 79.0 && subject.width() >= 119.0);
+        from.width()
+    };
+    for width in [720.0, 360.0, 1200.0, 400.0] {
+        show(&mut h, width);
+        // And in the frames after, when egui has the widths again.
+        show(&mut h, width);
+    }
+    let share = show(&mut h, 1200.0) / 1200.0;
+    assert!((share - 0.3).abs() < 0.03, "{share}");
+    assert!(h.state().seen.is_empty(), "{:?}", h.state().seen);
+    // A width somebody chose gives way too, and comes back with the room.
+    h.state_mut().state.widths.insert("from".into(), 300.0);
+    for (width, least, most) in [
+        (1200.0, 299.0, 301.0),
+        (400.0, 79.0, 200.0),
+        (1200.0, 299.0, 301.0),
+    ] {
+        let got = show(&mut h, width);
+        assert!((least..=most).contains(&got), "at {width}: {got}");
+    }
+    assert!(h.state().seen.is_empty(), "{:?}", h.state().seen);
+}
+
+/// The headers' rectangles.
+fn heads(h: &Harness<'static, Sample>) -> [egui::Rect; 3] {
+    ["From", "Subject", "Date"].map(|label| h.get_by_role_and_label(Role::Button, label).rect())
+}
+
+#[test]
+fn two_shared_columns_use_the_room_there_is() {
+    let mut sample = Sample::new(5);
+    sample.columns[1].width = Width::Share {
+        share: 0.55,
+        min: 120.0,
+    };
+    sample.state.widths.insert("from".into(), 80.0);
+    sample.state.widths.insert("subject".into(), 600.0);
+    let mut h = light(sample);
+    h.set_size(vec2(360.0, 260.0));
+    h.run();
+    let [from, subject, date] = heads(&h);
+    assert!(from.width() >= 79.0 && subject.width() >= 119.0);
+    assert!((340.0..=361.0).contains(&date.right()), "{date:?}");
+}
+
+#[test]
+fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
+    let mut h = light(Sample::new(5));
+    h.set_size(vec2(1200.0, 260.0));
+    h.run();
+    let before = heads(&h)[0].width();
+    // egui has the edge halfway between the columns.
+    let middle = |h: &Harness<'static, Sample>| {
+        let [from, subject, _] = heads(h);
+        f32::midpoint(from.right(), subject.left())
+    };
+    let edge = egui::pos2(middle(&h), 100.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(edge);
+    h.run();
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeColumn, "{:?}", heads(&h));
+    h.event(press(edge, true));
+    h.step();
+    let mut at = edge;
+    for step in 1..=250 {
+        at.x = edge.x + 0.4 * step as f32;
+        h.hover_at(at);
+        if step == 125 {
+            h.set_size(vec2(1150.0, 260.0));
+        }
+        h.step();
+        let moved = middle(&h) - edge.x;
+        // egui calls it a drag after six points.
+        assert!((moved - 0.4 * step as f32).abs() < 8.0, "{step}: {moved}");
+    }
+    // The window changes in the frame of the release, too.
+    h.set_size(vec2(1100.0, 260.0));
+    h.event(press(at, false));
+    h.run();
+    let sent: Vec<f32> = h
+        .state()
+        .seen
+        .iter()
+        .filter_map(|event| match event {
+            TableEvent::ColumnResized { column, width } if column == "from" => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "{:?}", h.state().seen);
+    assert!((sent[0] - before - 100.0).abs() < 8.0, "{before} {sent:?}");
+    assert!((heads(&h)[0].width() - sent[0]).abs() < 8.0);
+}
+
+#[test]
 fn an_empty_table_says_so() {
     let mut sample = Sample::new(5);
     sample.state.page = 9;
@@ -478,6 +759,34 @@ fn an_empty_table_says_so() {
     h.run();
     assert!(row_labels(&h).is_empty());
     assert!(h.query_by_label("No rows").is_some());
+}
+
+#[test]
+fn an_empty_table_omits_the_tail() {
+    let ctx = egui::Context::default();
+    let columns = columns();
+    let state = Sample::new(5).state;
+    let rows = TextRows {
+        columns: vec!["from", "subject", "date"],
+        rows: Vec::new(),
+    };
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        DataTable::new("empty-tail", &columns, &state)
+            .empty_text("Empty table message")
+            .empty_tail("Empty tail message")
+            .show(ui, &rows);
+    });
+    output.textures_delta.clear();
+    let painted: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(painted.contains(&"Empty table message"), "{painted:?}");
+    assert!(!painted.contains(&"Empty tail message"), "{painted:?}");
 }
 
 #[path = "support/harness.rs"]

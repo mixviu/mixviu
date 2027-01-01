@@ -56,6 +56,19 @@ pub enum StatsTarget {
     },
 }
 
+/// The shell host's Bus name. The broker gives a name to one connection only.
+pub const SHELL_SERVICE: &str = "shell";
+
+/// Who asked for an app action. The person's own click in the shell's menu has
+/// a `sender` and no `driver`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActionSender {
+    /// The program that drove the shell's menu, as the shell names it.
+    pub driver: Option<String>,
+    /// The caller's Bus name, from the broker's stamp.
+    pub sender: String,
+}
+
 /// A window-addressed command. `{id, generation}` is always required when a
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +164,8 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
         command: String,
+        menu_serial: Option<u64>,
+        asked_by: ActionSender,
     },
     /// The polite close (xdg `close` / X11 `WM_DELETE_WINDOW`).
     Close {
@@ -197,6 +212,18 @@ pub enum WindowOp {
         name: String,
         persist: bool,
     },
+}
+
+pub const APP_MENU_STRING_BYTES: usize = 256;
+
+/// Disallow control characters, including directional overrides and isolates.
+pub fn app_menu_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+}
+
+pub fn app_menu_action_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= APP_MENU_STRING_BYTES && !id.chars().any(app_menu_control)
 }
 
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
@@ -1342,25 +1369,54 @@ pub fn parse_window_command(
             }))
         }
         "comp.window.action" => {
-            let object = args_object(args, &empty, &["id", "generation", "command"])?;
+            let object = args_object(
+                args,
+                &empty,
+                &["id", "generation", "command", "menu_serial", "driver"],
+            )?;
             let (id, generation) = required_target(object)?;
+            let menu_serial = window_arg(object, "menu_serial")?;
+            let driver = match object.get("driver") {
+                None | Some(Value::Null) => None,
+                Some(driver) => Some(
+                    driver
+                        .as_str()
+                        .filter(|name| app_menu_action_id(name))
+                        .ok_or_else(|| {
+                            invalid_argument(
+                                "driver",
+                                "caller name",
+                                "up to 256 bytes without control characters",
+                            )
+                        })?
+                        .to_owned(),
+                ),
+            };
             let command = object
                 .get("command")
                 .and_then(Value::as_str)
                 .filter(|id| {
                     !id.is_empty()
-                        && id.len() <= 128
-                        && id.bytes().all(|b| {
-                            b.is_ascii_lowercase()
-                                || b.is_ascii_digit()
-                                || matches!(b, b'.' | b'-' | b'_')
-                        })
+                        && if menu_serial.is_some() {
+                            app_menu_action_id(id)
+                        } else {
+                            id.len() <= 128
+                                && id.bytes().all(|b| {
+                                    b.is_ascii_lowercase()
+                                        || b.is_ascii_digit()
+                                        || matches!(b, b'.' | b'-' | b'_')
+                                })
+                        }
                 })
                 .ok_or_else(|| {
                     invalid_argument(
                         "command",
                         "registry command id",
-                        "required, up to 128 bytes",
+                        if menu_serial.is_some() {
+                            "required, up to 256 bytes without control characters"
+                        } else {
+                            "required, up to 128 bytes"
+                        },
                     )
                 })?
                 .to_owned();
@@ -1368,6 +1424,11 @@ pub fn parse_window_command(
                 id,
                 generation,
                 command,
+                menu_serial,
+                asked_by: ActionSender {
+                    driver,
+                    ..ActionSender::default()
+                },
             }))
         }
         "comp.window.close" => {
@@ -2634,7 +2695,7 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
     }
     if matches!(
         command,
-        "comp.panel.hold" | "comp.panel.mode" | "comp.panel.focus"
+        "comp.panel.hold" | "comp.panel.mode" | "comp.panel.focus" | "comp.launch.token"
     ) {
         let parsed = if malformed {
             Err(invalid_argument(

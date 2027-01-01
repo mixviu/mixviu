@@ -307,7 +307,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[crate::evaluator::HelpCommand],
             _: bool,
         ) -> Option<ReservedOutcome> {
             None
@@ -325,7 +325,7 @@ mod tests {
                 _: &str,
                 _: Option<&str>,
                 _: &str,
-                _: &[(&str, Option<&str>)],
+                _: &[crate::evaluator::HelpCommand],
                 _: bool,
             ) -> Option<ReservedOutcome> {
                 None

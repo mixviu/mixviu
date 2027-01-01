@@ -28,6 +28,7 @@ mod native_events;
 pub mod native_workers;
 mod numeric;
 pub mod parser;
+pub mod provide;
 mod rows;
 pub mod scope;
 pub mod script_help;
@@ -144,6 +145,17 @@ pub fn parse_data(source: &str) -> MixResult<Value> {
     let tokens = lexer.tokenize()?;
     let mut parser = Parser::new(tokens, source);
     parser.parse_data()
+}
+
+/// Parse strict-data text that need not be a whole file: what [`parse_data`]
+/// accepts, and also one number, quoted string, boolean or nil on its own.
+/// This is what `data_parse` and `ssh_mix`'s `decode: "data"` read; files,
+/// config loaders and lint keep to [`parse_data`].
+pub fn parse_data_text(source: &str) -> MixResult<Value> {
+    let mut lexer = Lexer::for_data(source);
+    let tokens = lexer.tokenize()?;
+    let mut parser = Parser::new(tokens, source);
+    parser.parse_data_text()
 }
 
 /// Read a `.*.mix` data file from disk and parse it in strict-data

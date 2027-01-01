@@ -36,6 +36,72 @@ $a=literal_rows('{root:{widget:"text",text:"escaped \\"height\\":20",color:"#123
 verify(len($a)==3,"prose excluded, expression literals included")
 $a=literal_rows("node:{color:\"= $x ? '#123456' : '#abcdef'\"}")
 verify(len($a)==2 and $a[0].port=="color" and $a[1].port=="color" and $a[0].id!=$a[1].id,"expression colour occurrences retain their node port")
+fn bound($expr,$port="height")
+  return filter(literal_rows("node:{" .. $port .. ":\"= " .. $expr .. "\"}"),fn($r)=$r.kind=="length")
+end
+fn counted($expr)
+  return map(bound($expr),fn($r)=$r.value)
+end
+for $case in [
+  ["$x ? 9 : 16",[9,16],"both branches of a condition"],
+  ["$x.n > 3 ? 9 : 16",[9,16],"the number of a comparison only decides"],
+  ["3 < $x.n ? 9 : 16",[9,16],"on either side of it"],
+  ["$x.n >= 3 and $x.m != 4 ? 9 : 16",[9,16],"two-character comparisons"],
+  ["$x.n eq 3 ? 9 : 16",[9,16],"textual comparisons"],
+  ["$x ? 9 : $y > 2 ? 12 : 16",[9,12,16],"a nested condition"],
+  ["($x ? 9 : 16) + 4",[9,16,4],"a term beside a condition"],
+  ["$x.h + 24",[24],"a sum"],
+  ["$x.h -24",[-24],"a sign without a space is a subtraction"],
+  ["2*$x.gap",[2],"a factor"],
+  ["2 ** 3 % 5",[2,3,5],"power and remainder"],
+  ["-($x.h - 8)",[8],"a negated group"],
+  ["($x.h ?? 80) - 24",[80,24],"a default and a term"],
+  ["8 > $x.a ?? 4",[],"a default binds tighter than a comparison"],
+  ["$x.rows[2].h",[],"an index"],
+  ["$x.rows[2] ?? 7",[7],"a default after an index"],
+  ["[8,12][$x.i]",[8,12],"a list that is indexed"],
+  ["{a:8,b:12}[$x.k]",[8,12],"a map that is indexed"],
+  ["if $x.n > 3 then 9 elif $x.n == 2 then 12 else if $x.m then 14 else 16 end",[9,12,14,16],"every body of an if"],
+  ["if $x then 9; end",[9],"an if with no else"],
+  ["not 3",[],"a negation is no length"],
+  ["$x.n + 3 ? 9 : 16",[9,16],"a condition that is a sum"],
+  ["$x.n -3 > 2 ? 9 : 16",[9,16],"a sign without a space inside a condition"],
+  ["$x.n and 9 or 16",[9,16],"logic can hand its operand on"],
+  ["$x.h",[],"no number"],
+  ["$x..24",[24],"a joined number, without spaces"],
+  ["($cell.n > 3 ? 9 : 16);",[9,16],"a last semicolon"],
+  ["$x.h>=3?9:16",[9,16],"no spaces at all"],
+  ["$x.0",[0],"a field that is no name"],
+  ["$x . 24",[24],"nor is a number after a dot"],
+  ["if $x.n > 2 then\\n 9\\nelse\\n 16\\nend",[9,16],"line breaks"],
+  ["[8,12,][$x.i]",[8,12],"a list with a last comma"],
+  ["$x.n eq '={]' ? 9 : 16",[9,16],"a string in a binding is text, not a binding"],
+  ["$x ? '= 9' : 16",[16],"nor is the number in it a length"],
+  ["min(4,$x.h)",[4],"a binding the grammar refuses counts every number"],
+  ["$x.n > 3 ? 9",[3,9],"so does one that stops half-way"],
+  ["(9]",[9],"so does one with a wrong bracket, and the check goes on"]
+]
+  verify(deep_eq(counted($case[0]),$case[1]),"binding: " .. $case[2] .. ": " .. json_encode(counted($case[0])))
+end
+-- A binding in a list has no key of its own.
+verify(len(literal_rows("node:{items:[\"= $x ? '=(]' : 16\"]}"))==0,"a string in a binding in a list is text, whatever its brackets")
+verify(len(literal_rows("node:{items:[\"= $x ? '=height: 28' : 16\"]}"))==0,"nor does it hold a key and a length")
+verify(len(literal_rows("node:{items:[\"= $x ? $y.height : 28\"]}"))==0,"the colon of a condition is no key")
+verify(len(literal_rows("node:{label:\"= $x ? $height : 28\"}"))==0,"nor on a port that is no length")
+verify(len(literal_rows("node:{items:[\"= {a:1,height:28}\"]}"))==1,"a map in a binding still has keys")
+try
+  $s.scan("node:{items:[(9]}"); $stopped=false
+catch $message,$error
+  $stopped=$error.code=="SCENE_SCAN"
+end
+verify($stopped,"a wrong bracket in the file itself still stops the check")
+verify(len(bound("$x ? 9 : 16","label"))==0,"a binding on a port that is not a length")
+verify(deep_eq(map(bound("$x ? size : 3","height"),fn($r)=$r.port),["height"]),"a branch belongs to the bound port, not to the word before the colon")
+$a=bound("$x ? 9 : 16")
+verify($a[0].id!=$a[1].id and $a[0].port=="height" and deep_eq($a[0].node,["node","expression:height"]),"two numbers on one port have their own ordinals")
+verify($s.compare_occurrences(bound("$x ? 9 : $y ? 12 : 16"),$a).rc==1,"a third number is new")
+verify($s.compare_occurrences(bound("$x ? 9 : $y.gap"),$a).rc==0,"one number less passes")
+verify($s.scan("$n.height=\"= $x ? 9 : 16\"","apps/a/behaviour.mix")[1].port=="height","a binding set by behaviour code")
 verify(not $s.eligible("apps/a/tests/scene.mix") and not $s.eligible("apps/a/core-test.mix"),"tests excluded")
 $temp=trim(run_argv_must(["mktemp","-d"]))
 $mix=env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")); $here=dirname(script_path())
@@ -69,6 +135,22 @@ try
   write_file($scene,'root:{widget:"row",gap:"design.spacing_small",padding:"design.tool_margin"} sample:{widget:"text",size:24,color:"#abcdef"}')
   $r=cli("--check")
   verify($r.ok and contains($r.stdout,"improvement") and contains($r.stdout,"Regenerate"),"literal to token is an improvement")
+  -- A tree this large goes out to several processes; inventory() called from
+  -- this file stays in one, so the two can be compared.
+  fn many()
+    return run_argv([$mix,"tools/ci/scene_literals.mix","--baseline"],{cwd:$temp,timeout:60})
+  end
+  for $i=1 to 50
+    write_file($temp .. "/apps/a/part" .. to_string($i) .. ".mix",'root:{widget:"row",gap:' .. to_string($i) .. ',color:"#abcdef"}')
+  end
+  run_argv_must(["git","-C",$temp,"add","."])
+  verify(many().ok,"a large tree is scanned")
+  $split=json_parse(read_file($temp .. "/tools/ci/scene-literals-baseline.json"))
+  $alone=filter($s.inventory($temp,load_data($temp .. "/tools/ci/scene-literals.conf.mix").allow),fn($r)=$r.kind!="token")
+  verify(len($split)>100 and deep_eq($split,json_parse(json_encode($alone))),"several processes find what one finds")
+  write_file($temp .. "/apps/a/part7.mix",'root:{widget:"row",gap:7]')
+  $r=many()
+  verify($r.exit_code==1 and contains($r.stderr,"scan process") and contains($r.stderr,"apps/a/part7.mix"),"several processes ran, and a file that can't be read as a scene fails the scan and is named")
 finally
   remove_dir($temp)
 end

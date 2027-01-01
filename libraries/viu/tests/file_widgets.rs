@@ -749,6 +749,96 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
     assert!(view.admit_intent("root", "set", value).is_ok());
 }
 
+/// Two panes tell which one is active by their content alone. In high contrast
+/// the active one has an outline too.
+#[test]
+fn the_focused_dock_has_an_outline_in_high_contrast_only() {
+    let outlines = |contrast, focused: bool| {
+        let source = json!({"root":{"widget":"dock","focused":focused,"children":["body"],"placements":{"body":{"edge":"fill"}}},"body":{"widget":"text","text":"Body"}});
+        let mut view = SceneView::new(&scene(source)).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(
+            &ctx,
+            &toolkit::Theme::for_context(design::DesignContext {
+                contrast,
+                ..Default::default()
+            }),
+        );
+        let mut found = 0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                view.show(ui);
+            });
+            out.textures_delta.clear();
+            found = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if !r.stroke.is_empty()))
+                .count();
+        }
+        found
+    };
+    use design::Contrast::{High, Normal};
+    assert_eq!(outlines(High, true), 1);
+    assert_eq!(outlines(High, false), 0);
+    assert_eq!(outlines(Normal, true), 0);
+}
+
+/// Only the side edges of a panel have a least size; elsewhere it is refused.
+#[test]
+fn a_least_size_is_refused_where_it_does_nothing() {
+    for (edge, panel, allowed) in [
+        ("left", true, true),
+        ("right", true, true),
+        ("top", true, false),
+        ("left", false, false),
+    ] {
+        let source = json!({"root":{"widget":"dock","children":["side","body"],"placements":{"side":{"edge":edge,"fraction":0.2,"panel":panel,"min_size":140},"body":{"edge":"fill"}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}});
+        let refused = SceneView::new(&scene(source)).err();
+        assert_eq!(refused.is_none(), allowed, "{edge} {panel}: {refused:?}");
+        assert!(refused.is_none_or(|e| e.contains("min_size")));
+    }
+}
+
+#[test]
+fn a_panel_under_its_least_size_is_shown_wider_and_not_reported() {
+    let source = json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.12,"resizable":true,"panel":true,"min_fraction":0.1,"max_fraction":0.3,"min_size":140},"body":{"edge":"fill","panel":true}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});
+    let mut view = SceneView::new(&scene(source)).unwrap();
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut observed = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+        out.textures_delta.clear();
+        observed
+    };
+    for _ in 0..4 {
+        assert!(frame(Vec::new()).is_empty(), "a held width is not a resize");
+    }
+    let at = |x: f32| egui::pos2(x, 200.0);
+    let press = |x: f32| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The edge is at 140 points, not at the saved 96, so a drag starts there.
+    frame(vec![egui::Event::PointerMoved(at(140.0))]);
+    frame(vec![press(140.0)]);
+    let mut sent = frame(vec![egui::Event::PointerMoved(at(200.0))]);
+    sent.extend(frame(Vec::new()));
+    let last = sent.last().expect("a drag past the least size is reported");
+    let fraction = last.body["value"]["fraction"].as_f64().unwrap();
+    assert!((fraction - 0.25).abs() < 0.01, "sent {fraction}");
+}
+
 #[test]
 fn a_resized_pane_reports_its_size_once() {
     // An egui panel shrinks to its contents, so the resized one holds a dock,
@@ -815,8 +905,9 @@ fn a_resized_pane_reports_its_size_once() {
                 "{name} released {rest}: sent {again:?} again"
             );
         }
-        // The app takes the size, then goes back to the one it had. A panel
-        // keeps its own width, so the app must hear about that width again.
+        // The app takes the size, then goes back to the one it had. A panel in
+        // a dock keeps its own width, so the app must hear about that width
+        // again. `panes` follow the scene instead.
         let before = source.clone();
         let last = sent.last().unwrap().body["value"].clone();
         if name == "panes" {
@@ -827,11 +918,215 @@ fn a_resized_pane_reports_its_size_once() {
         }
         for (step, source, expected) in [
             ("taken", source, 0),
-            ("put back", before, usize::from(name != "edge")),
+            ("put back", before, usize::from(name == "panel")),
         ] {
             view = SceneView::new(&scene(source)).unwrap();
             let heard: Vec<_> = (0..4).flat_map(|_| frame(&mut view, Vec::new())).collect();
             assert_eq!(heard.len(), expected, "{name} {step}: {heard:?}");
         }
     }
+}
+
+fn panes_source() -> Value {
+    let mut source = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.625}});
+    for id in ["a", "b", "c"] {
+        source[id] = json!({"widget":"dock","children":[format!("{id}-text")],"placements":{format!("{id}-text"):{"edge":"fill"}}});
+        source[format!("{id}-text")] = json!({"widget":"text","text":"Text"});
+    }
+    source
+}
+
+fn panes_frame(
+    ctx: &egui::Context,
+    view: &mut SceneView,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> Vec<viu::view::Event> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 400.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut observed = Vec::new();
+    let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+    out.textures_delta.clear();
+    observed
+}
+
+/// Where the second and the third pane start, as shares of the window.
+fn panes_start(view: &SceneView, width: f32) -> [f32; 2] {
+    ["b", "c"].map(|id| view.geometry[id].left() / width)
+}
+
+fn point(x: f32) -> egui::Event {
+    egui::Event::PointerMoved(egui::pos2(x, 200.0))
+}
+
+fn press(x: f32, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: egui::pos2(x, 200.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn panes_keep_their_shares_when_the_window_changes() {
+    let mut source = panes_source();
+    let mut view = SceneView::new(&scene(source.clone())).unwrap();
+    let ctx = egui::Context::default();
+    let near = |got: [f32; 2], want: [f32; 2]| {
+        assert!(
+            (0..2).all(|i| (got[i] - want[i]).abs() < 0.03),
+            "{got:?} is not {want:?}"
+        );
+    };
+    let mut sent = Vec::new();
+    for width in [1000.0, 1001.0, 2000.0, 1400.0] {
+        for _ in 0..3 {
+            sent.extend(panes_frame(&ctx, &mut view, width, Vec::new()));
+        }
+        near(panes_start(&view, width), [0.2, 0.5]);
+    }
+    assert!(sent.is_empty(), "nobody dragged anything: {sent:?}");
+
+    // A drag is a new share, which holds in the next window size too.
+    let mut dragged = Vec::new();
+    for events in [
+        vec![point(280.0)],
+        vec![press(280.0, true)],
+        vec![point(350.0)],
+        vec![point(420.0)],
+        vec![press(420.0, false)],
+        vec![],
+    ] {
+        dragged.extend(panes_frame(&ctx, &mut view, 1400.0, events));
+    }
+    let left = dragged.last().expect("the drag is reported").body["value"]["left"]
+        .as_f64()
+        .unwrap();
+    assert!((left - 0.3).abs() < 0.02, "{left}");
+    panes_frame(&ctx, &mut view, 2000.0, Vec::new());
+    panes_frame(&ctx, &mut view, 2000.0, Vec::new());
+    assert!((panes_start(&view, 2000.0)[0] - 0.3).abs() < 0.03);
+
+    // The scene can set a share at any time.
+    source["root"]["left_fraction"] = json!(0.15);
+    view = SceneView::new(&scene(source)).unwrap();
+    panes_frame(&ctx, &mut view, 2000.0, Vec::new());
+    panes_frame(&ctx, &mut view, 2000.0, Vec::new());
+    assert!((panes_start(&view, 2000.0)[0] - 0.15).abs() < 0.03);
+}
+
+#[test]
+fn panes_take_slow_drags_and_what_the_scene_says_meanwhile() {
+    let mut source = panes_source();
+    let mut view = SceneView::new(&scene(source.clone())).unwrap();
+    let ctx = egui::Context::default();
+    let settle = |view: &mut SceneView, width: f32| {
+        for _ in 0..3 {
+            panes_frame(&ctx, view, width, Vec::new());
+        }
+        panes_start(view, width)
+    };
+    settle(&mut view, 1400.0);
+    // Less than half a point in each frame.
+    let mut sent = panes_frame(&ctx, &mut view, 1400.0, vec![point(280.0)]);
+    sent.extend(panes_frame(
+        &ctx,
+        &mut view,
+        1400.0,
+        vec![press(280.0, true)],
+    ));
+    for step in 1..=250 {
+        let x = 280.0 + 0.4 * step as f32;
+        sent.extend(panes_frame(&ctx, &mut view, 1400.0, vec![point(x)]));
+    }
+    sent.extend(panes_frame(
+        &ctx,
+        &mut view,
+        1400.0,
+        vec![press(380.0, false)],
+    ));
+    let value = &sent.last().expect("a slow drag is reported").body["value"];
+    let left = value["left"].as_f64().unwrap() as f32;
+    assert!((left - 380.0 / 1400.0).abs() < 0.01, "{left}");
+    // An answer to an earlier report is not a new wish.
+    let earlier = &sent[sent.len() / 2].body["value"];
+    source["root"]["left_fraction"] = earlier["left"].clone();
+    source["root"]["right_fraction"] = earlier["right"].clone();
+    view = SceneView::new(&scene(source.clone())).unwrap();
+    let start = settle(&mut view, 1400.0)[0];
+    assert!((start - left).abs() < 0.02, "{start} is not {left}");
+
+    // The scene sets a share while the button is down over something else.
+    source["root"]["left_fraction"] = value["left"].clone();
+    source["root"]["right_fraction"] = value["right"].clone();
+    view = SceneView::new(&scene(source.clone())).unwrap();
+    settle(&mut view, 1400.0);
+    panes_frame(&ctx, &mut view, 1400.0, vec![point(1200.0)]);
+    panes_frame(&ctx, &mut view, 1400.0, vec![press(1200.0, true)]);
+    source["root"]["left_fraction"] = json!(0.15);
+    source["root"]["right_fraction"] = json!(0.5);
+    view = SceneView::new(&scene(source.clone())).unwrap();
+    settle(&mut view, 1400.0);
+    panes_frame(&ctx, &mut view, 1400.0, vec![press(1200.0, false)]);
+    let [list, reader] = settle(&mut view, 1400.0);
+    assert!((list - 0.15).abs() < 0.03 && (reader - 0.575).abs() < 0.03);
+
+    // The last pane is away while the window grows.
+    source["root"]["right_visible"] = json!(false);
+    view = SceneView::new(&scene(source.clone())).unwrap();
+    for width in [1400.0, 2000.0] {
+        for _ in 0..3 {
+            panes_frame(&ctx, &mut view, width, Vec::new());
+        }
+    }
+    source["root"]["right_visible"] = json!(true);
+    view = SceneView::new(&scene(source)).unwrap();
+    let reader = settle(&mut view, 2000.0)[1];
+    assert!((reader - 0.575).abs() < 0.03, "{reader}");
+}
+
+#[test]
+fn a_drag_in_a_narrow_window_leaves_the_other_pane_its_share() {
+    let mut source = panes_source();
+    for (name, value) in [
+        ("left_fraction", json!(0.5)),
+        ("right_fraction", json!(0.5)),
+        ("narrow_below", json!(900)),
+        ("narrow_left_range", json!([0.12, 0.35])),
+        ("narrow_right_range", json!([0.2, 0.7])),
+    ] {
+        source["root"][name] = value;
+    }
+    let mut view = SceneView::new(&scene(source)).unwrap();
+    let ctx = egui::Context::default();
+    let settle = |view: &mut SceneView, width: f32| {
+        for _ in 0..3 {
+            panes_frame(&ctx, view, width, Vec::new());
+        }
+        panes_start(view, width)
+    };
+    settle(&mut view, 1400.0);
+    let [list, reader] = settle(&mut view, 800.0);
+    assert!((list - 0.35).abs() < 0.03 && (reader - 0.675).abs() < 0.03);
+    // The right divider, from 540 to 500 of 800 points.
+    for events in [
+        vec![point(540.0)],
+        vec![press(540.0, true)],
+        vec![point(520.0)],
+        vec![point(500.0)],
+        vec![press(500.0, false)],
+    ] {
+        let sent = panes_frame(&ctx, &mut view, 800.0, events);
+        assert!(sent.is_empty(), "a narrow window reports nothing: {sent:?}");
+    }
+    let [list, reader] = settle(&mut view, 1400.0);
+    assert!((list - 0.5).abs() < 0.03, "{list}");
+    assert!((reader - 0.712).abs() < 0.03, "{reader}");
 }

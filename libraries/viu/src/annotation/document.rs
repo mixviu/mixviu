@@ -204,6 +204,14 @@ impl Shape {
         shape
     }
 
+    /// Whether `p` is in this object's box, widened by `tolerance` pixels or
+    /// half the stroke: the one rule for what a press picks up.
+    pub fn hit(&self, p: Point, tolerance: f32) -> bool {
+        let (l, t, r, b) = self.bounds();
+        let margin = tolerance.max(self.width / 2.0);
+        p.x >= l - margin && p.x <= r + margin && p.y >= t - margin && p.y <= b + margin
+    }
+
     /// Left, top, right, bottom of the points.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         self.points.iter().fold(
@@ -498,11 +506,7 @@ impl Document {
             .objects
             .iter()
             .rev()
-            .find(|o| {
-                let (l, t, r, b) = o.shape.bounds();
-                let margin = tolerance.max(o.shape.width / 2.0);
-                p.x >= l - margin && p.x <= r + margin && p.y >= t - margin && p.y <= b + margin
-            })
+            .find(|o| o.shape.hit(p, tolerance))
             .map(|o| o.id)
     }
 

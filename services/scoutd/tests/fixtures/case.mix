@@ -1,0 +1,217 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$pb = require("../../../../tests/lib/private_bus.mix")
+$bins = require("../../../../tests/lib/binaries.mix")
+$tests = dirname(script_path())
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$binding = {instance: "fixture", profile: "default"}
+
+fn check($ok, $label)
+  if not $ok then raise("SCOUT_TEST", $label) end
+  print("PASS " .. $label)
+end
+
+fn request($target, $command, $body = {}, $wait = 2)
+  send $target $command body=json_encode($body) timeout=$wait
+  $v = $result
+  if type($v) == "string" then
+    try $v = json_parse($v) catch $m end
+  end
+  return {rc: $rc, value: $v}
+end
+
+fn call($target, $command, $body = {})
+  $r = request($target, $command, $body)
+  if $r.rc != 0 then raise("RPC", $command .. " failed " .. json_encode($r)) end
+  return $r.value
+end
+
+fn execute($id, $params = {})
+  return call("scout", "scout.execute", {id: $id, params: $params})
+end
+
+fn current()
+  return call("settingsd", "settings.get", {binding: $binding, prefix: "scouts"})
+end
+
+fn apply_patch($changes, $reset = [])
+  $s = current()
+  return request("settingsd", "settings.apply", {binding: $binding, expected_incarnation: $s.incarnation,
+    expected_revision: $s.revision, operation_id: uuid(), changes: $changes, reset: $reset})
+end
+
+fn change($changes, $reset = [])
+  $r = apply_patch($changes, $reset)
+  if $r.rc != 0 then raise("APPLY", json_encode($r)) end
+end
+
+fn record($id)
+  $m = {}
+  $key = "scouts." .. $id .. "."
+  $m[$key .. "title"] = $id
+  $m[$key .. "subscriptions"] = ["example.mail.arrived"]
+  $m[$key .. "check"] = {kind: "match", when: [{path: "folder", op: "eq", value: "inbox"}]}
+  return $m
+end
+
+-- One without a cooldown, for its own topics and check.
+fn scout($id, $topics, $check = nil)
+  $m = record($id)
+  $key = "scouts." .. $id .. "."
+  $m[$key .. "subscriptions"] = $topics
+  $m[$key .. "cooldown_s"] = 0
+  $m[$key .. "check"] = $check ?? {kind: "match", when: [{path: "folder", op: "eq", value: "inbox"}]}
+  return $m
+end
+
+fn until($done, $label)
+  for $i = 1 to 250
+    if $done() then return end
+    sleep(0.02)
+  end
+  raise("SCOUT_TEST", "waited in vain: " .. $label)
+end
+
+-- Adds Scouts and waits until there are $count.
+fn define($maps, $count)
+  change(reduce($maps, {}, fn($all, $m) = merge($all, $m)))
+  until(fn() = len(execute("scout.list").scouts) == $count, $count .. " Scouts")
+end
+
+fn summary($id)
+  return filter(execute("scout.list").scouts, fn($s) = $s.scout == $id)[0]
+end
+
+fn event($topic, $body, $opts = {})
+  if publish($topic, json_encode($body), $opts) != 0 then raise("PUBLISH", $topic) end
+end
+
+-- What the next run of a Scout, started by $do, came to.
+fn next_run($id, $do)
+  $old = json_encode(summary($id).last_run)
+  $do()
+  until(fn() = json_encode(summary($id).last_run) != $old, "a run of " .. $id)
+  return summary($id).last_run.result
+end
+
+-- Events reach scoutd in order: once it has had this one, it has had all before it. What it published is
+-- in order too, so once the observer has the two events of this run, it has all before them. What it
+-- notes of the traffic comes by another way and may be a moment behind.
+fn flush()
+  $n = len(published("control"))
+  $came = next_run("control", fn() event("example.control", {folder: "inbox"}) end)
+  -- A run that the database refused publishes nothing.
+  if $came == "The rule matched" then until(fn() = len(published("control")) == $n + 2, "the events of the control run") end
+  $all = len(call("observer", "fixture.events").events)
+  until(fn() = sent("topic.publish") >= $all, "the traffic of those events")
+end
+
+fn rows($id)
+  return call("scout", "scout.history", {scout: $id}).rows
+end
+
+fn published($id)
+  return filter(call("observer", "fixture.events").events, fn($e) = $e.body.scout == $id)
+end
+
+fn traffic()
+  $r = call("observer", "fixture.traffic")
+  if $r.lost != 0 or $r.subscription == nil then raise("OBSERVE", json_encode($r)) end
+  return $r.sent
+end
+
+fn sent($command)
+  return len(filter(traffic(), fn($name) = $name == $command))
+end
+
+fn reads()
+  return len(filter(traffic(), fn($cmd) = $cmd == "settings.get"))
+end
+
+fn start_child($ctx, $name, $argv, $vars)
+  $pid = spawn($argv, {env: $vars, die_with_parent: true, stdout: {file: $ctx.dir .. "/" .. $name .. ".log"}, stderr: "stdout"})
+  for $i = 1 to 200
+    if not process_alive($pid) then break end
+    if port_exists($name) then return $pid end
+    sleep(0.02)
+  end
+  raise("START", $name .. " did not start")
+end
+
+fn serve($ctx, $name, $file, $remote = false)
+  $vars = if $remote then $pb.client_env($ctx.bus) else $ctx.vars end
+  return start_child($ctx, $name, [$mix, "--serve", $tests .. "/" .. $file, "--name", $name], $vars)
+end
+
+fn authority($ctx, $name)
+  $sd = $bins.binary("settingsd")
+  $opts = ["--instance", "fixture", "--root", $ctx.dir .. "/" .. $name]
+  $_ = run_argv_must(concat([$sd, "init"], $opts), {env: $ctx.vars})
+  return start_child($ctx, "settingsd", concat([$sd, "serve"], $opts), $ctx.vars)
+end
+
+fn stop_authority($ctx)
+  check(kill($ctx.settings, 15), "stop original authority")
+  for $i = 1 to 100
+    if not process_alive($ctx.settings) and not port_exists("settingsd") then return end
+    sleep(0.02)
+  end
+  raise("STOP", "settingsd did not release its name")
+end
+
+fn stop_scout($pid)
+  check(kill($pid, 9), "stop scoutd")
+  for $i = 1 to 100
+    if not process_alive($pid) and not port_exists("scout") then return end
+    sleep(0.02)
+  end
+  raise("STOP", "scoutd did not release its name")
+end
+
+fn start_scout($ctx)
+  $pid = serve($ctx, "scout", "../scripts/scoutd.mix")
+  until(fn() = request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "scoutd is back")
+  return $pid
+end
+
+fn restart($ctx)
+  stop_scout($ctx.scout)
+  return start_scout($ctx)
+end
+
+fn sql($ctx, $statements)
+  $db = sqlopen($ctx.vars.MIX_SCOUTD_DB, "rw")
+  for $statement in $statements
+    sqlexec($db, $statement)
+  end
+  sqlclose($db)
+end
+
+fn run_case($test)
+  $dir = env("TMPDIR", "/tmp") .. "/scout-" .. uuid()
+  $bus = $pb.start({dir: $dir, name: "fixture"})
+  $vars = merge($pb.client_env_unix($bus), {HOME: $dir .. "/home", MIX_SETTINGS_INSTANCE: "fixture", MIX_SCOUTD_DB: $dir .. "/db/scout.db"})
+  $ctx = {dir: $dir, bus: $bus, vars: $vars}
+  try
+    export MIX_NODED_URL=$vars.MIX_NODED_URL
+    bus_reconnect()
+    $ctx.settings = authority($ctx, "settings")
+    change(merge(record("mail"), record("old")))
+    $ctx.observer = serve($ctx, "observer", "fixtures/observer.mix")
+    $_ = traffic()
+    $ctx.scout = serve($ctx, "scout", "../scripts/scoutd.mix")
+    $test($ctx)
+  catch $m, $err
+    for $log in glob($dir .. "/*.log")
+      eprint($log .. " " .. read_file($log))
+    end
+    raise($err.code, $m)
+  finally
+    for $pid in [$ctx.scout, $ctx.settings, $ctx.observer]
+      if $pid != nil and process_alive($pid) then kill($pid, 9) end
+    end
+    export MIX_NODED_URL=$bus.url
+    $pb.stop($bus)
+    remove_dir($dir)
+  end
+end

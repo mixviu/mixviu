@@ -171,6 +171,7 @@ fn entries(value: &Value, depth: usize, ids: &mut BTreeSet<String>) -> Result<()
         {
             return Err("unknown command icon".into());
         }
+        crate::drag_paths::validate(entry.get("drag_paths"))?;
         if entry.get("children").is_some() {
             entries(&entry["children"], depth + 1, ids)?;
         }
@@ -536,6 +537,18 @@ fn native_entries(ctx: &egui::Context, value: &Value) -> Vec<toolkit::menu::Entr
         .collect()
 }
 
+pub(crate) fn menu_model(ctx: &egui::Context, value: &Value) -> Vec<toolkit::menu::Menu> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| toolkit::menu::Menu {
+            title: text(item, "label").into(),
+            entries: native_entries(ctx, &item["children"]),
+        })
+        .collect()
+}
+
 fn native_menu(
     ui: &mut Ui,
     value: &Value,
@@ -543,15 +556,7 @@ fn native_menu(
     mark: Option<&str>,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
-    let menus: Vec<_> = value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|item| toolkit::menu::Menu {
-            title: text(item, "label").into(),
-            entries: native_entries(ui.ctx(), &item["children"]),
-        })
-        .collect();
+    let menus = menu_model(ui.ctx(), value);
     let search = menus
         .iter()
         .position(|m| m.title == "Help")
@@ -886,6 +891,7 @@ pub(crate) fn draw(
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );
+                    let response = crate::drag_paths::button(response, id, item);
                     if item["macro_anchor"] == true || item["id"] == "help.macros" {
                         toolkit::macros::anchor(ui.ctx(), response.rect);
                     }
@@ -957,6 +963,20 @@ pub(crate) fn draw(
                                     item["enabled"] == true,
                                     toolkit::button::PushButton::primary(text(item, "label")),
                                 )
+                            } else if gold
+                                && item["icon_only"] == true
+                                && item["framed_icon"] == true
+                                && let Some(icon) = item["icon"]
+                                    .as_str()
+                                    .and_then(crate::icons::Icon::from_name)
+                            {
+                                ui.add_enabled(
+                                    item["enabled"] == true,
+                                    toolkit::button::PushButton::secondary_icon(
+                                        icon,
+                                        text(item, "label"),
+                                    ),
+                                )
                             } else if gold && item["icon"].as_str().is_some() {
                                 let icon =
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
@@ -1020,6 +1040,7 @@ pub(crate) fn draw(
                                     )
                                 }
                             };
+                            let response = crate::drag_paths::button(response, id, item);
                             if gold && item["id"] == "help.macros" {
                                 let viewport = ui.ctx().viewport_id();
                                 // Match the toolkit titlebar's viewport-scoped popup keys.
@@ -1039,7 +1060,14 @@ pub(crate) fn draw(
                                     );
                                 }
                             }
-                            let response = response.with_tooltip(text(item, "label"));
+                            let shortcut = item["shortcut"]
+                                .as_str()
+                                .and_then(toolkit::keymap::parse_chord)
+                                .map(|key| ui.ctx().format_shortcut(&key));
+                            let response = response.with_tooltip(toolkit::tooltip::text(
+                                text(item, "label"),
+                                shortcut.as_deref(),
+                            ));
                             if item["macro_anchor"] == true {
                                 toolkit::macros::anchor(ui.ctx(), response.rect);
                             }

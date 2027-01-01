@@ -1,0 +1,207 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+-- Refusals, bare receipts and words other people choose.
+include "chat-group-owner-fixture.mix"
+$pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
+$shape=require("chat-shape.mix")
+$view=require("item-list.mix")
+fn texts()
+  return map(show_chat().lines.initial,fn($row)=$row.text)
+end
+fn refuse($code)
+  chat_owner_answer(latest(),{rc:10,body:{error_code:$code}})
+end
+fn command_chat($name,$args={})
+  return chat_owner_command("email.chat."..$name,merge({account:"local",id:"g"},$args))
+end
+
+-- A refused first line, while another New Chat covers the pane, is told in the
+-- pane. It doesn't open a form after a later send went through.
+equal(chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email]}).rc,0)
+respond({available:true})
+click_chat("editor","Hello","set")
+click_chat("send")
+$first=latest()
+equal(chat_owner_command("email.chat.new",{}).rc,0)
+chat_owner_answer($first,{rc:10,body:{error_code:"RATE"}})
+equal(show_chat().form,true)
+equal(show_chat().new_note.initial,"")
+chat_owner_update({kind:"close"})
+chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email]})
+respond({available:true})
+equal(show_chat().editor.initial,"Hello")
+equal(contains(show_chat().notice.initial,"shortly"),true)
+click_chat("send")
+respond({id:"e",lineId:latest().args.lineId,chatId:"new",state:"waiting",seq:1})
+equal(show_chat().form,false)
+equal(chat_owner_pane().id,"new")
+
+-- A refused first line follows the person to other addresses, to one person,
+-- and to a chat they already have.
+fn refused_start($text)
+  equal(chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email],topic:$text}).rc,0)
+  respond({available:true})
+  click_chat("editor",$text,"set")
+  click_chat("send")
+  refuse("ROUTE")
+  equal(show_chat().form,true)
+end
+refused_start("One")
+click_chat("address","a@example.com, c@example.com","set")
+click_chat("start")
+respond({available:true})
+equal(show_chat().editor.initial,"One")
+click_chat("send")
+equal(latest().args.to,["a@example.com","c@example.com"])
+equal(latest().args.text,"One")
+refused_start("Two")
+click_chat("address","a@example.com","set")
+click_chat("start")
+respond({available:true,chatId:nil})
+equal(show_chat().editor.initial,"Two")
+refused_start("Three")
+click_chat("address","a@example.com","set")
+click_chat("new_topic","","set")
+click_chat("start")
+respond({available:true,chatId:"old"})
+equal(chat_owner_pane().id,"old")
+equal(show_chat().editor.initial,"Three")
+
+-- maild's receipt has no event. The divider is there at once.
+load_chat($group,[$theirs])
+$before=len($calls)
+equal(command_chat("add",{email:"c@example.com"}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"add",seq:5,state:"waiting"})
+equal(contains(texts(),"You added c@example.com"),true)
+equal(command_chat("remove",{memberId:"b",confirm:true}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"out",seq:6,state:"delivered"})
+equal(contains(texts(),"You took Bob out"),true)
+equal(len($calls),$before+2)
+
+-- The list can change before a retried request is answered.
+load_chat(merge($group,{id:"slow"}),[$theirs])
+equal(command_chat("remove",{id:"slow",memberId:"b",confirm:true}).rc,0)
+$q=latest()
+chat_owner_answer($q,nil)
+chat_owner_update({kind:"event",account:"local",chatId:"slow",what:"chat"})
+respond({chatId:"slow",pages:[],meta:{list:[merge($group,{id:"slow",members:[$me,$ann]})]}})
+equal(contains(texts(),"You took Bob out"),false)
+equal(command_chat("retry").rc,0)
+equal(latest().args,$q.args)
+respond({chatId:"slow",lineId:latest().args.lineId,id:"out",seq:6,state:"delivered"})
+equal(contains(texts(),"You took Bob out"),true)
+load_chat($group,[$theirs])
+
+-- A change refused later is told where it can be seen.
+equal(command_chat("add",{email:"d@example.com"}).rc,0)
+refuse("FULL")
+equal(contains(show_chat().notice.initial,"Six people"),true)
+equal(contains(chat_owner_info().message,"Six people"),true)
+click_chat("people")
+click_chat("member","d@example.com","set")
+click_chat("member_add")
+refuse("RATE")
+equal(contains(show_chat().notice.initial,"shortly"),true)
+click_chat("people")
+equal(command_chat("add",{email:"d@example.com"}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"late",seq:7,state:"failed",reason:"Six people at most."})
+equal(contains(texts(),"You · The change wasn’t made"),true)
+equal(contains(show_chat().notice.initial,"didn’t go through"),true)
+equal(any(texts(),fn($text)=contains($text,"added d@")),false)
+
+-- The last person to leave has left, though there was nobody to tell.
+$alone=merge($group,{id:"alone",members:[$me],peer:{email:nil,name:nil,available:false}})
+load_chat($alone)
+equal(command_chat("leave",{id:"alone",confirm:true}).rc,0)
+respond({chatId:"alone",lineId:latest().args.lineId,id:"bye",seq:5,state:"failed"})
+equal(show_chat().notice.initial,"You left this chat.")
+$row=merge($mine,{text:"",state:"failed",event:{remove:[$me]},copies:{of:0,delivered:0,missing:[]}})
+equal($owned_chat_scene.message_rows($row,"",true,nil,{},"",[$me])[1].text,"You · Nobody else is here")
+load_chat($group,[$theirs])
+
+-- Taken out while a line is on its way: its text stays readable.
+click_chat("editor","Not yet sent","set")
+click_chat("send")
+click_chat("editor","Next","set")
+refuse("LEFT")
+equal(chat_owner_info().left,true)
+equal(show_chat().editor.properties.enabled,false)
+equal(show_chat().editor.initial,"Not yet sent\nNext")
+
+-- Its files as well, once, whether or not the line got an answer.
+$file={id:1,path:"/tmp/plan.pdf",state:"ready",file:{name:"plan.pdf",type:"application/pdf",size:3,blob:"b3:"..repeat("a",64)}}
+fn send_file($id)
+  global $chat_state
+  load_chat(merge($group,{id:$id}))
+  $chat_state.files_enabled=true
+  $chat_state.panes[$chat_state.active].files=[$file]
+  click_chat("editor","With a file","set")
+  click_chat("send")
+  equal(latest().args.files[0].name,"plan.pdf")
+  equal(chat_owner_pane().files,[])
+end
+send_file("f1")
+refuse("LEFT")
+equal(chat_owner_pane().files,[$file])
+equal(chat_owner_pane().draft,"With a file")
+send_file("f2")
+chat_owner_answer(latest(),nil)
+equal(chat_owner_pane().files,[])
+chat_owner_update({kind:"event",account:"local",chatId:"f2",what:"chat"})
+respond({chatId:"f2",pages:[],meta:{list:[merge($group,{id:"f2",left:true,members:[]})]}})
+equal(chat_owner_info().left,true)
+equal(chat_owner_pane().files,[$file])
+equal(chat_owner_pane().draft,"With a file")
+
+-- A change that maild has filed and not made yet has no copies.
+$page=fn($line)=$shape.page(page_of([$line]),{chatId:"g",limit:1},true)
+$asked=merge($mine,{text:"",event:{add:[$bob]},copies:nil})
+$page($asked)
+for $bad in [merge($asked,{event:nil}),merge($asked,{state:"delivered"}),
+    merge($mine,{reason:"Full",event:{add:[$bob]}}),merge($mine,{reason:{}})]
+  $refused=false
+  try $page($bad) catch $odd $refused=true end
+  equal($refused,true)
+end
+$row=merge($mine,{text:"",state:"failed",reason:"Full",copies:{of:0,delivered:0,missing:[]}})
+equal($owned_chat_scene.message_rows($row,"",true,nil,{},"10:00",$group.members)[0].text,"You · The change wasn’t made")
+
+-- Nobody's name or topic can pass for one of my rows or break one.
+fn who($name)
+  return $owned_groups.person(merge($ann,{name:$name}),$group.members)
+end
+for $name in ["You","you · Delivered to 4 of 5","YOU 10:00","Bob · Delivered"]
+  equal(ends_with(who($name)," (a@example.com)"),true)
+end
+equal(who("Young Lee"),"Young Lee")
+equal(who("Y\u{200b}ou"),"Y\u{200b}ou (a@example.com)")
+equal(who("Bo\u{200d}b"),"Bo\u{200d}b (a@example.com)")
+equal(who("Zo\u{200d}e"),"Zo\u{200d}e")
+equal(who("Bo\u{034f}b"),"Bo\u{034f}b (a@example.com)")
+
+-- A change without words is one row, with its time.
+fn drawn($line)
+  return map($owned_chat_scene.message_rows($line,"",true,nil,{},"10:00",$group.members),fn($r)=[$r.text,$r.aside])
+end
+$quiet=merge($theirs,{text:"",event:{add:[$bob]}})
+equal(drawn($quiet),[["Ann added Bob","10:00"]])
+equal(drawn(merge($quiet,{text:"Hi"})),[["Ann added Bob",nil],["Ann","10:00"],["Hi",nil]])
+$mine_quiet=merge($mine,{text:"",event:{add:[$bob]}})
+equal(drawn(merge($mine_quiet,{state:"delivered",copies:{of:2,delivered:2,missing:[]}})),[["You added Bob","10:00"]])
+equal(map(drawn($mine_quiet),fn($row)=$row[1]),[nil,"10:00"])
+$odd=merge($group,{id:"odd",topic:"Lu\nnch\u{202e}"})
+load_chat($odd)
+equal(show_chat().topic.initial,"Lunch")
+click_chat("people")
+click_chat("lines",{choice:"linked",value:{}},"choose")
+equal(show_chat().new_topic.initial,"Lunch")
+load_chat(merge($pair,{topic:"Tr\nip"}))
+equal(command_chat("add",{id:"p",email:"c@example.com"}).body.form,true)
+equal(show_chat().address.initial,"a@example.com, c@example.com")
+equal(command_chat("add",{id:"p",email:{}}).rc,10)
+equal(show_chat().new_topic.initial,"Trip")
+$cells=fn($chat)=$view.rows("local",{ids:["e"],chats:{e:$chat}},[],fn($stamp)="Today")[0].cells
+equal($cells($odd)[0],"Lunch")
+equal($cells(merge($group,{topic:"\u{202e}"}))[0],"Chat")
+print("Refusals, bare receipts, kept text and forged names pass")

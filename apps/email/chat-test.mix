@@ -1,0 +1,738 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
+include "tests/fixtures/chat-fixture.mix"
+
+-- Read marks, history and live events.
+start()
+$tail=[]
+for $i=21 to 120 push($tail,line($i)) end
+open_chat($tail,120,true)
+equal(len(current().lines),100)
+equal(shown().lines.properties.jump_bottom,1)
+equal(shown().lines.properties.report_scroll,true)
+equal(shown().lines.properties.anchor,true)
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal(running(),nil)
+go({kind:"focus",focused:true})
+equal(running().args.patch,{readTo:120})
+answer_ok(row("c",120,120))
+-- Reaching the top loads the page before it, once.
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().args,{chatId:"c",before:21,limit:100})
+go({kind:"scroll",at_bottom:false,at_top:false})
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(filter($effects,fn($e)=$e.kind=="request"),[])
+equal(current().window,nil)
+$old=[]
+for $i=1 to 20 push($old,line($i)) end
+answer_ok(page("c",$old,120))
+equal([len(current().lines),current().jump],[120,1])
+go({kind:"scroll",at_bottom:false,at_top:false})
+notice(125)
+equal(running().args.seqs,[125])
+notice(123)
+notice(122)
+notice(123,"state")
+equal(filter($effects,fn($e)=$e.kind=="request"),[])
+answer_ok({chatId:"c",pages:[page("c",[line(125)],125)]})
+equal(running().args.seqs,[122,123])
+answer_ok({chatId:"c",pages:[page("c",[line(122)],125),page("c",[line(123)],125)]})
+equal(running(),nil)
+equal(shown().newer.properties.text,"New lines (3)")
+equal(current().jump,1)
+go({kind:"newer"})
+equal(current().jump,2)
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal(len(current().lines),100)
+equal(running().args.patch,{readTo:125})
+answer_ok(row("c",125,123))
+notice(123)
+answer_ok({chatId:"c",pages:[page("c",[line(125)],125)]})
+equal(any(current().lines,fn($line)=$line.seq==123),false)
+equal(len(current().lines),99)
+
+go({kind:"scroll",at_bottom:false,at_top:false})
+$first=current().lines[0].seq
+go({kind:"reconnect",account:"a"})
+equal(map(filter($effects,fn($e)=$e.kind=="request"),fn($e)=$e.op),["refresh-list","refresh-counts","get"])
+answer_ok({list:[row("c",128,2)]})
+equal(running().args.after,$first-1)
+answer_ok(page("c",[line(125),line(128)],128))
+equal(map(current().lines,fn($line)=$line.seq),[125,128])
+equal(running(),nil)
+go({kind:"idle"})
+equal($effects,[])
+-- More lines changed at once than the event names: read the pane again.
+go({kind:"event",account:"a",chatId:"c",what:"lines",seq:128})
+equal(running().op,"get")
+answer_ok({list:[row("c",128,2)]})
+equal([running().op,running().args.after],["lines",$first-1])
+answer_ok(page("c",[line(125),line(128)],128))
+equal([map(current().lines,fn($line)=$line.seq),running()],[[125,128],nil])
+
+-- Malformed pages and late answers for a different account.
+for $bad in [page("other",[line(129)],129),page("c",[merge(line(129),{text:repeat("x",65537)})],129),merge(page("c",[],129),{lines:{}})]
+  notice(129)
+  answer_ok({chatId:"c",pages:[$bad]})
+  equal(map(current().lines,fn($line)=$line.seq),[125,128])
+end
+go({kind:"draft",text:"Account A draft"})
+notice(129)
+$late=running()
+go({kind:"open",account:"b",chatId:"c",matchSeq:50})
+answer_ok({list:[row("c",128,128)]})
+equal(running().args,{chatId:"c",around:50,limit:100})
+answer_ok(page("c",[line(49),line(50),line(51)],128,true))
+equal(slice(map(shown().lines.initial,fn($r)=$r.id),0,2),["day:theirs:line-50","who:theirs:line-50"])
+-- A match opens at the top of the pane, so the lines above it load at once.
+go({kind:"scroll",at_bottom:true,at_top:true})
+equal(running().args,{chatId:"c",before:50,limit:100})
+answer_ok(page("c",[line(48),line(49)],128,false))
+equal(running(),nil)
+equal(current().at_top and not current().more,true)
+equal(shown().has_newer,true)
+go({kind:"draft",text:"Account B draft"})
+$other=current()
+answer_to($late,ok({chatId:"c",pages:[page("c",[line(129)],129)]}))
+equal(current(),$other)
+equal(filter($effects,fn($e)=$e.kind=="publish"),[])
+equal($s.panes[$late.slot].draft,"Account A draft")
+equal(map($s.panes[$late.slot].lines,fn($line)=$line.seq),[125,128,129])
+go({kind:"newer"})
+equal(running().args,{chatId:"c",limit:100})
+
+-- Multiline, copy, route loss and a verbatim Retry.
+start()
+open_chat([],0)
+$text="  First\n\n"..repeat("    Paragraph\n",37).."  Last"
+equal(len(split($text,"\n")),40)
+equal($chat.preview("\n   \n"..$text),"  First")
+equal(shown().editor.properties.submit_chord,"Shift+Enter")
+equal([shown().editor.properties.rows,shown().editor.properties.max_rows],[2,8])
+equal(shown().editor.properties.placeholder,"Message · Shift+Enter sends")
+equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+-- A direction mark cannot make an address look like another.
+$s.panes[$s.active].to="person\u{202e}@example.com"
+equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+$s.panes[$s.active].to="person@example.com"
+go({kind:"draft",text:"  \n\n "})
+go({kind:"submit",text:current().draft,lineId:"blank"})
+equal(running(),nil)
+go({kind:"draft",text:repeat("雪",21846)})
+equal(shown().notice.initial,"This line is too long for chat.")
+equal(shown().show_email,true)
+go({kind:"submit",text:current().draft,lineId:"long"})
+equal(running(),nil)
+go({kind:"draft",text:$text})
+$shift_enter=$scene.intent($s,{id:shown().editor.id,context:shown().editor.properties.context,action:"submit",value:{text:$text,submit_id:"key-press"}},"submitted")
+equal(merge($scene.intent($s,{id:shown().send.id,context:shown().send.properties.context,action:"activate"},"submitted"),{submit_id:"key-press"}),$shift_enter)
+go($shift_enter)
+equal(current().draft,"")
+equal(current().pending.state,"waiting")
+equal(filter(shown().lines.initial,fn($r)=$r.id=="text:mine:submitted")[0].text,$text)
+$first_send=running()
+equal($first_send.args,{id:"c",lineId:"submitted",text:$text})
+go({kind:"draft",text:"  Following\n\n  draft"})
+go({kind:"submit",text:current().draft,lineId:"blocked"})
+equal(running(),$first_send)
+answer_to($first_send,nil)
+equal(current().pending.state,"unknown")
+equal(shown().trouble_actions,true)
+go({kind:"retry"})
+equal(running().args,$first_send.args)
+answer_ok({id:"email",chatId:"c",lineId:"submitted",seq:3,state:"failed"})
+equal(shown().trouble.initial,"The line couldn’t be sent.")
+go({kind:"discard"})
+equal(running().args.patch,{discard:"submitted"})
+answer_ok(merge(row("c",3,1),{discard:"delivered"}))
+equal(shown().notice.initial,"The line had arrived.")
+equal(current().lines[0].text,$text)
+equal(current().draft,"  Following\n\n  draft")
+notice(0,"chat")
+answer_ok({chatId:"c",pages:[],meta:{list:[row("c",3,1,false)]}})
+equal(shown().editor.properties.enabled,false)
+equal(shown().show_email,true)
+go({kind:"write_email"})
+equal($effects[0].text,"  Following\n\n  draft")
+
+-- A waiting line becomes actionable once.
+start()
+open_chat([line(1,"waiting",true)],1)
+equal(shown().trouble_actions,false)
+$timer=filter($effects,fn($e)=$e.kind=="timer")[0]
+equal($timer.delay,8000)
+go($timer)
+equal($effects,[])
+$now=$epoch+10000
+go($timer)
+equal(shown().trouble_actions,true)
+go($timer)
+equal($effects,[])
+notice(1)
+answer_ok({chatId:"c",pages:[page("c",[],1)]})
+equal(current().pending,nil)
+
+fn new_topic($topic)
+  go({kind:"new",account:"a"})
+  go({kind:"new_input",to:"person@example.com",topic:$topic})
+  go({kind:"new_submit"})
+  return filter($effects,fn($e)=$e.kind=="request")[0]
+end
+start()
+$stale=new_topic("Lunch")
+go({kind:"new_input",to:"other@example.com"})
+answer_to($stale,ok({available:true,chatId:nil}))
+equal($s.active,nil)
+go({kind:"new_input",topic:repeat("雪",201)})
+go({kind:"new_submit"})
+equal($s.form.note,"The topic is too long. Use up to 200 characters.")
+go({kind:"new_input",topic:""})
+go({kind:"new_submit"})
+$lookup=filter($effects,fn($e)=$e.kind=="request")[0]
+equal($lookup.args.to,"other@example.com")
+answer_to($lookup,ok({available:true,chatId:"standing"}))
+equal(running().args.ids,["standing"])
+
+-- A draft for a new chat moves into the standing chat found later.
+start()
+$lookup=new_topic("")
+answer_to($lookup,ok({available:true,chatId:nil}))
+go({kind:"draft",text:"Kept"})
+go({kind:"close"})
+$lookup=new_topic("")
+answer_to($lookup,ok({available:true,chatId:"standing"}))
+equal([current().id,current().draft,len(keys($s.panes))],["standing","Kept",1])
+
+-- Chat comes back when a new session offers it, up to three times in a row.
+start()
+open_chat([line(1)],1)
+for $try=1 to 4
+  notice(1,"chat")
+  if running()!=nil and running().purpose=="events" then answer_to(running(),{rc:10,body:{error_code:"CAPABILITY_CHANGED"}}) end
+  equal(any($effects,fn($e)=$e.op=="refresh-session"),true)
+  equal(current().capable,false)
+  go({kind:"capability",read:true,send:true})
+  equal(current().capable,$try<3)
+  if $try==3 then break end
+  equal(running().purpose,"meta")
+  answer_ok({list:[row("c",1,1)]})
+  equal(running().purpose,"sync")
+  answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
+end
+go({kind:"close"})
+go({kind:"open",account:"a",chatId:"c"})
+equal(current().capable,true)
+
+-- The first page refused: it is asked for again, not left empty.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",1,1)]})
+answer_to(running(),{rc:10,body:{error_code:"CAPABILITY_CHANGED"}})
+go({kind:"capability",read:true,send:true})
+answer_ok({list:[row("c",1,1)]})
+equal(running().args,{chatId:"c",limit:100})
+answer_ok(page("c",[line(1)],1))
+equal(len(current().lines),1)
+
+-- The first request failed: opening the same chat again asks again.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_to(running(),{rc:10,body:{error_code:"CHAT_TRANSPORT"}})
+answer_to(running(),{rc:10,body:{error_code:"CHAT_TRANSPORT"}})
+equal([running(),current().note],[nil,"Couldn’t load the chat."])
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",1,1)]})
+answer_ok(page("c",[line(1)],1))
+equal([len(current().lines),current().available,current().note],[1,true,""])
+
+-- The same after a look at another chat: its newest lines, not all from the first.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",900,900)]})
+answer_to(running(),{rc:10,body:{error_code:"CHAT_TRANSPORT"}})
+$left=current()
+go({kind:"open",account:"a",chatId:"d"})
+go({kind:"open",account:"a",chatId:"c"})
+equal([$left.loaded,running().op],[false,"get"])
+answer_ok({list:[row("c",900,900)]})
+equal(running().args,{chatId:"c",limit:100})
+
+-- Discard meets a line that had arrived, from a search hit: go to it.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:50})
+answer_ok({list:[row("c",200,200)]})
+answer_ok(page("c",[line(49),line(50),line(51)],200,true))
+go({kind:"submit",text:"There already",lineId:"mine-there"})
+answer_to(running(),{result:nil})
+go({kind:"discard"})
+answer_ok({available:true,chatId:"c"})
+answer_ok(merge(row("c",201,201),{discard:"delivered"}))
+equal([current().detached,current().note,running().args],[false,"The line had arrived.",{chatId:"c",limit:100}])
+
+-- Discard meets a line that had arrived while older lines are still to be read.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+go({kind:"submit",text:"There already",lineId:"mine-fill"})
+answer_ok(page("c",[line(59),line(60)],60,true))
+answer_to(running(),{result:nil})
+$older=running()
+equal($older.purpose,"fill")
+answer_ok(page("c",[line(57),line(58)],60,true))
+go({kind:"discard"})
+$older=running()
+equal($older.purpose,"fill")
+answer_ok(page("c",[line(55),line(56)],60,true))
+if running().purpose=="find-discard" then answer_ok({available:true,chatId:"c"}) end
+equal([running().purpose,current().window.purpose],["discard","fill"])
+answer_ok(merge(row("c",61,61),{discard:"delivered"}))
+-- The older page goes first, then the new line is read from the end.
+equal([current().note,running().purpose,current().reload],["The line had arrived.","fill",true])
+
+-- The other person uses my line ID again: both lines show, sent, read back or waiting.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+answer_ok(page("c",[merge(line(59),{lineId:"twin",mine:false}),line(60)],60))
+go({kind:"submit",text:"Mine",lineId:"twin"})
+equal(len(filter(shown().lines.initial,fn($r)=ends_with($r.id,":twin") and starts_with($r.id,"who:"))),2)
+answer_ok({id:"email",chatId:"c",lineId:"twin",seq:61,state:"delivered"})
+equal([current().pending,map(current().lines,fn($l)=$l.seq)],[nil,[59,60,61]])
+equal($shape_test.page({chatId:"c",lines:[merge(line(59),{lineId:"twin",mine:false}),merge(line(60),{lineId:"twin",mine:true})],lastSeq:60,more:false},{chatId:"c",limit:100}).lastSeq,60)
+
+-- Open takes the file of the line it was pressed on.
+start(true)
+$theirs=merge($file,{name:"theirs.pdf"})
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+answer_ok(page("c",[merge(line(59),{lineId:"twin",files:[$theirs]}),merge(line(60,"delivered",true),{lineId:"twin",files:[$file]})],60))
+$opens=filter(shown().lines.initial,fn($r)=len($r.choices ?? [])>0)
+equal(len($opens),2)
+for $one in [[0,"theirs.pdf"],[1,"plan.pdf"]]
+  go(merge({kind:"file_open"},$opens[$one[0]].choices[0].value))
+  equal($effects[0].file.name,$one[1])
+end
+
+-- Refused three times: opening the same chat again asks again.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+$s.panes[$s.active].capable=false
+$s.panes[$s.active].refusals=3
+go({kind:"open",account:"a",chatId:"c"})
+equal([current().capable,current().refusals],[true,0])
+
+-- A line sent from a search hit shows, at the end of the chat.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:50})
+answer_ok({list:[row("c",200,200)]})
+equal(running().args,{chatId:"c",around:50,limit:100})
+answer_ok(page("c",[line(49),line(50),line(51)],200,true))
+go({kind:"submit",text:"From here",lineId:"mine-now"})
+answer_ok({id:"email",chatId:"c",lineId:"mine-now",seq:201,state:"delivered"})
+equal(running().args,{chatId:"c",limit:100})
+answer_ok(page("c",[line(200),merge(line(201,"delivered",true),{lineId:"mine-now",text:"From here"})],201,true))
+equal(map(current().lines,fn($line)=$line.text),["Line 200","From here"])
+equal(current().detached,false)
+
+-- The same for a line that waits first and is delivered later.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:50})
+answer_ok({list:[row("c",200,200)]})
+answer_ok(page("c",[line(49),line(50),line(51)],200,true))
+go({kind:"submit",text:"Slowly",lineId:"mine-later"})
+answer_ok({id:"email",chatId:"c",lineId:"mine-later",seq:201,state:"waiting"})
+equal([current().detached,current().pending.text],[true,"Slowly"])
+notice(201)
+$delivered=merge(line(201,"delivered",true),{lineId:"mine-later",text:"Slowly"})
+answer_ok({chatId:"c",pages:[page("c",[$delivered],201)],meta:row("c",201,201)})
+equal(running().args,{chatId:"c",limit:100})
+answer_ok(page("c",[line(200),$delivered],201,true))
+equal([current().pending,map(current().lines,fn($line)=$line.text)],[nil,["Line 200","Slowly"]])
+
+-- An account that may only read chats keeps the draft and sends nothing.
+go({kind:"capability",read:true,send:false})
+go({kind:"draft",text:"Hello"})
+go({kind:"submit",text:"Hello",lineId:"no"})
+equal([current().pending,current().draft],[nil,"Hello"])
+equal($chat.blocked(current(),false,"Hello"),"This account can’t send chats.")
+equal(shown().editor.properties.enabled ?? shown().editor.enabled,false)
+
+-- Discard finds that the line had arrived while an older page was wanted.
+start()
+$tail=[]
+for $i=21 to 120 push($tail,line($i)) end
+open_chat($tail,120,true)
+go({kind:"submit",text:"Lost",lineId:"lost"})
+answer_to(running(),nil)
+go({kind:"discard"})
+go({kind:"scroll",at_bottom:false,at_top:true})
+if running().op=="lookup" then answer_ok({chatId:"c"}) end
+answer_ok(merge(row("c",121,101),{discard:"delivered"}))
+equal([current().pending,current().reload or current().scan!=nil],[nil,true])
+
+-- The other person chooses their line IDs; no two rows may share one.
+start()
+open_chat([merge(line(1),{lineId:"x"}),merge(line(2),{lineId:"x:text"}),merge(line(3),{lineId:"text:x",files:[$file]}),
+  merge(line(4),{lineId:"0:x",files:[$file]}),merge(line(5,"delivered",true),{lineId:"x"})],5)
+go({kind:"files_enabled",enabled:true})
+$ids=map(shown().lines.initial,fn($r)=$r.id)
+equal(len(unique($ids)),len($ids))
+
+-- Loss before filing drops the optimistic row. Loss after filing checks the peer.
+for $filed in [false,true]
+  start()
+  $lookup=new_topic("Lunch")
+  answer_to($lookup,ok({available:true,chatId:"standing"}))
+  equal(current().id,nil)
+  go({kind:"draft",text:"One"})
+  go({kind:"submit",text:"One",lineId:"first"})
+  answer_to(running(),nil)
+  go({kind:"retry"})
+  equal(running().args,{to:"person@example.com",topic:"Lunch",lineId:"first",text:"One"})
+  answer_to(running(),nil)
+  go({kind:"discard"})
+  equal(running().args,{to:"person@example.com",topic:"Lunch",lineId:"first"})
+  answer_ok({chatId:if $filed then "filed" else nil end})
+  if $filed then
+    equal(running().args,{chatId:"filed",patch:{discard:"first"}})
+    answer_ok(merge(row("filed",1,1),{discard:"delivered"}))
+    equal(current().note,"The line had arrived.")
+    answer_ok({list:[row("filed",1,1)]})
+    answer_ok(page("filed",[merge(line(1),{lineId:"first",mine:true,text:"One"})],1))
+    equal(current().lines[0].text,"One")
+  end
+  equal(current().pending,nil)
+  equal(running(),nil)
+end
+$again=new_topic("Lunch")
+answer_to($again,ok({available:true,chatId:"standing"}))
+equal(current().id,nil)
+
+-- A new chat that turns out to be an open one doesn't take that one's refresh.
+for $bad in [false,true]
+  start()
+  open_chat([line(1)],1)
+  notice(1,"lines")
+  answer_ok({list:[row("c",1,1)]})
+  $late=running()
+  equal($late.purpose,"sync")
+  $lookup=new_topic("Lunch")
+  answer_to($lookup,ok({available:true,chatId:nil}))
+  go({kind:"submit",text:"Two",lineId:"two"})
+  answer_ok({id:"email",chatId:"c",lineId:"two",seq:2,state:"delivered"})
+  equal([len(keys($s.panes)),running().ticket],[1,$late.ticket])
+  answer_to($late,if $bad then {rc:10,body:{error_code:"SERVER"}} else ok(page("c",[line(1)],1)) end)
+  equal([current().note,running().purpose],["","meta"])
+  answer_ok({list:[row("c",2,2)]})
+  equal(running().args,{chatId:"c",limit:100})
+  answer_ok(page("c",[line(1),merge(line(2),{lineId:"two",mine:true,text:"Two"})],2))
+  equal([map(current().lines,fn($line)=$line.seq),current().note],[[1,2],""])
+end
+
+-- A list row opened while its first send is in flight joins the same pane.
+start()
+$lookup=new_topic("Lunch")
+answer_to($lookup,ok({available:true,chatId:nil}))
+go({kind:"submit",text:"First",lineId:"first"})
+$receipt=running()
+go({kind:"draft",text:"Draft in new chat"})
+go({kind:"open",account:"a",chatId:"filed"})
+go({kind:"draft",text:"Draft from the list"})
+answer_to($receipt,ok({id:"email",chatId:"filed",lineId:"first",seq:1,state:"delivered"}))
+equal(len(keys($s.panes)),1)
+equal(current().draft,"Draft from the list\nDraft in new chat")
+
+-- Files are opt-in. Receipts are scoped to a draft and attempt.
+start()
+open_chat([merge(line(1),{files:[$file]})],1)
+equal(shown().attach_enabled,false)
+equal(shown().drop_enabled,false)
+equal(filter(shown().lines.initial,fn($r)=starts_with($r.id,"file:0:") and ends_with($r.id,":line-1"))[0].text,"plan.pdf · 47 KB")
+equal(any(shown().lines.initial,fn($r)=len($r.choices ?? [])>0),false)
+go({kind:"add_file",path:"/tmp/plan.pdf"})
+equal($effects,[])
+go({kind:"files_enabled",enabled:true})
+equal(shown().drop_enabled,true)
+go({kind:"file_open",lineId:"line-1",index:0})
+equal($effects[0].file,$file)
+equal(map(filter(shown().lines.initial,fn($r)=len($r.choices ?? [])>0)[0].choices,fn($c)=$c.id),["file_stop"])
+go({kind:"file_save",lineId:"line-1",index:0})
+equal($effects,[])
+$opening=current().transfers[$chat.transfer_key(current().lines[0],0)]
+go({kind:"transferred",key:$chat.transfer_key(current().lines[0],0),ticket:$opening.ticket+1,result:{rc:0,body:{path:"/tmp/x"}}})
+equal(current().transfers[$chat.transfer_key(current().lines[0],0)].state,"opening")
+go({kind:"transferred",key:$chat.transfer_key(current().lines[0],0),ticket:$opening.ticket,result:{rc:10,body:{message:"Files are unavailable just now."}}})
+equal(any(shown().lines.initial,fn($r)=$r.text=="plan.pdf · 47 KB · Files are unavailable just now."),true)
+go({kind:"file_save",lineId:"line-1",index:0})
+equal($effects[0].kind,"file_save")
+$mark=json_parse('"\u202e"')
+$long=$scene.file_name(repeat("L",36)..$mark.."\n"..repeat("R",36)..".pdf")
+equal(grapheme_count($long),64)
+equal(contains($long,$mark),false)
+equal(contains($long,"\n"),false)
+equal(ends_with($long,".pdf"),true)
+go({kind:"add_file",path:"/tmp/plan.pdf"})
+$attach=$effects[0]
+equal(shown().blocked.initial,"Wait for the files to finish adding.")
+equal(shown().send.label,"Wait for the files to finish adding.")
+go({kind:"attached",slot:$attach.slot,id:$attach.id,ticket:$attach.ticket,result:{rc:10}})
+equal(shown().blocked.initial,"Retry or remove the file.")
+equal(shown().send.label,"Retry or remove the file.")
+go({kind:"retry_file",id:$attach.id})
+$retry=$effects[0]
+go({kind:"attached",slot:$attach.slot,id:$attach.id,ticket:$attach.ticket,result:ok($file)})
+equal(current().files[0].state,"adding")
+go({kind:"attached",slot:$retry.slot,id:$retry.id,ticket:$retry.ticket,result:ok($file)})
+equal(shown().send.properties.enabled,true)
+go({kind:"submit",lineId:"with-file",text:""})
+$with_file=running().args
+equal($with_file.files,[$file])
+equal($with_file.text,"")
+answer_to(running(),nil)
+notice(2)
+answer_ok({chatId:"c",pages:[page("c",[merge(line(2,"delivered",true),{lineId:"with-file",text:"",files:[]})],2)]})
+equal(current().pending.state,"unknown")
+equal(len(current().lines),1)
+go({kind:"retry"})
+equal(running().args,$with_file)
+answer_ok({id:"receipt",chatId:"c",lineId:"with-file",seq:2,state:"delivered"})
+equal(current().lines[1].files,[$file])
+go({kind:"add_file",path:"/tmp/later.pdf"})
+$removed=$effects[0]
+go({kind:"remove_file",id:$removed.id})
+go({kind:"attached",slot:$removed.slot,id:$removed.id,ticket:$removed.ticket,result:ok($file)})
+equal(current().files,[])
+equal($effects,[])
+go({kind:"add_file",path:"/tmp/other-account.pdf"})
+$background=$effects[0]
+go({kind:"open",account:"b",chatId:"c"})
+$unchanged=current()
+go({kind:"attached",slot:$background.slot,id:$background.id,ticket:$background.ticket,result:ok($file)})
+equal(current(),$unchanged)
+equal($s.panes[$background.slot].files[0].state,"ready")
+go({kind:"open",account:"a",chatId:"c"})
+equal(current().files[0].file,$file)
+
+$page={position:0,queryState:"new",total:2,ids:["ordinary","chat-email"],chats:{"chat-email":merge(row("c",3,2),{preview:"  First"})}}
+$list=$chat.mixed_page("a",nil,$page)
+equal($list.rows[0],{kind:"mail",id:"ordinary"})
+equal($list.rows[1].chatId,"c")
+equal($list.rows[1].id,nil)
+equal($list.rows[1].preview,"  First")
+equal($chat.mixed_page("a","old",merge($page,{position:100})),{restart:true,position:0})
+print("chat pane: deterministic scenarios pass")
+
+-- The model owns visibility and idempotent sends. Jobs can answer out of order
+-- across accounts and can lose an answer after the model has taken the write.
+fn draw($limit)
+  global $seed
+  $seed=($seed*48271)%2147483647
+  return $seed%$limit
+end
+fn server_page($account,$args)
+  $visible=$server[$account]
+  if $args.after!=nil then
+    $rows=filter($visible,fn($line)=$line.seq>$args.after)
+    return page($args.chatId,slice($rows,0,$args.limit),$head[$account],len($rows)>$args.limit)
+  end
+  return page($args.chatId,slice($visible,-$args.limit),$head[$account],len($visible)>$args.limit)
+end
+fn model_reply($q,$lose=false,$filed=true)
+  global $server,$head
+  $account=$q.account
+  $args=$q.args
+  if $q.op=="get" then
+    $body={list:[row($args.ids[0],$head[$account],len($server[$account]))]}
+  elif $q.op=="lines" then
+    $body=server_page($account,$args)
+  elif $q.op=="events" then
+    $pages=map($args.seqs,fn($seq)=server_page($account,{chatId:$args.chatId,after:$seq-1,limit:1}))
+    $body={chatId:$args.chatId,pages:$pages,meta:if $args.metadata then {list:[row($args.chatId,$head[$account],len($server[$account]))]} else nil end}
+  elif $q.op=="send" then
+    $stored=filter($server[$account],fn($line)=$line.lineId==$args.lineId)[0]
+    if $stored==nil and $filed then
+      $head[$account]=$head[$account]+1
+      $stored=merge(line($head[$account],"delivered",true),{lineId:$args.lineId,text:$args.text,files:$args.files ?? []})
+      $server[$account]=concat($server[$account],[$stored])
+    end
+    if $stored!=nil then
+      equal([$stored.text,$stored.files],[$args.text,$args.files ?? []])
+      $body={lineId:$stored.lineId,seq:$stored.seq,id:$stored.id,chatId:$args.id,state:$stored.state}
+    end
+  else
+    $body=row($args.chatId,$head[$account],len($server[$account]))
+  end
+  answer_to($q,if $lose then nil else ok($body) end)
+end
+fn drain_model($reverse=false)
+  for $i=1 to 20
+    $jobs=filter(map(values($s.panes),fn($pane)=$pane.running),fn($request)=$request!=nil)
+    if len($jobs)==0 then return end
+    model_reply($jobs[if $reverse then len($jobs)-1 else 0 end])
+  end
+  raise("TEST","The chat model still has a request waiting")
+end
+fn attach_answer($job,$answer)
+  go({kind:"attached",slot:$job.slot,id:$job.id,ticket:$job.ticket,result:$answer})
+end
+
+$seed=20261227
+$cases=if contains(args(),"--full") then 2048 else 128 end
+print("chat pane random seed "..to_string($seed))
+start(true)
+open_chat([line(1)],1)
+$initial=$s
+for $case=1 to $cases
+  $s=$initial
+  $server={a:[line(1)],b:[]}
+  $head={a:1,b:0}
+  if draw(4)!=0 then
+    $next="  Next\n"..to_string(draw(200))
+    go({kind:"draft",text:$next})
+    $head.a=3
+    $server.a=if draw(2)==0 then [line(3)] else [line(1),line(3)] end
+    notice(3)
+    $one=running()
+    go({kind:"open",account:"b",chatId:"c"})
+    $two=running()
+    if draw(2)==0 then
+      model_reply($one,draw(2)==0)
+      model_reply($two)
+    else
+      model_reply($two)
+      model_reply($one,draw(2)==0)
+    end
+    go({kind:"open",account:"a",chatId:"c"})
+    if draw(2)==0 then go({kind:"reconnect",account:"a"}) end
+    drain_model(draw(2)==0)
+    equal(current().draft,$next)
+    equal(current().lines,$server.a)
+    equal(all(values($s.panes),fn($pane)=$pane.running==nil),true)
+    continue
+  end
+  go({kind:"add_file",path:"/tmp/plan.pdf"})
+  $attach=$effects[0]
+  if draw(3)==0 then
+    go({kind:"remove_file",id:$attach.id})
+    attach_answer($attach,ok($file))
+    equal(current().files,[])
+  elif draw(2)==0 then
+    attach_answer($attach,{rc:10})
+    equal(current().files[0].state,"failed")
+    go({kind:"remove_file",id:$attach.id})
+  else
+    attach_answer($attach,ok($file))
+  end
+  $text="  First\n\n"..to_string($case)
+  go({kind:"draft",text:$text})
+  go({kind:"submit",text:$text,lineId:"mine"})
+  $send=running()
+  $next="  Next\n"..to_string(draw(200))
+  go({kind:"draft",text:$next})
+  go({kind:"open",account:"b",chatId:"c"})
+  $other=running()
+  $lose=draw(2)==0
+  $filed=not $lose or draw(2)==0
+  if draw(2)==0 then
+    model_reply($other)
+    model_reply($send,$lose,$filed)
+  else
+    model_reply($send,$lose,$filed)
+    model_reply($other)
+  end
+  $head.a=$head.a+2
+  $server.a=concat($server.a,[line($head.a)])
+  notice($head.a,"line","a")
+  if draw(2)==0 then
+    $server.a=filter($server.a,fn($line)=$line.seq!=1)
+    if draw(2)==0 then notice(1,"line","a") end
+  end
+  if draw(2)==0 then
+    $jobs=filter(map(values($s.panes),fn($pane)=$pane.running),fn($request)=$request!=nil)
+    if len($jobs)>0 then model_reply($jobs[draw(len($jobs))],true) end
+  end
+  go({kind:"open",account:"a",chatId:"c"})
+  if (current().pending ?? {}).state=="unknown" then go({kind:"retry"}) end
+  go({kind:"reconnect",account:"a"})
+  drain_model(draw(2)==0)
+  equal(current().draft,$next)
+  equal(current().pending,nil)
+  equal(map(current().lines,fn($line)=$line.lineId),map($server.a,fn($line)=$line.lineId))
+  equal(map(current().lines,fn($line)=[$line.text,$line.files ?? []]),map($server.a,fn($line)=[$line.text,$line.files ?? []]))
+  equal(len(unique(map(current().lines,fn($line)=$line.lineId))),len(current().lines))
+  equal(all(values($s.panes),fn($pane)=$pane.running==nil),true)
+end
+-- A match that couldn't be loaded is asked for again, not refreshed from an old place.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:900})
+answer_ok({list:[row("c",1000,1000)]})
+answer_ok(page("c",[line(900),line(901)],1000,true))
+equal([current().detached,current().lower,current().upper],[true,899,901])
+go({kind:"open",account:"a",chatId:"c",matchSeq:5})
+fail()
+equal([running(),current().note],[nil,"Couldn’t load the chat."])
+notice(1000,"lines")
+answer_ok({list:[row("c",1000,1000)]})
+equal(running().args,{chatId:"c",around:5,limit:100})
+answer_ok(page("c",[line(4),line(5),line(6)],1000,true))
+equal([map(current().lines,fn($line)=$line.seq),current().upper,current().note,running()],[[5,6],6,"",nil])
+-- A refresh that failed keeps its note while older lines load.
+notice(1000,"lines")
+answer_ok({list:[row("c",1000,1000)]})
+equal(running().purpose,"sync")
+fail()
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().args.before,5)
+answer_ok(page("c",[line(3),line(4)],1000,false))
+equal(current().note,"Couldn’t refresh the chat.")
+-- A new match while a refresh is half way: that refresh ends there.
+notice(1000,"lines")
+answer_ok({list:[row("c",1000,1000)]})
+equal(running().purpose,"sync")
+$late=running()
+go({kind:"open",account:"a",chatId:"c",matchSeq:500})
+answer_to($late,ok(page("c",[line(4),line(5)],1000,true)))
+equal(running().args,{chatId:"c",around:500,limit:100})
+answer_ok(page("c",[line(500),line(501)],1000,true))
+equal([map(current().lines,fn($line)=$line.seq),current().detached,current().scan,running()],[[500,501],true,nil,nil])
+
+-- A refresh beside a match keeps the pane there, and newer lines stay new.
+go({kind:"scroll",at_bottom:true,at_top:false})
+notice(1002)
+answer_ok({chatId:"c",pages:[page("c",[line(1002)],1002)]})
+equal(keys(current().arrivals),["1002"])
+notice(1002,"lines")
+answer_ok({list:[row("c",1002,1002)]})
+answer_ok(page("c",[line(500),line(501),line(502)],1002,true))
+equal([map(current().lines,fn($line)=$line.seq),keys(current().arrivals),current().detached,running()],[[500,501],["1002"],true,nil])
+-- What was on its way when the pane went to the end is dropped, good or bad.
+for $bad in [false,true]
+  go({kind:"open",account:"a",chatId:"c",matchSeq:700})
+  equal(running().args.around,700)
+  $before=current().lines
+  $late=running()
+  go({kind:"newer"})
+  answer_to($late,if $bad then {rc:10,body:{error_code:"CAPABILITY_CHANGED"}} else ok(page("c",[line(700)],1002,true)) end)
+  equal([current().lines,current().loaded,current().capable,current().note],[$before,false,true,""])
+  equal(running().args,{chatId:"c",limit:100})
+  fail()
+  equal([current().note,running()],["Couldn’t load the chat.",nil])
+  -- The button asks again for a chat that didn't load.
+  go({kind:"newer"})
+  equal(running().args,{chatId:"c",limit:100})
+  answer_ok(page("c",[line(1001),line(1002)],1002,false))
+  equal([map(current().lines,fn($line)=$line.seq),current().upper,current().detached,current().note],[[1001,1002],nil,false,""])
+end
+-- A read mark that failed goes again once many lines changed.
+start()
+open_chat([line(1)],1)
+go({kind:"scroll",at_bottom:true,at_top:false})
+go({kind:"focus",focused:true})
+equal(running().args.patch,{readTo:1})
+answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
+equal(running(),nil)
+notice(1,"lines")
+answer_ok({list:[row("c",1,1)]})
+answer_ok(page("c",[line(1)],1))
+equal(running().args.patch,{readTo:1})
+print("chat pane: "..to_string($cases).." random sequences converged")

@@ -1,0 +1,310 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "push.mix"
+include "chat-owner.mix"
+$chat=require("chat.mix")
+$policy=require("chat-view.mix")
+$live=require("chat-live.mix")
+$cap="https://mixviu.ai/jmap/chat"
+$active="local";$box="inbox";$fixture=false;$mode="mail";$rows=[];$revision=0;$status="";$total=0
+$offset=0;$message={id:"mail-1",text:"The open email"};$mail_selection=["mail-1"];$mail_focus="mail-1";$mail_emails=[]
+$wire_running={w1:true,w2:true,w3:true,w4:true}
+$wire_sessions.local={account:"server",api:"https://example.com/jmap",token:"example-token",
+  raw:{eventSourceUrl:"https://example.com/events?types={types}",capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
+$wire_sessions.local.raw.capabilities[$cap]={version:1}
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+$wire_views.local={state:"ready"}
+$entries=[{id:"local",url:"https://example.com",user:"person@example.com"}]
+$boxes=[{id:"inbox",name:"Inbox",role:"inbox",unreadEmails:4,unreadChats:0}]
+$requests=[];$timers={};$catchups=0;$sequence=0
+$ctx={pid:1}
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn compact_date($stamp)
+  return $stamp
+end
+fn gold_rows($mail)
+  return map($mail,fn($row)={key:$wire_item_key.make($active,"mail",$row.id),cells:[$row.subject]})
+end
+fn push_session()
+  return $wire_sessions.local
+end
+fn push_entry()
+  return $entries[0]
+end
+fn push_now()
+  return 1000
+end
+$many=$live.event(json_encode({accountId:"server",chatId:"c",seq:40,what:"lines",notify:false}),"server")
+equal([$many,$live.enqueue({},$many)],[{chatId:"c",seq:40,what:"lines"},{c:{line:true}}])
+fn push_start_catchup($epoch)
+  global $catchups
+  $catchups=$catchups+1
+  push_finished($epoch);push_finished($epoch)
+end
+-- lint: ignore MIX-W2313
+fn viu_http_stream($request)
+  global $requests
+  push($requests,$request)
+  return "stream-"..to_string(len($requests))
+end
+-- lint: ignore MIX-W2313
+fn viu_http_stream_close($id)
+end
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$event)
+  global $timers
+  $timers[$id]=$event
+end
+fn hello()
+  push_event({id:$push.id,kind:"open",status:200,content_type:"text/event-stream"},1000)
+end
+fn row($id,$n)
+  return {id:$id,kind:"pair",topic:"Lunch",peer:{email:"sam@example.com",name:"Sam",available:true},
+    newestAt:date_format(1798329600+$n,"%Y-%m-%dT%H:%M:%SZ",{utc:true}),newestSeq:$n+1,
+    lastSeq:$n+1,lines:1,unread:1,muted:false,archived:false,starred:false,stuck:nil,matchSeq:nil}
+end
+fn populate($page_size)
+  global $wire_data,$mail_emails,$total,$rows,$chat_state,$mail_selection,$mail_focus,$wire_pending,$wire_waiting
+  $mail_emails=[];$ids=[];$chats={}
+  for $i=1 to $page_size-10
+    $id="mail-"..to_string($i)
+    push($ids,$id)
+    push($mail_emails,{id:$id,subject:"Email",receivedAt:"2026-12-27T04:00:00Z"})
+  end
+  for $i=10 to 1 step -1
+    $id="email-chat-"..to_string($i)
+    push($ids,$id)
+    $chats[$id]=row("chat-"..to_string($i),$i)
+  end
+  $total=$page_size
+  $mail_selection=["mail-1"];$mail_focus="mail-1"
+  $wire_data.local={message:$message,box:"inbox",boxes:$boxes,total:$total,emails:$mail_emails,
+    mixed:{ids:$ids,chats:$chats,position:0,total:$total,queryState:"page"},
+    list_args:{mailbox:"inbox",chat_show:"all",sort:"receivedAt",ascending:false,limit:$page_size}}
+  $rows=require("item-list.mix").rows("local",$wire_data.local.mixed,gold_rows($mail_emails),fn($x)=$x)
+  $wire_pending={};$wire_waiting=[]
+  $chat_state=$chat.new()
+  $key=$chat.key("local","chat-1")
+  $chat_state.panes[$key]=$chat.pane("local","chat-1")
+  $chat_state.panes[$key].draft="Half a draft"
+end
+fn tick_chat($account,$id,$seq)
+  push_event({id:$push.id,kind:"event",event:"chat",
+    data:json_encode({accountId:$account,chatId:$id,seq:$seq,what:"line",notify:true})},1000)
+end
+fn complete_live($server_rows)
+  $id=$wire_waiting[len($wire_waiting)-1]
+  $job=$wire_pending[$id]
+  equal($job.command,"chat.live")
+  $items=map($job.args.args.ids,fn($id)=$server_rows[$id])
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{meta:{list:$items},mailbox:{id:"inbox",role:"inbox",unreadEmails:4,unreadChats:10}}}})
+end
+
+push_sync("local",true,1000)
+equal(ends_with($requests[0].url,"Mailbox%2CEmail%2CEmailDelivery%2CChat"),true)
+hello()
+equal($catchups,1)
+tick_chat("wrong","chat-1",3)
+equal($chat_live.queued,{})
+for $page_size in [20,100]
+  populate($page_size)
+  $job_base=$wire_sequence
+  $expect={}
+  for $burst=1 to 20
+    for $i=1 to 10
+      $n=$burst*10+$i
+      $id="chat-"..to_string($i)
+      $expect[$id]=row($id,$n)
+      tick_chat("server",$id,$n)
+    end
+    chat_live_timer($timers["email-chat-events"])
+    complete_live($expect)
+  end
+  equal($wire_sequence-$job_base,20)
+  equal(map(slice($rows,-10),fn($r)=$r.key),
+    map(reverse(sort_by(values($expect),fn($r)=$r.newestSeq)),fn($r)=$chat.key("local",$r.id)))
+  equal($wire_data.local.message,$message)
+  equal($message.text,"The open email")
+  equal([$mail_selection,$mail_focus],[["mail-1"],"mail-1"])
+  equal($chat_state.panes[$chat.key("local","chat-1")].draft,"Half a draft")
+  equal([$wire_views.local.unread,$wire_data.local.unread_chats],[14,10])
+  equal($chat_live.running,nil)
+  equal($chat_live.queued,{})
+  $before=$wire_sequence
+  for $second=1 to 60
+    chat_live_ready()
+    if $second%30==0 then push_event({id:$push.id,kind:"alive"},1000+$second) end
+  end
+  equal($wire_sequence,$before)
+  print("chat live: 200 lines, page size "..to_string($page_size)..", 20 batched requests, zero page rereads")
+end
+
+-- A change can bring a chat onto the first page or leave a hole after removal.
+populate(20)
+$page=$wire_data.local.mixed
+$view=$wire_data.local.list_args
+equal($live.reconcile($page,$view,$mail_emails,[row("off-page",0)],{"off-page":{line:true}}).refresh,false)
+equal($live.reconcile($page,$view,$mail_emails,[row("new-top",20000)],{"new-top":{line:true}}).refresh,true)
+$removed=$live.reconcile($page,$view,$mail_emails,[],{"chat-1":{line:true}})
+equal([$removed.page.total,len($removed.page.ids),$removed.refresh],[19,19,false])
+equal($live.reconcile($page,merge($view,{query:"lunch"}),$mail_emails,[row("chat-1",13)],{"chat-1":{line:true}}).refresh,true)
+
+-- Changes in hundreds of chats become one read of the list, not a queue with one entry for each.
+populate(20)
+for $i=1 to 200 tick_chat("server","crowd-"..to_string($i),$i) end
+equal([len(keys($chat_live.queued)),$chat_live.refresh],[200,false])
+tick_chat("server","crowd-201",201)
+equal([$chat_live.queued,$chat_live.refresh],[{},true])
+$asked=len($wire_waiting)
+chat_live_timer($timers["email-chat-events"])
+equal(map(slice($wire_waiting,$asked),fn($id)=$wire_pending[$id].command),["email.list","email.mailboxes"])
+equal([$chat_live.queued,$chat_live.refresh,$chat_live.running],[{},false,nil])
+
+-- Pending batches absorb later events, and opening a stream after reconnect
+-- asks for the pane's range in addition to the ordinary list and counts.
+populate(20)
+tick_chat("server","chat-1",99)
+chat_live_timer($timers["email-chat-events"])
+tick_chat("server","chat-2",99)
+tick_chat("server","chat-2",100)
+equal(keys($chat_live.queued),["chat-2"])
+complete_live({"chat-1":row("chat-1",99)})
+equal($chat_live.armed,true)
+chat_live_timer($timers["email-chat-events"])
+complete_live({"chat-2":row("chat-2",100)})
+equal($chat_live.running,nil)
+$slot=$chat.key("local","chat-1")
+$chat_state.active=$slot
+$chat_state.panes[$slot].meta_due=false
+$chat_state.panes[$slot].loaded=true
+push_reset("local",1000);push_open(1000);hello()
+equal($catchups,2)
+$pane_job=$wire_pending[$wire_waiting[len($wire_waiting)-1]]
+equal($pane_job.args.request.purpose,"meta")
+chat_owner_answer($pane_job.args.request,{rc:0,body:{list:[row("chat-1",100)]}})
+equal($chat_state.panes[$slot].running.purpose,"sync")
+
+-- Behind the Calendar the open chat still takes its lines, and reads none.
+$chat_state.panes[$slot]=merge($chat.pane("local","chat-1"),{available:true,loaded:true,meta_due:false,bottom:true})
+$mode="calendar"
+tick_chat("server","chat-1",101)
+equal($chat_state.panes[$slot].running.args.seqs,[101])
+$seen={seq:101,lineId:"hidden",id:"hidden-copy",state:"delivered",mine:false,at:"2026-12-27T00:00:30Z",text:"Hidden"}
+chat_owner_answer($chat_state.panes[$slot].running,{rc:0,body:{chatId:"chat-1",pages:[{chatId:"chat-1",lines:[$seen],lastSeq:101,more:false}]}})
+equal(map($chat_state.panes[$slot].lines,fn($line)=$line.text),["Hidden"])
+if ($chat_state.panes[$slot].running ?? {}).purpose=="read" then
+  equal(chat_owner_read_current($chat_state.panes[$slot].running),false)
+  chat_owner_answer($chat_state.panes[$slot].running,{rc:10,body:{error_code:"NOT_FOCUSED"}})
+end
+equal($chat_state.panes[$slot].running,nil)
+chat_owner_shown()
+$mode="mail"
+chat_owner_shown()
+equal($chat_state.panes[$slot].running.purpose,"read")
+equal(chat_owner_read_current($chat_state.panes[$slot].running),true)
+$before=$wire_sequence
+chat_owner_shown()
+equal($wire_sequence,$before)
+
+-- Select all after a live line: the list is read again, and only then acted on.
+populate(20)
+$chat_live.queued={};$chat_live.armed=false;$chat_live.running=nil
+tick_chat("server","chat-2",101)
+chat_live_timer($timers["email-chat-events"])
+complete_live({"chat-2":row("chat-2",101)})
+equal($wire_data.local.mixed.stale,true)
+$mail_everything=false
+$wire_data.local.select_waiting=true
+wire_refresh_list("local")
+$id=$wire_waiting[len($wire_waiting)-1]
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"No answer"}}})
+equal([$wire_data.local.select_waiting,$wire_data.local.mixed.stale],[false,true])
+$wire_data.local.select_state="page";$wire_data.local.select_waiting=true
+wire_refresh_list("local")
+$id=$wire_waiting[len($wire_waiting)-1]
+equal($wire_pending[$id].purpose,"refresh-list")
+$fresh=merge(delete($wire_data.local.mixed,"stale"),{queryState:"newer"})
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{emails:$mail_emails,total:$total,offset:0,mixed:$fresh}}})
+equal([$wire_data.local.select_waiting,$wire_data.local.select_state,$wire_data.local.mixed.stale],[false,"newer",nil])
+
+-- A failed batch reads the list again once, and doesn’t repeat by itself.
+populate(20)
+$chat_live.queued={};$chat_live.armed=false;$chat_live.running=nil
+tick_chat("server","chat-2",102)
+chat_live_timer($timers["email-chat-events"])
+$id=$wire_waiting[len($wire_waiting)-1]
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:10,body:{error_code:"CHAT_TRANSPORT"}}})
+equal([$chat_live.refresh,$chat_live.armed],[true,true])
+$before=$wire_sequence
+chat_live_timer($timers["email-chat-events"])
+equal([$chat_live.refresh,$chat_live.armed,$chat_live.queued],[false,false,{}])
+equal(contains(map(values($wire_pending),fn($job)=$job.purpose),"refresh-list"),true)
+equal($wire_sequence-$before<=2,true)
+
+fn ready_pane($account)
+  $s=$chat.new()
+  $s.active=$chat.key($account,"chat-shared")
+  $p=$chat.pane($account,"chat-shared")
+  $p.available=true;$p.loaded=true;$p.meta_due=false
+  $s.panes[$s.active]=$p
+  return $s
+end
+fn answered($s,$effect,$body)
+  return $chat.update_pane($s,{kind:"answer",slot:$effect.slot,ticket:$effect.ticket,result:{rc:0,body:$body}},1000).state
+end
+$sender=ready_pane("sender")
+$peer=ready_pane("peer")
+$out=$chat.update_pane($sender,{kind:"submit",lineId:"same-line",text:"Hello"},1000)
+$send=filter($out.effects,fn($e)=$e.kind=="request")[0]
+$sender=answered($out.state,$send,{chatId:"chat-shared",id:"sender-copy",lineId:"same-line",seq:1,state:"delivered"})
+$wake=$chat.update_pane($peer,{kind:"event",account:"peer",chatId:"chat-shared",seq:9,what:"line"},1000)
+$get=filter($wake.effects,fn($e)=$e.kind=="request")[0]
+equal($get.args.seqs,[9])
+$line={seq:9,lineId:"same-line",id:"peer-copy",state:"delivered",mine:false,at:"2026-12-27T00:00:30Z",text:$send.args.text}
+$peer=answered($wake.state,$get,{chatId:"chat-shared",pages:[{chatId:"chat-shared",lines:[$line],lastSeq:9,more:false}]})
+for $window in [$sender,$peer]
+  $lines=$window.panes[$window.active].lines
+  equal(map($lines,fn($line)=[$line.text,$line.state]),[["Hello","delivered"]])
+end
+print("chat live: both copies delivered, reconnect and 60 seconds idle pass")
+
+-- The server now offers groups: the next answer brings the new session, whatever job it was for.
+fn ask()
+  wire_start("email.mailboxes",{account:"local"},nil,"boxes")
+  return $wire_waiting[len($wire_waiting)-1]
+end
+fn answer_with($id,$session)
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{mailboxes:$boxes},session:$session}})
+end
+$wire_pending={};$wire_waiting=[]
+$before=$wire_sessions.local;$grown=$before
+$grown.raw.accounts.server.accountCapabilities[$cap]={maySend:true,groupMembers:6}
+chat_owner_session("local");equal($chat_state.groups,false)
+$early=ask();$job=ask()
+answer_with($job,$grown)
+equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
+-- A job from before that answer hands back the session it started with.
+answer_with($early,$before)
+equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
+-- Nor does one that read the session itself, or that brings an older token.
+$early=ask();$late=ask();$renewed=merge($grown,{token:"renewed"})
+answer_with($early,$renewed);answer_with($late,merge($before,{token:"older"}))
+equal($wire_sessions.local,$renewed);$grown=$renewed
+-- And the server can take groups back.
+answer_with(ask(),$before)
+equal([$wire_sessions.local,$chat_state.groups],[$before,false])
+-- Two jobs read it at once and one of them met the old page, or none: its note does not keep
+-- the new session out, in either order. A job that noted nothing leaves the notes alone.
+for $note in [{seen_state:"two"},{retry_at:5}]
+  $wire_sessions.local=$before;$noted=merge($before,$note)
+  $first=ask();$second=ask();$plain=ask()
+  answer_with($first,$noted);answer_with($plain,$before);equal($wire_sessions.local,$noted)
+  answer_with($second,$grown);equal($wire_sessions.local,$grown)
+  $wire_sessions.local=$before;$first=ask();$second=ask()
+  answer_with($second,$grown);answer_with($first,$noted);equal($wire_sessions.local,$grown)
+end
+print("a session that was read again reaches the chat, and an older answer does not undo it")

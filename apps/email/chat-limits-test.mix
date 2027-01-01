@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What the chat pane keeps when lines come faster than anybody reads them.
+-- lint: ignore MIX-W2401
+include "tests/fixtures/chat-limits-fixture.mix"
+
+-- Somebody sends far more than anybody reads. Scrolled up, the pane keeps its place and a limited list.
+scrolled_up(290)
+arrive(291,340)
+equal([len(current().lines),chat_last(),current().upper,current().detached],[301,301,301,true])
+equal([len(keys(current().arrivals)),shown().newer.properties.text],[50,"New lines (50)"])
+arrive(341,404)
+equal([len(keys(current().arrivals)),shown().newer.properties.text,shown().has_newer],[100,"New lines (99+)",true])
+go({kind:"newer"})
+equal(running().args,{chatId:"c",limit:100})
+answer_ok(page("c",rows(501,600),600,true))
+equal([len(current().lines),chat_last(),current().detached,shown().has_newer],[100,600,false,false])
+
+-- My own lines from another machine are held the same way.
+scrolled_up(298)
+for $i=299 to 304
+  notice($i)
+  answer_ok({chatId:"c",pages:[page("c",[line($i,"delivered",true)],$i)]})
+end
+equal([len(current().lines),current().upper,current().detached],[301,301,true])
+go({kind:"newer"})
+answer_ok(page("c",rows(501,600),600,true))
+
+-- At the end of the chat the list stays short and live, however many arrive.
+go({kind:"scroll",at_bottom:true,at_top:false})
+arrive(601,650)
+arrive(651,700)
+equal([len(current().lines),chat_last(),current().detached,len(keys(current().arrivals))],[100,700,false,0])
+
+-- More changes than fit one request during an answer: one refresh, not a request for each.
+start()
+open_chat(rows(1,2),2)
+go({kind:"scroll",at_bottom:false,at_top:false})
+notice(3)
+for $i=4 to 67 notice($i) end
+equal([len(keys(current().events)),current().reload],[64,false])
+notice(68)
+equal([len(keys(current().events)),current().reload],[0,true])
+answer_ok({chatId:"c",pages:[page("c",[line(3)],68)]})
+answer_ok({list:[row("c",68,68)]})
+equal([running().purpose,running().args.after],["sync",0])
+answer_ok(page("c",rows(1,68),68))
+equal([len(current().lines),running()],[68,nil])
+
+-- Lines I send while scrolled up count towards the limit as well.
+scrolled_up(300)
+$s.panes[$s.active].pending={lineId:"line-301",seq:301,mine:true,text:"Line 301",files:[],state:"waiting",at_ms:$epoch}
+notice(301)
+$mine=line(301,"delivered",true)
+answer_ok({chatId:"c",pages:[page("c",[$mine],301)]})
+equal([current().pending,len(current().lines),current().detached],[nil,301,true])
+bottom()
+last_page(concat(rows(202,300),[$mine]),301)
+print("chat limits: held place and many changes pass")

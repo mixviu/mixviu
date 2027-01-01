@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Coming back down to the end of a chat while a refresh is under way.
+-- lint: ignore MIX-W2401
+include "tests/fixtures/chat-limits-fixture.mix"
+
+-- My line waits without a receipt, and the refresh that will find it is under way. Coming down lets the refresh
+-- end first: the last page does not have that line.
+fn returning($mine,$running)
+  held(400)
+  if $mine then $s.panes[$s.active].pending={lineId:"mine",mine:true,text:"Mine",files:[],state:"unknown",at_ms:$epoch,expired:true} end
+  notice(400,"lines")
+  if not $running then bottom() end
+  answer_ok({list:[row("c",600,600)]})
+  if $running then
+    equal([running().purpose,running().args.after],["sync",0])
+    bottom()
+    answer_ok(page("c",my_rows(1,100),600,true))
+  end
+end
+fn my_rows($from,$to)=map(rows($from,$to),fn($line)=if $line.seq==50 then merge($line,{lineId:"mine",mine:true,text:"Mine"}) else $line end)
+for $running in [true,false]
+  returning(true,$running)
+  while running().purpose=="sync"
+    $from=running().args.after
+    answer_ok(page("c",my_rows($from+1,$from+100),600,true))
+  end
+  equal([current().pending,current().detached],[nil,true])
+  last_page(rows(501,600),600)
+  -- With nothing of mine on its way the last page replaces all that the refresh would have read.
+  returning(false,$running)
+  last_page(rows(501,600),600)
+end
+
+-- That refresh can fail, or New lines can end it. My line was in what had come, and the last page is still asked for.
+returning(true,true)
+$waits=running()
+go({kind:"newer"})
+equal([current().pending,current().scan,current().detached],[nil,nil,true])
+answer_to($waits,ok(page("c",my_rows(101,200),600,true)))
+last_page(rows(501,600),600)
+returning(true,true)
+fail()
+equal([running().purpose,current().pending],["tail",nil])
+answer_ok(page("c",rows(501,600),600,true))
+equal([current().detached,running()],[false,nil])
+
+-- A refresh that stops early offers New lines even when the details don't name any.
+scrolled_up(400)
+notice(500,"lines")
+answer_ok({list:[row("c",400,400)]})
+for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),500,true)) end
+equal([current().detached,current().upper,len(keys(current().arrivals)),shown().has_newer],[true,400,0,true])
+bottom()
+last_page(rows(401,500),500)
+print("chat limits: back down during a refresh pass")

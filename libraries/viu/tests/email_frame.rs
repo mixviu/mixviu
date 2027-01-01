@@ -20,6 +20,125 @@ fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     timed_runtime(Default::default())
 }
 
+#[test]
+#[ignore = "release timing of the Email page and redraw"]
+fn one_thousand_messages_page_and_redraw() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.stream
+  $page=$event.args.page
+  if $event.args.setup then
+    $active="desk";$box="in";$connected=true;$mailbox="Inbox"
+    $boxes=[{id:"in",name:"Inbox",role:"inbox"}]
+    $entries=[{id:"desk",name:"Email",url:"https://example.test",user:"user@example.test",enabled:true}]
+    $wire_views.desk={state:"ready"};$wire_generations.desk=1
+    $wire_list_targets.desk="stream"
+    $body=$one_list_wire.project($page,[])
+    $wire_data.desk={box:$box,boxes:$boxes,one_list:$page,one_list_base:"stream",items:$body.items,emails:$body.emails}
+    $mail_emails=$body.emails
+    $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
+  else
+    $job={account:"desk",entry:$entries[0],generation:1,purpose:"item-page",args:{mailbox:"in",item_base:"stream",item_side:"past",cursor:$event.args.cursor}}
+    one_list_page_completed($job,{rc:0,body:$one_list_wire.project($page,[])})
+  end
+  publish_email()
+end
+"#);
+    let (_home, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let mail = |n: usize, title: &str| {
+        json!({
+            "id": format!("mail-{n}"), "kind": "mail", "at": 1_798_610_000_000u64 - n as u64 * 60_000,
+            "title": title, "who": [{"name":"Alex Example","email":"alex@example.test"}], "unread": n % 3 == 0
+        })
+    };
+    let reply = |rows: Vec<Value>, cursor: &str| {
+        json!({
+            "accountId":"server","now":1_798_610_000_000u64,"past":{"rows":rows,"cursor":cursor,"total":1200},
+            "ahead":{"rows":[],"total":0},"states":{"Email":"1"}
+        })
+    };
+    let ctx = egui::Context::default();
+    viu::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let draw = |view: &mut viu::view::SceneView| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 740.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        output.drop_without_applying_deltas();
+        assert!(view.current_revision_drawn());
+    };
+    for size in [500, 750, 1_000] {
+        let mut timings = Vec::new();
+        for run in 0..5 {
+            let warm = reply(
+                (0..size - 50)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "next",
+            );
+            runtime
+                .event("test.stream".into(), json!({"setup":true,"page":warm}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
+            draw(&mut view);
+            let next = reply(
+                (size - 50..size)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "older",
+            );
+            let started = std::time::Instant::now();
+            runtime
+                .event("test.stream".into(), json!({"cursor":"next","page":next}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let returned = started.elapsed();
+            assert_eq!(
+                model["values"]["emails"]["rows"].as_array().unwrap().len(),
+                size
+            );
+            view.apply_model(model).unwrap();
+            let page_applied = started.elapsed();
+            draw(&mut view);
+            let page = started.elapsed();
+            let mut changed = view.model().clone();
+            changed["values"]["emails"]["rows"][2]["cells"][2] =
+                json!(format!("Tomorrow 18:{:02}", 50 + run));
+            let started = std::time::Instant::now();
+            view.apply_model(changed).unwrap();
+            let applied = started.elapsed();
+            draw(&mut view);
+            timings.push((
+                returned.as_secs_f64() * 1000.0,
+                page.as_secs_f64() * 1000.0,
+                page_applied.as_secs_f64() * 1000.0,
+                applied.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0,
+            ));
+        }
+        println!(
+            "EMAIL_{size}_MS (email model, page to frame, page applied, changed model apply, changed row to frame): {timings:?}"
+        );
+    }
+}
+
 fn timed_runtime(timers: viu::timers::Timers) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -434,7 +553,7 @@ on test.blank
   composer_close($key);$out.cleared={open:$composers[$key]!=nil,draft:exists($path)}
   $key=test_open();$path=test_draft($key);$composers[$key].body=" \n";$composers[$key].to="  "
   composer_close($key);$out.no_signature={open:$composers[$key]!=nil,draft:exists($path)}
-  for $field in ["to","cc","bcc","subject","body"]
+  for $field in ["to","cc","bcc","reply_to","subject","body"]
     $key=test_open();$composers[$key][$field]="x"
     composer_close($key);$out[$field]=$composers[$key].confirm;composer_close($key,"discard")
   end
@@ -451,7 +570,7 @@ on test.blank
   $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
   $key=test_open();$path=test_draft($key)
   $entries=[];composer_reconcile();$out.aside={offered:len($compose_restore),draft:exists($path)}
-  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:nil}]}]
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:"answers@example.test"}]}]
   $key=composer_open({from:"two@example.test"}).body.window;$composers[$key].revision=1;composer_save($key);$path=test_draft($key)
   $out.second_signature=$composers[$key].body;composer_close($key);$out.second={open:$composers[$key]!=nil,draft:exists($path)}
   publish_email();reply(0,json_encode($out))
@@ -472,6 +591,7 @@ end
         "to",
         "cc",
         "bcc",
+        "reply_to",
         "subject",
         "body",
         "attachment",
@@ -528,6 +648,141 @@ end
             .count();
         assert_eq!(autosaves, usize::from(!gone), "account gone: {gone}");
     }
+}
+
+/// A message can be typed into at once: the first empty field has the keyboard,
+/// or the text when both are filled in, with the caret where an answer goes.
+#[test]
+fn a_message_puts_the_keyboard_where_typing_starts() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+fn test_focus($a)=test_focus_in(composer_open($a).body.window)
+fn test_parked($a)
+  global $composers
+  $key=composer_open($a).body.window;$composers[$key].parked=true
+  return test_focus_in($key)
+end
+fn test_restored($d)
+  global $compose_restore
+  $compose_restore=[merge({id:"kept",account:"a",cc:"",bcc:"",body:"Kept",attachments:[]},$d)]
+  return test_focus_in(composer_restore_answer("restore").body.window)
+end
+fn test_focus_in($key)
+  $id=$composers[$key].draft_id
+  $all=[]
+  $m=composer_models({})
+  for $w in filter(concat($m.native_windows,[$m.native_root]),fn($w)=$w!=nil)
+    $h=$w.model.headers.initial
+    if $h.identity==$id then $all=[map(filter($h.fields,fn($f)=$f.focus==true),fn($f)=$f.id),$h.focus_instance==$id];$n=$w.model.native_focus;if $n!=nil then push($all,[$n.id,$n.selection,$n.serial==$id]) end end
+  end
+  composer_close($key,"discard")
+  return $all
+end
+on test.focus
+  $reply={to:["x@example.test"],subject:"Re: Hello",body:"Zoë wrote:\n> Hi\n\n\n",reply_quote:"Zoë wrote:\n> Hi"}
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"}),test_focus(merge($reply,{reply_position:"above"})),test_focus(merge($reply,{reply_position:"below"})),test_restored({to:"",subject:"Hello"}),test_restored({to:"x@example.test",subject:"Hello"}),test_parked($reply)]))
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    runtime.event("test.focus".into(), json!({})).unwrap();
+    let body = complete(&runtime, &rx).reply.unwrap().body;
+    assert_eq!(
+        body,
+        json!([
+            [["to"], true],
+            [["subject"], true],
+            [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [17, 17], true]],
+            [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true]
+        ])
+    );
+}
+
+/// The autosave removes the file of a message whose every field was cleared, so
+/// a crash after that does not offer an empty draft at the next start.
+#[test]
+fn a_cleared_message_leaves_no_autosaved_draft() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+$test_key=nil
+on test.edit
+  if $test_key==nil then
+    $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+    $test_key=composer_open({}).body.window
+  end
+  composer_intent({window:$test_key,id:"compose-body",action:"edit",value:$event.args.body})
+  if $event.args.sending then $composers[$test_key].attempt={submission:"unknown"} end
+  publish_email();reply(0,json_encode({window:$test_key}))
+end
+on test.draft
+  reply(0,json_encode({draft:exists(composer_draft_path($composers[$test_key])),error:$composers[$test_key].error}))
+end
+fn test_draft($key)=exists(composer_draft_path($composers[$key]))
+on test.attachment
+  $path=$event.args.path;$key=composer_open({}).body.window;$out=[]
+  for $how in ["remove","clear"]
+    $rc=composer_attachments("email.compose.attachment.add",{window:$key,paths:[$path]}).rc;$out=concat($out,[$rc,test_draft($key)])
+    $rc=if $how=="remove" then composer_attachments("email.compose.attachment.remove",{window:$key,path:$path}).rc else composer_command($key,"compose.attachments.clear").rc end
+    $out=concat($out,[$rc,test_draft($key)])
+  end
+  reply(0,json_encode({out:$out}))
+end
+"#);
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    for (body, sending, kept) in [
+        ("Hello", false, true),
+        ("", false, false),
+        ("", false, false),
+        ("Again", false, true),
+        // A send whose outcome is not known is kept, whatever the fields say.
+        ("", true, true),
+    ] {
+        runtime
+            .event("test.edit".into(), json!({"body":body,"sending":sending}))
+            .unwrap();
+        let window = complete(&runtime, &rx).reply.unwrap().body["window"].clone();
+        runtime
+            .event(
+                "viu.timer".into(),
+                json!({"timer":"draft","value":{"kind":"draft","window":window}}),
+            )
+            .unwrap();
+        complete(&runtime, &rx);
+        runtime.event("test.draft".into(), json!({})).unwrap();
+        let state = complete(&runtime, &rx).reply.unwrap().body;
+        let expected = json!({"draft":kept,"error":null});
+        assert_eq!(state, expected, "{body:?}, sending: {sending}");
+    }
+    // The only attachment removed, by its own button and by the menu.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    runtime
+        .event("test.attachment".into(), json!({"path":path}))
+        .unwrap();
+    assert_eq!(
+        complete(&runtime, &rx).reply.unwrap().body["out"],
+        json!([0, true, 0, false, 0, true, 0, false])
+    );
 }
 
 #[test]
@@ -661,9 +916,20 @@ end
         panes <= status + 1.0,
         "the compact pane ends at {panes}, the status line starts at {status}"
     );
-    assert!(view.geometry["places-pane"].width() > 150.0);
-    assert!(view.geometry["message-list"].width() > 400.0);
-    assert!(view.geometry["reader-pane"].width() > 300.0);
+    // Folders, list and reader start at 20, 30 and 50 percent of the window.
+    // Each part measured here is a little narrower than its pane.
+    let whole = view.geometry["workspace"].width();
+    for (id, share) in [
+        ("places-pane", 0.2),
+        ("message-list", 0.3),
+        ("reader-pane", 0.5),
+    ] {
+        let got = view.geometry[id].width() / whole;
+        assert!(
+            (share - 0.05..share + 0.01).contains(&got),
+            "{id} has {got} of {whole} points, not {share}"
+        );
+    }
     assert!(view.geometry.contains_key("emails"));
     assert!(
         view.geometry
@@ -1004,6 +1270,52 @@ fn email_empty_frame_draws_and_primary_button_keeps_native_intent() {
         overlays.geometry["email-help"].height() > 400.0,
         "shortcut rows were not drawn"
     );
+}
+
+#[test]
+fn email_keeps_pane_shares_and_leaves_the_old_ones_alone() {
+    // `places` and `reader` beside `panes` changed by themselves once.
+    for (ui, places, reader) in [
+        ("{}", 0.2, 0.625),
+        ("{places: 0.11, reader: 0.3}", 0.2, 0.625),
+        (
+            "{places: 0.11, reader: 0.3, panes: {places: 0.25, reader: 0.5}}",
+            0.25,
+            0.5,
+        ),
+    ] {
+        let (root, mut runtime, rx) = isolated_runtime();
+        let dir = root.path().join("email/config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.conf.mix"),
+            format!("schema_version: 2\nui: {ui}\n"),
+        )
+        .unwrap();
+        let mut program = Bundle::load(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+            &[],
+        )
+        .unwrap()
+        .program;
+        program.source.push_str(
+            "\non test.panes\n  reply(0,json_encode({allowed:$config_save_allowed,ui:config_value().ui}))\nend\n",
+        );
+        runtime.load(program).unwrap();
+        complete(&runtime, &rx);
+        runtime.event("test.panes".into(), json!({})).unwrap();
+        let body = complete(&runtime, &rx).reply.unwrap().body;
+        assert_eq!(body["allowed"], true, "{ui}");
+        let saved = &body["ui"]["panes"];
+        for (name, want) in [("places", places), ("reader", reader)] {
+            let got = saved[name].as_f64().unwrap();
+            assert!((got - want).abs() < 1e-9, "{ui}: {name} is {got}");
+            assert!(
+                body["ui"].get(name).is_none(),
+                "{ui}: {name} is saved twice"
+            );
+        }
+    }
 }
 
 #[test]

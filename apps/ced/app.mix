@@ -162,8 +162,7 @@ on viu.job.completed
       if $job.kind=="open" then
         if $job.payload.placeholder then $state.placeholder=nil end
         $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body
-        if $state.launch_focus==$job.payload.document then $state.launch_focus=nil end
-        if $state.restore_selection!=nil then $state.restore_selection=delete($state.restore_selection,$job.payload.document) end
+        $state=$ced_core.open_failed($state,$job.payload.document)
         if $state.replace_owed then $state=$ced_core.replace_last_tab($state) end
       end
       if $job.kind=="close" then

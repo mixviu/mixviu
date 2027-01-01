@@ -44,48 +44,51 @@ pub fn register(
             match event {
                 smithay::backend::session::Event::PauseSession => {
                     handover::pause(|| {
-                    kms::seat::lifecycle::pause::release(state, recorder::interface::stop_and_discard, |state| {
-                    if let Some(primary) = ctx_ref.outputs.first() {
-                        headless::wire::follow_output(primary.output.clone());
-                    }
-                    // KMS exclusivity and its rescue timers have no authority
-                    // over the render-node desk's damage-driven schedule.
-                    state.state.redraw.set_pacing_gate(protocols::tearing::gate::Gate::Off);
-                    protocols::tearing::gate::set_governed(false);
-                    crate::wire::watchdog::disarm(&state.loop_handle, &mut ctx_ref.watchdog);
-                    crate::render::execute::blank::release(ctx_ref);
-                    for pipe in &mut ctx_ref.outputs {
-                        pipe.submission.cancel("session paused");
-                        crate::render::execute::late_latch::cancel(pipe);
-                        pipe.late_latch = Default::default();
-                        state.state.redraw.release(&world::state::output_key(&pipe.output));
-                    }
-                    transition(state, false);
-                    world::comp::scenes::pointer_motion(state, None);
-                    info!("Session paused (TTY switch away)");
-                    // Drain copies already waiting behind a flip that can no
-                    // longer complete, through the capture-only render path.
-                    state.state.redraw.wake();
+                        if let Some(primary) = ctx_ref.outputs.first() {
+                            headless::wire::follow_output(primary.output.clone());
+                        }
+                        // KMS exclusivity and its rescue timers have no authority
+                        // over the render-node desk's damage-driven schedule.
+                        state
+                            .state
+                            .redraw
+                            .set_pacing_gate(protocols::tearing::gate::Gate::Off);
+                        protocols::tearing::gate::set_governed(false);
+                        crate::wire::watchdog::disarm(&state.loop_handle, &mut ctx_ref.watchdog);
+                        crate::render::execute::blank::release(ctx_ref);
+                        for pipe in &mut ctx_ref.outputs {
+                            pipe.submission.cancel("session paused");
+                            crate::render::execute::late_latch::cancel(pipe);
+                            pipe.late_latch = Default::default();
+                            state
+                                .state
+                                .redraw
+                                .release(&world::state::output_key(&pipe.output));
+                        }
+                        transition(state, false);
+                        world::comp::scenes::pointer_motion(state, None);
+                        info!("Session paused (TTY switch away)");
+                        // Drain copies already waiting behind a flip that can no
+                        // longer complete, through the capture-only render path.
+                        state.state.redraw.wake();
 
-                    // The legacy GPU recorder may own scanout-backed entries.
-                    // Retire it BEFORE any KMS buffer/plane release. Bus recording
-                    // (recorder::bus in the recording feature) owns copied frames.
+                        // The keys-up for anything held at switch time will be
+                        // consumed by the other VT — release keys and buttons now.
+                        crate::wire::input::release_held(state);
 
-                    // The keys-up for anything held at switch time will be
-                    // consumed by the other VT — release keys and buttons now.
-                    crate::wire::input::release_held(state);
-
-                    // Release every live pipe's CRTC/planes NOW, while the device is
-                    // still active. Once `pause()` below flips it inactive, smithay's
-                    // surface `Drop` skips its disabling commit
-                    // (`AtomicDrmSurface::drop` early-returns on `!active`), so any pipe
-                    // torn down from here on leaves its CRTC configured in the kernel.
-                    // This is the last point a modeset can still be committed; the
-                    // resume path re-enables via `queue_frame`.
-                    for p in ctx_ref.outputs.iter() {
-                        if let Some(o) = p.drm_output.as_ref()
-                            && let Err(e) = handover::run(vec![handover::pipe("CrtcClear", p)], ||
-                                kms::scanout::surface::output::clear(o))
+                        // Release every live pipe's CRTC/planes NOW, while the device is
+                        // still active. Once `pause()` below flips it inactive, smithay's
+                        // surface `Drop` skips its disabling commit
+                        // (`AtomicDrmSurface::drop` early-returns on `!active`), so any pipe
+                        // torn down from here on leaves its CRTC configured in the kernel.
+                        // This is the last point a modeset can still be committed; the
+                        // resume path re-enables via `queue_frame`.
+                        for p in ctx_ref.outputs.iter() {
+                            if let Some(o) = p.drm_output.as_ref()
+                                && let Err(e) =
+                                    handover::run(vec![handover::pipe("CrtcClear", p)], || {
+                                        kms::scanout::surface::output::clear(o)
+                                    })
                             {
                                 warn!(
                                     "pause: clearing connector={:?} crtc={:?} failed: {e} — its \
@@ -95,32 +98,39 @@ pub fn register(
                                     p.connector, p.crtc
                                 );
                             }
-                    }
+                        }
 
-                    // Pause protocol: display first, then input (seat.lifecycle).
-                    let manager = ctx_ref.drm_output_manager.clone();
-                    let libinput = &mut ctx_ref.libinput_context;
-                    kms::seat::lifecycle::pause::pause(
-                        || {
-                            kms::scanout::surface::output::pause(
-                                &mut manager.borrow_mut(),
-                            );
-                            handover::point("DisplayPaused");
-                        },
-                        || {
-                            libinput.suspend();
-                            ctx_ref.libinput_dispatch.set(true);
-                            handover::point("InputSuspended");
-                        },
-                    );
+                        // Pause protocol: display first, then input (seat.lifecycle).
+                        let manager = ctx_ref.drm_output_manager.clone();
+                        let libinput = &mut ctx_ref.libinput_context;
+                        kms::seat::lifecycle::pause::pause(
+                            || {
+                                kms::scanout::surface::output::pause(&mut manager.borrow_mut());
+                                handover::point("DisplayPaused");
+                            },
+                            || {
+                                libinput.suspend();
+                                ctx_ref.libinput_dispatch.set(true);
+                                handover::point("InputSuspended");
+                            },
+                        );
 
-                    *state.inner.kernel.get_mut(&drivers::resume::base::VBLANK_SEEN_MUT) = false;
-                    state.state.schedule_redraw(protocols::redraw::schedule::RedrawReason::Resume);
+                        *state
+                            .inner
+                            .kernel
+                            .get_mut(&drivers::resume::base::VBLANK_SEEN_MUT) = false;
+                        state
+                            .state
+                            .schedule_redraw(protocols::redraw::schedule::RedrawReason::Resume);
 
-                    if let Some(token) = state.inner.kernel.get_mut(&drivers::resume::base::RESUME_WATCHDOG_MUT).take() {
-                        state.loop_handle.remove(token);
-                    }
-                    });
+                        if let Some(token) = state
+                            .inner
+                            .kernel
+                            .get_mut(&drivers::resume::base::RESUME_WATCHDOG_MUT)
+                            .take()
+                        {
+                            state.loop_handle.remove(token);
+                        }
                     });
                 }
                 smithay::backend::session::Event::ActivateSession => {

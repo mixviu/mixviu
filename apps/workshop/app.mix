@@ -19,7 +19,6 @@ fn publish_workshop($s)
   if $publication.pending!=nil then $publication.dirty=true;return $s end
   $s=$saved.reconcile($s)
   $s.busy=$model.busy($s)
-  if $s.quitting and not $s.busy then $s.window_close=true end
   $inputs=$presentation.inputs($s);$sections=$presentation.marks($publication.inputs,$inputs)
   $projection=$frame.project($s,$presentation.project_dirty($s,$publication.model,$sections));$persist=$saved.project($s)
   for $key in keys($persist) $projection[$key]=$persist[$key] end
@@ -38,6 +37,12 @@ fn publish_workshop($s)
   else send "viu-local" "scenes.model.patch" body=$body end
   if $rc==0 then $publication.pending={revision:$revision,model:$value,inputs:$inputs};$publication.dirty=false
   else $publication.model=nil;$publication.dirty=true end
+  return $s
+end
+-- Only the close event and the tick end the window, never a command: most commands publish
+-- before they reply, and the program behind them must still get its answer.
+fn close_when_finished($s)
+  if $s.quitting and not $model.unfinished($s) then $s.window_close=true end
   return $s
 end
 fn changed_workshop($s,$fields=nil)
@@ -138,7 +143,7 @@ on viu.frame.intent
   $state=changed_workshop($state);reply($out.rc,$counter.wire($out.body))
 end
 on viu.frame.close
-  $state.quitting=true;$state=changed_workshop($state,["quitting"])
+  $state.quitting=true;$state=changed_workshop(close_when_finished($state),["quitting"])
 end
 on workshop.dialog.intent
   $a=$event.args
@@ -229,6 +234,10 @@ on viu.tick
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
   if $before!=$state.discovery_revision or $job_error!=$state.job_error then $dirty=true end
+  if not $state.window_close then
+    $state=close_when_finished($state)
+    if $state.window_close then $dirty=true end
+  end
   if $dirty or $state.row_key=="nodes:mesh" or ($state.row_key!=nil and starts_with($state.row_key,"agent:")) then $state=publish_workshop($state);$dirty=false end
 end
 on workshop.agents
@@ -272,6 +281,38 @@ on workshop.agents.set
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.agents.answer
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.select
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.refresh
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.new
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.agent
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.prompt
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.build
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.close
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end

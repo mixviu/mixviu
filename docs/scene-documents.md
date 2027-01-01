@@ -289,18 +289,18 @@ widgets today. The ordinary app renderer has a separate implementation.
 | row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
 | section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
-| panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
+| panes | children:l!, left_fraction:n=0.18 (share of the width), right_fraction:n=0.42 (share of what the left pane leaves; both hold when the window changes, and only a moved divider sends `on_change` with `left` and `right`), right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
 | text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13 when fit is absent, fit:o? ({min, max}), bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs` |
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
-| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
+| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
 | list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:257` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
 | grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
-| dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
+| dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
 
@@ -697,6 +697,21 @@ not use those selectors. `shell.ui.stats` has separate validation: a non-string
 
 ## Shell panel snapshots
 
+An edge scene can request `shell.launch.token {}` for its latest physical
+event, once and within three seconds. The host checks the broker-stamped
+local citizen and clears its eligibility when it sends that citizen a Bus
+input event. It calls `comp.launch.token {output, edge, surface, generation}`
+over the panel reporter connection. The compositor checks the mapped
+holder, its reporter identity and a recent Human press to that layer's
+Wayland client. Each press can mint one token while the session is unlocked.
+The behaviour forwards the token to `apps.launch` and still launches if the
+request is refused. Scene-menu selections use a separate layer and launch
+without token-based focus. A click gives a bar the keyboard, so the host adds
+`release_serial`, the Wayland serial of that press: if it is still the newest
+press, the mint gives the keyboard back, as `comp.panel.focus` does. The host
+leaves it out while a page is open on the edge: a page gives the keyboard back
+when it closes.
+
 The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
 not change the panel mode, reserved area or OnDemand interactivity. Only the
@@ -706,10 +721,10 @@ live mapped layer, owned by the same Wayland client. Unknown identities, dead
 or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
-The compositor keeps ownership and recency rules. A grant requires deliberate
-input delivered to the current layer incarnation: pointer enter, button, key,
-touch down/up, or operator `comp.input.*`. Physical pointer motion, touch motion and
-scroll over a panel never create authority. Its
+The compositor keeps ownership and recency rules. The current layer incarnation
+can receive authority from pointer enter, button, key, touch down/up or operator
+`comp.input.*`. Physical pointer motion, touch motion and scroll over a panel
+never create authority. Its
 input serial must be strictly newer than input elsewhere and the
 latest primary keyboard focus change, whatever the activation origin. A grant
 consumes that authority even when focus was already in the layer; a restore
@@ -717,6 +732,26 @@ also requires fresh input before another grant. This gates pinned-transition
 grants too; interactivity stays OnDemand. Geometry repair and stationary mapping
 do not create input authority. All native focus-moving paths use the shared
 dispatcher focus hook and the actual focus serial.
+
+An explicit grant can also spend a button press, key press or touch down from
+a sibling layer. Both layers must have live owners matching their respective
+Wayland clients, equal known Wayland peer PIDs, and the same unstalled reporter
+on the same broker connection. A keyboard move to the sibling on that press
+preserves the press's authority. Motion may confirm delivery to the current
+layer, but enter, motion and scroll cannot record a sibling press. A grant
+spends the sibling's press.
+
+The scene host requests focus once a press- or key-opened panel finishes
+revealing if the scene specifies a field in `window.autofocus`. On acceptance
+it focuses that field. Hover reveals leave keyboard focus where it is. Closing
+the opened panel restores the prior window, including when a second press on
+the opening panel initiates the close or the panel changes pages first. A
+local scene behaviour can pass `autofocus:true` to `scenes.open` or
+`scenes.toggle`. The loader forwards the broker-stamped citizen on the opening
+`shell.panel.hold`. The host checks that citizen's last physical edge activation,
+expires it after three seconds and spends it on one opening. A Bus-driven
+scene event clears the citizen's activation. The page can still open when
+focus is refused. The compositor still requires current input authority.
 
 Authority and saved returns are revoked on layer unmap or role teardown. A new
 role on the same `wl_surface` cannot inherit them. During concurrent destruction,
@@ -732,8 +767,9 @@ button/ring/strip/dial. Routing records the serial before blanking, gestures,
 grabs or bindings can consume the event. Delivery confirmation reuses that
 serial; nested pointer/key emulation retains its physical origin and cannot
 promote scroll, touch motion, gestures or tablet motion into authority.
-Native `wl_touch` down/up can grant after confirmed ungrabbed delivery;
-touch motion only confirms delivery. Geometry repair, warps, cursor restores
+Native `wl_touch` down can grant after confirmed delivery, including the first
+down that starts normal touch tracking. Touch up can grant only to its own
+layer, and touch motion only confirms delivery. Geometry repair, warps, cursor restores
 and grab end record nothing. Input and authority serials advance with Smithay's
 wrap-aware ordering and never rewind. A non-granting delivery cannot resurrect
 authority invalidated by earlier input elsewhere.
@@ -805,7 +841,7 @@ move to another window cancels the saved return; later panel closure cannot stea
 focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
 
-Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. The viu host sends reveal grants and popup releases over its existing panel reporter connection.
 
 Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
 contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
