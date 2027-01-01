@@ -177,12 +177,16 @@ pub(super) fn apply(
             return Ok(false);
         }
         if row.rebuilt.as_ref().is_ok_and(|row| row.built.timed_out()) {
-            // Keep the partial index and leave this row for a later request.
+            // Keep the partial index and try again later, but not for ever.
             tx.execute(
-                "UPDATE calendar_item_index SET retry_at=?2 WHERE event_id=?1",
+                "UPDATE calendar_item_index SET retries=retries+1,
+                     retry_at=CASE WHEN retries+1<?3 THEN ?2 END,
+                     expansion=CASE WHEN retries+1<?3 THEN expansion ELSE 'limit' END
+                 WHERE event_id=?1",
                 params![
                     row.id,
-                    datetime::Utc::now().timestamp_millis() + RETRY_DELAY_MS
+                    datetime::Utc::now().timestamp_millis() + RETRY_DELAY_MS,
+                    MAX_RETRIES
                 ],
             )?;
             return Ok(false);
@@ -339,6 +343,15 @@ fn timed_out_series_retry_without_blocking_other_rows() {
         write_prepared(&db, 1, "cal", id, &range, expired).unwrap();
     }
     assert!(read_window(&db, 1).unwrap().retry_due);
+    let guessed = || -> bool {
+        db.query_row(
+            "SELECT limited FROM calendar_item_pim WHERE event_id='todo' AND ahead",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert!(guessed());
     let apply_retry = |deadline| {
         let source = read(&db, 1, &range, 0, || false).unwrap();
         assert_eq!(source.rows.len(), 1);
@@ -353,14 +366,7 @@ fn timed_out_series_retry_without_blocking_other_rows() {
     };
     assert!(!apply_retry(Instant::now()));
     assert!(apply_retry(Instant::now() + BATCH_TIME));
-    let todo: i64 = db
-        .query_row(
-            "SELECT count(*) FROM calendar_item_pim WHERE event_id='todo' AND ahead",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(todo, 1);
+    assert!(!guessed());
     assert!(!read_window(&db, 1).unwrap().retry_due);
     db.execute(
         "UPDATE calendar_item_index SET retry_at=0 WHERE event_id='event'",
@@ -376,6 +382,30 @@ fn timed_out_series_retry_without_blocking_other_rows() {
         )
         .unwrap();
     assert_eq!(dates, 3);
+
+    db.execute(
+        "UPDATE calendar_item_index SET expansion='timedOut' WHERE event_id='event'",
+        [],
+    )
+    .unwrap();
+    for tries in 1..=MAX_RETRIES {
+        db.execute(
+            "UPDATE calendar_item_index SET retry_at=0 WHERE event_id='event'",
+            [],
+        )
+        .unwrap();
+        assert!(!apply_retry(Instant::now()));
+        let (expansion, again): (String, bool) = db
+            .query_row(
+                "SELECT expansion,retry_at IS NOT NULL FROM calendar_item_index WHERE event_id='event'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let last = tries == MAX_RETRIES;
+        assert_eq!(expansion, if last { "limit" } else { "timedOut" });
+        assert_eq!(again, !last);
+    }
 }
 
 #[cfg(test)]

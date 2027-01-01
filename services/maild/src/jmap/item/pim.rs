@@ -51,6 +51,9 @@ fn value(row: &calendar::PimRow, kind: Kind) -> Result<Row> {
         } else {
             value["due"] = Value::Null;
         }
+        if row.limited {
+            value["limited"] = json!(true);
+        }
     }
     if let Some(original) = &row.original {
         value["occurrence"] = json!(original);

@@ -2194,6 +2194,8 @@ impl SqliteMailStore {
             .collect()
     }
 
+    /// The oldest mail with each ID, outside Trash and Junk. Anybody can send
+    /// a later mail with an ID they have seen; that must not take over a link.
     pub(crate) fn linked_mail(
         &self,
         account: AccountId,
@@ -2213,16 +2215,16 @@ impl SqliteMailStore {
                      ), ranked AS (
                        SELECT w.mid,i.id,
                          row_number() OVER(PARTITION BY w.mid
-                             ORDER BY i.received_at DESC,i.id DESC) AS ordinal
+                             ORDER BY i.received_at,i.id) AS ordinal
                        FROM wanted w CROSS JOIN mail_envelopes e ON e.message_id=w.spelling
                        JOIN item i ON i.id=e.item_id
                        WHERE EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
                                     WHERE m.item_id=i.id AND c.name<>?2)
                          AND NOT EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
-                                    WHERE m.item_id=i.id AND json_extract(c.attrs,'$.special_use')=?3)
+                                    WHERE m.item_id=i.id AND json_extract(c.attrs,'$.special_use') IN (?3,?4))
                      ) SELECT mid,id FROM ranked WHERE ordinal=1",
                 )?;
-                stmt.query_map(params![wanted, UPLOAD_STAGING_NAME, SPECIAL_USE_TRASH], |row| {
+                stmt.query_map(params![wanted, UPLOAD_STAGING_NAME, SPECIAL_USE_TRASH, SPECIAL_USE_JUNK], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?.collect::<rusqlite::Result<HashMap<_, _>>>()
             };

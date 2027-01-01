@@ -39,9 +39,19 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
             "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
         ),
         (
+            "calendar_item_index",
+            "retries",
+            "ALTER TABLE calendar_item_index ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
             "calendar_item_pim",
             "written_due",
             "ALTER TABLE calendar_item_pim ADD COLUMN written_due TEXT",
+        ),
+        (
+            "calendar_item_pim",
+            "limited",
+            "ALTER TABLE calendar_item_pim ADD COLUMN limited INTEGER NOT NULL DEFAULT 0",
         ),
     ] {
         let exists: bool = tx.query_row(
@@ -78,6 +88,7 @@ const RETRY_TIME: Duration = if cfg!(test) {
     Duration::from_secs(2)
 };
 const RETRY_DELAY_MS: i64 = 60_000;
+const MAX_RETRIES: i64 = 3;
 
 #[derive(Debug)]
 pub struct StaleCursor;
@@ -371,7 +382,7 @@ fn write_prepared(
         "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span, retry_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END) ON CONFLICT(event_id) DO UPDATE SET
          generation = excluded.generation, expansion = excluded.expansion, first_end = excluded.first_end,
-         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at",
+         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0",
         params![id, window.generation, serde_json::to_value(status)?.as_str(),
             ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration],
     )?;

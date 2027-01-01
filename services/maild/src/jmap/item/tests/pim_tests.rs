@@ -295,6 +295,74 @@ async fn phone_recurrence_completion_and_moved_series() {
 }
 
 #[tokio::test]
+async fn an_open_todo_stays_ahead_when_its_dates_cannot_be_worked_out() {
+    let (_dir, db, store, _) = event_fixture().await;
+    let cal = calendar::create_calendar(&db.conn, 1, "Phone Tasks", None, None, None, &["todo"])
+        .await
+        .unwrap();
+    let done = |uid: &str, original: &str| {
+        format!(
+            "BEGIN:VTODO\r\nUID:{uid}\r\nRECURRENCE-ID:{original}\r\nSTATUS:COMPLETED\r\nCOMPLETED:{original}\r\nEND:VTODO\r\n"
+        )
+    };
+    for (uid, lines, finished) in [
+        (
+            "zone",
+            "DTSTART;TZID=Nowhere/Land:20240101T080000\r\nDUE;TZID=Nowhere/Land:20240101T100000\r\n",
+            vec![],
+        ),
+        (
+            "rule",
+            "DTSTART:20240102T080000Z\r\nRRULE:FREQ=SOMETIMES\r\n",
+            vec!["20240102T080000Z"],
+        ),
+        (
+            "excluded",
+            "DTSTART:20240103T080000Z\r\nEXDATE:20240103T080000Z\r\n",
+            vec![],
+        ),
+        (
+            "exrule",
+            "DTSTART:20240104T080000Z\r\nRRULE:FREQ=DAILY;COUNT=4\r\nEXRULE:FREQ=DAILY;INTERVAL=2;COUNT=2\r\n",
+            vec!["20240104T080000Z"],
+        ),
+        (
+            "over",
+            "DTSTART:20240106T080000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\n",
+            vec!["20240106T080000Z", "20240107T080000Z"],
+        ),
+    ] {
+        let raw = raw_document(&format!(
+            "BEGIN:VTODO\r\nUID:{uid}\r\nDTSTAMP:20240101T080000Z\r\nSUMMARY:{uid}\r\n{lines}END:VTODO\r\n{}",
+            finished
+                .iter()
+                .map(|original| done(uid, original))
+                .collect::<String>()
+        ));
+        phone_put(&db, cal, uid, &raw).await.unwrap();
+    }
+    let result = query(&db, &store, 1, json!({})).await.unwrap();
+    assert_eq!(
+        titles(&result, "ahead"),
+        ["zone", "rule", "excluded", "exrule"]
+    );
+    for (row, (at, occurrence, limited)) in rows(&result, "ahead").iter().zip([
+        ("2024-01-01T10:00:00Z", Value::Null, json!(true)),
+        ("2024-01-02T08:00:00Z", Value::Null, json!(true)),
+        ("2024-01-03T08:00:00Z", Value::Null, Value::Null),
+        (
+            "2024-01-05T08:00:00Z",
+            json!("2024-01-05T08:00:00"),
+            json!(true),
+        ),
+    ]) {
+        assert_eq!(row["at"], instant(at), "{row}");
+        assert_eq!(row["occurrence"], occurrence, "{row}");
+        assert_eq!(row["limited"], limited, "{row}");
+    }
+}
+
+#[tokio::test]
 async fn finished_series_shows_what_was_done_last() {
     let (_dir, db, store, _) = event_fixture().await;
     let cal = calendar::create_calendar(&db.conn, 1, "Phone Tasks", None, None, None, &["todo"])
@@ -379,6 +447,7 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     let inbox = mailbox("Inbox", Some("\\Inbox"));
     let other = mailbox("Other", None);
     let trash = mailbox("Trash", Some("\\Trash"));
+    let junk = mailbox("Junk", Some("\\Junk"));
     let blob = store.put_blob(b"Subject: Linked\r\n\r\nBody\r\n").unwrap();
     let mail = |folders: &[mds::ContainerId], mid: &str, at| {
         store
@@ -407,11 +476,12 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     };
     let (older, _) = mail(&[other], "shared@example.org", 1);
     let (visible, _) = mail(&[inbox, other], "<shared@example.org>", 2);
-    mail(&[trash], "shared@example.org", 3);
+    mail(&[trash], "shared@example.org", 0);
+    mail(&[junk], "shared@example.org", 0);
     let matching = store
         .find_items_by_message_id(1, "<shared@example.org>")
         .unwrap();
-    assert_eq!(matching.len(), 3);
+    assert_eq!(matching.len(), 4);
     assert!(matching.contains(&older) && matching.contains(&visible));
     let (gone, _) = mail(&[other], "gone@example.org", 4);
     store.delete_email(1, gone).unwrap();
@@ -422,10 +492,10 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     assert_eq!(note["kind"], "note");
     assert_eq!(note["who"][0]["email"], "guest@example.org");
     assert_eq!(note["at"], instant("2024-01-02T08:00:00Z"));
-    assert_eq!(note["links"][0]["emailId"], visible.0.to_string());
+    assert_eq!(note["links"][0]["emailId"], older.0.to_string());
     assert_eq!(note["links"][1]["emailId"], Value::Null);
     assert_eq!(note["relatedTo"], json!(["calendar-item"]));
-    store.delete_email(1, visible).unwrap();
+    store.delete_email(1, older).unwrap();
     let updated = event_set(
         &db,
         1,
@@ -446,7 +516,7 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     let note = &rows(&reply, "past")[0];
     assert_eq!(note["title"], "Changed");
     assert!(note["at"].as_i64().unwrap() > instant("2024-01-02T08:00:00Z"));
-    assert_eq!(note["links"][0]["emailId"], older.0.to_string());
+    assert_eq!(note["links"][0]["emailId"], visible.0.to_string());
 }
 
 #[tokio::test]

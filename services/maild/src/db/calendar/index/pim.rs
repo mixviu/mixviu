@@ -21,6 +21,8 @@ struct Entry {
 
 pub(super) struct Projection {
     kind: &'static str,
+    /// The date of the row ahead is the best guess, not the series' own answer.
+    limited: bool,
     ahead: Option<Entry>,
     past: Option<Entry>,
 }
@@ -31,6 +33,7 @@ pub(super) fn project(
 ) -> (Option<Projection>, ExpansionStatus) {
     let mut result = Projection {
         kind: schedule.kind,
+        limited: false,
         ahead: None,
         past: None,
     };
@@ -61,6 +64,8 @@ pub(super) fn project(
                 || !schedule.changes.is_empty();
             let expanded = first_open(schedule, deadline);
             status = expanded.status;
+            result.limited = status != ExpansionStatus::Complete;
+            result.past = last_done(schedule, changed);
             if let Some(occurrence) = expanded.occurrences.into_iter().next() {
                 let change = schedule.start.as_ref().and_then(|start| {
                     schedule.changes.iter().find(|change| {
@@ -85,14 +90,24 @@ pub(super) fn project(
                     original: repeated.then_some(occurrence.original_local_start),
                     due,
                 });
-            } else if schedule.start.is_none() {
+            } else if result.limited || result.past.is_none() {
+                // Only a series read to its end with something done is over.
+                // Any other open to-do stays ahead, at its own date.
+                let due = schedule.start.as_ref().and_then(|start| {
+                    written_due(schedule, None, start, schedule.duration.as_deref())
+                });
+                let at = due.as_ref().or(schedule.start.as_ref()).and_then(|time| {
+                    let zones = &schedule.zones;
+                    zones
+                        .instant(time, false)
+                        .or_else(|| zones.instant(&WrittenTime::Utc(time.local()), false))
+                });
                 result.ahead = Some(Entry {
-                    at: Some(UNDATED),
+                    at: Some(at.map_or(UNDATED, |at| at * 1000)),
                     original: None,
-                    due: None,
+                    due,
                 });
             }
-            result.past = last_done(schedule, changed);
         }
         _ => return (None, status),
     }
@@ -177,8 +192,8 @@ pub(super) fn write(
             }
         };
         tx.prepare_cached(
-            "INSERT INTO calendar_item_pim(event_id,account_id,generation,kind,ahead,at,original,written_due)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO calendar_item_pim(event_id,account_id,generation,kind,ahead,at,original,written_due,limited)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         )?
         .execute(params![
             id,
@@ -188,7 +203,8 @@ pub(super) fn write(
             ahead,
             at,
             entry.original,
-            entry.due.map(|time| time.json().to_string())
+            entry.due.map(|time| time.json().to_string()),
+            ahead && projection.limited
         ])?;
     }
     Ok(())
@@ -203,6 +219,7 @@ pub(crate) struct PimRow {
     pub zone: Option<String>,
     pub data: String,
     pub due: Option<String>,
+    pub limited: bool,
 }
 
 #[derive(Default)]
@@ -254,10 +271,10 @@ pub(crate) fn pim_page(
     };
     let (at, kind, id) = scope.cursor.unwrap_or((bound, "", ""));
     let sql = format!("WITH page AS MATERIALIZED (
-        SELECT p.event_id,p.kind,p.at,p.original,p.written_due {filter}
+        SELECT p.event_id,p.kind,p.at,p.original,p.written_due,p.limited {filter}
         AND (p.at,p.kind,p.event_id) {comparison} (:at,:kind,:id)
         ORDER BY p.at {order},p.kind {order},p.event_id {order} LIMIT :take
-     ) SELECT page.event_id,page.kind,page.at,page.original,e.calendar_id,COALESCE(c.timezone,a.zone),e.data,page.written_due
+     ) SELECT page.event_id,page.kind,page.at,page.original,e.calendar_id,COALESCE(c.timezone,a.zone),e.data,page.written_due,page.limited
        FROM page JOIN calendar_events e ON e.id=page.event_id AND e.account_id=:account
        JOIN calendars c ON c.id=e.calendar_id AND c.account_id=:account
        JOIN accounts a ON a.id=:account");
@@ -276,6 +293,7 @@ pub(crate) fn pim_page(
                 zone: row.get(5)?,
                 data: row.get(6)?,
                 due: row.get(7)?,
+                limited: row.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
