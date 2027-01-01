@@ -36,6 +36,18 @@ fn change_read()
   failed_edit("Restored after removal", $read, 7)
 end
 
+-- Last, as its rows move every count. Until the row is in, no failure counts as reported.
+fn refused_row($ctx)
+  $n = len($t.rows("disk"))
+  $t.sql($ctx, ["CREATE TRIGGER half BEFORE INSERT ON history WHEN NEW.kind = 'error' BEGIN SELECT RAISE(ABORT, 'cut'); END"])
+  $t.call("meter", "fixture.set", {value: -1})
+  $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $n, "the database refuses the row")
+  $t.sql($ctx, ["DROP TRIGGER half"])
+  for $i = 1 to 2
+    $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $n + 1, "the next failure reports it, once " .. $i)
+  end
+end
+
 fn checks($ctx)
   $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
   $t.check($t.summary("disk").state == "watching", "the command prefix need not be the owner " .. json_encode($t.summary("disk")))
@@ -85,6 +97,7 @@ fn checks($ctx)
   end
   $t.call("meter", "fixture.set", {value: 52})
   $t.check(not $t.manual().value.fired, "undo does not restore an old observation")
+  refused_row($ctx)
 end
 
 fn repeat_params($n) = map(range(1, $n), fn($_) = {path: "/"})

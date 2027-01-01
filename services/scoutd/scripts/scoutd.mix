@@ -258,9 +258,12 @@ fn disarm($id)
   $pending = delete($pending, $id)
 end
 
+-- False when the database refused the row: then nobody was told, and the next time says it.
 fn report_error($id, $code)
   $data = {scout: $id, error_code: $code}
-  if commit($id, fn($at) add_row($at, "error", $data) end) then tell("scout.error", $data) end
+  if not commit($id, fn($at) add_row($at, "error", $data) end) then return false end
+  tell("scout.error", $data)
+  return true
 end
 
 fn reconcile($id)
@@ -272,9 +275,9 @@ fn reconcile($id)
     $timers[$id] = {token: interval($every, $id), due: monotonic() + $every}
   end
   $bad = obstacle($d) != nil
-  if $bad and not ($live[$id].invalid ?? false) then
-    report_error($id, "INVALID")
-  end
+  $told = $live[$id].invalid_told ?? false
+  if $bad and not $told then $told = report_error($id, "INVALID") end
+  $live[$id].invalid_told = $bad and $told
   $live[$id].invalid = $bad
 end
 
@@ -530,8 +533,10 @@ fn finish_read($job, $answer)
   end
   if not $answer.ok then
     $live[$id].last_run = {at: now_iso(), result: "Read failed"}
-    if not ($live[$id].failed ?? false) then report_error($id, "READ_FAILED") end
-    $live[$id].failed = true
+    if not ($live[$id].failed ?? false) then
+      $told = report_error($id, "READ_FAILED")
+      $live[$id].failed = $told
+    end
     return problem("READ_FAILED", "The read failed", "Check the service and try again")
   end
   $live[$id].failed = false
