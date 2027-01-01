@@ -19,6 +19,7 @@
 //! `text` on and `text_dim` off.
 
 use crate::chrome::{self, Chrome};
+use crate::tooltip::TooltipResponse;
 use design::family::style::{Switch as SwitchStyle, Toggle as ToggleStyle};
 use egui::accesskit::Action;
 use egui::emath::GuiRounding;
@@ -84,17 +85,26 @@ fn row(
     checked: bool,
     role: Role,
 ) -> (Rect, Response, Option<std::sync::Arc<egui::Galley>>) {
+    let chrome = Chrome::of(ui.ctx());
+    let gap = chrome.style.space_sm as f32;
+    let width = ui.max_rect().width();
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
+        let mut job = egui::text::LayoutJob::single_section(
+            label.to_owned(),
+            egui::TextFormat::simple(font, Color32::PLACEHOLDER),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
+        ui.painter().layout_job(job)
     });
-    let chrome = Chrome::of(ui.ctx());
+    let elided = galley.as_ref().is_some_and(|g| g.elided);
     let width = control.x
-        + galley
-            .as_ref()
-            .map_or(0.0, |g| chrome.style.space_sm as f32 + g.size().x);
-    let height = (chrome.style.control_small as f32).max(control.y);
+        + galley.as_ref().map_or(0.0, |g| {
+            (gap + g.size().x).min((width - control.x).max(0.0))
+        });
+    let height = (chrome.style.control_small as f32)
+        .max(control.y)
+        .max(galley.as_ref().map_or(0.0, |g| g.size().y));
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), checked, label));
     let control = Rect::from_min_size(
@@ -103,7 +113,11 @@ fn row(
     );
     (
         control.round_to_pixels(ui.pixels_per_point()),
-        response,
+        if elided {
+            response.with_tooltip(label)
+        } else {
+            response
+        },
         galley,
     )
 }
@@ -340,6 +354,47 @@ fn knob_x_with_inset(track: Rect, t: f32, inset: f32) -> f32 {
     egui::lerp(track.left() + inset..=track.right() - inset, t)
 }
 
+/// The inline control and placed scene leaf share a slide and a round
+/// track. Their owners choose the colours, geometry and hover treatment.
+pub struct RoundSwitch {
+    pub on: Color32,
+    pub off: Color32,
+    pub hover: Option<Stroke>,
+    pub thumb: Color32,
+    pub thumb_radius: f32,
+    pub inset: f32,
+}
+
+fn switch_centre(
+    painter: &egui::Painter,
+    track: Rect,
+    id: egui::Id,
+    on: bool,
+    motion: bool,
+    inset: f32,
+) -> egui::Pos2 {
+    let t = crate::scene_motion::scalar(
+        painter.ctx(),
+        id.with("slide"),
+        if on { 1.0 } else { 0.0 },
+        160.0,
+        motion,
+    );
+    pos2(knob_x_with_inset(track, t, inset), track.center().y)
+}
+
+impl RoundSwitch {
+    pub fn paint(self, painter: &egui::Painter, track: Rect, id: egui::Id, on: bool, motion: bool) {
+        let centre = switch_centre(painter, track, id, on, motion, self.inset);
+        let radius = track.height() / 2.0;
+        painter.rect_filled(track, radius, if on { self.on } else { self.off });
+        if let Some(hover) = self.hover {
+            painter.rect_stroke(track, radius, hover, StrokeKind::Inside);
+        }
+        painter.circle_filled(centre, self.thumb_radius, self.thumb);
+    }
+}
+
 impl Widget for Switch<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let (track, mut response, galley) = row(
@@ -364,23 +419,11 @@ impl Widget for Switch<'_> {
         if ui.is_rect_visible(response.rect) {
             let chrome = Chrome::of(ui.ctx());
             let p = &chrome.palette;
-            let t = crate::scene_motion::scalar(
-                ui.ctx(),
-                response.id.with("slide"),
-                if *self.on { 1.0 } else { 0.0 },
-                160.0,
-                ui.style().animation_time != 0.0,
-            );
+            let motion = ui.style().animation_time != 0.0;
             let painter = choice_painter(ui, &response, &chrome);
-            let centre = pos2(
-                knob_x_with_inset(
-                    track,
-                    t,
-                    Chrome::of(ui.ctx()).style.toggle_knob_inset as f32,
-                ),
-                track.center().y,
-            );
+            let inset = chrome.style.toggle_knob_inset as f32;
             if chrome.style.switch == SwitchStyle::Block {
+                let centre = switch_centre(&painter, track, response.id, *self.on, motion, inset);
                 // Classic's knob is undetermined (§5.4): a raised `card`
                 // block the knob's diameter square, as its slider knob is.
                 painter.rect_filled(
@@ -403,25 +446,17 @@ impl Widget for Switch<'_> {
                     hover: p.text_faint,
                     thumb: crate::style::token_colour(chrome.style.toggle_mark),
                 });
-                let radius = track.height() / 2.0;
-                painter.rect_filled(
-                    track,
-                    radius,
-                    if *self.on {
-                        appearance.on
-                    } else {
-                        appearance.off
-                    },
-                );
-                if response.hovered() {
-                    painter.rect_stroke(
-                        track,
-                        radius,
-                        Stroke::new(chrome.style.hairline_width as f32, appearance.hover),
-                        StrokeKind::Inside,
-                    );
+                RoundSwitch {
+                    on: appearance.on,
+                    off: appearance.off,
+                    hover: response
+                        .hovered()
+                        .then(|| Stroke::new(chrome.style.hairline_width as f32, appearance.hover)),
+                    thumb: appearance.thumb,
+                    thumb_radius: chrome.style.toggle_knob as f32,
+                    inset,
                 }
-                painter.circle_filled(centre, chrome.style.toggle_knob as f32, appearance.thumb);
+                .paint(&painter, track, response.id, *self.on, motion);
             }
             if response.has_focus() && response.enabled() {
                 chrome::control_focus_ring(ui, track, track.height() / 2.0, &chrome);

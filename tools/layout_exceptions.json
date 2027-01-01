@@ -1,4 +1,5 @@
 [
   {"app":"calc","rule":"height","a_pattern":"^(row[0-4]|key-[a-z0-9]+)$","b_pattern":"^design\\.","reason":"The keypad fills the remaining window height in equal rows after fitting the display."},
+  {"app":"calc","rule":"control-text-size","a_pattern":"^key-([0-9]|add|clear|decimal|divide|equals|multiply|percent|sign|subtract)/row$","b_pattern":"^design\\.body_size$","reason":"Calculator key labels use the shared display size."},
   {"app":"monitor","rule":"text-size","a_pattern":"^processes/[^/]+/(label|cell)$","b_pattern":"^processes/[^/]+/(label|cell)$","reason":"Secondary process fields use the shared caption size alongside body text."}
 ]

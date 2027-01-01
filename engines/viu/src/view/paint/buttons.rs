@@ -159,16 +159,17 @@ fn shell_button_default_geometry() {
         }
         // All placed edges and painted text origins in draw order at comfortable density.
         let expected = match name {
-            // The toast and Notes cards share the 8 px inset.
-            "toast" => "3b668e1f6dd8f252a1da70de41773c8856ee6af117ab89f4e5bf48ec2677f0ce",
-            "notes" => "9de66f9c7fda5ae1ef53c67a430b258d86ad9b76f9a78d357ca491f59f2f9b21",
-            "volume" => "42a35741775bd3085b74ff1ffe1853958b44b740a04f719ec84d52890b48a1eb",
-            "calendar" => "63b5ffe353ad367f6e20c9c89182d5701a4bbdd47fae2c1597892994349fa05b",
+            // The toast and Notes cards share their inset and body font.
+            "toast" => "0a8d984c8864442d72f57b30f519605bb6a8f0e93fc26b2d3a34c1d4f5ae10eb",
+            "notes" => "56fff75a11dbbb89ee4ba70450c6fce1da0f4206f742c9549ade3e077d27366f",
+            "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
+            // Weekday text uses the calendar's wrapped line boxes.
+            "calendar" => "773486e8c3d2050791d008dcaca746199be01d508c6edea362b876db9055e9f8",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
             // Network's empty message now uses the wrapped-text layout.
-            "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
+            "network" => "51712eb94455f1d059440fa1f14c212d9c16b0a7d8fe54be7b8966f1ec187729",
             "editor" => "9b990b9ef08af61d80dc30bf9674093e2886cda00c4345d7c10530aa4bfd013d",
             "installed" => "c2eda3d44484aae142a0df3e794c78e4325c4143c17fc491623b0c240aef1348",
             "fork" => "d9f6bbe05bb43f403a8c08a09a7c4428b46d741db1d0c49b5a3b30366bb0980a",
@@ -226,9 +227,10 @@ fn shell_button_labels_fit() {
             );
         }
         let expected = match name {
-            "toast" | "notes" | "network" => 4,
+            "toast" | "network" => 4,
+            "notes" => 5,
             "volume" => 9,
-            "calendar" => 1,
+            "calendar" => 2,
             "workspace-rename" => 2,
             "editor" => 5,
             "installed" | "fork" => 14,
@@ -337,13 +339,11 @@ fn network_panel_text_fits() {
         assert!(!matches_text(label, &format!("{}…", &label[..1]), false));
     }
     assert!(matches_text("Network", "Net…", false));
-    let base = crate::appearance::fixture("dark", 1.);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
-        let mut look = (*base).clone();
-        look.text_scale = scale;
+        let look = crate::appearance::fixture("dark", scale);
         let ctx = egui::Context::default();
-        let mut scene = SceneUi::with_look(cases[0].1.clone(), Arc::new(look));
+        let mut scene = SceneUi::with_look(cases[0].1.clone(), look);
         scene.setup(&ctx);
         for (editor, content) in &cases {
             let case = format!("{editor} at {scale}");

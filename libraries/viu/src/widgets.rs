@@ -2763,10 +2763,14 @@ impl Widgets {
                     && (widget.kind == "editor" || ui.is_enabled());
                 let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
                 let egui_fill = ui.visuals_mut().text_edit_bg_color.replace(palette.well());
-                let password = widget.properties["password"] == true;
+                let mut face = crate::field::Field::read(|key| widget.properties.get(key));
+                if widget.kind == "multiline" {
+                    face.rows.get_or_insert(1);
+                }
+                let password = face.password;
                 // The toolkit field takes its hint as its name.
                 let named_by_hint = widget.kind != "editor"
-                    && widget.properties["field_style"] != "legacy"
+                    && face.layout_rows().is_some()
                     && !hint.is_empty()
                     && widget.properties["accessible_name"].as_str().is_none();
                 let weak = widget.properties["weak"] == true;
@@ -2840,32 +2844,19 @@ impl Widgets {
                         let output = edit.show(ui);
                         multiline_page_keys(ui, output, &text)
                     }
-                } else if widget.properties["field_style"] == "legacy" {
-                    // An approved legacy field keeps its plain face even if search is set.
-                    let edit = egui::TextEdit::singleline(&mut text)
-                        .desired_width(width)
-                        .hint_text(hint)
-                        .interactive(interactive)
-                        .password(password)
-                        .id_salt(id);
+                } else if face.layout_rows().is_none() {
+                    let edit = face
+                        .legacy_edit(&mut text, edit_id, interactive)
+                        .desired_width(width);
                     ui.add(if weak {
                         edit.text_color(ui.visuals().weak_text_color())
                     } else {
                         edit
                     })
                 } else {
-                    let field = toolkit::field::text_edit(&mut text, hint, width)
-                        .id_salt(id)
-                        .password(password)
-                        .interactive(interactive)
-                        .weak(weak)
-                        .search(widget.properties["search"] == true)
-                        .invalid(widget.properties["invalid"] == true);
-                    let requested_rows = whole(&widget.properties["rows"]);
-                    if widget.kind == "multiline" || requested_rows.is_some() {
-                        let output = field
-                            .multiline(requested_rows.unwrap_or(1).clamp(1, 32) as usize)
-                            .show(ui);
+                    let field = face.edit(&mut text, edit_id, width, interactive).weak(weak);
+                    if face.rows.is_some() {
+                        let output = field.show(ui);
                         multiline_page_keys(ui, output, &text)
                     } else if widget.properties["elide"] == "middle" && !password {
                         let output = field.show(ui);
@@ -3014,7 +3005,7 @@ impl Widgets {
             }
             "radio" | "tabs" => {
                 let response = ui
-                    .horizontal(|ui| {
+                    .horizontal_wrapped(|ui| {
                         for option in widget.choices() {
                             let r = if widget.kind == "radio" {
                                 toolkit::toggle::radio(ui, value == option, option)
@@ -3302,14 +3293,7 @@ impl Widgets {
                         metrics,
                         ink,
                     );
-                    collection::label(
-                        ui,
-                        content,
-                        label,
-                        collection::font(ui, metrics.body),
-                        ink,
-                        false,
-                    );
+                    collection::label(ui, content, label, collection::body_font(ui), ink, false);
                     if header.has_focus() {
                         collection::row_focus(ui, rect);
                     }
@@ -3391,7 +3375,7 @@ impl Widgets {
                                     ui,
                                     label,
                                     name,
-                                    collection::font(ui, metrics.body),
+                                    collection::body_font(ui),
                                     ink,
                                     false,
                                 );
@@ -3482,7 +3466,10 @@ impl Widgets {
                 button
             }
             "dialog" => {
-                let r = ui.add(toolkit::button::PushButton::secondary(widget.text("text")));
+                let r = ui.add(
+                    toolkit::button::PushButton::secondary(widget.text("text"))
+                        .max_width(ui.available_width()),
+                );
                 if r.clicked() {
                     changed = Some(json!(true));
                 }

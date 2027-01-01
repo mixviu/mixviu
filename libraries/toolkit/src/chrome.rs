@@ -588,11 +588,9 @@ impl Chrome {
         chrome
     }
 
-    /// Menus use the regular UI face at the menu text scale.
+    /// Menus use the same regular UI face as other controls.
     pub fn menu_font(style: &Style) -> FontId {
-        let mut font = TextStyle::Button.resolve(style);
-        font.size *= design::geometry::MENU_TEXT_SCALE;
-        font
+        TextStyle::Body.resolve(style)
     }
 }
 

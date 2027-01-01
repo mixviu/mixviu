@@ -25,7 +25,7 @@ use toolkit::theme::Theme;
 use crate::appearance::Look;
 use crate::templates::children;
 pub use viu::flex::list_height;
-use viu::flex::{self, field_rows, text};
+use viu::flex::{self, text};
 pub(crate) use viu::flex::{flag, number};
 
 mod paint;
@@ -168,6 +168,7 @@ pub struct Route {
     pub citizen: String,
     pub node: String,
     pub item: Option<Value>,
+    pub ancestors: Option<Value>,
     pub click: Option<String>,
     pub context: Option<String>,
     pub change: Option<String>,
@@ -187,6 +188,7 @@ impl Route {
             citizen: tree.citizen.clone(),
             node: id.to_owned(),
             item: None,
+            ancestors: None,
             click: port("on_click"),
             context: port("on_context"),
             change: port("on_change"),
@@ -208,6 +210,9 @@ impl Route {
         }
         if let Some(item) = &self.item {
             body["item"] = item.clone();
+        }
+        if let Some(path) = &self.ancestors {
+            body["ancestors"] = path.clone();
         }
         Some((&self.citizen, handler, body))
     }
@@ -324,6 +329,8 @@ fn embedded(dialog: bool) -> Arc<Theme> {
 // detaches from this content even when the revision number stays the same.
 // refresh expires both slots on look or image visibility changes, setup on
 // font installation. Scroll and motion only transform the result in paint.
+// Every host install of chrome, design metrics or fonts must go through
+// setup. The context identity alone cannot detect a style change.
 struct CachedLayout {
     content: Arc<Content>,
     atlas: Arc<egui::Galley>,
@@ -397,6 +404,9 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
+    missing_images: BTreeMap<crate::images::ImageKey, (f64, crate::images::RowStamp)>,
+    image_view: (std::sync::Weak<SceneLayout>, BTreeMap<String, f32>),
+    presses: viu::press::Presses<usize>,
     /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
     /// Catalogue sizes use the shared bounded half-point buckets.
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
@@ -449,6 +459,9 @@ impl SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
             images: Default::default(),
+            missing_images: Default::default(),
+            image_view: Default::default(),
+            presses: Default::default(),
             content: authored.clone(),
             lengths: None,
             text: text::Text::default(),
@@ -502,12 +515,18 @@ impl SceneUi {
     }
 
     fn set_images(&mut self, images: crate::images::Prepared) {
-        // Layout only observes which keys resolved. Replacing pixels at
-        // the same key leaves the authored picture dimensions in force.
-        if self.images.keys().ne(images.keys()) {
+        // Only document fallbacks participate in layout. A refresh drops
+        // lazily resolved row pictures without changing their dimensions.
+        if self
+            .images
+            .keys()
+            .filter(|k| k.0.is_empty())
+            .ne(images.keys())
+        {
             self.responsive_layouts = RefCell::default();
         }
         self.images = images;
+        self.missing_images.clear();
     }
 
     /// Stage content and appearance together. A refused revision must not
@@ -533,13 +552,12 @@ impl SceneUi {
         };
         let mut style = look.map_or_else(|| panel.style, |look| look.length_style);
         let scale = look.map_or(1.0, |look| look.text_scale);
-        // Text steps scale in TextStyle::node_size. Their line boxes are
-        // separate lengths shared by the toast and the fitted Notes row.
-        let line_scale = f64::from(scale) * f64::from(theme.interface_size_scale());
-        style.notification_line_height *= line_scale;
-        style.notification_summary_height *= line_scale;
-        let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
-            crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
+        // Preparation applies the session scale to the card's line boxes.
+        let interface = f64::from(theme.interface_size_scale());
+        style.notification_line_height *= interface;
+        style.notification_summary_height *= interface;
+        let images = |tree: &ResolvedScene, _: &crate::templates::PreparedLists| {
+            crate::images::prepare(tree, None, toolkit::icons::stroke_width(&theme))
         };
         let lengths = viu::lengths::Lengths::new(&style);
         if next.is_some() || scale != self.text_scale() || self.lengths.as_ref() != Some(&lengths) {
@@ -606,12 +624,16 @@ impl SceneUi {
         true
     }
 
-    /// The text metrics layout and paint use: the design's ui and mono roles
-    /// at the look's text scale, with the interface size applied to UI text
-    /// (Quoin's 13 px where the design names none).
+    /// The resolved body and mono roles used by scene layout and paint.
     pub(crate) fn text_styles(&self) -> flex::TextStyles {
         let theme = self.theme();
         let scale = self.text_scale();
+        let body_size = self
+            .look
+            .as_ref()
+            .map_or(self.panel.style.body_size, |look| {
+                look.length_style.body_size
+            });
         let role = |role| {
             let scale = scale
                 * if role == design::TypographyRole::Mono {
@@ -621,7 +643,9 @@ impl SceneUi {
                 };
             let record = design::active_typography(Some(theme.typography()), role);
             flex::TextStyle {
-                size: if record.font_size > 0.0 {
+                size: if role == design::TypographyRole::Ui {
+                    body_size as f32
+                } else if record.font_size > 0.0 {
                     record.font_size as f32 * scale
                 } else {
                     TEXT_SIZE * scale

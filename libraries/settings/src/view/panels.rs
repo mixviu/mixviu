@@ -64,9 +64,7 @@ fn panel(r: &Reader, id: &str) -> Panel {
         r.authored(&key(&format!("applets.{section}")))
             .map(|v| super::strings(&v))
     };
-    let gap = r
-        .opt_bool(&key("gap"))
-        .unwrap_or_else(|| super::appearance::gap_defaults(r).1);
+    let gap = r.opt_bool(&key("gap")).unwrap_or(false);
     let gap_px = if gap {
         match super::appearance::window_gaps(r) {
             0 => 8,
