@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What is wrong with each program on the Bus, from what it answered. Nothing
+-- here asks anything: health-job.mix does, with commands that only read.
+$ORDER={silent:0,refused:1,incomplete:2,unchecked:3,connection:4,answers:5}
+$WORDS={silent:"No answer",refused:"Refuses",incomplete:"Incomplete",unchecked:"Not checked",connection:"Connection only",answers:"Answers"}
+fn state_text($state) return $WORDS[$state] ?? $state end
+fn plural($n,$one,$many) return to_string($n).." "..(if $n==1 then $one else $many end) end
+fn commands($value)
+  $rows=if type($value)=="map" then $value.commands else $value end
+  return if type($rows)=="list" then $rows else nil end
+end
+-- A service that serves actions says so in HELP (bus-contract.md, section 3).
+fn actions_command($name,$rows)
+  $found=filter($rows ?? [],fn($c)=type($c)=="map" and $c.name==$name..".actions" and $c.read_only==true)
+  return if len($found)>0 then $found[0].name else nil end
+end
+fn summary($rows)
+  $named=filter($rows,fn($c)=type($c)=="map")
+  return {commands:len($rows),undescribed:len($rows)-len(filter($named,fn($c)=type($c.description)=="string" and trim($c.description)!="")),unmarked:len($rows)-len(filter($named,fn($c)=type($c.read_only)=="bool"))}
+end
+-- $answers: {help, describe, actions}, each {ok, silent, error, ms} or nil.
+fn judge($name,$identity,$answers)
+  $declared=if type($identity)=="map" and type($identity.meta)=="map" then $identity.meta["noded.commands"] else nil end
+  $help=$answers.help;$out={name:$name,state:"answers",findings:[],commands:nil,actions:$answers.actions?.count,ms:$help?.ms}
+  if $help==nil then return merge($out,{state:"unchecked",findings:["The check could not start: "..($answers.error ?? "no reason given")]}) end
+  if not $help.ok and $declared==0 then return merge($out,{state:"connection",ms:nil,findings:["Connected to the Bus, but offers no commands"]}) end
+  if $help.silent then return merge($out,{state:"silent",ms:nil,findings:["No answer to HELP within 2 seconds"]}) end
+  $found=[];$describe=$answers.describe
+  if not $help.ok then
+    if $describe==nil or not $describe.ok then return merge($out,{state:"refused",findings:["Answers neither HELP nor app.describe: "..($help.error ?? "")]}) end
+    push($found,"Doesn't answer HELP: "..($help.error ?? ""))
+  elif $describe!=nil and not $describe.ok then
+    push($found,if $describe.silent then "No answer to app.describe within 2 seconds" else "Doesn't answer app.describe" end)
+  end
+  $sum=if $help.ok then $help.summary else $describe.summary end;$out.commands=$sum?.commands
+  if $sum==nil then push($found,"Its list of commands can't be read")
+  else
+    if $sum.undescribed>0 then push($found,to_string($sum.undescribed).." of "..plural($sum.commands,"command","commands").." have no description") end
+    if $sum.unmarked>0 then push($found,to_string($sum.unmarked).." of "..plural($sum.commands,"command","commands").." don't say whether they only read") end
+    if $declared==0 and $sum.commands>0 then push($found,"Declares no commands to noded, so history can't name them") end
+  end
+  if $answers.actions!=nil and not $answers.actions.ok then push($found,"Lists "..$name..".actions but doesn't answer it: "..($answers.actions.error ?? "")) end
+  $out.findings=$found;if len($found)>0 then $out.state="incomplete" end
+  return $out
+end
+-- What the last hour showed about a program, beside what it says of itself.
+fn observed($t)
+  $out=[]
+  if $t==nil then return $out end
+  if $t.failed>0 then push($out,to_string($t.failed).." of "..plural($t.replies,"reply","replies").." failed in the last hour") end
+  if $t.rejected>0 then push($out,plural($t.rejected,"message","messages").." to it rejected in the last hour") end
+  if $t.undeclared>0 then push($out,plural($t.undeclared,"message","messages").." used a command name it never declared") end
+  return $out
+end
+-- A node, from what discovery got: it answers, refuses, or is not reached.
+fn node_state($node)
+  if $node.error==nil then return "answers" end
+  return if $node.refused==true then "refused" else "silent" end
+end
+fn node_why($node)
+  if $node.error==nil then return "" end
+  if $node.refused==true then return if contains($node.error,"remote_not_allowed") then "Doesn't allow this node to list its programs" else $node.error end end
+  return $node.error
+end
+fn sorted($rows) return sort_by($rows,fn($r)=to_string($ORDER[$r.state] ?? 9)..$r.name) end

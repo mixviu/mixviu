@@ -176,6 +176,10 @@ on workshop.intent
     if $a.action=="inspect" then $state.mesh_inspected=$a.value
     elif $a.action=="edge" then $state.traffic_filter=$a.value.id;$state.dock_open=true
     elif $a.action=="node" then $state.row_key="node:"..$a.value;$state.selection=nil;$state.macro_selected=nil end
+  elif $a.id=="health-problems" or $a.id=="health-programs" then
+    if $a.action=="select" then $state=$controller.open_row($state,split($a.value.key,"#")[0]) end
+  elif $a.id=="health-check" then $state=$controller.start_check($state,nil,nil)
+  elif $a.id=="subject-check" then $state=$controller.check_selected($state)
   elif contains(["mesh-ping","mesh-start","mesh-replay"],$a.id) then $out=$controller.execute($state,{"mesh-ping":"mesh.ping","mesh-start":"bus.observe","mesh-replay":"mesh.replay"}[$a.id],"ui");$state=$out.state
   elif starts_with($a.id,"agent-") then $state=$agent_ui.intent($state,$a,$event.headers)
   elif starts_with($a.id,"stream-") then $state=$stream_ui.intent($state,$a,$event.headers)
@@ -230,6 +234,8 @@ on viu.tick
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
   if $before!=$state.discovery_revision or $job_error!=$state.job_error then $dirty=true end
+  -- Figures on the other pages move every five seconds; the map, every tick.
+  if $history_flow.shown($state) and monotonic()-$state.figures_drawn>=5 then $state.figures_drawn=monotonic();$dirty=true end
   if $dirty or $state.row_key=="nodes:mesh" or ($state.row_key!=nil and starts_with($state.row_key,"agent:")) then $state=publish_workshop($state);$dirty=false end
 end
 on workshop.agents
@@ -379,6 +385,14 @@ on workshop.mesh
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.mesh.ping
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.health
+  $out=handle($state,$event);$state=$out.state
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.health.check
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end

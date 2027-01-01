@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$legacy=require("core.mix");$streams_model=require("streams.mix");$mesh=require("mesh.mix");$history_flow=require("history-flow.mix");$saved=require("saved.mix")
+$legacy=require("core.mix");$streams_model=require("streams.mix");$mesh=require("mesh.mix");$history_flow=require("history-flow.mix");$health_flow=require("health-flow.mix");$saved=require("saved.mix")
 fn initial()
   $s=$legacy.initial();$s.body="";$s.snapshot={progress:nil,nodes:[],identities:{},services:{},peers:[],peer_error:nil,error:nil}
   $s.selection=nil;$s.row_key=nil;$s.expanded=["nodes"];$s.split=0.34;$s.split_v=0.5;$s.dock_width=0.3;$s.dock_height=0.28;$s.window_width=1100
   $s.watched_topics=[];$s.refetch=false;$s.refresh_after=0;$s.discovery_revision=0
   $s.mesh=$mesh.initial("local","workshop",$mesh.now_ms());$s.activation_next=0
   $s.window_height=760;$s.focus_id="filter";$s.macro_drafts={}
-  $s.mesh_inspected=nil;$s.mesh_history=$history_flow.initial()
+  $s.mesh_inspected=nil;$s.mesh_history=$history_flow.initial();$s.health=$health_flow.initial();$s.figures_drawn=0
   $s.reveal_serial=0;$s.reveal_key=nil
   $s.saved=$saved.envelope();$s.saved_ready=false;$s.saved_preserve_app=false;$s.saved_restore={done:false,shown:false,row_key:nil,selected:nil,expanded:nil,seen:[]}
   $s.comp=env("MIX_COMP_SERVICE","comp")

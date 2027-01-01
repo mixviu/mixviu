@@ -7,7 +7,8 @@ $READ=262144        -- One tick's read; the rest waits for the next tick.
 $BACKLOG=1048576    -- Behind by more than this: count afresh in a job.
 $SCAN=16777216      -- The most a job counts.
 $FLOWS=400          -- Pairs kept; later ones are counted together.
-fn empty_totals($since_ms) return {since_ms:$since_ms,until_ms:$since_ms,messages:0,bytes:0,unnamed:0,flows:{}} end
+$ASKED=3000         -- Requests kept to time their replies.
+fn empty_totals($since_ms) return {since_ms:$since_ms,until_ms:$since_ms,messages:0,bytes:0,unnamed:0,failed:0,rejected:0,flows:{},minutes:{},asked:{}} end
 -- Archives in age order, then the file noded writes now.
 fn files($active)
   $dir=dirname($active)
@@ -75,22 +76,64 @@ fn handle($name,$before_restart)
   if type($name)!="string" or $name=="" then return nil end
   return if $before_restart and re_match($name,"^svc-[0-9]+$") then "svc-old" else $name end
 end
+-- Requests still waiting for their reply, by correlation and both ends.
+fn recent_only($asked,$now)
+  $limit=substr($mesh.iso_ms($mesh.ts_ms($now)-60000),0,19);$out={}
+  for $key in keys($asked) if $asked[$key]>=$limit then $out[$key]=$asked[$key] end end
+  return if len($out)>=$ASKED then {} else $out end
+end
+fn new_flow($from,$to) return {from:$from,to:$to,messages:0,bytes:0,replies:0,failed:0,rejected:0,undeclared:0,timed:0,total_ms:0,slowest_ms:0} end
 fn tally($totals,$rows,$broker_ms)
+  $minutes=$totals.minutes;$asked=$totals.asked;$failed=$totals.failed;$rejected=$totals.rejected
   $flows=$totals.flows;$messages=$totals.messages;$bytes=$totals.bytes;$unnamed=$totals.unnamed
   $restart=if $broker_ms==nil then nil else substr($mesh.iso_ms($broker_ms),0,19) end;$last=nil
   for $row in $rows
     if type($row)!="map" or $row.kind!="message" then continue end
     $size=$row.size ?? 0;$messages=$messages+1;$bytes=$bytes+$size;$last=$row.ts_utc
     $old=$restart!=nil and type($last)=="string" and $last<$restart
+    $answer=$row.message_type=="response";$bad=$answer and type($row.rc)=="number" and $row.rc>=10;$refused=$row.outcome=="rejected"
+    if $bad then $failed=$failed+1 end
+    if $refused then $rejected=$rejected+1 end
+    if type($last)=="string" then
+      $minute=substr($last,0,16);$m=$minutes[$minute] ?? [0,0]
+      $minutes[$minute]=[$m[0]+1,$m[1]+(if $bad or $refused then 1 else 0 end)]
+    end
     $from=handle($row.from,$old);$to=handle($row.to,$old);$flow=nil
     if $from!=nil and $to!=nil then
       $key=$from.."\n"..$to;$flow=$flows[$key]
       if $flow==nil and len($flows)>=$FLOWS then $from="other programs";$to=$from;$key=$from;$flow=$flows[$key] end
-      if $flow==nil then $flow={from:$from,to:$to,messages:0,bytes:0} end
+      if $flow==nil then $flow=new_flow($from,$to) end
     end
     if $flow==nil then $unnamed=$unnamed+1
-    else $flow.messages=$flow.messages+1;$flow.bytes=$flow.bytes+$size;$flows[$key]=$flow end
+    else
+      $flow.messages=$flow.messages+1;$flow.bytes=$flow.bytes+$size
+      if $refused then $flow.rejected=$flow.rejected+1 end
+      if $row.reason=="no-manifest" then $flow.undeclared=$flow.undeclared+1 end
+      if $answer then
+        $flow.replies=$flow.replies+1
+        if $bad then $flow.failed=$flow.failed+1 end
+      end
+      if $row.correlation_id!=nil and $last!=nil then
+        $id=to_string($row.correlation_id)
+        if $answer then
+          $id=$id.."\n"..$row.to.."\n"..$row.from;$since=$asked[$id]
+          if $since!=nil then
+            $ms=$mesh.ts_ms($last)-$mesh.ts_ms($since);$asked=delete($asked,$id)
+            $flow.timed=$flow.timed+1;$flow.total_ms=$flow.total_ms+$ms;$flow.slowest_ms=max($flow.slowest_ms,$ms)
+          end
+        elif $row.message_type=="request" then
+          if len($asked)>=$ASKED then $asked=recent_only($asked,$last) end
+          $asked[$id.."\n"..$row.from.."\n"..$row.to]=$last
+        end
+      end
+      $flows[$key]=$flow
+    end
   end
+  if len($minutes)>90 then
+    $kept={};for $minute in slice(sort(keys($minutes)),len($minutes)-60) $kept[$minute]=$minutes[$minute] end
+    $minutes=$kept
+  end
+  $totals.minutes=$minutes;$totals.asked=$asked;$totals.failed=$failed;$totals.rejected=$rejected
   $totals.flows=$flows;$totals.messages=$messages;$totals.bytes=$bytes;$totals.unnamed=$unnamed
   $until=if $last==nil then nil else $mesh.ts_ms($last) end
   if $until!=nil then $totals.until_ms=$until end
@@ -147,6 +190,38 @@ fn busiest($totals,$ids,$node,$n,$self=nil)
   $rows=values($totals.flows)
   if $node!=nil then $rows=filter($rows,fn($f)=$mesh.node_of($f.from)==$node or $mesh.node_of($f.to)==$node) end
   return map(take(sort_by($rows,fn($f)=-$f.messages),$n),fn($f)={from:program($f.from,$ids,$self),to:program($f.to,$ids,$self),messages:$f.messages,bytes:$f.bytes})
+end
+-- Each program of this node in both directions. $me asks the others for
+-- their state, so what they answer $me is not held against them.
+fn programs($totals,$ids,$self,$me)
+  $out={}
+  for $f in values($totals.flows)
+    $from=program($f.from,$ids,$self);$to=program($f.to,$ids,$self)
+    for $side in [[$from,$to,true],[$to,$from,false]]
+      $p=$out[$side[0]] ?? {sent:0,received:0,sent_bytes:0,received_bytes:0,replies:0,failed:0,rejected:0,undeclared:0,timed:0,total_ms:0,slowest_ms:0,peers:{}}
+      $peer=$p.peers[$side[1]] ?? {sent:0,received:0,failed:0}
+      if $side[2] then
+        $p.sent=$p.sent+$f.messages;$p.sent_bytes=$p.sent_bytes+$f.bytes;$peer.sent=$peer.sent+$f.messages
+        $p.timed=$p.timed+$f.timed;$p.total_ms=$p.total_ms+$f.total_ms;$p.slowest_ms=max($p.slowest_ms,$f.slowest_ms)
+        if $side[1]!=$me then $p.replies=$p.replies+$f.replies;$p.failed=$p.failed+$f.failed;$peer.failed=$peer.failed+$f.failed end
+      else
+        $p.received=$p.received+$f.messages;$p.received_bytes=$p.received_bytes+$f.bytes;$peer.received=$peer.received+$f.messages
+        if $side[1]!=$me then $p.rejected=$p.rejected+$f.rejected;$p.undeclared=$p.undeclared+$f.undeclared end
+      end
+      $p.peers[$side[1]]=$peer;$out[$side[0]]=$p
+    end
+  end
+  for $name in keys($out) $p=$out[$name];$p.reply_ms=if $p.timed>0 then round($p.total_ms/$p.timed) else nil end;$out[$name]=$p end
+  return $out
+end
+-- Messages and failures of each of the last $n minutes, oldest first.
+fn minutes($totals,$n)
+  $end=floor($totals.until_ms/60000);$out=[]
+  for $i=0 to $n-1
+    $m=$totals.minutes[substr($mesh.iso_ms(($end-($n-1)+$i)*60000),0,16)] ?? [0,0]
+    push($out,{messages:$m[0],failed:$m[1]})
+  end
+  return $out
 end
 fn unknown_handles($totals,$ids,$asked)
   $out=[]
