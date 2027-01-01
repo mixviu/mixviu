@@ -412,7 +412,10 @@ fn the_kept_pictures_stay_within_their_limits() {
     // A still shares its pixels and counts once, up to the count of pictures.
     let still = picture(0, KEPT_BYTES / 2);
     for pts in 0..KEPT_PICTURES as u64 + 5 {
-        kept.push(Picture { pts, ..still.clone() });
+        kept.push(Picture {
+            pts,
+            ..still.clone()
+        });
     }
     assert_eq!(kept.len(), KEPT_PICTURES);
     assert_eq!(kept.pop().unwrap().pts, KEPT_PICTURES as u64 + 4);
