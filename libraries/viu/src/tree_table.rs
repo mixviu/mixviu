@@ -450,6 +450,7 @@ mod focus_ring_tests {
                     draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
                 },
             );
+            output.textures_delta.clear();
             for label in ["Subject", "From", "Date"] {
                 assert!(output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Text(text)
@@ -457,7 +458,6 @@ mod focus_ring_tests {
                         && shape.clip_rect.expand(0.5).contains_rect(text.visual_bounding_rect())
                 )), "missing full {label} header with {rows}");
             }
-            output.textures_delta.clear();
         }
     }
 

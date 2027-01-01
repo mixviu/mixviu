@@ -221,7 +221,10 @@ const TOAST: &str = include_str!("../../../../../share/scenes/toast/scene.mix");
 
 impl PairFixture {
     fn new(text_scale: f64) -> Self {
-        let look = crate::appearance::fixture("dark", text_scale);
+        Self::with_look(crate::appearance::fixture("dark", text_scale))
+    }
+
+    fn with_look(look: Arc<crate::appearance::Look>) -> Self {
         let program = program(OUTPUT_SIZE.y as u32);
         let mut notes = {
             let mut state = program.state.lock().unwrap();
@@ -463,7 +466,11 @@ const TEXTS: [&str; 3] = ["app line", "summary", "body"];
 
 /// The notification and its card in Notes at a text size, at output scale 1.
 fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
-    let mut fixture = PairFixture::new(text_scale);
+    painted_text_for(crate::appearance::fixture("dark", text_scale))
+}
+
+fn painted_text_for(look: Arc<crate::appearance::Look>) -> [SurfaceLayout; 2] {
+    let mut fixture = PairFixture::with_look(look);
     fixture.show_notification(&SHORT);
     // The first pass registers the fonts, and the second is measured with them.
     fixture.paired_layout(380, 1.0);
@@ -518,18 +525,18 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
 
 #[test]
 fn notification_text_follows_the_text_size_setting() {
-    let authored = painted_text(1.0);
+    let base = crate::appearance::body_size_fixture(1.0);
+    let body = base.length_style.body_size as f32;
+    let authored = painted_text_for(base);
     for text_scale in [0.5, 1.25, 1.5, 2.0, 3.0] {
-        for (surface, authored) in painted_text(text_scale).iter().zip(&authored) {
+        let look = crate::appearance::body_size_fixture(text_scale);
+        for (surface, authored) in painted_text_for(look).iter().zip(&authored) {
             for role in TEXTS {
                 let grown = surface.fonts[role];
                 let base = if role == "app line" {
                     authored.fonts[role]
                 } else {
-                    crate::appearance::fixture("dark", 1.0)
-                        .theme
-                        .style()
-                        .body_size as f32
+                    body
                 };
                 let wanted = base * text_scale as f32;
                 assert!(

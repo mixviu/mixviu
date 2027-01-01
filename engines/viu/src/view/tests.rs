@@ -1896,7 +1896,7 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
         dialog: false,
     });
     for scale in [1.0, 1.5, 2.0] {
-        let look = crate::appearance::fixture("dark", scale);
+        let look = crate::appearance::body_size_fixture(scale);
         let wanted = look.length_style.body_size as f32;
         let mut view = SceneUi::with_look(content.clone(), look);
         let text = bar_frame(
@@ -2727,7 +2727,7 @@ fn panel_lists_fit_body_and_caption_text_at_large_sizes() {
             dialog: false,
         });
         for scale in [1.0, 1.5, 2.0] {
-            let look = crate::appearance::fixture("dark", scale);
+            let look = crate::appearance::body_size_fixture(scale);
             let body = look.length_style.body_size as f32;
             let caption = look.length_style.text_caption as f32 * scale as f32;
             let mut view = SceneUi::with_look(content.clone(), look);
