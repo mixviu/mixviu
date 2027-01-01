@@ -147,7 +147,7 @@ end
 
 fn change_filter($open)
   if type($open) != "bool" then return $r.failure("invalid_filter", "Supply open as true or false") end
-  if $state.model.open == 0 then
+  if $open and $state.model.open == 0 then
     $out = $r.failure("no_open", "No open notifications")
     $out.value.hint = "Wait for an open notification before filtering."
     return $out
