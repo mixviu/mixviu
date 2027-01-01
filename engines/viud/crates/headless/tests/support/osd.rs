@@ -459,12 +459,14 @@ fn a_card_is_not_sampled_while_only_its_text_shows() {
     let (width, height) = (60, 40);
     let client = [32_u8, 208, 64];
     let before = client.repeat(width * height);
-    // A dark card at 10,10 to 50,30 with light text inside it, faded in so far.
+    // A dark card at 10,10 to 50,30 with two light words inside it, faded in so
+    // far. The sample point of the words' box, 24,20, is in the gap between them.
     let frame = |opacity: f64| {
         let mut pixels = before.clone();
         for y in 10..30 {
             for x in 10..50 {
-                let text = (18..22).contains(&y) && (20..40).contains(&x);
+                let text = (18..22).contains(&y)
+                    && ((20..23).contains(&x) || (26..40).contains(&x));
                 let ink = if text { [255.0; 3] } else { [20.0, 46.0, 40.0] };
                 for (channel, to) in ink.into_iter().enumerate() {
                     let from = f64::from(client[channel]);
@@ -476,7 +478,8 @@ fn a_card_is_not_sampled_while_only_its_text_shows() {
         pixels
     };
     let region = [0, 0, width, height];
-    let faint = frame(0.02);
+    // The text's red moves by 5 here, the card's green by 4.
+    let faint = frame(0.023);
     assert_eq!(
         bounds(&before, &faint, width, region),
         Some([20, 18, 40, 22]),
