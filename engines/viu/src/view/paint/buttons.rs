@@ -338,13 +338,11 @@ fn network_panel_text_fits() {
         assert!(!matches_text(label, &format!("{}…", &label[..1]), false));
     }
     assert!(matches_text("Network", "Net…", false));
-    let base = crate::appearance::fixture("dark", 1.);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
-        let mut look = (*base).clone();
-        look.text_scale = scale;
+        let look = crate::appearance::fixture("dark", scale);
         let ctx = egui::Context::default();
-        let mut scene = SceneUi::with_look(cases[0].1.clone(), Arc::new(look));
+        let mut scene = SceneUi::with_look(cases[0].1.clone(), look);
         scene.setup(&ctx);
         for (editor, content) in &cases {
             let case = format!("{editor} at {scale}");
