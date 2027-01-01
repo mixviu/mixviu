@@ -416,5 +416,22 @@ mod tests {
             })
             .collect();
         assert_eq!(oversigned, vec!["From"]);
+        // `verifiedFrom` on the other side asks for each of these that a mail has.
+        for name in [
+            "To",
+            "Cc",
+            "Subject",
+            "Date",
+            "Sender",
+            "Content-Type",
+            "Content-Transfer-Encoding",
+            "Content-Disposition",
+        ] {
+            assert!(
+                hs.iter()
+                    .any(|h| matches!(h, HeaderSpec::Single(n) if n == name)),
+                "{name}"
+            );
+        }
     }
 }

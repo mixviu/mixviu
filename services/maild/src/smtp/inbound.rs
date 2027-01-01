@@ -1174,6 +1174,7 @@ pub(crate) async fn verified_from(
             IngressAuth::ExternalUnverified => FromEvidence::Mx {
                 verify: route.verify,
                 raw_data: route.raw_data,
+                // Outside mail is judged in its own SMTP session, never later.
                 arrived: datetime::Utc::now().timestamp(),
             },
             IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
@@ -1238,11 +1239,14 @@ fn external_method(
             .map(|raw| {
                 let shown = ["From", "To", "Cc", "Subject", "Date"]
                     .map(|name| (name, raw.count(name).max(1)));
-                // They decide how the signed body is read.
+                // The first three decide how the signed body is read, the others
+                // are shown as people. Absent, they say nothing.
                 let read = [
                     "Content-Type",
                     "Content-Transfer-Encoding",
                     "Content-Disposition",
+                    "Sender",
+                    "Bcc",
                 ]
                 .map(|name| (name, raw.count(name)));
                 shown.into_iter().chain(read).collect::<Vec<_>>()
@@ -1551,6 +1555,8 @@ mod doorway_tests {
                 "Content-Disposition: attachment; filename=\"note\"\r\n",
                 "content-disposition",
             ),
+            ("Sender: Boss <boss@example.org>\r\n", "sender"),
+            ("Bcc: three@example.org\r\n", "bcc"),
         ] {
             assert_eq!(read(&verify, line), Some(Spf), "{name}");
             let covers = format!("from:to:cc:subject:date:{name}");
