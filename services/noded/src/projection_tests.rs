@@ -1176,6 +1176,26 @@ async fn response_echo_and_manifest_lifetime_fail_closed() {
     );
 }
 
+/// History names the broker's own commands, whoever they are sent to. Only the
+/// name is fixed text; an allow's fields stay out of the row as before.
+#[tokio::test]
+async fn discovery_and_allow_commands_are_named_in_history() {
+    let (state, _rx) = fixture().await;
+    for command in [
+        "HELP",
+        "app.describe",
+        "noded.allow.grant",
+        "noded.allow.revoke",
+        "noded.allow.list",
+    ] {
+        let row = projected(&state, "maild", command);
+        assert_eq!(row.command.as_deref(), Some(command));
+        assert_eq!(row.reason, None, "{command}");
+    }
+    let row = projected(&state, "maild", "noded.allow.example");
+    assert_eq!(row.command.as_deref(), Some("unknown"));
+}
+
 #[tokio::test]
 async fn index_publication_tracks_manifest_deregister_and_fail_safe_writes() {
     let (state, _service_rx) = fixture().await;
