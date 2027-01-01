@@ -202,7 +202,8 @@ the first receipt for that key. A key conflict stops repeats.
 `PENDING` means confirmation is still outstanding. `UNCONFIRMED` means
 the action ran out of time. In either case leave the retries to agentmail.
 
-After 15 minutes agentmail looks up the submission by draft ID. If absent,
+After 15 minutes, and a minute after the last try, agentmail looks up the
+submission by draft ID. If absent,
 it removes the draft only if the Email state still matches the state before
 the lookup. It checks again after removal because acceptance can precede
 the move to Sent. A changed state or unreachable server leaves the decision open.

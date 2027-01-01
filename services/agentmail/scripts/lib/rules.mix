@@ -778,6 +778,9 @@ end
 
 fn overdue_attempt($attempt,$now) = $attempt.email != nil and $now >= $attempt.at + 900
 
+-- A create that maild still works on must not be taken for one that never came.
+fn settling($attempt,$now) = $now < ($attempt.tried ?? 0) + 60
+
 fn submission_due($a,$attempt,$now)
   return $a.paused != "asked" and ($attempt.email == nil or $now >= ($attempt.next ?? 0))
 end
@@ -788,7 +791,9 @@ fn deferred($attempt,$result,$now)
   $end = $attempt.at + 900
   $attempt.next = $now + $attempt.delay
   if $now < $end then
-    $attempt.next = if $attempt.fault then $end else min($end,$attempt.next) end
+    $attempt.tried = $now
+    -- The question after the end comes a quiet minute after the last create.
+    if $attempt.fault or $attempt.next > $end - 60 then $attempt.next = max($end,$now + 60) end
   end
   return $attempt
 end

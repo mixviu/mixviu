@@ -230,6 +230,10 @@ for $case in ["after","before","offline","conflict"]
   check("growing pauses and identical create",$p.next == 131 and deep_eq($creates[2],$creates[0]))
   $mode = "unreachable"
   $why = ""
+  $last = $R.deferred($p,{},995)
+  check("a quiet minute before the last question",$last.next == 1055 and $R.deferred($p,{},850).next == 890 and $R.deferred($p,{},910).next == 1000)
+  $before = $submissions
+  check("nothing is decided or sent in that minute",$M.settle_mail($box,$last,1001).pending and $submissions == $before)
   try $M.settle_mail($box,$p,1000) catch $msg_text $why = $msg_text end
   check("no decision without maild",$why == "EmailSubmission/query: HTTP502" and not $removed and $R.mail_attempt_blocked($a,$msg))
   $mode = "reachable"

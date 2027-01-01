@@ -831,6 +831,7 @@ fn settle_mail($box,$attempt,$now)
     if $attempt.fault then return {pending:true,fault:true} end
     return submit_once($box,$attempt,0)
   end
+  if $R.settling($attempt,$now) then return {pending:true} end
   -- A move to Sent between the query and destroy invalidates the destroy.
   $state = method($box,"Email/get",{ids:[]}).state
   if type($state) != "string" then raise("MAILD","Email/get: invalidResponse") end

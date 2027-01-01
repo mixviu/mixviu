@@ -1026,7 +1026,13 @@ on agentmail.starting
       check_anew($address)
     end
   end
-  if $got.drop != nil and $S.session[$got.drop] == nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
+  if $got.drop != nil and $S.session[$got.drop] == nil then
+    if $S.a[$address] != nil then
+      $S.a[$address].limited_sessions = delete($S.a[$address].limited_sessions ?? {},$got.drop)
+      save()
+    end
+    task_start("agentmail.close", json_encode({session: $got.drop}))
+  end
 end
 on agentmail.close async
   if not is_task() then
