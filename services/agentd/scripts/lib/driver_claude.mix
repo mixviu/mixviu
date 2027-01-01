@@ -152,6 +152,15 @@ fn tool_title($name, $input)
   return slice($title, 0, 200)
 end
 
+-- The title of a question to the person is whole. Where one field says what the
+-- tool does it is that field, else all of them.
+fn ask_title($name, $input)
+  $i = if type($input) == "map" then $input else {} end
+  $field = if $name == "Bash" then $i.command elif contains(["Read", "Edit", "MultiEdit", "Write"], $name) then $i.file_path else nil end
+  if type($field) == "string" and $field != "" then return $name .. ": " .. $field end
+  return if len(keys($i)) > 0 then $name .. ": " .. json_encode($i) else to_string($name) end
+end
+
 fn _text_of($c)
   if type($c) == "string" then return $c end
   if type($c) == "list" then return join(map(filter($c, fn($x) = type($x) == "map" and $x.type == "text"), fn($x) = to_string($x.text)), "") end
@@ -218,7 +227,7 @@ fn ingress($st, $line)
     if $m.request.subtype == "can_use_tool" then
       $key = "claude-" .. to_string($m.request_id)
       $st.perms[$key] = {request_id: $m.request_id, input: $m.request.input}
-      $call = {toolCallId: $m.request.tool_use_id ?? $m.request_id, title: tool_title($m.request.tool_name, $m.request.input),
+      $call = {toolCallId: $m.request.tool_use_id ?? $m.request_id, title: ask_title($m.request.tool_name, $m.request.input),
         kind: tool_kind($m.request.tool_name), rawInput: $m.request.input}
       return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
         params: {sessionId: $st.session, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
