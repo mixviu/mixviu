@@ -1588,9 +1588,8 @@ mod doorway_tests {
             );
         }
         for date in ["", "Date: soon\r\n"] {
-            let undated = format!(
-                "From: user@news.example.com\r\nTo: one@example.org\r\n{date}\r\nBody"
-            );
+            let undated =
+                format!("From: user@news.example.com\r\nTo: one@example.org\r\n{date}\r\nBody");
             let how = external_method(&verify, &from, undated.as_bytes(), ARRIVED);
             assert_eq!(how, Some(Spf), "{date}");
         }
