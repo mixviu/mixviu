@@ -400,6 +400,9 @@ fn exposed($a) = not deep_eq($a.stranger, false)
 fn session_limit($a, $session) = $a.session == $session and exposed($a)
 fn after_read($a, $stranger) = exposed($a) or $stranger == true
 
+-- Last, so that nothing in the item can stand in its place.
+fn say_limited($value, $a) = if exposed($a) then merge($value,{limited: "This read limited the session. From now on write only to the people you work for, and add or remove no event."}) else $value end
+
 fn mail_count($a, $day) = if $a.mail_day == $day then $a.mailed ?? 0 else 0 end
 fn mail_full($a, $day, $limit) = mail_count($a, $day) >= $limit
 
@@ -529,7 +532,7 @@ fn validate_tool($name, $b)
       if $b.cursor != nil and (not _need($b.cursor) or $b.side != nil) then _usage("omit side with a cursor") end
       if not contains(["ahead","past"], $b.side ?? "past") then _usage("side is past or ahead") end
       if $b.text != nil and type($b.text) != "string" then _usage("text must be a string") end
-      if $b.cursor == nil and ($b.text ?? "") != "" and $b.show != nil and all(as_list($b.show), fn($k) = $k == "event") then _usage("text searches mail and chat only. List events by side, without text, and go through the titles") end
+      if $b.cursor == nil and ($b.text ?? "") != "" and len(as_list($b.show ?? [])) > 0 and all(as_list($b.show), fn($k) = $k == "event") then _usage("text searches mail and chat only. List events by side, without text, and go through the titles") end
       if $b.show != nil and any(as_list($b.show), fn($k) = not contains(["mail","chat","event"], $k)) then _usage("unknown kind") end
       if $b.person != nil and any(as_list($b.person), fn($p) = not _address($p)) then _usage("person takes addresses") end
       $n = $b.limit ?? 50

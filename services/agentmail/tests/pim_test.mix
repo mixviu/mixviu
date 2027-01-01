@@ -159,6 +159,6 @@ fn refusal($b)
   return nil
 end
 check("events aren't searched by text",contains(refusal({side:"ahead",show:["event"],text:"Plan"}) ?? "","List events by side"))
-check("text with other kinds",refusal({show:["mail","event"],text:"Plan"}) == nil and refusal({text:"Plan"}) == nil and refusal({show:"event",text:""}) == nil)
+check("text with other kinds",refusal({show:["mail","event"],text:"Plan"}) == nil and refusal({text:"Plan"}) == nil and refusal({show:"event",text:""}) == nil and refusal({show:[],text:"Plan"}) == nil)
 check("mail cap",$R.check_conf({mailboxes:{}}).mails == 20 and $R.mail_full({mailed:20,mail_day:1},1,20) and not $R.mail_full({mailed:20,mail_day:1},2,20))
 print(to_string($n) .. " PIM checks passed")

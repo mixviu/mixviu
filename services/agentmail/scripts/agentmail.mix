@@ -1122,6 +1122,7 @@ on agentmail.read desc "for an agent's session: one list page, one key or contac
       $S.a[$address].stranger = $R.after_read($S.a[$address],$r.stranger)
       save()
       limited_notice($address)
+      $r.value = $R.say_limited($r.value,$S.a[$address])
     end
     reply(0, json_encode($r.value))
   catch $err
