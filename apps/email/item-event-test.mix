@@ -5,6 +5,11 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 include "forms.mix"
 
+$clean=require("kind-event.mix")
+$untrusted={key:"event-test",title:"Planning\u{202e}\n day",place:"Office\t west"}
+equal(slice($clean.row($untrusted).cells,0,2),["Planning day","Office west"])
+equal([$clean.detail($untrusted,[]).title,$clean.detail($untrusted,[]).lines],["Planning day",["Where: Office west"]])
+
 $result={emails:[{id:"same",subject:"Email",from:[$ann]}],total:5,offset:0,items:blended_fixture("same",$group)}
 $page={mailbox:"in"}
 for $state in ["connecting","failed","old-server","no-chat","no-contacts","ready"]

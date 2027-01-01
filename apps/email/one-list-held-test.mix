@@ -14,6 +14,14 @@ $key=$surface_key.make("one","mail","waiting")
 equal([$rows[0].cells[2],$rows[0].markers[0],$rows[0].strong],["Waiting to go out",["clock"],false])
 equal(wire_start("email.open",{key:$key}).body.key,$key)
 equal(item_reader(),"held")
+$before_mismatch=len($wire_waiting)
+for $command in ["held.stop","held.change-time"]
+  $bad=held_request($command,{key:$key,account:"two",send_at:"2027-01-03T05:00:00Z"})
+  equal([$bad.body.error_code,len($wire_waiting)],["INVALID_ARGUMENT",$before_mismatch])
+end
+$invalid=held_request("held.change-time",{key:$key,send_at:"Tuesday"})
+equal([$invalid.body.error_code,$invalid.body.message],
+  ["INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset."])
 equal(held_intent("held-time").rc,0)
 equal([$mail_form.kind,$mail_form.key],["held-time",$key])
 $mail_form.start="2027-01-03T15:00:00+10:00"
@@ -52,3 +60,9 @@ equal(selection_act("delete").body.notice,"1 event was left alone. 1 held email 
 equal($mail_form.ids,["mail"])
 equal(wire_start("email.delete",{keys:[$key,$mail]}).body.notice,"1 held email was left alone.")
 equal(last_job().args.ids,["mail"])
+$status="Current account"
+$count=len($wire_waiting)
+for $reply in [{rc:0},{rc:10,body:{message:"Other account failed"}}]
+  held_finished({command:"held.stop",account:"two"},$reply)
+  equal([$status,len($wire_waiting)],["Current account",$count])
+end

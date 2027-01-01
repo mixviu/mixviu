@@ -55,6 +55,7 @@ fn registry($s)
     if $a.id=="view.attachments_inline" then $a.checked=$s.attachments_inline!=false end
     if $selection.mixed and $mail[$a.id]!=nil and not any($selection.actions,fn($entry)=$entry.id==$a.id) then $a.enabled=false end
     if (($selection.counts ?? {}).event!=nil or ($selection.counts ?? {}).held!=nil) and $mail[$a.id]!=nil and not $selection.mixed then $a.enabled=false end
+    if $a.id=="mail.delete" and event_delete($s) then $a.enabled=true end
     $a.reason=if $a.enabled then nil else "disabled" end
     if $a.pane!=nil then
       $refusal=pane_reason($a.id,$s)
@@ -121,7 +122,6 @@ fn shortcuts($s)
     $binding=$s.bindings[$a.id] ?? {}; $keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
     -- A held key steps through accounts and works down the list; it opens a message, form or view once.
     $a.repeat=contains($repeating,$a.id)
-    if $a.id=="mail.delete" and event_delete($s) then $a.enabled=true end
     for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
   end
   return $out

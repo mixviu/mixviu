@@ -4,7 +4,6 @@ $pages=require("one-list-page.mix")
 fn display_rows($rows,$data)
   $page=$data.one_list
   if $page==nil then return $rows end
-  if (($page.ahead ?? {}).total ?? 0)==0 then return $rows end
   $ahead_count=len(($page.ahead ?? {}).rows ?? [])
   $ahead=slice($rows,0,$ahead_count)
   $past=slice($rows,$ahead_count)
@@ -12,7 +11,8 @@ fn display_rows($rows,$data)
   $total=($page.ahead ?? {}).total ?? 0
   $extra=max(0,$total-3)
   $out=[]
-  if $expanded and ($page.ahead ?? {}).cursor!=nil and $pages.size($page)<$pages.capacity() then
+  $room=$pages.size($page)<$pages.capacity()
+  if ($expanded or $pages.auto_paused($data,"ahead")) and ($page.ahead ?? {}).cursor!=nil and $room then
     $remaining=max(0,$total-len($ahead))
     push($out,{key:"ahead-more",action:"ahead-more",label:if $remaining>0 then to_string($remaining).." more ahead" else "Load more ahead" end})
   end
@@ -21,6 +21,9 @@ fn display_rows($rows,$data)
   end
   $shown=reverse(if $expanded then $ahead else slice($ahead,0,3) end)
   $line=if $total>0 then [{key:"now-divider",divider:"Now"}] else [] end
+  if $room and ($page.past ?? {}).cursor!=nil and $pages.auto_paused($data,"past") then
+    push($past,{key:"past-more",action:"past-more",label:"Load more"})
+  end
   return concat($out,concat($shown,concat($line,$past)))
 end
 fn apply($model,$data,$rows,$focus,$account)
@@ -45,11 +48,11 @@ fn apply($model,$data,$rows,$focus,$account)
   $base.initial.focused_key=if $index<0 then nil else $focus end
   $base.initial.state.focus=if $index<0 then nil else $index end
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
-  $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity()
-  if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 then
+  $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity() and not $pages.auto_paused($data,"past")
+  if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 and ($page.past ?? {}).cursor==nil then
     $base.initial.after_divider=if $error.message==nil then $base.initial.empty else "" end
   end
-  if $error.message!=nil then $base.initial.empty="" end
+  if $error.message!=nil or (len($shown)==0 and (($page.past ?? {}).cursor!=nil or ($page.ahead ?? {}).cursor!=nil)) then $base.initial.empty="" end
   if $page.at_limit==true then
     $base.initial.after_divider="Showing the newest 1,000. Search to find older mail."
   end

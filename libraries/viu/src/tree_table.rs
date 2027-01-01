@@ -384,6 +384,59 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_inline_fields_use_the_cell_byte_limit() {
+        let mut value = json!({
+            "key":"messages","columns":[{"id":"title","label":"Title"}],
+            "rows":[{"key":"now","divider":"Now"},{"key":"more","action":"ahead","label":"More"}]
+        });
+        let props = json!({"style":"gold"});
+        for (row, field) in [(0, "divider"), (1, "action"), (1, "label")] {
+            value["rows"][row][field] = json!("é".repeat(2048));
+            validate_style(&value, &props).unwrap();
+            value["rows"][row][field] = json!("é".repeat(2049));
+            assert!(validate_style(&value, &props).is_err(), "{field}");
+            value["rows"][row][field] = json!("short");
+        }
+    }
+
+    #[test]
+    fn gold_inline_labels_elide_in_a_narrow_table() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
+        widget.properties = json!({"style":"gold","pager":false});
+        let divider = "Upcoming events and held email".repeat(8);
+        let action = "Load more upcoming events and held email".repeat(8);
+        let value = json!({
+            "key":"messages",
+            "columns":[{"id":"title","label":"Title","width":120}],
+            "rows":[{"key":"now","divider":divider},{"key":"more","action":"ahead","label":action}]
+        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(160., 160.))),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
+        );
+        out.textures_delta.clear();
+        for label in [&divider, &action] {
+            let painted = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.as_str() == label.as_str() => {
+                    Some(text)
+                }
+                _ => None,
+            });
+            assert!(
+                painted.is_some_and(|text| text.galley.elided),
+                "inline label was not drawn elided: {label}"
+            );
+        }
+    }
+
+    #[test]
     fn gold_gives_unsized_mail_columns_room_for_their_heads() {
         let ctx = egui::Context::default();
         let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
@@ -1608,10 +1661,14 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
         if row.get("divider").is_some() || row.get("action").is_some() {
             let divider = row["divider"]
                 .as_str()
-                .is_some_and(|label| !label.is_empty())
+                .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
                 && row.as_object().is_some_and(|row| row.len() == 2);
-            let action = row["action"].as_str().is_some_and(|id| !id.is_empty())
-                && row["label"].as_str().is_some_and(|label| !label.is_empty())
+            let action = row["action"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id.len() <= 4096)
+                && row["label"]
+                    .as_str()
+                    .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
                 && row.as_object().is_some_and(|row| row.len() == 3);
             if !gold || !(divider || action) {
                 return Err("use an item with cells, or in a Gold table use {key, divider} or {key, action, label}".into());

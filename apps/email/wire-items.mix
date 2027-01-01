@@ -5,9 +5,16 @@
 -- lint: globals selection_folder request_policy mail_everything selection_notice
 -- lint: globals selection_read_only_notice
 -- lint: globals argument_policy
--- lint: globals item_is_held
+-- lint: globals item_is_held held_refusal
 $wire_targets=require("item-arguments.mix")
 $wire_kinds=require("item-kinds.mix")
+$wire_target_key=require("item-key.mix")
+
+fn wire_held_mutation($command,$account,$args)
+  if not $wire_targets.batch($command) then return false end
+  $ids=concat($argument_policy.list($args,"ids") ?? [],$argument_policy.list($args,"id") ?? [])
+  return any($ids,fn($id)=item_is_held($account,$wire_target_key.make($account,"mail",$id)))
+end
 
 -- Old callers can still supply raw mail IDs. Reject known chat aliases on
 -- that route alone: a typed mail key names the kind independently.
@@ -42,11 +49,16 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
       end
       if len($mail)<len($values) then
         $scope=selection_scope($target.account,$values)
+        if $command=="email.delete" and $scope.counts.chat!=nil and $scope.counts.mail!=nil then
+          return wire_refuse("MIXED_SELECTION","Supply only email keys for this action.")
+        end
         if $command=="email.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then
           $target.notice=selection_read_only_notice($scope)
           selection_set_notice($target.notice)
-          if len($mail)==0 then return wire_refuse("READ_ONLY",$target.notice.." Select an email to delete.") end
-        elif $scope.counts.held!=nil then return wire_refuse("HELD","Open the held email for Stop or Change time.")
+          if len($mail)==0 then
+            return if $scope.counts.held!=nil then held_refusal() else wire_refuse("READ_ONLY",$target.notice.." Select an email to delete.") end
+          end
+        elif $scope.counts.held!=nil then return held_refusal()
         elif ($scope.counts.event ?? 0)>0 then return wire_refuse("READ_ONLY","Use email.open to read an event. Use email keys for this action.")
         elif len($mail)==0 then return $wire_chat_view.refusal()
         else return wire_refuse("MIXED_SELECTION","Supply only email keys for this action.") end
@@ -79,7 +91,9 @@ fn wire_implicit_items($command,$args,$account,$event)
   $target=selection_targets($account)
   if $check.body.notice!=nil then
     selection_set_notice($check.body.notice)
-    if len($target.ids)==0 then return {result:wire_refuse("READ_ONLY",$check.body.notice.." Select an email to delete.")} end
+    if len($target.ids)==0 then
+      return {result:if $scope.counts.held!=nil then held_refusal() else wire_refuse("READ_ONLY",$check.body.notice.." Select an email to delete.") end}
+    end
   else selection_notice($target.skipped) end
   if $target.skipped>0 and len($target.ids)==0 then return {result:$wire_chat_view.refusal()} end
   if $wire_targets.batch($command) then $args.ids=$target.ids

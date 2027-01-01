@@ -18,8 +18,8 @@ fn group_find($ref)
 end
 fn group_name($group)
   $name=$contact_cache.display_name(($group ?? {}).name ?? "","Unnamed group")
-  -- Group names never double as addresses, numeric badges or command IDs.
-  $safe=trim(re_replace($name,"[@<>·\\p{N}]",""))
+  -- Group names never double as addresses or command IDs.
+  $safe=trim(re_replace($name,"[@<>·]",""))
   return if $safe=="" then "Unnamed group" else $safe end
 end
 fn group_member($uid,$account)
@@ -63,9 +63,26 @@ fn group_plan($key,$entry)
 end
 fn group_completions()
   $out=[]
-  for $group in values($contacts_index.groups)
+  $names={}
+  for $group in sort_by(values($contacts_index.groups),fn($g)=$g.key)
+    $name=group_name($group)
+    $label=$group_routes.looks_like($name)
     $n=len(filter(values($group.data.members ?? {}),fn($v)=$v==true))
-    push($out,{name:group_name($group),match_name:$group.name,email:"",detail:to_string($n)..(if $n==1 then " contact" else " contacts" end),group:$group.key,source:"group"})
+    $names[$label]=($names[$label] ?? 0)+1
+    push($out,{name:$name,match_name:$group.name,email:"",detail:to_string($n)..(if $n==1 then " contact" else " contacts" end),group:$group.key,source:"group"})
+  end
+  $ordinal={}
+  for $i=0 to len($out)-1
+    $label=$group_routes.looks_like($out[$i].name)
+    if $names[$label]==1 then continue end
+    $group=$contacts_index.groups[$out[$i].group]
+    $entry=wire_entry($group.account) ?? {}
+    $account=$contact_cache.display_name($entry.name ?? $entry.label,$group.account)
+    $book=filter(($wire_data[$group.account] ?? {}).books ?? [],fn($b)=$b.id==$group.book)[0]
+    $ordinal[$label]=($ordinal[$label] ?? 0)+1
+    $out[$i].detail=$out[$i].detail.." · "..$account..
+      (if $book!=nil then " / "..$contact_cache.display_name($book.name,"Contacts") else "" end)..
+      " · "..to_string($ordinal[$label])
   end
   return $out
 end
@@ -151,7 +168,7 @@ fn group_prepare($form,$full)
     $r=wire_start("contacts.check",{account:$id,ids:keys($plan.expected[$id]),ticket:$ticket,form_key:$form.key},nil,"group-check")
     if $r.rc!=0 then
       group_verified({account:$id,args:{ticket:$ticket,form_key:$form.key}},$r)
-      break
+      return $r
     end
   end
   return {rc:0,body:{accepted:true}}

@@ -44,7 +44,7 @@ equal(group_plan("family",wire_entry("one")).error,"A group can send to up to 50
 change_group(merge($family,{name:{full:"Family\n\u{202e} 99 · fake@example.com"}}))
 $g=group_command("email.group.get",{id:"family"}).body
 equal(contains(group_name($g),"@"),false)
-equal(contains(group_name($g),"99"),false)
+equal(contains(group_name($g),"99"),true)
 equal(contains(group_name($g),"\n"),false)
 equal(group_command("email.group.create",{name:"Team",members:["uid1","uid2"]}).rc,0)
 equal([last_job().account,last_job().args.members],["two",{uid1:true,uid2:true}])
@@ -69,4 +69,21 @@ equal(len($wire_waiting),$before)
 equal(group_dialog_open("delete").rc,0)
 equal(group_dialog_intent({action:"answer",value:{choice:"delete"}}).rc,0)
 equal(last_job().command,"email.group.delete")
+$mode="contacts"
+equal(group_dialog_open("create").rc,0)
+$dialog=group_scene({native_overlays:[]}).native_overlays[-1].definition.initial
+equal([$dialog.title,$dialog.fields[0].value],["New group",""])
+equal(group_dialog_intent({action:"answer",value:{choice:"cancel"}}).rc,0)
 print("Group counts, limits, unavailable contacts, own address, CRUD, menu and confirmation pass")
+$team=merge($family,{id:"team-a",name:{full:"Team 1"}})
+$wire_data.one.contact_cards=concat($wire_data.one.contact_cards,[$team])
+$wire_data.two.contact_cards=concat($wire_data.two.contact_cards,[
+  merge($team,{id:"team-b",name:{full:"Team 2"}}),
+  merge($team,{id:"team-c"}),merge($team,{id:"team-d"})])
+contacts_rebuild()
+$teams=filter(group_completions(),fn($g)=starts_with($g.name,"Team"))
+equal(sort(map($teams,fn($g)=$g.name)),["Team 1","Team 1","Team 1","Team 2"])
+$same=filter($teams,fn($g)=$g.name=="Team 1")
+equal(len(unique(map($same,fn($g)=$g.detail))),3)
+equal(any($same,fn($g)=contains($g.detail,"One")),true)
+equal(any($same,fn($g)=contains($g.detail,"Two")),true)
