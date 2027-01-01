@@ -631,13 +631,35 @@ fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
     }
 }
 
+/// The clip of a shape that is scaled with its node. A layout cell clips at its
+/// own edges, so a card that grows past its cell would lose its sides, and a
+/// picture that moves inside a shrunk card would leave its cell. Those edges go
+/// along. An edge that comes from `outer`, the clip around the cell, stays.
+fn scaled_clip(clip: Rect, outer: Rect, scale: egui::emath::TSTransform) -> Rect {
+    let moved = scale.mul_rect(clip);
+    let edge = |own: f32, moved: f32, outer: f32| if own == outer { own } else { moved };
+    Rect::from_min_max(
+        egui::pos2(
+            edge(clip.left(), moved.left(), outer.left()),
+            edge(clip.top(), moved.top(), outer.top()),
+        ),
+        egui::pos2(
+            edge(clip.right(), moved.right(), outer.right()),
+            edge(clip.bottom(), moved.bottom(), outer.bottom()),
+        ),
+    )
+    .intersect(outer)
+}
+
 /// Apply a deterministic, externally clocked paint effect without changing layout.
+/// `outer` is the clip around the node's layout cell.
 pub fn paint_effect(
     ui: &Ui,
     node: &str,
     layer: LayerId,
     start: ShapeIdx,
     rect: Rect,
+    outer: Rect,
     spec: &Value,
 ) {
     let Some(name) = spec["preset"].as_str() else {
@@ -672,15 +694,19 @@ pub fn paint_effect(
     } else {
         rect
     };
+    let transform = egui::emath::TSTransform {
+        scaling: scale,
+        translation: rect.center().to_vec2() * (1. - scale),
+    };
     ui.ctx().graphics_mut(|g| {
         let list = g.entry(layer);
         let end = list.next_idx().0;
         for i in start.0..end {
             list.mutate_shape(ShapeIdx(i), |s| {
-                s.shape.transform(egui::emath::TSTransform {
-                    scaling: scale,
-                    translation: rect.center().to_vec2() * (1. - scale),
-                });
+                s.shape.transform(transform);
+                if scale != 1. {
+                    s.clip_rect = scaled_clip(s.clip_rect, outer, transform);
+                }
                 if clip > 0. {
                     s.clip_rect = s.clip_rect.intersect(Rect::from_min_max(
                         bounds.min,
@@ -692,6 +718,36 @@ pub fn paint_effect(
     });
     if blur > 0.3 {
         scene_blur::apply(ui, node, layer, start, blur);
+    }
+}
+
+#[cfg(test)]
+mod scaled_clip_tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_goes_along_and_the_clip_around_it_stays() {
+        let rect = |x0, y0, x1, y1| Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let about = |centre: egui::Pos2, scaling: f32| egui::emath::TSTransform {
+            scaling,
+            translation: centre.to_vec2() * (1. - scaling),
+        };
+        let window = rect(0., 0., 1000., 500.);
+        // A row's cell: its sides are its own, top and bottom are the window's.
+        let cell = rect(100., 0., 300., 500.);
+        let grown = scaled_clip(cell, window, about(egui::pos2(200., 250.), 1.1));
+        assert_eq!(grown, rect(90., 0., 310., 500.));
+        let shrunk = scaled_clip(cell, window, about(egui::pos2(200., 250.), 0.5));
+        assert_eq!(shrunk, rect(150., 0., 250., 500.));
+        // It never gets past the clip around the cell.
+        let last = rect(780., 0., 980., 500.);
+        let grown = scaled_clip(last, window, about(egui::pos2(880., 250.), 1.5));
+        assert_eq!(grown, rect(730., 0., 1000., 500.));
+        // A node without a cell of its own keeps its clip.
+        for scale in [0.5, 1.5] {
+            let same = scaled_clip(window, window, about(egui::pos2(200., 250.), scale));
+            assert_eq!(same, window);
+        }
     }
 }
 
