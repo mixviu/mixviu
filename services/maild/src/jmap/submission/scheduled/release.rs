@@ -520,8 +520,10 @@ async fn run_step(
     if next.is_some_and(|due| due <= Utc::now().timestamp_millis()) {
         return Ok(());
     }
-    let due = next.unwrap_or(super::NEVER);
-    timer.arm(due)?;
+    let due = next.unwrap_or_else(|| Utc::now().timestamp_millis() + super::A_YEAR);
+    if timer.arm(due)? {
+        return Ok(());
+    }
     tokio::select! {
         result = timer.wait(due) => result?,
         _ = state.db.scheduled_wake.notified() => {},
@@ -553,7 +555,8 @@ impl RealtimeTimer {
             .map_err(std::io::Error::from)
     }
 
-    fn arm(&self, due: i64) -> std::io::Result<()> {
+    /// `true` when the clock was set since the last time: look again first.
+    fn arm(&self, due: i64) -> std::io::Result<bool> {
         use std::os::fd::AsRawFd;
         let time = libc::itimerspec {
             it_interval: libc::timespec {
@@ -580,8 +583,9 @@ impl RealtimeTimer {
                 return Err(error);
             }
             // The new deadline is armed even if the prior timer was canceled.
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn wait(&self, _due: i64) -> std::io::Result<()> {
@@ -864,7 +868,7 @@ async fn idle_scheduler_keeps_only_the_watch_for_a_clock_change() {
     );
     // SAFETY: timerfd_gettime succeeded and filled spec.
     let remaining = unsafe { spec.assume_init() }.it_value;
-    assert!(remaining.tv_sec > 100 * 365 * 86_400);
+    assert!(remaining.tv_sec > 364 * 86_400);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -875,8 +879,8 @@ impl RealtimeTimer {
     fn new() -> std::io::Result<Self> {
         Ok(Self)
     }
-    fn arm(&self, _due: i64) -> std::io::Result<()> {
-        Ok(())
+    fn arm(&self, _due: i64) -> std::io::Result<bool> {
+        Ok(false)
     }
     async fn wait(&self, due: i64) -> std::io::Result<()> {
         tokio::time::sleep(Duration::from_millis(
