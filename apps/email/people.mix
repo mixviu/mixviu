@@ -144,6 +144,8 @@ fn person_show($id,$address)
   $person=filter($d.people ?? [],fn($p)=lower($p.email)==lower($address))[0] ?? {email:$address}
   $card=contacts_find($address)
   $addresses=($card ?? {}).emails ?? [$person.email]
+  $offer=require("one-list-wire.mix").support($wire_sessions[$id])
+  if $offer!=nil and len($addresses)>$offer.people then return wire_refuse("DISABLED","Choose a contact with fewer addresses.") end
   $primary=$addresses[0]
   $last=filter(reverse($d.written ?? []),fn($row)=any($addresses,fn($email)=lower($email)==lower($row.email)))[0]
   $touched=filter($d.people ?? [],fn($row)=any($addresses,fn($email)=lower($email)==lower($row.email)))[0]
@@ -156,6 +158,7 @@ fn person_show($id,$address)
   $wire_open_targets=delete($wire_open_targets,$id)
   $wire_list_targets=delete($wire_list_targets,$id)
   $mode="mail";$search_text="";$mail_sort={column:"date",order:"descending"}
+  $wire_data[$id].table=merge($wire_data[$id].table ?? {},{sort:$mail_sort})
   $box=$inbox;$rows=[];$message=nil;$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false
   $revision=$revision+1;$total=0;$offset=0
   $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$primary,person_to:$to,person_addresses:$addresses,person_name:$name,
@@ -163,8 +166,6 @@ fn person_show($id,$address)
   message_new({},true)
   -- One lookup once the clicking stops: the timer is shared, and maild allows 30 a minute.
   if ($chat_state.form ?? {}).deferred and $chat_state.form.text=="" then message_check(true) end
-  $offer=require("one-list-wire.mix").support($wire_sessions[$id])
   if $offer==nil and (not people_enabled($id) or len($addresses)>10) then return {rc:0,body:{email:$primary}} end
-  if $offer!=nil and len($addresses)>$offer.people then return wire_refuse("DISABLED","Choose a contact with fewer addresses.") end
   return wire_start("email.list",{account:$id,mailbox:$inbox,limit:$mail_settings.page_size},nil,"list")
 end

@@ -32,7 +32,7 @@ fn apply_email($id,$origin,$args={})
     $target=execute_item($id,$args,$s)
     if $target!=nil then return $target end
   end
-  if not $found[0].enabled and not ($id=="mail.delete" and $actions.event_delete($s)) then
+  if not $found[0].enabled then
     if $found[0].pane!=nil then return {rc:10,body:{error_code:"DISABLED",message:$found[0].reason,hint:$found[0].hint}} end
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
