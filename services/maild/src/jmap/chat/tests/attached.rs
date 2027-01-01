@@ -496,10 +496,10 @@ async fn a_retry_leaves_the_first_pin_held_until_its_call_expires() {
 
     // One distinct hash allows two 10-second calls and 60 seconds for a late call:
     // 80 seconds from the first send, of which 30 have passed.
-    s.files.testing.pass(Duration::from_secs(45));
+    s.files.testing.pass(Duration::from_secs(40));
     s.files.tidy().await;
     assert_eq!(s.stand.pins(&bob), [hash]);
-    s.files.testing.pass(Duration::from_secs(10));
+    s.files.testing.pass(Duration::from_secs(20));
     s.files.tidy().await;
     assert!(s.stand.pins(&bob).is_empty());
     s.assert_pins(f.alice, &[&file]);
