@@ -947,6 +947,77 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
 }
 
 #[test]
+fn a_menu_taking_focus_after_the_bar_returns_it_displaces_the_window() {
+    let (mut lp, _event_loop) = panel_test_loop();
+    let (bar, window, menu) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    let panels = &mut lp.inner.comp.panels;
+    panels.keyboard_returns.insert(bar, (1, Some(window)));
+    let (_, prior) = panels.keyboard_returns.remove(&bar).unwrap();
+    panels.popup_restores.insert(menu.0, PopupRestore::default());
+    note_popup_focus(&mut lp, Some(menu.0), prior.map(|id| id.0));
+    release_keyboard_return(&mut lp.inner.comp.panels, bar, Some((menu, 1)));
+    note_popup_focus(&mut lp, None, Some(menu.0));
+    let panels = &lp.inner.comp.panels;
+    assert!(panels.released_returns.is_empty());
+    assert_eq!(panels.popup_restores[&menu.0].prior, Some(window.0));
+    assert_eq!(panels.popup_restores[&menu.0].fallback, Some(None));
+}
+
+#[test]
+fn a_second_output_inherits_the_window_before_the_first_panel_releases() {
+    let (mut lp, _event_loop) = panel_test_loop();
+    let comp = &mut lp.inner.comp;
+    let (first, generation) = comp
+        .registry
+        .take_role(SurfaceHandle::X11(1), SurfaceRole::Layer, None)
+        .unwrap();
+    let (second, next) = comp
+        .registry
+        .take_role(SurfaceHandle::X11(2), SurfaceRole::Layer, None)
+        .unwrap();
+    for (output, id) in [("one", first), ("two", second)] {
+        comp.panels.holders.insert(
+            (output.into(), "bottom".into()),
+            Holders::new(output.into(), Some(id)),
+        );
+    }
+    let window = Some(SurfaceId(100));
+    comp.panels
+        .keyboard_returns
+        .insert(first, (generation, window));
+    let prior = keyboard_prior(&lp, Some(first));
+    let panels = &mut lp.inner.comp.panels;
+    panels.note_departure(Some(first.0), false);
+    remember_click(&mut panels.keyboard_returns, second, next, prior);
+    release_keyboard_return(panels, first, Some((second, next)));
+    assert_eq!(panels.keyboard_returns[&second], (next, window));
+    assert!(panels.released_returns.is_empty());
+}
+
+#[test]
+fn closing_the_displaced_window_during_a_popup_keeps_the_panels_release() {
+    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
+
+    let (mut lp, _event_loop) = panel_test_loop();
+    let comp = &mut lp.inner.comp;
+    let handle = SurfaceHandle::X11(1);
+    let (window, _) = comp
+        .registry
+        .take_role(handle.clone(), SurfaceRole::Toplevel, None)
+        .unwrap();
+    let (panel, popup) = (SurfaceId(10), SurfaceId(11));
+    comp.panels.keyboard_returns.insert(panel, (1, Some(window)));
+    comp.panels.note_departure(Some(panel.0), true);
+    comp.apply(SurfaceEvent::Destroyed(handle));
+    release_keyboard_return(&mut comp.panels, panel, Some((popup, 1)));
+    assert!(comp.panels.released_returns.contains(&panel));
+    assert!(comp.registry.get(window).is_none());
+    restore_target(&mut lp, Some(window));
+    let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+    assert!(keyboard.current_focus().is_none());
+}
+
+#[test]
 fn release_without_a_panel_successor_waits_for_panel_focus() {
     let (panel, other, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
     let mut panels = Panels::default();

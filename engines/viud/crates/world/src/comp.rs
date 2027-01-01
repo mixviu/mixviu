@@ -1434,6 +1434,39 @@ mod panel_return_tests {
     }
 
     #[test]
+    fn a_remapped_or_recreated_layer_inherits_no_deferred_release() {
+        let handle = SurfaceHandle::X11(1);
+        for end in [
+            SurfaceEvent::Buffer {
+                handle: handle.clone(),
+                attached: false,
+            },
+            SurfaceEvent::Dormant(handle.clone()),
+            SurfaceEvent::Destroyed(handle.clone()),
+        ] {
+            let mut comp = CompState::default();
+            let (id, generation) = comp
+                .registry
+                .take_role(handle.clone(), SurfaceRole::Layer, None)
+                .unwrap();
+            assert!(comp.set_mapped(id, true));
+            comp.panels.keyboard_returns.insert(id, (generation, None));
+            comp.panels.released_returns.insert(id);
+            comp.apply(end);
+            assert!(comp.panels.keyboard_returns.is_empty());
+            assert!(comp.panels.released_returns.is_empty());
+            comp.apply(SurfaceEvent::RoleTaken {
+                handle: handle.clone(),
+                role: SurfaceRole::Layer,
+                parent: None,
+            });
+            let next = comp.registry.id_for_handle(&handle).unwrap();
+            assert!(comp.set_mapped(next, true));
+            assert!(!comp.panels.released_returns.contains(&next));
+        }
+    }
+
+    #[test]
     fn role_end_discards_queued_focus_before_recreation() {
         let mut comp = CompState::default();
         let (w, p) = (SurfaceId(1), SurfaceId(2));
