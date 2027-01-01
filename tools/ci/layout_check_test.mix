@@ -49,6 +49,14 @@ $lone.parts[0].text_rect=merge($lone.rect,{w:31})
 $lone.parts[0].text_clip=$lone.rect
 catches([$lone],"control-text-size",2)
 catches([$lone],"label-width",7)
+$tall=$lone
+$tall.parts[0].text_rect=merge($tall.rect,{h:31})
+catches([$tall],"label-height",7)
+$list_label=$clean[4]
+$list_label.parts[1].text_size=11
+catches([$list_label],"list-text-size",2)
+$list_label.parts[1].secondary=true
+expect_layout(len($rules.findings([$list_label],$sizes))==0,"caption in a list")
 $side=$clean
 $side[0].parts[0].rect.y=38
 $side[0].parts[0].text_rect.y=43

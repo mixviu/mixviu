@@ -831,6 +831,10 @@ mod tests {
                     && ["18.00", "px"].contains(&text.galley.job.text.as_str())
                 {
                     labels += 1;
+                    assert_eq!(
+                        text.galley.job.sections[0].format.font_id.size,
+                        theme.style().body_size as f32,
+                    );
                     let bounds = Rect::from_min_size(text.pos, text.galley.size());
                     assert!(rect.contains_rect(bounds), "{bounds:?} outside {rect:?}");
                     assert!(clipped.clip_rect.contains_rect(bounds));

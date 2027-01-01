@@ -523,7 +523,12 @@ fn notification_text_follows_the_text_size_setting() {
         for (surface, authored) in painted_text(text_scale).iter().zip(&authored) {
             for role in TEXTS {
                 let grown = surface.fonts[role];
-                let wanted = authored.fonts[role] * text_scale as f32;
+                let base = if role == "app line" {
+                    authored.fonts[role]
+                } else {
+                    crate::appearance::fixture("dark", 1.0).theme.style().body_size as f32
+                };
+                let wanted = base * text_scale as f32;
                 assert!(
                     (grown - wanted).abs() < 0.01,
                     "{role} at text {text_scale}: {grown} px, expected {wanted}"

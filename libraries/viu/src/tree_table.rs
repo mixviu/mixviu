@@ -421,6 +421,45 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_mail_heads_fit_when_date_samples_are_wider_than_their_column_budget() {
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale: 2.0,
+            ..Default::default()
+        });
+        let mut widget = Widget::new("mail", "tree-table", "Mail", json!({}));
+        widget.properties["style"] = json!("gold");
+        for rows in [json!([]), json!([{"key":"1","cells":["A","B","Today"]}])] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &theme);
+            let value = json!({
+                "key":"mail",
+                "columns":[
+                    {"id":"subject","label":"Subject","fraction":0.55,"min_width":60},
+                    {"id":"from","label":"From","remainder":true,"min_width":60},
+                    {"id":"date","label":"Date","samples":["Wednesday 28 May 2025 23:58"],"align":"right"}
+                ],
+                "state":{"sort":{"column":"date","order":"descending"}},
+                "rows":rows
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(250., 180.))),
+                    ..Default::default()
+                },
+                |ui| { draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new()); },
+            );
+            for label in ["Subject", "From", "Date"] {
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == label && !text.galley.elided
+                        && shape.clip_rect.expand(0.5).contains_rect(text.visual_bounding_rect())
+                )), "missing full {label} header with {rows}");
+            }
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
