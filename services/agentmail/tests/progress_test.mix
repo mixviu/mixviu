@@ -86,6 +86,12 @@ fn fixture($body,$timeout)
       $submissions = $submissions + 1
       if $mode == "after" then $receipt = true end
       if $mode == "offline" or $submissions == 1 then return {status:502} end
+      if $mode == "expired" then
+        check("maild refuses a late hold",date_parse($arg.create.a.envelope.mailFrom.parameters.HOLDUNTIL) <= $time)
+        $r = {notCreated:{a:{type:"invalidProperties"}}}
+        push($out,[$name,$r,$m[2]])
+        continue
+      end
       if $mode == "denied" then return {status:401} end
       if $mode == "busy" then return {status:200,body:json_encode({methodResponses:[["error",{type:"limit"},"a"]]})} end
       if $mode == "refused" then return {status:200,body:json_encode({methodResponses:[[$name,{notCreated:{a:{type:"forbiddenFrom"}}},"a"]]})} end
@@ -198,6 +204,47 @@ $key = uuid()
 $initial.unconfirmed[$id] = {goal:$goal,request:"req",key:$key,day:0}
 $free = restart(restart($initial))
 check("restart before draft releases slot",$free.mailed == 0 and $submissions == 0 and not $R.mail_attempt_blocked($free,$msg))
+$later = merge($msg,{at:"2027-01-01T00:01:00Z",to:[$ann,"bob@example.test"]})
+$now = date_parse("2027-01-01T00:00:00Z")
+for $at in ["2027-01-01T00:00:59Z","2028-01-01T00:00:01Z","2027-02-30T12:00:00Z","later","2027-01-01T01:00:00+00:00"]
+  $bad = false
+  try $R.validate_tool("do",merge($later,{at:$at}),$now) catch $msg_text,$err
+    $bad = $err.code == "USAGE" and $msg_text == $R.WHEN
+  end
+  check("invalid at " .. $at,$bad)
+end
+$year = merge($later,{at:"2028-01-01T00:00:00Z"})
+check("both boundaries",$R.validate_tool("do",$later,$now) and $R.validate_tool("do",$year,$now))
+check("another time is another mail",$R.goal($later) == $R.goal($year) and $R.action_payload($later) != $R.action_payload($year))
+for $case in ["held","expired"]
+  $mode = "offline"
+  $submissions = 0
+  $creates = []
+  $removed = false
+  $receipt = false
+  $draft = $M.draft_mail($box,$later,$M.destination($box,$later))
+  $a = $initial
+  $p = merge($a.unconfirmed[$id],merge($draft,{at:$now,tried:$now}))
+  $r = $M.submit_mail($box,$p)
+  check("lost both answers",$r.pending and len($creates) == 2)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,$now)
+  $p = restart($a).unconfirmed[$id]
+  $mode = $case
+  $time = $now + 61
+  $r = $M.settle_mail($box,$p,$time)
+  $expected = {emailId:"draft-1",envelope:{mailFrom:{email:$me,parameters:{HOLDUNTIL:$later.at}},rcptTo:[{email:$ann},{email:"bob@example.test"}]}}
+  $expected["https://mixviu.ai/jmap/mail:key"] = $key
+  check("same create after restart",deep_eq($creates,[$expected,$expected,$expected]))
+  if $case == "held" then
+    check("receipt keeps draft and slot",deep_eq($r,{key:"mail:draft-1",at:$later.at}) and not $removed and $R.settled($a,$id,$r,true).mailed == 1)
+  else
+    $p = $R.deferred(merge($p,{tried:$time}),$r,$time)
+    check("expired repeat waits",$M.settle_mail($box,$p,$time + 59).pending)
+    $r = $M.settle_mail($box,$p,$time + 60)
+    check("expired without acceptance",$removed and $r.refused == "invalidProperties" and $R.settled($a,$id,$r,true).mailed == 0)
+  end
+end
+$removed = false
 for $case in ["after","before","offline","conflict"]
   $mode = $case
   $receipt = false

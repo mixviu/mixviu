@@ -51,7 +51,7 @@ end
 
 fn call($p)
   $a = $p.arguments ?? {}
-  try $R.validate_tool($p.name, $a) catch $msg return {text: $msg, bad: true} end
+  try $R.validate_tool($p.name, $a, time()) catch $msg return {text: $msg, bad: true} end
   if $p.name == "read" then return ask("agentmail.read", $a) end
   $a.line_id = uuid()
   return ask("agentmail.do", $a)

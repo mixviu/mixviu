@@ -199,7 +199,7 @@ end
 fn dispatch_mail($address,$box,$id,$b,$dest)
   $draft = $M.draft_mail($box,$b,$dest)
   if $draft.refused != nil then return finish_mail($address,$box,$id,$draft,false) end
-  $p = merge($S.a[$address].unconfirmed[$id],{email:$draft.email,at:time()})
+  $p = merge($S.a[$address].unconfirmed[$id],merge($draft,{at:time()}))
   $S.a[$address].unconfirmed[$id] = $p
   save()
   $r = $M.submit_mail($box,$p)
@@ -1164,10 +1164,10 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   $box.deadline = $deadline
   $b = body()
   try
-    $R.validate_tool("do", delete($b, "line_id"))
+    $R.validate_tool("do", delete($b, "line_id"),time())
     if type($b.line_id) != "string" or not re_match($b.line_id, "^[a-f0-9-]{36}$") then raise("USAGE","missing request id") end
   catch $err
-    refuse("USAGE","invalid action arguments")
+    refuse("USAGE",if $err == $R.WHEN then $err else "invalid action arguments" end)
     return
   end
   $address = $me.address

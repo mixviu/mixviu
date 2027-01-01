@@ -790,7 +790,11 @@ fn draft_mail($box,$b,$dest)
   end
   $id = (($draft.created ?? {}).a ?? {}).id
   if type($id) != "string" or $id == "" then return rejected("Email/set",($draft.notCreated ?? {}).a) end
-  return {email:$id}
+  $result = {email:$id}
+  if $b.at != nil then
+    $result.envelope = {mailFrom:{email:$box.address,parameters:{HOLDUNTIL:$b.at}},rcptTo:$e.to}
+  end
+  return $result
 end
 
 -- Only a receipt settles a repeat at once. A refusal says that maild had not
@@ -798,10 +802,11 @@ end
 -- An error of the whole call says nothing about it at all.
 fn submit_once($box,$attempt,$minimum,$repeat)
   $create = {emailId:$attempt.email}
+  if $attempt.envelope != nil then $create.envelope = $attempt.envelope end
   $create["https://mixviu.ai/jmap/mail:key"] = $attempt.key
   try
     $s = method($box,"EmailSubmission/set",{create:{a:$create}},$minimum)
-    if type((($s.created ?? {}).a ?? {}).id) == "string" then return {key:"mail:" .. $attempt.email} end
+    if type((($s.created ?? {}).a ?? {}).id) == "string" then return $R.accepted_mail($attempt) end
     $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
   catch $msg,$err
     if $err.code == "NOT_DISPATCHED" then return {timeout:true,pending:$repeat} end
@@ -837,9 +842,9 @@ fn settle_mail($box,$attempt,$now)
   -- A move to Sent between the query and destroy invalidates the destroy.
   $state = method($box,"Email/get",{ids:[]}).state
   if type($state) != "string" then raise("MAILD","Email/get: invalidResponse") end
-  if has_submission($box,$attempt.email) then return {key:"mail:" .. $attempt.email} end
+  if has_submission($box,$attempt.email) then return $R.accepted_mail($attempt) end
   discard_draft($box,$attempt.email,$state)
   -- Acceptance commits before filing. Check again with the draft gone.
-  if has_submission($box,$attempt.email) then return {key:"mail:" .. $attempt.email} end
+  if has_submission($box,$attempt.email) then return $R.accepted_mail($attempt) end
   return merge($attempt.refusal ?? {refused:"notSent",why:"EmailSubmission/query: notSent"},{removed:true})
 end

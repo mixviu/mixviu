@@ -569,8 +569,16 @@ fn as_list($v) = if type($v) == "list" then $v else [$v] end
 fn key_id($key) = split($key, ":")[1]
 fn is_mail($act) = contains(["mail.send","mail.reply"], $act)
 
+$WHEN = "Give at in UTC YYYY-MM-DDTHH:MM:SSZ, from one minute to 365 days ahead."
+fn utc_seconds($s,$hint)
+  if _need($s) and re_match($s, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z$') then
+    try return date_parse($s) catch $err _usage($hint) end
+  end
+  _usage($hint)
+end
+
 -- Validate at both boundaries. Nothing from the tool is spread into a create.
-fn validate_tool($name, $b)
+fn validate_tool($name, $b, $now = nil)
   if type($b) != "map" then _usage("arguments must be an object") end
   if $name == "read" then
     if has_key($b, "contacts") then
@@ -598,7 +606,11 @@ fn validate_tool($name, $b)
     if ($b.chat == nil) == ($b.to == nil) or ($b.chat != nil and (not _need($b.chat) or $b.topic != nil)) then _usage("give chat or to, topic only with to") end
     if $b.topic != nil and (type($b.topic) != "string" or re_match($b.topic, '[\r\n\x00]')) then _usage("give a single-line topic") end
   elif $b.act == "mail.send" then
-    _only($b, ["act","to","subject","text"])
+    if has_key($b,"at") then
+      $due = utc_seconds($b.at,$WHEN)
+      if $now == nil or $due < $now + 60 or $due > $now + 365 * 86400 then _usage($WHEN) end
+    end
+    _only($b, ["act","to","subject","text","at"])
     if $b.to == nil or type($b.subject) != "string" or re_match($b.subject, '[\r\n\x00]') then _usage("give to and a single-line subject") end
   elif $b.act == "mail.reply" or $b.act == "event.remove" then
     $mail = $b.act == "mail.reply"
@@ -608,15 +620,9 @@ fn validate_tool($name, $b)
   elif $b.act == "event.add" then
     _only($b, ["act","title","start","end"])
     if not _need($b.title) or re_match($b.title, '[\r\n\x00]') then _usage("give a single-line title") end
-    for $t in [$b.start, $b.end]
-      if not _need($t) or not re_match($t, '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') then _usage("give start and end in UTC, YYYY-MM-DDTHH:MM:SSZ") end
-    end
-    try
-      if date_parse($b.end) > date_parse($b.start) then return true end
-    catch $err
-      _usage("invalid date")
-    end
-    _usage("end must follow start")
+    $hint = "Give start and end in UTC YYYY-MM-DDTHH:MM:SSZ."
+    if utc_seconds($b.end,$hint) <= utc_seconds($b.start,$hint) then _usage("end must follow start") end
+    return true
   else
     _usage("unknown act")
   end
@@ -647,7 +653,13 @@ end
 
 -- Full payload identity is separate from the recipient-level mail block.
 -- Keep a digest so the deduplication check does not depend on the excerpt.
-fn action_payload($b) = hash_sha256(json_encode([$b.act,goal($b),$b.subject,$b.text,$b.topic]))
+fn action_payload($b) = hash_sha256(json_encode([$b.act,goal($b),$b.subject,$b.text,$b.topic,$b.at]))
+
+fn accepted_mail($attempt)
+  $answer = {key:"mail:" .. $attempt.email}
+  if $attempt.envelope != nil then $answer.at = $attempt.envelope.mailFrom.parameters.HOLDUNTIL end
+  return $answer
+end
 
 fn same_mail_sent($turn,$b)
   if not is_mail($b.act) then return false end
