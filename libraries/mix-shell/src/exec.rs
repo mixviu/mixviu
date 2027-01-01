@@ -641,8 +641,8 @@ fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
 }
 
 /// An unknown program followed by `<(sort /path)` can parse as a Mix
-/// comparison with division. Require a command and an absolute path inside
-/// the tight opener so ordinary comparisons such as `a < (b)` stay Mix.
+/// comparison with division. Require a command, any options and an absolute
+/// path inside the tight opener so that comparisons such as `a < (b)` stay Mix.
 pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
     let Some(inner) = args.strip_prefix("<(") else {
         return false;
@@ -655,7 +655,7 @@ pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
         .next()
         .is_some_and(|cmd| cmd.starts_with(char::is_alphabetic))
         && words
-            .next()
+            .find(|arg| !arg.starts_with('-'))
             .is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
 }
 

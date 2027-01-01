@@ -32,9 +32,6 @@ impl SplicedContinuations<'_> {
     /// offsets alone: the parser still slices the joined text (a splice may
     /// even be inside a word).
     pub fn restore_lines(&self, tokens: &mut [crate::token::SpannedToken]) {
-        if self.sites.is_empty() {
-            return;
-        }
         let prefix = &self.source[..self.source.len() - self.source.trim_start().len()];
         let mut skipped = prefix.chars().count();
         let mut lines = prefix.matches('\n').count();

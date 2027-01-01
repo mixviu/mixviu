@@ -119,7 +119,16 @@ pub fn classify_input_fns(
     let expanded = expand_alias(trimmed, aliases);
     let work = expanded.trim();
     let parse_mix = || {
-        let mut tokens = Lexer::new(work).tokenize()?;
+        let mut tokens = match Lexer::new(work).tokenize() {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                // The original text gives the same error its physical line.
+                if work == trimmed {
+                    Lexer::new(line).tokenize()?;
+                }
+                return Err(error);
+            }
+        };
         if work == trimmed {
             logical.restore_lines(&mut tokens);
         }

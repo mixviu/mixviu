@@ -505,12 +505,10 @@ fn stderr_is_also_a_run_argv_field() {
 
 #[test]
 fn bash_status_uses_the_previous_simple_command() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("Makefile"), "all:\n").unwrap();
     // Some systems have a directory named /nonexistent.
     let ls_status = format!("{}\n", run(&["-c", "ls /nonexistent"]).0);
     for (source, argv, expected) in [
-        (r#"make; echo "rc=$?""#, r#"["make"]"#, "0\n"),
+        (r#"true; echo "rc=$?""#, r#"["true"]"#, "0\n"),
         (
             "ls /nonexistent; echo $?",
             r#"["ls", "/nonexistent"]"#,
@@ -525,11 +523,7 @@ fn bash_status_uses_the_previous_simple_command() {
         let form = format!("$r = run_argv({argv})");
         assert!(err.contains(&form) && !err.contains("git"), "{err}");
         let fix = format!(r#"$argv = ["true"]; {form}; print($r.exit_code)"#);
-        let (code, out, err) = run_command(
-            Command::new(env!("CARGO_BIN_EXE_mix"))
-                .current_dir(dir.path())
-                .args(["-c", &fix]),
-        );
+        let (code, out, err) = run(&["-c", &fix]);
         assert_eq!((code, out.as_str()), (0, expected), "{err}");
     }
 }
@@ -546,26 +540,37 @@ fn a_bash_word_list_with_a_sigil_shows_a_mix_list() {
 
 #[test]
 fn two_process_substitutions_need_files() {
-    let (code, _, err) = run(&["-c", "diff <(sort a) <(sort b)"]);
+    let (code, _, err) = run(&["-c", "comm <(sort a) <(sort b)"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("process substitution. Use a file"), "{err}");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("sorted");
-    let source = format!("echo a | sort > '{0}'; diff '{0}' '{0}'", file.display());
+    let source = format!("echo a | sort > '{0}'; comm '{0}' '{0}'", file.display());
     let (code, _, err) = run(&["-c", &source]);
     assert_eq!(code, 0, "{err}");
 }
 
 #[test]
 fn process_substitution_with_an_unknown_program_is_still_bash() {
-    let source = "nosuchprog <(sort /etc/hosts) <(sort /etc/hostname)";
-    let (code, _, err) = run(&["-c", source]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("process substitution. Use a file"), "{err}");
+    for (source, hint) in [
+        (
+            "nosuchprog <(sort /etc/hosts) <(sort /etc/hostname)",
+            "Use a file",
+        ),
+        ("nosuchprog <(sort -u /etc/hosts)", "Use a pipe"),
+    ] {
+        let (code, _, err) = run(&["-c", source]);
+        assert_eq!(code, 2, "{source}: {err}");
+        assert!(
+            err.contains(&format!("process substitution. {hint}")),
+            "{err}"
+        );
+    }
     for source in [
         "$x = 1; $x < (2)",
         "a < (b)",
         "a <(b)",
+        r#"a <(b .. "x /y")"#,
         "$x = 1; if $x <(2) then end",
     ] {
         let (code, _, err) = run(&["-c", source]);
@@ -617,13 +622,25 @@ fn continued_input_reports_physical_lines() {
     // Splicing can join two halves of a single token.
     let (code, out, err) = run(&["-c", "$a = 1\\\n2\nprint($a)"]);
     assert_eq!((code, out.as_str()), (0, "12\n"), "{err}");
-    for (last, kind) in [("print($nope)", "Runtime"), ("print(1 2)", "Parse")] {
-        let source = format!("$a = 1 + \\\n2\n{last}");
-        let (code, _, err) = run(&["-c", &source]);
-        assert_eq!(code, 1, "{err}");
-        assert!(err.contains(&format!("{kind} error at line 3")), "{err}");
-        if kind == "Runtime" {
-            assert!(err.contains("3 | print($nope)"), "{err}");
+    for (last, kind) in [
+        ("print($nope)", "Runtime"),
+        ("print(1 2)", "Parse"),
+        ("print(1 ` 2)", "Lexer"),
+    ] {
+        for (first, line) in [
+            ("$a = 1 + \\\n2\n", 3),
+            ("\n\n", 3),
+            ("\n$a = 1 + \\\n2\n", 4),
+        ] {
+            let (code, _, err) = run(&["-c", &format!("{first}{last}")]);
+            assert_eq!(code, 1, "{err}");
+            assert!(
+                err.contains(&format!("{kind} error at line {line}")),
+                "{err}"
+            );
+            if kind == "Runtime" {
+                assert!(err.contains(&format!("{line} | {last}")), "{err}");
+            }
         }
     }
 }
