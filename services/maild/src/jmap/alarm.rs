@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2027 Mark Constable <mc@mixviu.ai>
+
+//! The Alarm token is a push watermark. Read the document even on a token hit.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use datetime::{DateTime, SecondsFormat, Utc};
+use davproto::ical::{self, WrittenTime, Zones};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::types::JmapMethodError;
+use crate::calendar_alarm::{Ringing, acknowledge, alarms};
+use crate::db::{Db, calendar, calendar::alarm, changelog};
+
+const PAGE: usize = 200;
+
+fn invalid(message: &str) -> JmapMethodError {
+    JmapMethodError {
+        error_type: "invalidArguments".into(),
+        description: Some(message.into()),
+    }
+}
+
+// A UUID, a fingerprint of the document key and occurrence, and the original
+// written date. No client-supplied clock or alarm key is ever used in an edit.
+fn id(item: Uuid, occurrence: Option<&str>, key: &str) -> String {
+    let date = occurrence.unwrap_or_default();
+    let hash = blake3::hash(format!("{key}/{date}").as_bytes());
+    let mut bytes = item.as_bytes().to_vec();
+    bytes.extend_from_slice(&hash.as_bytes()[..12]);
+    bytes.extend_from_slice(date.as_bytes());
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn decode(value: &str) -> Option<(Uuid, Option<String>)> {
+    if value.len() > 64 {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(value).ok()?;
+    let item = Uuid::from_slice(bytes.get(..16)?).ok()?;
+    let date = std::str::from_utf8(bytes.get(28..)?).ok()?;
+    if date.is_empty() {
+        return Some((item, None));
+    }
+    let written = if date.len() == 10 {
+        json!({"date":date})
+    } else {
+        json!({"local":date})
+    };
+    (WrittenTime::from_json(&written)?.key() == date).then(|| (item, Some(date.to_owned())))
+}
+
+fn value(
+    item: Uuid,
+    model: &Value,
+    ring: &Ringing,
+    zones: &Zones,
+    zone: Option<&str>,
+    limited: bool,
+) -> Result<Value> {
+    let original = ring.occurrence.as_deref();
+    let patch = &model["changes"][original.unwrap_or_default()]["patch"];
+    let field = |name: &str| patch.get(name).unwrap_or(&model[name]);
+    let written = |time: &WrittenTime| {
+        let mut result = time.json();
+        super::item::use_calendar_zone(&mut result, zone);
+        result
+    };
+    let end = ring.start.as_ref().and_then(|start| {
+        zones.local_at(ring.end?.div_euclid(1000), start)
+    });
+    let due = DateTime::<Utc>::from_timestamp_millis(ring.due)
+        .ok_or_else(|| anyhow::anyhow!("alarm time outside UTC range"))?;
+    let mut result = json!({
+        "id":id(item, original, &ring.alarm), "itemId":item.to_string(),
+        "occurrence":original, "kind":model["kind"],
+        "title":field("title").as_str().unwrap_or_default(), "place":field("place"),
+        "text":ring.text, "due":due.to_rfc3339_opts(SecondsFormat::Secs, true),
+        "start":ring.start.as_ref().map(written), "end":end.as_ref().map(written)
+    });
+    if limited {
+        result["limited"] = json!(true);
+    }
+    Ok(result)
+}
+
+pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
+    let mut wanted = if args["ids"].is_null() {
+        None
+    } else {
+        let ids = args["ids"].as_array().ok_or_else(|| invalid("ids must be an array or null"))?;
+        if ids.len() > super::MAX_OBJECTS_PER_CALL {
+            return Err(invalid("too many ids").into());
+        }
+        Some(ids.iter().map(|v| {
+            v.as_str().map(str::to_owned).ok_or_else(|| invalid("ids must be strings"))
+        }).collect::<Result<BTreeSet<_>, _>>()?)
+    };
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        let items = wanted.as_ref().map(|ids| {
+            json!(ids.iter().filter_map(|key| decode(key).map(|(id, _)| id.to_string()))
+                .collect::<BTreeSet<_>>()).to_string()
+        });
+        let (now, state, docs) = {
+            let guard = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let now = Utc::now().timestamp_millis();
+            let state = changelog::current_state_conn(&guard, account, "Alarm")?;
+            if !alarm::ready(&guard, account)? {
+                calendar::refresh(conn.clone(), account);
+                return Ok(json!({"accountId":account.to_string(),"state":state,
+                    "pending":true,"list":[],"notFound":[],"more":false}));
+            }
+            (now, state, alarm::candidates(&guard, account, now, items.as_deref())?)
+        };
+        let mut rows = Vec::new();
+        let mut pending = false;
+        let mut more = false;
+        for doc in docs {
+            let raw = doc.raw()?;
+            let zone = doc.zone.as_deref();
+            let found = alarms(&raw, zone, now, Instant::now() + Duration::from_millis(100))?;
+            if found.timed_out {
+                pending = true;
+                continue;
+            }
+            if found.ringing.is_empty() {
+                continue;
+            }
+            let item = doc.id.parse()?;
+            let model = ical::item_model_in(&raw, zone)?;
+            let zones = Zones::from_ics(&raw, zone)?;
+            for ring in found.ringing {
+                if let Some(ids) = &mut wanted
+                    && !ids.remove(&id(item, ring.occurrence.as_deref(), &ring.alarm))
+                {
+                    continue;
+                }
+                let at = rows.partition_point(|(due, _)| *due >= ring.due);
+                if wanted.is_none() && rows.len() == PAGE {
+                    more = true;
+                    if at == PAGE {
+                        break;
+                    }
+                    rows.pop();
+                }
+                rows.insert(at, (ring.due, value(item, &model, &ring, &zones, zone, found.limited)?));
+            }
+        }
+        let list: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
+        Ok(json!({"accountId":account.to_string(),"state":state,"list":list,
+            "notFound":wanted.unwrap_or_default(),"more":more,"pending":pending}))
+    }).await?
+}
+
+fn mark(
+    event: &mut calendar::CalendarEvent,
+    zone: Option<&str>,
+    item: Uuid,
+    ids: &[String],
+) -> Result<(BTreeSet<String>, bool)> {
+    let raw = event.document()?;
+    let now = Utc::now().timestamp_millis();
+    let found = alarms(&raw, zone, now, Instant::now() + Duration::from_secs(2))?;
+    anyhow::ensure!(!found.timed_out, "calendar expansion timed out, try again");
+    let mut updated = BTreeSet::new();
+    let mut keys = BTreeMap::new();
+    let written = ical::alarms(&raw, zone)?;
+    for request in ids {
+        if let Some(ring) = found.ringing.iter().find(|r| {
+            id(item, r.occurrence.as_deref(), &r.alarm) == *request
+        }) {
+            // The latest due comes first. One mark covers earlier dates too.
+            keys.entry(&ring.alarm).or_insert(ring.due);
+            updated.insert(request.clone());
+        } else if let Some((_, original)) = decode(request)
+            && written.iter().any(|alarm| {
+                alarm.acknowledged.is_some()
+                    && id(item, original.as_deref(), &alarm.key) == *request
+            })
+        {
+            updated.insert(request.clone());
+        }
+    }
+    let mut patched = raw.clone();
+    for (key, due) in keys {
+        patched = acknowledge(&patched, zone, key, due, now)?
+            .ok_or_else(|| anyhow::anyhow!("alarm disappeared during edit"))?;
+    }
+    let changed = patched != raw;
+    if changed {
+        ical::check_size(patched.len())?;
+        event.data[ical::RAW_ICAL_KEY] = Value::String(patched);
+    }
+    Ok((updated, changed))
+}
+
+pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
+    let old = changelog::current_state(&db.conn, account, "Alarm").await?;
+    if !args["ifInState"].is_null() && args["ifInState"] != old {
+        return Err(JmapMethodError { error_type: "stateMismatch".into(), description: None }.into());
+    }
+    let mut reply = json!({"accountId":account.to_string(),"oldState":old,
+        "created":null,"destroyed":null,"updated":null,
+        "notCreated":null,"notDestroyed":null,"notUpdated":null});
+    let hint = json!({"type":"forbidden","description":"Edit alarms on the calendar item with CalendarEvent/set"});
+    if let Some(creates) = args["create"].as_object() {
+        for key in creates.keys() {
+            reply["notCreated"][key] = hint.clone();
+        }
+    }
+    if let Some(destroys) = args["destroy"].as_array() {
+        for key in destroys.iter().filter_map(Value::as_str) {
+            reply["notDestroyed"][key] = hint.clone();
+        }
+    }
+    let mut items: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+    let mut failures = Map::new();
+    if let Some(updates) = args["update"].as_object() {
+        if updates.len() > super::MAX_OBJECTS_PER_CALL {
+            return Err(invalid("too many updates").into());
+        }
+        for (key, patch) in updates {
+            if *patch != json!({"acknowledged":true}) {
+                failures.insert(key.clone(), json!({"type":"invalidProperties","properties":["acknowledged"]}));
+            } else if let Some((item, _)) = decode(key) {
+                items.entry(item).or_default().push(key.clone());
+            } else {
+                failures.insert(key.clone(), json!({"type":"notFound"}));
+            }
+        }
+    }
+    for (item, ids) in items {
+        let requests = ids.clone();
+        let result = calendar::edit_event(&db.conn, account, item,
+            move |event, zone| mark(event, zone, item, &requests), true).await;
+        for key in ids {
+            match &result {
+                Ok(Some(updated)) if updated.contains(&key) => reply["updated"][&key] = Value::Null,
+                Ok(_) => {
+                    failures.insert(key, json!({"type":"notFound"}));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot acknowledge calendar alarm");
+                    failures.insert(key, json!({"type":"serverFail"}));
+                }
+            }
+        }
+    }
+    if !failures.is_empty() {
+        reply["notUpdated"] = Value::Object(failures);
+    }
+    reply["newState"] = json!(changelog::current_state(&db.conn, account, "Alarm").await?);
+    Ok(reply)
+}

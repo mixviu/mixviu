@@ -101,6 +101,7 @@ pub(in crate::db::calendar) fn notify(
 
 pub(in crate::db::calendar) struct Write {
     pub state: Option<i64>,
+    pub event: Option<i64>,
     wake: bool,
     refresh: bool,
 }
@@ -126,13 +127,16 @@ impl Write {
         let wake = previous.is_some() || current.is_some();
         Ok(Self {
             state,
+            event: None,
             wake,
             refresh: retry || (wake && !ready),
         })
     }
 
     pub fn committed(self, conn: Arc<Mutex<Connection>>, account: i32) {
-        if self.wake || self.state.is_some() {
+        if let (Some(event), Some(alarm)) = (self.event, self.state) {
+            super::index_ready(&conn, account, (event, alarm));
+        } else if self.wake || self.state.is_some() {
             notify(&conn, account, self.state);
         }
         if self.refresh {

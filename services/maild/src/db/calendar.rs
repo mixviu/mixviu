@@ -1024,9 +1024,12 @@ pub(crate) async fn edit_event<T: Send + 'static>(
             &event.document()?,
             zone.as_deref(),
         )?;
-        crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
-        if acknowledge && write.state.is_none() {
-            write.state = Some(alarm::record(&tx, account_id, id)?);
+        let event_state = crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
+        if acknowledge {
+            write.event = Some(event_state);
+            if write.state.is_none() {
+                write.state = Some(alarm::record(&tx, account_id, id)?);
+            }
         }
         tx.commit()?;
         write.committed(refresh_conn, account_id);

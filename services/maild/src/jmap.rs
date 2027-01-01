@@ -4,6 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 mod account_settings;
+mod alarm;
 mod item;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use item::benchmark::page_plan as item_query_page_plan;
@@ -591,7 +592,7 @@ pub async fn api(
                     || method == "ContactCard/copy")
                     && !matches!(
                         method.split('/').next(),
-                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                        Some("Email" | "Mailbox" | "Chat" | "Account" | "Alarm")
                     )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
@@ -779,6 +780,8 @@ async fn dispatch(
         "Calendar/set" => calendar::set(db, account_id, args).await,
         "Calendar/changes" => calendar::changes(db, account_id, args).await,
 
+        "Alarm/get" => alarm::get(db, account_id, args).await,
+        "Alarm/set" => alarm::set(db, account_id, args).await,
         "CalendarEvent/get" => calendar::event_get(db, account_id, args).await,
         "CalendarEvent/query" => calendar::event_query(db, account_id, args).await,
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,

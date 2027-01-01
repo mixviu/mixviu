@@ -396,7 +396,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
 }
 
-fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
+pub(super) fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
     if time.get("local").is_some()
         && time.get("zone").is_none()
         && let Some(zone) = zone.or_else(|| davproto::ical::system_zone_name())
