@@ -103,6 +103,7 @@ pub struct SceneView {
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
     lists: PreparedLists,
+    cell_targets: std::collections::HashMap<egui::Id, (egui::Id, u64)>,
     pub revision: u64,
     pub geometry: BTreeMap<String, egui::Rect>,
     widgets: Widgets,
@@ -265,6 +266,7 @@ impl SceneView {
             lists,
             revision: 0,
             geometry: BTreeMap::new(),
+            cell_targets: Default::default(),
             widget_rects: Vec::new(),
             collect_widget_rects: false,
             collect_widget_parts: false,
@@ -918,6 +920,8 @@ impl SceneView {
             self.collect_widget_rects = false;
             self.collect_widget_parts = false;
         }
+        let pass = ui.ctx().cumulative_pass_nr();
+        self.cell_targets.retain(|_, (_, seen)| *seen == pass);
         self.shown_revision = Some(self.revision);
         events
     }
@@ -2228,9 +2232,14 @@ impl SceneView {
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = if is_list_row {
+                            let hit = if let Some((list_id, _, item)) = route.filter(|_| is_list_row) {
                                 let cell = Cell { rect: response.rect, clip: ui.clip_rect() };
-                                cell.interact(ui, response.id.with("click"), list_row_hit)
+                                // Keep the original native target as the item moves.
+                                // A new row in the vacated slot has its own salt.
+                                let identity = Cell::id(ui, &self.tree.name, list_id, item["id"].as_str().unwrap_or_default());
+                                let (target, seen) = self.cell_targets.entry(identity).or_insert_with(|| (response.id.with("click"), 0));
+                                *seen = ui.ctx().cumulative_pass_nr();
+                                cell.interact(ui, *target, list_row_hit)
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), Sense::click())
                             };
