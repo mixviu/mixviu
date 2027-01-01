@@ -187,10 +187,12 @@ fn bus_command($s,$e)
     if from_comp($e.headers) then
       $row=filter($ced_actions.action_rows($s),fn($r)=$r.id==$a.id)[0]
       if not $row.enabled then
-        $busy=$ced_dialogs.dialog_busy($s)
+        -- Only a dialog turns every row off. The file requester and the macro list don't.
+        $busy=$ced_dialogs.dialog_view($s)!=nil
         $why=if $busy then "Finish the open dialog first" else ($row.label ?? $a.id).." isn't available now" end
-        return refused($ced_actions.failed($s,$a.id,$why,{details:{reason:if $busy then "dialog_busy" else "unavailable" end}}),"CONFLICT",$why)
+        return refused($ced_actions.failed($s,$a.id,$why,{details:{reason:if $busy then "dialog_busy" else "unavailable" end}},$e.headers.comp_caller!=nil),"CONFLICT",$why)
       end
+      $s=$ced_actions.clear_conflict($s,$e.headers.comp_caller!=nil)
     end
     -- The window menu and the title bar icons are the person at the desk, as is
     -- a click in the app's own menu: ask that person, and hold no call open that
@@ -220,7 +222,7 @@ fn bus_command($s,$e)
     if $a.id=="file.exit" then
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then
         $why="Save or discard mail document changes before quitting"
-        if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$why,{}) end
+        if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$why,{},true) end
         return refused($s,"CONFLICT",$why)
       end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
@@ -232,7 +234,7 @@ fn bus_command($s,$e)
     if from_comp($e.headers) and $a.id=="file.close" then $args.prompt=true end
     try $out=$ced_actions.do_action($s,$a.id,$args,caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error
-      if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$message,$error) end
+      if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$message,$error,true) end
       return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message)
     end
     $s=$out.state
