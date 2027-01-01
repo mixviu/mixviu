@@ -526,47 +526,212 @@ name: context-only
 citizen: test
 ---
 ```mix
-root: {widget:list, row:tile, rows:[{id:one}], on_context:menu, scroll:false, row_height:48}
+root: {widget:list, row:tile, rows:[{id:one},{id:two}], on_context:menu, scroll:false, row_height:48}
 tile: {widget:row, children:[child], min_width:240, height:48, motion:false}
 child: {widget:button, label:Go, on_click:go}
 ```
 "#;
+    check_row_keys(source, "go", "child", true);
+}
+
+#[test]
+fn tab_reaches_the_row_that_owns_the_action_in_both_hosts() {
+    for root in [false, true] {
+        let template = if root {
+            "tile: {widget:row, children:[label], on_click:pick, height:40}"
+        } else {
+            "tile: {widget:column, children:[inner]}\ninner: {widget:row, children:[label], on_click:pick, height:40}"
+        };
+        let source = r#"---
+scene: 1
+name: own-action
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:[{id:one},{id:two}], scroll:false, row_height:48}
+TEMPLATE
+label: {widget:text, text:Pick}
+```
+"#
+        .replace("TEMPLATE", template);
+        check_row_keys(&source, "pick", if root { "tile" } else { "inner" }, false);
+    }
+}
+
+type RowEvents = Vec<(String, serde_json::Value)>;
+
+fn row_pass(
+    source: &str,
+    app: bool,
+    ctx: &egui::Context,
+) -> impl FnMut(Vec<egui::Event>) -> (egui::FullOutput, RowEvents) {
+    let mut scene = SceneUi::new(content(source, None, false));
+    scene.setup(ctx);
+    let mut view = viu::view::SceneView::new(source).unwrap();
+    move |events| {
+        let mut commands = Vec::new();
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 240.),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            if app {
+                commands.extend(
+                    view.show(ui)
+                        .into_iter()
+                        .map(|event| (event.command, event.body)),
+                );
+            } else {
+                let mut emit = Vec::new();
+                scene.show(ui, &mut emit);
+                commands.extend(
+                    emit.iter()
+                        .filter_map(event_of)
+                        .map(|(_, c, body)| (c.to_owned(), body)),
+                );
+            }
+        });
+        (out, commands)
+    }
+}
+
+#[test]
+fn inner_row_click_and_space_agree_in_both_hosts() {
+    let source = r#"---
+scene: 1
+name: row-actions
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:[{id:one}], scroll:false, row_height:48, on_click:pick, on_context:menu}
+tile: {widget:row, children:[label,inner], height:48, gap:20, motion:false}
+label: {widget:text, text:Item}
+inner: {widget:row, children:[caption], on_click:details, on_hover:over, on_leave:away, motion:false EXTRA}
+caption: {widget:text, text:Details}
+```
+"#;
     for app in [false, true] {
-        let (mut scene, ctx) = settle(source);
-        let mut view = viu::view::SceneView::new(source).unwrap();
+        for (extra, menu, owner) in [
+            ("", "menu", "root"),
+            (", on_context:options", "options", "inner"),
+        ] {
+            let source = source.replace(" EXTRA", extra);
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            frame(vec![]).0.drop_without_applying_deltas();
+            let (out, _) = frame(vec![]);
+            let centre = |label| {
+                let (pos, text) = painted(&out, label);
+                pos + text.size() / 2.
+            };
+            let outer = centre("Item");
+            let inner = centre("Details");
+            out.drop_without_applying_deltas();
+            let mut pass = |event| {
+                let (out, events) = frame(event);
+                out.drop_without_applying_deltas();
+                events
+            };
+            let check = |events: RowEvents, command: &str, node: &str| {
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "app={app} expected={command} got={events:?}"
+                );
+                assert_eq!(events[0].0, command, "app={app}");
+                assert_eq!(events[0].1["node"], node);
+                assert_eq!(events[0].1["item"]["id"], "one");
+            };
+            let key = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            // Locate the inner stop by its bounds, independent of Tab order.
+            for _ in 0..2 {
+                pass(vec![key(egui::Key::Tab)]);
+                pass(vec![]);
+                let hit = ctx
+                    .read_response(ctx.memory(|m| m.focused()).unwrap())
+                    .unwrap();
+                if hit.rect.contains(inner) && !hit.rect.contains(outer) {
+                    break;
+                }
+            }
+            check(pass(vec![key(egui::Key::Space)]), "details", "inner");
+            let mut click = |pos, button| {
+                let press = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let moved = pass(vec![egui::Event::PointerMoved(pos)]);
+                let mut events = pass(vec![press(true)]);
+                events.extend(pass(vec![press(false)]));
+                (moved, events)
+            };
+            let (_, picked) = click(outer, egui::PointerButton::Primary);
+            check(picked, "pick", "root");
+            let (over, details) = click(inner, egui::PointerButton::Primary);
+            check(details, "details", "inner");
+            check(over, "over", "inner");
+            let (_, context) = click(inner, egui::PointerButton::Secondary);
+            check(context, menu, owner);
+            check(
+                pass(vec![egui::Event::PointerMoved(outer)]),
+                "away",
+                "inner",
+            );
+        }
+    }
+}
+
+fn check_row_keys(source: &str, command: &str, owner: &str, menu: bool) {
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        let mut frame = row_pass(source, app, &ctx);
         let mut pass = |events| {
-            let mut commands = Vec::new();
-            ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    if app {
-                        commands.extend(view.show(ui).into_iter().map(|event| event.command));
-                    } else {
-                        let mut emit = Vec::new();
-                        scene.show(ui, &mut emit);
-                        commands.extend(
-                            emit.iter()
-                                .filter_map(event_of)
-                                .map(|(_, c, _)| c.to_owned()),
-                        );
-                    }
-                },
-            )
-            .drop_without_applying_deltas();
+            let (out, commands) = frame(events);
+            out.drop_without_applying_deltas();
             commands
         };
-        let key = |key| egui::Event::Key {
+        let key = |key, shift| egui::Event::Key {
             key,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Default::default(),
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
         };
         pass(vec![]);
         pass(vec![]);
+        let focused = || ctx.memory(|m| m.focused());
+        assert_eq!(focused(), None);
+        let mut stops = Vec::new();
+        for (shift, item) in [(false, "one"), (false, "two"), (true, "one")] {
+            pass(vec![key(egui::Key::Tab, shift)]);
+            pass(vec![]);
+            stops.push(focused().unwrap_or_else(|| panic!("no focus app={app} owner={owner}")));
+            let events = pass(vec![key(egui::Key::Enter, false)]);
+            assert_eq!(events.len(), 1, "app={app} owner={owner} item={item}");
+            assert_eq!(events[0].0, command);
+            assert_eq!(events[0].1["node"], owner);
+            assert_eq!(events[0].1["item"]["id"], item);
+        }
+        assert_ne!(stops[0], stops[1]);
+        assert_eq!(stops[0], stops[2]);
+        if !menu {
+            continue;
+        }
         let pos = egui::pos2(180., 15.);
         let click = |pressed| egui::Event::PointerButton {
             pos,
@@ -576,10 +741,9 @@ child: {widget:button, label:Go, on_click:go}
         };
         pass(vec![egui::Event::PointerMoved(pos)]);
         pass(vec![click(true)]);
-        assert_eq!(pass(vec![click(false)]), ["menu"], "app={app}");
-        pass(vec![key(egui::Key::Tab)]);
-        pass(vec![]);
-        assert_eq!(pass(vec![key(egui::Key::Enter)]), ["go"], "app={app}");
+        let events = pass(vec![click(false)]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "menu", "app={app}");
     }
 }
 
@@ -633,7 +797,7 @@ name: pictures
 citizen: test
 ---
 ```mix
-root: {widget:list, row:group, row_height:48, rows:[ROWS], max_height:240}
+root: {widget:list, row:group, row_height:48, rows:[ROWS], max_height:224}
 group: {widget:column, children:[actions], motion:false}
 actions: {widget:list, rows:[{id:one}], row:tile, row_height:32, scroll:false}
 tile: {widget:image, src:"icon:bell", w:20, h:20}
@@ -648,9 +812,27 @@ tile: {widget:image, src:"icon:bell", w:20, h:20}
     );
     let (mut scene, ctx) = settle(&source);
     assert_eq!(scene.images.len(), 5);
+    let ids = |scene: &SceneUi| {
+        scene
+            .images
+            .iter()
+            .map(|(key, asset)| {
+                let crate::images::Asset::Svg(svg) = asset else {
+                    panic!("expected bell")
+                };
+                (key.clone(), svg.id)
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = ids(&scene);
     crate::images::REQUESTS.set(0);
-    draw(&mut scene, &ctx, 400., 1.);
-    assert_eq!(crate::images::REQUESTS.get(), 0);
+    // The first five images remain visible until the sixth row enters.
+    for offset in 0..16 {
+        scene.scroll.insert("root".into(), offset as f32);
+        draw(&mut scene, &ctx, 400., 1.);
+        assert_eq!(ids(&scene), first, "offset={offset}");
+        assert_eq!(crate::images::REQUESTS.get(), 0);
+    }
     scene.scroll.insert("root".into(), 48. * 100.);
     draw(&mut scene, &ctx, 400., 1.);
     assert!(
@@ -664,6 +846,30 @@ tile: {widget:image, src:"icon:bell", w:20, h:20}
         draw(&mut scene, &ctx, 400., 1.);
         assert_eq!(scene.images.len(), 5, "start={start}");
     }
+}
+
+#[test]
+fn row_picture_miss_does_not_mask_a_new_source_at_the_same_key() {
+    let source = r#"---
+scene: 1
+name: new-icon
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:[{id:one}], row_height:48}
+tile: {widget:image, src:"icon:no-such-icon", w:20, h:20}
+```
+"#;
+    let (mut scene, ctx) = settle(source);
+    assert_eq!(scene.missing_images.len(), 1);
+    // Exercise paint's own stamp check without refresh clearing the table.
+    scene.content = content(&source.replace("no-such-icon", "bell"), None, false);
+    scene.missing_images.values_mut().next().unwrap().0 = 0.;
+    crate::images::REQUESTS.set(0);
+    draw(&mut scene, &ctx, 400., 1.);
+    assert_eq!(crate::images::REQUESTS.get(), 1);
+    assert!(scene.missing_images.is_empty());
+    assert_eq!(scene.images.len(), 1);
 }
 
 #[test]
@@ -706,7 +912,9 @@ tile: {widget:image, src:"file://FILE", w:20, h:20}
     pass(&mut scene, 3.);
     assert_eq!(scene.missing_images.len(), 1);
     std::fs::write(&path, include_bytes!("../../../tests/fixtures/icon.png")).unwrap();
+    crate::images::REQUESTS.set(0);
     pass(&mut scene, 4.);
+    assert_eq!(crate::images::REQUESTS.get(), 1);
     assert_eq!(scene.images.len(), 1);
     assert!(scene.missing_images.is_empty());
     crate::images::REQUESTS.set(0);

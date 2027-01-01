@@ -1429,7 +1429,10 @@ impl SceneView {
         }
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        let sense = Cell::sense(route.map_or(&**node, |(_, list, _)| list));
+        // Only a passive row root borrows the list's primary action.
+        // Descendants still carry the item when they send their own command.
+        let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
+        let sense = Cell::sense(inherited.map_or(&**node, |(_, list, _)| list));
         let row_target = row_context.map(|(list, _, item)| {
             Cell::id(
                 ui,
@@ -1445,11 +1448,11 @@ impl SceneView {
                         hit: &egui::Response,
                         rect: egui::Rect,
                         events: &mut Vec<Event>| {
-            if let Some((_, list, _)) = row_context {
+            if let Some((_, list, _)) = inherited {
                 if list.ports.contains_key("on_click") {
                     crate::list_cells::label(hit, node, nodes);
                 }
-            } else if route.is_none() && node.ports.contains_key("on_click") {
+            } else if node.ports.contains_key("on_click") {
                 hit.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -1473,7 +1476,8 @@ impl SceneView {
                         || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))))
             {
                 let start = events.len();
-                route_event(scene, id, node, route, events);
+                let target = inherited.or_else(|| route.map(|(_, _, item)| (id, &**node, item)));
+                route_event(scene, id, node, target, events);
                 if pointer_press {
                     for event in &mut events[start..] {
                         event.body["activation"] = json!("pointer");
@@ -2031,11 +2035,21 @@ impl SceneView {
                             return;
                         }
                         let is_list_row = row_target.is_some();
-                        let reserve = (is_list_row || node.ports.contains_key("on_click"))
-                            && needs_reservation(node, nodes, is_list_row, 0);
+                        let own_click = node.ports.contains_key("on_click");
+                        let interactive = is_list_row || own_click
+                            || node.ports.contains_key("on_hover")
+                            || node.ports.contains_key("on_leave");
+                        // Match the shell's parent-first hit order when a child
+                        // owns an action. Keep ordinary rows in their old order.
+                        let reserve = interactive && (route.is_some() || own_click)
+                            && needs_reservation(node, nodes, route.is_some(), 0);
+                        if reserve && route.is_some() {
+                            // Selectable labels take clicks too. Text beside a
+                            // child action must still hit the enclosing row.
+                            ui.style_mut().interaction.selectable_labels = false;
+                        }
                         let target = row_target.or_else(|| reserve.then(|| ui.make_persistent_id("list-parent")));
                         let list_row_hit = target.filter(|_| reserve).map(|target| Cell::reserve(ui, target, sense));
-                        let has_row_button = list_row_hit.is_some();
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let cell_width = grown_cell.then(|| ui.available_width());
@@ -2431,11 +2445,7 @@ impl SceneView {
                             ui.painter().set(radial_shape, egui::Shape::rect_filled(rect, num(node,"radius").unwrap_or(0.), background));
                         }
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
-                        if is_list_row
-                            || node.ports.contains_key("on_click")
-                            || node.ports.contains_key("on_hover")
-                            || node.ports.contains_key("on_leave")
-                        {
+                        if interactive {
                             let hit = if let Some(target) = target {
                                 // The node scope owns min_height. Its padded
                                 // content can be shorter than the reported row.
@@ -2448,17 +2458,18 @@ impl SceneView {
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), sense)
                             };
-                            if (hit.hovered() || has_row_button && hit.contains_pointer())
+                            if (hit.hovered() || reserve && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             activate(ui, &self.tree.name, &hit, response.rect, events);
-                            if is_list_row {
+                            if is_list_row || route.is_some() && own_click {
                                 row_hit = Some(hit.clone());
                             }
                             let body = |kind| {
-                                let mut body = json!({"scene":self.tree.name,"node":route.map_or(id, |(id,_,_)| id),"kind":kind});
+                                let owner = if own_click { id } else { route.map_or(id, |(list,_,_)| list) };
+                                let mut body = json!({"scene":self.tree.name,"node":owner,"kind":kind});
                                 if let Some((_,_,item)) = route { body["item"] = item.clone(); }
                                 body
                             };
@@ -2526,18 +2537,23 @@ impl SceneView {
             activate(ui, &self.tree.name, &hit, response.rect, events);
             row_hit = Some(hit);
         }
-        let own_context =
-            crate::native_menu::has_context_menu(node) || node.ports.contains_key("on_context");
-        let (owner, source) = if !own_context {
-            row_context.map_or((id, &**node), |(list_id, list, _)| (list_id, list))
+        // A child can own the primary hit while the row or list owns its menu.
+        let has_menu = |n: &Node| {
+            crate::native_menu::has_context_menu(n) || n.ports.contains_key("on_context")
+        };
+        let (owner, source) = if let Some((list_id, list, _)) = route
+            && row_hit.is_some()
+            && !has_menu(node)
+        {
+            let root = text(list, "row");
+            match nodes.get(root) {
+                Some(row) if has_menu(row) => (root, row),
+                _ => (list_id, list),
+            }
         } else {
             (id, &**node)
         };
-        if response.enabled()
-            && node.family != "button"
-            && (crate::native_menu::has_context_menu(source)
-                || source.ports.contains_key("on_context"))
-        {
+        if response.enabled() && node.family != "button" && has_menu(source) {
             let entries = context_entries(source);
             let at = if let Some(hit) = &row_hit {
                 hit.secondary_clicked()
@@ -4548,6 +4564,9 @@ mod scene_button_tests {
                 "Card",
                 "Ced Details",
                 "Close",
+                // Each list item also has its own labelled test.more action.
+                "Details",
+                "Details",
                 "Sound",
                 "Term Details"
             ]
@@ -4733,15 +4752,17 @@ mod scene_button_tests {
 fn needs_reservation(
     node: &Node,
     nodes: &BTreeMap<String, Node>,
-    buttons: bool,
+    in_list: bool,
     depth: usize,
 ) -> bool {
     depth < 128
         && (node.family == "list"
-            || buttons && node.family == "button"
+            || in_list
+                && depth > 0
+                && (node.family == "button" || node.ports.contains_key("on_click"))
             || children(node)
                 .filter_map(|child| nodes.get(child))
-                .any(|child| needs_reservation(child, nodes, buttons, depth + 1)))
+                .any(|child| needs_reservation(child, nodes, in_list, depth + 1)))
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
@@ -5030,10 +5051,8 @@ fn column_children<'a>(
         .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
 }
 
-/// What a clickable row or column is called: the text drawn in it, else the
-/// title of its hover tip, as when it shows only an icon. A row inside it with a
-/// click of its own is left out, except in a list, where the whole row is one
-/// button.
+/// Use visible text or, for an icon, the hover tip title. A list item keeps
+/// its full label even when a child action also has a name of its own.
 pub(crate) fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
     fn collect(
         node: &Node,

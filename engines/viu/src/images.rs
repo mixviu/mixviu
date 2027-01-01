@@ -101,8 +101,8 @@ pub(crate) type Prepared = BTreeMap<ImageKey, Asset>;
 type FileStamp = (Option<SystemTime>, u64);
 #[derive(PartialEq)]
 pub(crate) enum RowStamp {
-    File(Option<FileStamp>),
-    Theme(u64),
+    File(String, Option<FileStamp>),
+    Theme(String, u64),
 }
 
 pub(crate) fn row_stamp(source: &str, failed: bool) -> Option<RowStamp> {
@@ -113,10 +113,13 @@ pub(crate) fn row_stamp(source: &str, failed: bool) -> Option<RowStamp> {
     } else if source.starts_with("mix:") {
         paths::resolve(source).ok().and_then(|p| file_stamp(&p))
     } else {
-        return failed.then(|| RowStamp::Theme(crate::icons::with_resolver(|_, g| g)));
+        return failed.then(|| {
+            let generation = crate::icons::with_resolver(|_, g| g);
+            RowStamp::Theme(source.into(), generation)
+        });
     };
     // A missing file can still have a successful theme fallback.
-    (failed || stamp.is_none()).then_some(RowStamp::File(stamp))
+    (failed || stamp.is_none()).then(|| RowStamp::File(source.into(), stamp))
 }
 
 type AssetCache = crate::cache::Cache<
@@ -951,6 +954,9 @@ mod tests {
             let first = prepare();
             assert_eq!(first.contains_key(&key("root", None)), placeholder);
             let generation = resolver.generation();
+            // An existing image wins lookup even if decoding then fails.
+            std::fs::write(&path, b"incomplete").unwrap();
+            assert!(prepare().is_empty());
             std::fs::copy(fixtures.join("icon.png"), &path).unwrap();
             assert_eq!(
                 resolver.generation(),
