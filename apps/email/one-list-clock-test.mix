@@ -6,7 +6,7 @@ fn check($actual,$wanted)
 end
 fn verify_clock()
   if len(args())==0 then
-    print(run_argv_must(["mix",script_path(),"clock"],{env:{TZ:"America/New_York"},timeout:4}))
+    print(run_argv_must([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"clock"],{env:{TZ:"America/New_York"},timeout:4}))
     return
   end
   $before=date_parse("2026-03-08T04:50:00Z")*1000
