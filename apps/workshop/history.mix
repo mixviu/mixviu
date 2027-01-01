@@ -136,17 +136,17 @@ fn due($active,$replay,$elapsed_ms)
   $replay.clock_ms=$clock;$replay.cursor=$cursor;$replay.ended=$ended
   return {replay:$replay,rows:$rows}
 end
-fn program($name,$ids)
+fn program($name,$ids,$self=nil)
   if $name=="svc-old" then return "program before noded's restart" end
   $name=$ids[$name] ?? $name;$node=$mesh.node_of($name)
   if $node==nil then return $name end
-  return $mesh.service_of($name).." on "..$node
+  return if $node==$self then $mesh.service_of($name) else $mesh.service_of($name).." on "..$node end
 end
 -- The busiest pairs, all of them or those with one end on $node.
-fn busiest($totals,$ids,$node,$n)
+fn busiest($totals,$ids,$node,$n,$self=nil)
   $rows=values($totals.flows)
   if $node!=nil then $rows=filter($rows,fn($f)=$mesh.node_of($f.from)==$node or $mesh.node_of($f.to)==$node) end
-  return map(take(sort_by($rows,fn($f)=-$f.messages),$n),fn($f)={from:program($f.from,$ids),to:program($f.to,$ids),messages:$f.messages,bytes:$f.bytes})
+  return map(take(sort_by($rows,fn($f)=-$f.messages),$n),fn($f)={from:program($f.from,$ids,$self),to:program($f.to,$ids,$self),messages:$f.messages,bytes:$f.bytes})
 end
 fn unknown_handles($totals,$ids,$asked)
   $out=[]

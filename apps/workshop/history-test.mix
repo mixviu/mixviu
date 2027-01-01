@@ -29,6 +29,7 @@ try
   check(any($names,fn($r)=$r.from=="program before noded's restart" and $r.messages==60),"older handles get no current name")
   check(deep_eq($h.unknown_handles($t,{},{}),["svc-1"]) and len($h.unknown_handles($t,{},{"svc-1":true}))==0,"a handle is asked for once")
   check($h.count_since($active,$t0,nil,2000).totals.since_ms>$t0+60000,"a count cut short says since when")
+  check($h.program("alpha.bus",{},"alpha")=="noded" and $h.program("webd.beta.bus",{},"alpha")=="webd on beta","only another node is named")
   -- The half-written row is counted once, when it is whole.
   check(len($h.read($active,$all.cursor,65536).entries)==0,"half a row waits")
   append_file($active,"c\":\""..$mesh.iso_ms($t0+91000).."\",\"kind\":\"message\",\"from\":\"webd\",\"to\":\"maild\",\"size\":1}\n")
