@@ -277,7 +277,7 @@ pub fn classify_input_fns(
             // nothing on stdout) must win.
             if is_command_like_semicolon_list(work, first_word)
                 || is_unfound_bareword_command(work, functions)
-                || (first_word.starts_with(|c: char| c.is_ascii_alphabetic())
+                || (first_word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     && first_word
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || "_./".contains(c))

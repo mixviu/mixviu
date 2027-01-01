@@ -517,6 +517,7 @@ fn bash_status_uses_the_previous_simple_command() {
         ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
         ("cd /; echo $?", "$argv", "0\n"),
+        ("false && true; echo $?", "$argv", "0\n"),
     ] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 2, "{err}");
@@ -565,6 +566,7 @@ fn process_substitution_with_an_unknown_program_is_still_bash() {
         ("no-such-prog <(sort /etc/hosts)", "Use a pipe"),
         ("no.such <(sort /etc/hosts)", "Use a pipe"),
         ("bin/nosuch <(sort /etc/hosts)", "Use a pipe"),
+        ("_nosuch <(_sort /etc/hosts)", "Use a pipe"),
     ] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 2, "{source}: {err}");

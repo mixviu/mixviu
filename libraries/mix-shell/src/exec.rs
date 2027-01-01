@@ -653,7 +653,7 @@ pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
     let mut words = inner[..end - 1].split_whitespace();
     words
         .next()
-        .is_some_and(|cmd| cmd.starts_with(char::is_alphabetic))
+        .is_some_and(|cmd| cmd.starts_with(|c: char| c.is_alphabetic() || c == '_'))
         && words
             .find(|arg| !arg.starts_with('-'))
             .is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
@@ -729,6 +729,8 @@ pub fn refuse_bash_keywords_in(
         if let Some(pos) = bare_dollar_question(piece) {
             let argv = items[..index]
                 .last()
+                // After `&&` or `||` the status can be that of an earlier piece.
+                .filter(|(connector, _)| matches!(connector, Connector::Always))
                 .and_then(|(_, previous)| plain_words(previous))
                 // `run_argv` starts programs, not `cd` or a Mix statement.
                 .filter(|words| {
