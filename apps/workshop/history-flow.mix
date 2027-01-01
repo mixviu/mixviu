@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Traffic totals and replay on the Mesh page. Read only while that page shows;
--- its jobs have their own owner, so they never make Workshop busy.
+-- Traffic figures and replay, read only while a page that has them shows. The
+-- map lives on the same rows, unless the Traffic pane observes the Bus. Its
+-- jobs have their own owner, so they never make Workshop busy.
 $history=require("history.mix");$mesh=require("mesh.mix");$work=require("work.mix")
 $MINUTES=60;$REPLAY_MINUTES=10;$REPLAY_SPEED=30
 fn initial() return {path:nil,broker_ms:nil,ids:{},asked:{},ticket:nil,next:0,error:nil,cursor:nil,totals:nil,replay:nil,wanted:nil} end
@@ -16,7 +17,10 @@ fn refuse_replay($a)
   if has_key($a,"speed") and (type($a.speed)!="number" or $a.speed<1 or $a.speed>120) then return "speed must be from 1 to 120" end
   return nil
 end
-fn shown($s) return $s.row_key=="nodes:mesh" end
+fn shown($s)
+  $key=$s.row_key ?? ""
+  return $key=="nodes:mesh" or $key=="nodes:health" or starts_with($key,"service:") or starts_with($key,"node:")
+end
 fn start_replay($s,$cursor,$now)
   $want=$s.mesh_history.wanted;$speed=$want.speed
   $m=$mesh.initial($s.mesh.self_name,$s.mesh.observer,$now);$m.nodes=$s.mesh.nodes
@@ -71,7 +75,11 @@ fn turn($s,$now)
     if $h.cursor.path!=$h.path or $size!=$h.cursor.offset then
       $got=$history.read($h.path,$h.cursor,$history.READ);$h.cursor=$got.cursor
       $h.cursor.offset=$h.cursor.offset+reduce($got.entries,0,fn($n,$e)=$n+$e.size)
-      $h.totals=$history.tally($h.totals,map($got.entries,fn($e)=$e.row),$h.broker_ms)
+      $rows=map($got.entries,fn($e)=$e.row);$h.totals=$history.tally($h.totals,$rows,$h.broker_ms)
+      if $s.subscription==nil then
+        $ids=$h.ids
+        $s.mesh=$mesh.add_events($s.mesh,map(filter($rows,fn($r)=type($r)=="map" and $r.kind=="message"),fn($r)=$history.event($r,$ids)),$now)
+      end
     end
     if $h.replay!=nil and not $h.replay.ended then
       $r=$h.replay;$elapsed=if $r.last==nil then 0 else max(0,$now-$r.last) end
@@ -100,5 +108,5 @@ end
 -- What workshop.mesh answers: the same figures as the page.
 fn answer($s)
   $h=$s.mesh_history;$t=if $h.replay!=nil then $h.replay.totals else $h.totals end
-  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
+  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,failed:$t?.failed,rejected:$t?.rejected,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
 end

@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Every kind of fault a program can show, the figures behind it, and who may
+-- cause Bus traffic: a page asks once, and only an open Traffic pane observes.
+$h=require("health.mix");$flow=require("health-flow.mix");$history=require("history.mix");$mesh=require("mesh.mix");$m=require("model.mix")
+$c=require("controller.mix");$view=require("presentation.mix");$mesh_flow=require("mesh-flow.mix");$d=require("discovery.mix");$tree=require("tree.mix")
+fn check($ok,$why) if not $ok then raise("HEALTH_TEST",$why) end end
+fn ok($rows) return {ok:true,silent:false,error:nil,ms:3,summary:$h.summary($rows)} end
+fn no($silent,$why="Unknown command") return {ok:false,silent:$silent,error:$why,ms:if $silent then 2000 else 1 end,summary:nil} end
+fn state($answers,$declared=nil) return $h.judge("example",{meta:if $declared==nil then {} else {"noded.commands":$declared} end},$answers) end
+fn finds($j,$text) return any($j.findings,fn($f)=contains($f,$text)) end
+$good=[{name:"HELP",description:"List",read_only:true},{name:"example.set",description:"Set",read_only:false}]
+$j=state({help:ok($good),describe:ok($good)},2);check($j.state=="answers" and len($j.findings)==0 and $j.commands==2,"a complete program")
+$j=state({help:no(true)});check($j.state=="silent","says nothing, and noded doesn't say why")
+$j=state({help:no(true)},0);check($j.state=="connection","says nothing, and declared no commands")
+$j=state({help:no(false),describe:no(false)},3);check($j.state=="refused" and finds($j,"Unknown command"),"refuses both")
+$j=state({help:ok($good),describe:no(false)},2);check($j.state=="incomplete" and finds($j,"app.describe") and len($j.findings)==1,"no app.describe")
+$j=state({help:no(false),describe:ok($good)},2);check($j.state=="incomplete" and $j.commands==2 and finds($j,"HELP"),"only app.describe")
+$j=state({help:ok(["HELP","example.set"]),describe:ok($good)},2);check(finds($j,"2 of 2 commands have no description") and finds($j,"whether they only read"),"bare names")
+$j=state({help:ok($good),describe:ok($good)},0);check(finds($j,"Declares no commands"),"commands that noded never heard of")
+$j=state({help:ok($good),describe:ok($good),actions:no(true,"timeout")},2);check(finds($j,"example.actions"),"lists actions and doesn't answer")
+$j=state({help:merge(ok($good),{summary:nil}),describe:ok($good)},2);check(finds($j,"can't be read"),"HELP is no list")
+check(state({error:"refused"}).state=="unchecked","a check that never ran is no fault")
+check($h.actions_command("example",$good)==nil,"actions are asked only where HELP lists them")
+check($h.actions_command("example",[{name:"example.actions",read_only:false}])==nil,"and only if they say they read")
+-- Traffic: one slow reply, one failure, one refusal, one unknown name.
+$t0=$mesh.ts_ms("2026-10-26T00:00:00.000Z")
+fn message($ms,$from,$to,$type,$extra={}) return merge({kind:"message",ts_utc:$mesh.iso_ms($t0+$ms),from:$from,to:$to,message_type:$type,outcome:"delivered",size:100,correlation_id:"7"},$extra) end
+$rows=[message(0,"svc-1","webd","request"),message(0,"svc-2","webd","request"),message(250,"webd","svc-1","response",{rc:0}),message(900,"webd","svc-2","response",{rc:10}),message(61000,"svc-1","webd","request",{outcome:"rejected",correlation_id:"8"}),message(62000,"svc-1","webd","request",{reason:"no-manifest",command:"unknown",correlation_id:"9"})]
+$t=$history.tally($history.empty_totals($t0),$rows,nil);$ids={"svc-1":"ced","svc-2":"workshop"}
+check($t.messages==6 and $t.failed==1 and $t.rejected==1,"totals")
+$p=$history.programs($t,$ids,"alpha","workshop");$w=$p.webd
+check($w.received==4 and $w.sent==2 and $w.rejected==1 and $w.undeclared==1,"both directions")
+check($w.replies==1 and $w.failed==0,"what it answers Workshop's own checks is not held against it")
+check($w.slowest_ms==900 and $w.reply_ms==575,"replies are timed per caller, though both used one number")
+check($p.ced.peers.webd.sent==3 and $p.ced.peers.webd.received==1,"who talks to whom")
+$per=$history.minutes($t,3);check(len($per)==3 and $per[2].messages==2 and $per[2].failed==1 and $per[1].messages==4 and $per[0].messages==0,"minutes, oldest first")
+$busy=$history.empty_totals($t0);for $i=0 to 6 $busy=$history.tally($busy,map(range(1,1000),fn($n)=message($i*10+$n,"svc-1","webd","request",{correlation_id:to_string($i).."-"..to_string($n)})),nil) end
+check(len($busy.asked)<=3000,"requests without a reply don't pile up")
+-- The page: a check asks each program once, answers once, and then is quiet.
+$s=$m.initial();$s.connected=true;$s.dock_open=false
+$s.snapshot.nodes=[{name:"alpha",local:true,services:["log-helper","webd"],info:{name:"alpha",uptime_s:90},error:nil},{name:"beta",local:false,services:[],info:nil,error:"noded.list: rc = 10: remote_not_allowed",refused:true}]
+$s.snapshot.identities={webd:{name:"webd",version:"1.0",meta:{"noded.commands":2}},"log-helper":{name:"log-helper",meta:{"noded.commands":0}}}
+$s.snapshot.services={webd:{Ok:$m.catalogue($good)},"log-helper":{Err:"HELP: no reply"}};$s.mesh=$mesh.set_nodes($s.mesh,{name:"alpha"},{peers:[{name:"beta"}]})
+for $i=0 to 14 $s.jobs[to_string($i)]={lane:"local"} end
+fn asked($s) return filter($s.queue,fn($t)=$t.owner=="health") end
+$s=$c.select_row($s,"nodes:health").state
+check(len(asked($s))==2 and $flow.running($s) and not $m.busy($s),"opening the page asks each program, and Workshop is not busy")
+$p=$view.project($s);check($p.show_health and not $p.show_command and $p.health_check.properties.enabled==false,"the page, while it checks")
+for $task in asked($s)
+  $s=$flow.received($s,$task,{rc:0,body:if $task.service=="webd" then {help:ok($good),describe:no(false)} else {help:no(true)} end})
+end
+$s.queue=filter($s.queue,fn($t)=$t.owner!="health")
+check(not $flow.running($s) and $s.health.checked_ms!=nil,"done")
+$s=$c.select_row($c.select_row($s,"nodes:mesh").state,"nodes:health").state
+check(len(asked($s))==0,"coming back asks nobody again")
+$s.mesh_history.totals=$t;$s.mesh_history.ids=$ids;$a=$flow.answer($s)
+check(deep_eq(map($a.programs,fn($r)=[$r.name,$r.state]),[["webd","incomplete"],["log-helper","connection"]]),"worst first")
+check(deep_eq(map($a.nodes,fn($r)=[$r.name,$r.state]),[["alpha","answers"],["beta","refused"]]),"a refusal is not an unreachable node")
+check(any($a.problems,fn($r)=$r.who=="webd" and contains($r.what,"app.describe")) and any($a.problems,fn($r)=$r.who=="node beta") and not any($a.problems,fn($r)=$r.who=="log-helper"),"problems name who and what; a helper is none")
+$p=$view.project($s);check($p.health_has_problems and len($p.health_programs.initial.rows)==2,"both tables")
+$s=$c.open_row($s,split($p.health_problems.initial.rows[0].key,"#")[0]);$p=$view.project($s)
+check($s.row_key=="service:alpha:webd" and contains($s.expanded,"node:alpha") and $p.show_subject and not $p.show_command,"a problem opens its program")
+check($p.subject_has_findings and $p.subject_has_traffic and $p.subject_has_peers and $p.subject_can_check,"the program's page")
+$s=$c.check_selected($s);check(len(asked($s))==1 and asked($s)[0].service=="webd" and $s.row_key=="service:alpha:webd","one program is asked from its own page")
+$s=$c.select_row($s,"node:beta").state;$p=$view.project($s);check($p.show_subject and contains($p.subject_findings.initial[0].text,"Doesn't allow") and not $p.subject_can_check,"a node that refuses says why")
+fn refuses($args) return $flow.refuse($s,$args)?.error_code end
+$s.health.reply=nil;check(refuses({program:"nobody"})=="ARGUMENT" and refuses({all:true})=="ARGUMENT" and refuses({program:"webd"})==nil,"arguments")
+-- Observing costs a message a message: only while the Traffic pane is open.
+$s=$mesh_flow.watch($s);check($s.mesh.observe_ticket==nil,"closed: nothing starts")
+$s.dock_open=true;$s=$mesh_flow.watch($s);check($s.mesh.observe_ticket!=nil,"opening it starts")
+$s.mesh.observe_ticket=nil;$s.subscription="one";$s=$mesh_flow.watch($s);check($s.mesh.observe_ticket==nil,"once")
+$s.dock_open=false;$s=$mesh_flow.watch($s);$last=filter($s.queue,fn($t)=$t.op=="observe");check($last[len($last)-1].args.on==false and $last[len($last)-1].args.subscription_id=="one","closing it stops")
+-- A program that came: the list is read, and only the new one is asked.
+$s=$m.initial();$s.connected=true;$s.snapshot.nodes=[{name:"alpha",local:true,services:["noded","webd"],info:{name:"alpha"},error:nil},{name:"beta",local:false,services:[],info:nil,error:"refused",refused:true}]
+$s.snapshot.identities={webd:{name:"webd",pid:1},old:{name:"old",pid:2}};$s.snapshot.services={webd:{Ok:$m.catalogue($good)},noded:{Err:"none"}}
+for $i=0 to 14 $s.jobs[to_string($i)]={lane:"local"} end
+$s=$d.begin($s,nil,true);check(deep_eq(map($s.queue,fn($t)=$t.command),["noded.list"]),"one question")
+$s.queue=[];$s=$d.advance($d.received($s,{generation:$s.generation,op:"list",node:"@local",service:"noded"},{rc:0,body:{rc:0,body:json_encode([{name:"new",pid:3},{name:"webd",pid:1}])}}))
+check(deep_eq(sort(map($s.queue,fn($t)=$t.service)),["new","noded"]),"known programs are left alone; one that failed is asked again")
+for $task in $s.queue $s=$d.received($s,$task,{rc:0,body:{Ok:$m.catalogue($good)}}) end
+check($s.discovery==nil and len($s.snapshot.nodes)==2 and $s.snapshot.services.webd.Ok!=nil and $s.snapshot.services.new.Ok!=nil and $s.snapshot.identities.old==nil,"the new list, and the other node as it was")
+check(contains($tree.find_row($s,"node:beta").label,"refuses") and contains($s.status,"0 unreachable, 1 refusing"),"a refusal is called one")
+print("Workshop health contracts PASS")

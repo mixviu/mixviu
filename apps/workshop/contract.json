@@ -170,6 +170,20 @@
           "read_only": false
         },
         {
+          "args": {},
+          "description": "What is wrong on the Bus: each program of this node with its state (answers, incomplete, refused, silent, connection, unchecked), what is missing and its last hour of traffic; each node; and the problems in one list. Asks nothing; workshop.health.check does. Traffic figures need a page that shows them",
+          "name": "workshop.health",
+          "read_only": true
+        },
+        {
+          "args": {
+            "program": "optional string"
+          },
+          "description": "Ask every program of this node, or one, for HELP, app.describe and its actions, all of which only read, and answer as workshop.health does when the last one is done. Without program it shows the Bus health page",
+          "name": "workshop.health.check",
+          "read_only": false
+        },
+        {
           "args": {
             "minutes": "optional number",
             "on": "optional bool",
@@ -437,6 +451,8 @@
       "workshop.select_row",
       "workshop.mesh",
       "workshop.mesh.ping",
+      "workshop.health",
+      "workshop.health.check",
       "workshop.mesh.replay",
       "workshop.agents",
       "workshop.agents.select",
