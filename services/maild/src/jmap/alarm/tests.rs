@@ -137,7 +137,7 @@ impl Fixture {
         frame
     }
 
-    fn count(&self, sql: &str) -> usize {
+    fn count(&self, sql: &str) -> i64 {
         self.db
             .conn
             .lock()

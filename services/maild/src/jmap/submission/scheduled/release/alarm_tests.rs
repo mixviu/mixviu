@@ -69,7 +69,7 @@ async fn add(state: &AppState, count: usize, at: i64) {
     }
 }
 
-fn changes(state: &AppState) -> usize {
+fn changes(state: &AppState) -> i64 {
     state
         .db
         .conn

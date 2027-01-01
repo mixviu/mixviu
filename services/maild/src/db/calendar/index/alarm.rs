@@ -265,7 +265,7 @@ pub(crate) async fn batch_with_budget(db: &Db, now: i64, budget: Duration) -> Re
                 "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
              AND r.next<=?1 ORDER BY r.next LIMIT ?2"
             ))?
-            .query_map(params![now, 64 - expired], Document::read)?
+            .query_map(params![now, 64 - expired as i64], Document::read)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         result.full = expired + docs.len() == 64;
         for doc in docs {

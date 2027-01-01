@@ -326,7 +326,7 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
 
 #[cfg(all(test, not(debug_assertions)))]
 pub(super) async fn release_proof(db: &Db) {
-    let count: usize = db
+    let count: i64 = db
         .conn
         .lock()
         .unwrap()
