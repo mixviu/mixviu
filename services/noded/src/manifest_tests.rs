@@ -95,6 +95,55 @@ async fn wait_name(state: &AppState, name: &str, present: bool) {
 }
 
 #[tokio::test]
+async fn local_discovery_describes_the_broker_and_counts_live_declarations() {
+    use serde_json::{Value, json};
+
+    let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+    let (url, task) = broker(state).await;
+    let client = bus::native_client::NodedClient::connect("example", &url)
+        .await
+        .unwrap();
+    let help = client.call("noded", "HELP", json!({})).await.unwrap();
+    assert_eq!(
+        help,
+        client.call("noded", "app.describe", json!({})).await.unwrap()
+    );
+    assert_eq!(help[0]["name"], "HELP");
+    assert_eq!(help[1]["name"], "app.describe");
+    let (rc, body, error) = client
+        .call_with_headers_raw("noded", "example.unknown", &Default::default(), "{}")
+        .await
+        .unwrap();
+    assert_eq!(rc, 10);
+    assert_eq!(error.as_deref(), Some("Unknown noded command: 'example.unknown'"));
+    let failure: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(failure["message"], error.unwrap());
+    assert_eq!(failure["error_code"], "UNKNOWN_COMMAND");
+    assert!(failure["hint"].as_str().unwrap().contains("HELP"));
+
+    let original = client.service_inventory().await.unwrap();
+    let mut expected = original.iter().find(|row| row.name == "example").unwrap().clone();
+    assert_eq!(expected.meta["noded.commands"], 0);
+    for (manifest, count) in [
+        (json!(["example.one", "example.two", "example.one"]), 2),
+        (json!([]), 0),
+    ] {
+        let (rc, _, _) = client
+            .call_with_headers_raw("noded", "noded.commands.set", &Default::default(), &manifest.to_string())
+            .await
+            .unwrap();
+        assert_eq!(rc, 0);
+        let list = client.call("noded", "noded.list", json!({})).await.unwrap();
+        assert!(!list.to_string().contains("example.one"));
+        let services: Vec<bus::ServiceInfo> = serde_json::from_value(list).unwrap();
+        expected.meta.insert("noded.commands".into(), json!(count));
+        assert_eq!(services.iter().find(|s| s.name == "example"), Some(&expected));
+    }
+    client.close().await;
+    task.abort();
+}
+
+#[tokio::test]
 async fn empty_allowlist_honours_nothing_and_bursts_coalesce() {
     let mut state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
     let mut config = config::node::NodedConfig::default();

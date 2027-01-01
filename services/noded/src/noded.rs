@@ -4335,15 +4335,18 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 // The assertion consumed at ingress is never forwarded. Only
                 // a Unix connection on this broker can create a new assertion.
                 let mut origin_assertion = None;
-                let exempt = if state.remote_identity_mode == AdmissionMode::Off {
-                    commands::BROKER_CONTROL_VERBS
-                } else {
-                    remote_gate::EXEMPT
-                };
                 if let Some(account) = &state.origin_account
-                    && !bus_msg
-                        .command_name()
-                        .is_some_and(|command| exempt.contains(&command))
+                    && !bus_msg.command_name().is_some_and(|command| {
+                        if state.remote_identity_mode == AdmissionMode::Off {
+                            // Preserve the original exemptions even for discovery
+                            // calls addressed to ordinary services.
+                            !matches!(command, "HELP" | "app.describe")
+                                && !command.starts_with("noded.allow.")
+                                && commands::BROKER_CONTROL_VERBS.contains(&command)
+                        } else {
+                            remote_gate::EXEMPT.contains(&command)
+                        }
+                    })
                 {
                     let mut agent = AgentMarker::Unclassified;
                     if let Some(service) = service_name.as_deref()
@@ -6309,6 +6312,12 @@ async fn handle_noded_command(
     };
 
     match command {
+        "HELP" | "app.describe" => {
+            let mut reply = respond("0");
+            reply.set("command", command);
+            reply.body = crate::control::describe(crate::control::Surface::Broker);
+            let _ = tx.try_send(reply.to_wire());
+        }
         "noded.remote.status" => {
             let mut reply = if identity_map_readable(connection) {
                 let authority = state.authority.load();
@@ -6953,11 +6962,18 @@ async fn handle_noded_command(
                             .unwrap_or_else(|| {
                                 serde_json::to_value(&reg[name].info).expect("service info")
                             });
-                        if state.remote_identity_mode != AdmissionMode::Off {
-                            let version = reg
-                                .get(name)
-                                .map_or(1, |entry| entry.commands.principal_versions.negotiated());
-                            service["meta"]["noded.principal_version"] = version.into();
+                        // Other users' native sessions are name-only strings.
+                        if service.is_object() {
+                            let entry = reg.get(name);
+                            if let Some(entry) = entry {
+                                service["meta"]["noded.commands"] = entry.commands.names.len().into();
+                            }
+                            if state.remote_identity_mode != AdmissionMode::Off {
+                                let version = entry.map_or(1, |entry| {
+                                    entry.commands.principal_versions.negotiated()
+                                });
+                                service["meta"]["noded.principal_version"] = version.into();
+                            }
                         }
                         service
                     })
@@ -7714,8 +7730,8 @@ async fn handle_noded_command(
         // SPEC 07 §2 — uniform property surface (L1).
         // `noded.props.{get,list,describe}` against the consolidated
         // node daemon's observable state.
-        c if c.starts_with("noded.props.") && c != "noded.props.watch" => {
-            let suffix = &c["noded.props.".len()..];
+        "noded.props.get" | "noded.props.list" | "noded.props.describe" => {
+            let suffix = &command["noded.props.".len()..];
             let snapshot = collect_props(state).await;
             // Accept args as either an `args` header (string-encoded JSON,
             // per SPEC 07 §2 examples) or as the message body (RPC-style
@@ -7738,7 +7754,7 @@ async fn handle_noded_command(
                 /* redact_sensitive = */ true,
             );
             let mut resp = respond(&resp_inner.rc.to_string());
-            resp.set("command", c);
+            resp.set("command", command);
             resp.body = resp_inner.body;
             let _ = tx.try_send(resp.to_wire());
         }
@@ -7797,7 +7813,9 @@ async fn handle_noded_command(
 
         _ => {
             let mut resp = respond("10");
-            resp.set("error", &format!("Unknown noded command: '{command}'"));
+            let message = format!("Unknown noded command: '{command}'");
+            resp.set("error", &message);
+            resp.body = crate::control::unknown(&message);
             let _ = tx.try_send(resp.to_wire());
         }
     }

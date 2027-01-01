@@ -146,59 +146,7 @@ pub(super) fn decode(body: &str) -> Result<Vec<ManifestEntry>, &'static str> {
     Ok(names)
 }
 
-/// Static infrastructure verbs, independent of service manifests. PR A consumes this table.
-pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
-    "noded.identity.challenge",
-    "noded.identity.response",
-    "noded.admit.challenge",
-    "noded.admit.response",
-    "noded.session.hello",
-    "noded.session.allocate",
-    "noded.session.grant.create",
-    "noded.session.grant.fetch",
-    "noded.session.challenge",
-    "noded.session.prove",
-    "noded.session.renew",
-    "noded.session.revoke",
-    "noded.session.list",
-    "noded.session.self",
-    "noded.session.lease.check",
-    "noded.register",
-    "noded.deregister",
-    "noded.commands.set",
-    "noded.commands.owner",
-    "noded.history.identities",
-    "noded.actions",
-    "noded.execute",
-    "noded.remote.status",
-    "noded.ping",
-    "noded.list",
-    "noded.info",
-    "noded.peers",
-    "noded.inventory",
-    "noded.observe.start",
-    "noded.observe.stop",
-    "noded.tap",
-    "topic.publish",
-    "topic.subscribe",
-    "topic.unsubscribe",
-    "topic.subscriber_count",
-    "topic.list",
-    "topic.clear",
-    "ui.subscribe",
-    "ui.unsubscribe",
-    "noded.props.subscribe_grant",
-    "noded.props.get",
-    "noded.props.list",
-    "noded.props.describe",
-    "noded.props.watch",
-    "props.watch",
-    "spec.get",
-    "spec.v2.get",
-    "log.props.get",
-    "log.props.list",
-    "log.props.describe",
-];
+pub(super) use crate::control::BROKER_CONTROL_VERBS;
 
 pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
     "maild",
@@ -387,34 +335,35 @@ mod tests {
             .split_once("\nfn ")
             .unwrap()
             .0;
-        let mut dispatched = 0;
-        for line in handler
-            .lines()
-            .filter(|line| line.starts_with("        \""))
-        {
-            if let Some(pattern) = line.trim().strip_suffix(" => {") {
-                for name in pattern
-                    .split(" | ")
-                    .filter_map(|s| s.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
-                {
-                    assert!(
-                        BROKER_CONTROL_VERBS.contains(&name)
-                            || matches!(
-                                name,
-                                "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
-                            ),
-                        "missing dispatch verb {name}"
-                    );
-                    dispatched += 1;
-                }
+        let mut dispatched = HashSet::from(["noded.identity.challenge", "noded.admit.response"]);
+        for line in handler.lines().filter(|line| line.starts_with("        \"")) {
+            for name in line.split('"').skip(1).step_by(2) {
+                dispatched.insert(name);
             }
         }
-        assert!(dispatched >= 20);
-        assert!(
-            BROKER_CONTROL_VERBS
-                .iter()
-                .all(|name| name.len() <= bus::MAX_MANIFEST_NAME_BYTES)
-        );
+        let bootstrap = include_str!("../../../libraries/bus/src/native_session/bootstrap.rs");
+        for line in bootstrap.lines() {
+            if line.trim().starts_with("Some(\"noded.session.") {
+                dispatched.insert(line.split('"').nth(1).unwrap());
+            }
+        }
+        let mut names = HashSet::new();
+        for verb in crate::control::VERBS {
+            assert!(names.insert(verb.name), "duplicate {}", verb.name);
+            assert!(verb.name.len() <= bus::MAX_MANIFEST_NAME_BYTES);
+            assert!(!verb.description.trim().is_empty(), "{}", verb.name);
+        }
+        let rows: Vec<bus::CommandDescriptor> = serde_json::from_str(&crate::control::describe(
+            crate::control::Surface::Broker,
+        ))
+        .unwrap();
+        assert_eq!(rows[0].name, "HELP");
+        assert_eq!(rows[1].name, "app.describe");
+        let described: HashSet<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        for name in &dispatched {
+            assert!(described.contains(name), "missing dispatch verb {name}");
+        }
+        assert_eq!(described, dispatched);
     }
 
     #[test]

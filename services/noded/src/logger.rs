@@ -26,7 +26,16 @@ use std::time::Instant;
 use anyhow::Result;
 use datetime::{DateTime, Utc};
 
+use crate::control::{self, Surface};
 use crate::log_props::{LogPropsSnapshot, LogStats};
+
+fn discovery_reply(command: &str, observer: bool) -> (u8, String) {
+    match command {
+        "HELP" | "app.describe" if observer => (0, "[]".into()),
+        "HELP" | "app.describe" => (0, control::describe(Surface::Log)),
+        _ => (10, control::unknown(&format!("Unknown logger command: '{command}'"))),
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
@@ -192,11 +201,20 @@ async fn run_in(
             return;
         };
         while let Some(cmd) = rx.recv().await {
-            let Some(suffix) = cmd.command.strip_prefix("log.props.") else {
-                // Service connection only handles log.props.* — anything
-                // else is an addressing mistake by the caller. Ignore.
+            if cmd.header("type") == Some("event") {
                 continue;
-            };
+            }
+            if !control::VERBS
+                .iter()
+                .any(|verb| verb.surface == Surface::Log && verb.name == cmd.command)
+            {
+                let (rc, body) = discovery_reply(&cmd.command, false);
+                if let Err(error) = svc_client.respond(&cmd, rc, &body).await {
+                    tracing::warn!(%error, "Logger reply failed");
+                }
+                continue;
+            }
+            let suffix = &cmd.command["log.props.".len()..];
             let snapshot = LogPropsSnapshot {
                 log_path: svc_log_path.clone(),
                 started_at: svc_started_at.clone(),
@@ -222,6 +240,18 @@ async fn run_in(
     });
 
     let _svc_guard = AbortOnDrop(svc_task);
+    // Never await a socket write in the observation loop. Queue only the
+    // correlation fields, not caller bodies or copies of observed traffic.
+    let (replies, mut requests) = tokio::sync::mpsc::channel::<(String, String, String)>(64);
+    let writer = observer_client.clone();
+    let _reply_guard = AbortOnDrop(tokio::spawn(async move {
+        while let Some((from, command, id)) = requests.recv().await {
+            let (rc, body) = discovery_reply(&command, true);
+            if let Err(error) = writer.respond_parts(&from, &command, Some(&id), rc, &body).await {
+                tracing::warn!(%error, "Observer reply failed");
+            }
+        }
+    }));
     let result = async {
         let mut rx = observer_client
             .incoming_async()
@@ -243,7 +273,15 @@ async fn run_in(
                     // mesh_incoming_loop removes mesh `from` before both
                     // observation and local delivery; only broker-built
                     // events can arrive with the bare source `noded`.
-                    if cmd.command != "noded.observe.event" || cmd.from != "noded" { continue; }
+                    if cmd.command != "noded.observe.event" || cmd.from != "noded" {
+                        if cmd.header("type") != Some("event")
+                            && let Some(id) = cmd.id.filter(|id| !id.is_empty())
+                            && replies.try_send((cmd.from, cmd.command, id)).is_err()
+                        {
+                            tracing::warn!("Observer reply queue full");
+                        }
+                        continue;
+                    }
                     let Some(event) = parse_event(&cmd.body, &mut last_warning) else {
                         continue;
                     };
@@ -1960,6 +1998,43 @@ mod tests {
         })
         .await
         .unwrap();
+        let observer = format!("log-observe-{}", std::process::id());
+        for service in ["log", &observer] {
+            let mut help = None;
+            for command in ["HELP", "app.describe", "example.unknown", "log.props.unknown"] {
+                let (rc, body, _) = client
+                    .call_with_headers_raw_within(
+                        service,
+                        command,
+                        &Default::default(),
+                        "{}",
+                        std::time::Duration::from_secs(2),
+                    )
+                    .await
+                    .unwrap();
+                let value: Value = serde_json::from_str(&body).unwrap();
+                if matches!(command, "HELP" | "app.describe") {
+                    assert_eq!(rc, 0);
+                    let rows: Vec<bus::CommandDescriptor> = serde_json::from_value(value).unwrap();
+                    if service == "log" {
+                        assert_eq!(
+                            rows.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+                            ["HELP", "app.describe", "log.props.get", "log.props.list", "log.props.describe"]
+                        );
+                        assert!(rows.iter().all(|row| row.read_only));
+                    } else {
+                        assert!(rows.is_empty());
+                    }
+                    assert_eq!(help.get_or_insert_with(|| rows.clone()), &rows);
+                } else {
+                    assert_eq!(rc, 10);
+                    assert_eq!(value["error_code"], "UNKNOWN_COMMAND");
+                    assert!(value["message"].as_str().unwrap().contains(command));
+                    assert!(value["hint"].as_str().unwrap().contains("HELP"));
+                }
+            }
+        }
+        assert!(client.call("log", "log.props.list", json!({})).await.unwrap().is_array());
         // A caller can address the observer, but cannot impersonate noded.
         // Its real routing observation remains in history, while the supplied
         // event body cannot inject a second, unprojected history row.
