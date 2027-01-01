@@ -246,6 +246,8 @@ fn a_fresh_sibling_press_grants_the_same_mapped_edge_again() {
 #[ignore = "requires the native compositor and private Bus fixtures"]
 fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
     let mut fixture = SiblingFocus::new();
+    // Keep the bar layer, but remove its test client's extra toplevel.
+    fixture.bottom.destroy_window();
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
     fixture.report_bottom(&reporter);
     fixture.press();
@@ -267,8 +269,9 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
     let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
     args["acquire"] = json!(false);
     reporter.call(&fixture.bus, "comp.panel.focus", args, 0);
-    fixture.prior.unmap();
-    fixture.prior.roundtrip();
+    fixture.prior.destroy_window();
+    let windows = fixture.bus.call("comp.windows.list", json!({}));
+    assert_eq!(windows["windows"], json!([]));
 
     fixture.press();
     fixture.acquire(&reporter, 0);
