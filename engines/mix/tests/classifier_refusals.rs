@@ -532,9 +532,12 @@ fn bash_status_uses_the_previous_simple_command() {
 fn a_bash_word_list_with_a_sigil_shows_a_mix_list() {
     let (code, _, err) = run(&["-c", "for $f in a b; do echo $f; done"]);
     assert_eq!(code, 2, "{err}");
-    let form = r#"for $f in ["a", "b"]; print($f); end"#;
-    assert!(err.contains("`for` is bash") && err.contains(form), "{err}");
-    let (code, out, err) = run(&["-c", form]);
+    let header = r#"for $f in ["a", "b"]"#;
+    assert!(
+        err.contains("`for` is bash") && err.contains(&format!("`{header} … end`")),
+        "{err}"
+    );
+    let (code, out, err) = run(&["-c", &format!("{header}; print($f); end")]);
     assert_eq!((code, out.as_str()), (0, "a\nb\n"), "{err}");
 }
 
@@ -558,6 +561,10 @@ fn process_substitution_with_an_unknown_program_is_still_bash() {
             "Use a file",
         ),
         ("nosuchprog <(sort -u /etc/hosts)", "Use a pipe"),
+        ("nosuchprog <(sort -k 1 /etc/hosts)", "Use a pipe"),
+        ("no-such-prog <(sort /etc/hosts)", "Use a pipe"),
+        ("no.such <(sort /etc/hosts)", "Use a pipe"),
+        ("bin/nosuch <(sort /etc/hosts)", "Use a pipe"),
     ] {
         let (code, _, err) = run(&["-c", source]);
         assert_eq!(code, 2, "{source}: {err}");

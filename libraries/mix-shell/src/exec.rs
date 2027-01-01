@@ -773,10 +773,11 @@ pub fn refuse_bash_keywords_in(
                 && var.starts_with('$')
                 && let Some(words) = plain_words(words)
             {
-                let form = format!("for {var} in {words:?}; print({var}); end");
-                if crate::shell::probe_parse_mix_result(&form).is_ok() {
+                let header = format!("for {var} in {words:?}");
+                if crate::shell::probe_parse_mix_result(&format!("{header}; end")).is_ok() {
                     return Err(format!(
-                        "{}`for` is bash, not Mix — write `{form}`. The whole command list was refused.",
+                        "{}`for` is bash, not Mix — write `{header} … end`. \
+                         The whole command list was refused.",
                         at(piece)
                     ));
                 }

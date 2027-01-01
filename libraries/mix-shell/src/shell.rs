@@ -277,7 +277,10 @@ pub fn classify_input_fns(
             // nothing on stdout) must win.
             if is_command_like_semicolon_list(work, first_word)
                 || is_unfound_bareword_command(work, functions)
-                || (is_plain_identifier(first_word)
+                || (first_word.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && first_word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_./".contains(c))
                     && is_unfound_bareword(first_word, functions)
                     && work.strip_prefix(first_word).is_some_and(|args| {
                         exec::starts_with_process_substitution(args.trim_start())
