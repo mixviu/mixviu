@@ -67,7 +67,10 @@ async fn an_item_that_never_gets_done_is_tried_less_and_comes_back() {
     }
     // Nobody waits for it meanwhile.
     let page = f.page().await;
-    assert_eq!((&page["list"], &page["pending"]), (&json!([]), &json!(false)));
+    assert_eq!(
+        (&page["list"], &page["pending"]),
+        (&json!([]), &json!(false))
+    );
     f.put("VEVENT", "daily", &body).await;
     assert_eq!(f.page().await["list"].as_array().unwrap().len(), 1);
 }
@@ -119,7 +122,10 @@ async fn an_event_gives_its_moment_in_utc_and_a_day_gives_none() {
     let f = Fixture::new().await;
     let bell = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20010101T000000Z\r\nEND:VALARM\r\n";
     for (uid, start) in [
-        ("hour", "DTSTART;TZID=Australia/Brisbane:21500105T090000\r\n"),
+        (
+            "hour",
+            "DTSTART;TZID=Australia/Brisbane:21500105T090000\r\n",
+        ),
         ("day", "DTSTART;VALUE=DATE:21500105\r\n"),
     ] {
         f.put("VEVENT", uid, &format!("{start}{bell}")).await;
