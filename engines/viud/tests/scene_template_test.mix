@@ -602,12 +602,13 @@ for each $case in $cases
   else
     check(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix") == $doc, "exact old document: " .. $case.id)
     $expected = json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json"))
-    -- The legacy Notes captures predate open marks. All their notices are open.
+    -- The legacy Notes captures predate open marks and literal cards. All their notices are open and plain.
     if $case.name == "notes" and $expected.count != nil then
       $expected = delete($expected, "count")
       $expected.open = len($input.notes)
       for $i = 0 to len($expected.rows) - 1
         $expected.rows[$i].open = true
+        $expected.rows[$i].lines = 3
       end
     end
     check(deep_eq($expected, $model), "model capture: " .. $case.id)
