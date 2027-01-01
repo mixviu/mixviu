@@ -108,6 +108,9 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
+    if $mode == "contacts" and $a.create.l != nil then
+      return {notCreated:{l:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+    end
     if $a.update != nil and $mode == "mark-gone" then return {updated:{},notUpdated:{b:{type:"notFound"}},newState:"n"} end
     if $a.update != nil and $mode == "mark-recovered" then return {updated:{b:nil}} end
     if $a.update != nil then return {updated:{a:nil},notUpdated:{b:{type:"forbidden",description:"private"}}} end
@@ -115,6 +118,9 @@ fn answer($name,$a)
     return {created:{a:{id:"draft"}}}
   end
   if $name == "EmailSubmission/set" then
+    if $mode == "contacts" then
+      return {notCreated:{a:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+    end
     if $mode == "confirmed" then return {created:{a:{id:"sent"}}} end
     if $mode == "method" then return {error:"invalidArguments"} end
     if $mode == "method-serverFail" then return {error:"serverFail"} end
@@ -313,6 +319,10 @@ for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","for
     $kind = if $case == "method" then "invalidArguments" elif $case == "http-refusal" then "HTTP403" else $case end
     check("refusal cause " .. $case,$result.why == "EmailSubmission/set: " .. $kind)
   end
+end
+$mode = "contacts"
+for $r in [$M.say($box,{id:"g",text:"hi"}),$M.submit_mail($box,{subject:"hi",text:"hi"},{to:[$ann]})]
+  check("server contacts check",$r.refused == "CONTACTS" and not contains(json_encode($r),$eve))
 end
 $mode = "late-draft"
 $calls = []

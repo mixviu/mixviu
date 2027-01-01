@@ -288,8 +288,7 @@ fn say($box, $line)
   $r = call($box, [["Email/set", {accountId: $box.account, create: $create}, "a"]])[0]
   $made = ($r.created ?? {}).l
   if $made != nil then return $made end
-  $no = ($r.notCreated ?? {}).l ?? {}
-  return {refused: $R.error_type($no.type), why: "Email/set: " .. $R.error_type($no.type)}
+  return rejected("Email/set",($r.notCreated ?? {}).l)
 end
 
 fn last_lines($box, $chat, $limit)
@@ -763,6 +762,9 @@ end
 
 fn rejected($name, $error)
   $why = $R.error_type(($error ?? {}).type)
+  if $why == "forbiddenToSend" and re_match($error.description ?? "", "Ask a person to add .+ in Contacts\\.$") then
+    $why = "CONTACTS"
+  end
   return {refused: $why, why: $name .. ": " .. $why}
 end
 

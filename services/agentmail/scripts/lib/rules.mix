@@ -11,6 +11,7 @@ $MAX_LINES = 20
 $MAX_BYTES = 16384
 $VERIFIED = "https://mixviu.ai/jmap/mail:verifiedFrom"
 $GIVEN_MAIL = "mixviu-agentmail-given"
+$CONTACTS = "A person must add every recipient or chat member in Contacts."
 
 fn _usage($message)
   raise("USAGE", $message)

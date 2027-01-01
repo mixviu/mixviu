@@ -1037,7 +1037,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   if $no != nil then
-    $why = {CONTACTS: "A person must add every recipient or chat member in Contacts.",
+    $why = {CONTACTS: $R.CONTACTS,
       STRANGER: "From now on write only to persons and make no calendar changes.",
       UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered."}
     refuse($no, $why[$no])
@@ -1097,6 +1097,11 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     if $r.cleanup != nil then tell($address,"draft",diagnose($address,$r.cleanup) .. " could not remove a refused draft") end
     save()
     note("refused", $address)
+    if $r.refused == "CONTACTS" then
+      $S.box[$address].book = nil
+      refuse("CONTACTS",$R.CONTACTS)
+      return
+    end
     refuse(if not $mail and $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $why)
     return
   end
