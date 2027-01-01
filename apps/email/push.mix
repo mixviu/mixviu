@@ -183,7 +183,10 @@ fn push_event($event,$now)
             end
           end
           $item_push=$push.item_query and not $push.background and one_list_push_state($push.account,$state)
-          if not $item_push and ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
+          if $item_push then
+            if $state.Mailbox!=nil then wire_refresh_boxes($push.account) end
+            if ($state.Email!=nil or $state.EmailDelivery!=nil) and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
+          else if ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
             push_catchup()
           end
