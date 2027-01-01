@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 struct Reporter(std::process::Child, String);
@@ -86,6 +87,7 @@ struct SiblingFocus {
     prior: Pattern,
     bottom: Pattern,
     button: wayland_client::protocol::wl_surface::WlSurface,
+    role: ZwlrLayerSurfaceV1,
 }
 
 impl SiblingFocus {
@@ -116,6 +118,7 @@ impl SiblingFocus {
             prior,
             bottom,
             button,
+            role,
         }
     }
 
@@ -185,6 +188,12 @@ impl SiblingFocus {
         args["acquire"] = json!(false);
         reporter.call(&self.bus, "comp.panel.focus", args, 0);
     }
+
+    fn release_bar(&self, reporter: &Reporter) {
+        let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
+        args["acquire"] = json!(false);
+        reporter.call(&self.bus, "comp.panel.focus", args, 0);
+    }
 }
 
 #[test]
@@ -242,9 +251,7 @@ fn a_fresh_sibling_press_grants_the_same_mapped_edge_again() {
     assert_eq!(left.state.keys, [(30, true), (30, false)]);
 }
 
-#[test]
-#[ignore = "requires the native compositor and private Bus fixtures"]
-fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
+fn closed_launcher() -> (SiblingFocus, Reporter, TestClient) {
     let mut fixture = SiblingFocus::new();
     // Keep the bar layer, but remove its test client's extra toplevel.
     fixture.bottom.destroy_window();
@@ -255,7 +262,7 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
     fixture.report_left(&reporter);
     fixture.acquire(&reporter, 0);
     roundtrip(&mut left);
-    let first_enter = left.state.keyboard_enter_serial.unwrap();
+    assert!(left.state.keyboard_enter_serial.is_some());
 
     fixture.press();
     let enters = fixture.prior.state.keyboard_enters;
@@ -265,10 +272,18 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
         fixture.prior.state.keyboard_focus.as_ref(),
         Some(&fixture.prior.surface)
     );
+    (fixture, reporter, left)
+}
+
+#[test]
+fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let (mut fixture, reporter, mut left) = closed_launcher();
+    let first_enter = left.state.keyboard_enter_serial.unwrap();
     // The bar can also have queued a release before it saw the keyboard leave.
-    let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
-    args["acquire"] = json!(false);
-    reporter.call(&fixture.bus, "comp.panel.focus", args, 0);
+    fixture.release_bar(&reporter);
     fixture.prior.destroy_window();
     let windows = fixture.bus.call("comp.windows.list", json!({}));
     assert_eq!(windows["windows"], json!([]));
@@ -286,6 +301,59 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
         left.state.keys,
         [(46, true), (46, false), (30, true), (30, false)]
     );
+}
+
+#[test]
+fn a_popup_after_the_window_regains_focus_does_not_restore_the_closed_bar() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    for grab in [false, true] {
+        let (mut fixture, reporter, _left) = closed_launcher();
+        let (surface, popup) = fixture.bottom.layer_popup_grabbed(&fixture.role, grab);
+        fixture.bottom.roundtrip();
+        assert_eq!(
+            fixture.bottom.state.keyboard_focus.as_ref(),
+            grab.then_some(&surface)
+        );
+        fixture.release_bar(&reporter);
+        popup.destroy();
+        surface.destroy();
+        fixture.bottom.roundtrip();
+        // Smithay finishes a popup grab on the next input.
+        fixture
+            .bus
+            .call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+        fixture.prior.roundtrip();
+        let before = fixture.prior.state.keys;
+        assert_eq!(
+            fixture.prior.state.keyboard_focus.as_ref(),
+            Some(&fixture.prior.surface)
+        );
+        fixture
+            .bus
+            .call("comp.input.key", json!({"seat":"human","key":"a"}));
+        fixture.prior.roundtrip();
+        assert!(fixture.prior.state.keys > before);
+    }
+}
+
+#[test]
+fn a_duplicate_bar_release_under_lock_does_not_spend_the_next_press() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let (mut fixture, reporter, _left) = closed_launcher();
+    let lock = fixture.bottom.lock_session();
+    fixture.release_bar(&reporter);
+    fixture.prior.roundtrip();
+    let enters = fixture.prior.state.keyboard_enters;
+    lock.unlock_and_destroy();
+    fixture.bottom.roundtrip();
+    wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
+    hover_panel(&fixture.bus, true);
+    fixture.press();
+    fixture.acquire(&reporter, 0);
 }
 
 #[test]
