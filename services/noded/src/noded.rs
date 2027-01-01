@@ -9731,14 +9731,22 @@ pub(crate) mod tests {
         let reply = raw_call(&mut sink, &mut stream, subscribe, "sub").await;
         assert_eq!(reply.rc(), Some(0), "{reply:?}");
         assert_eq!(state.broker.subscriber_count(topic).await, 1);
-        assert_eq!(state.live_sessions.read().await.len(), usize::from(path == "mesh"));
+        assert_eq!(
+            state.live_sessions.read().await.len(),
+            usize::from(path == "mesh")
+        );
 
         let fail = request("noded.list", "test-panic-while-listing");
-        sink.send(WsMessage::Text(fail.to_wire().into())).await.unwrap();
+        sink.send(WsMessage::Text(fail.to_wire().into()))
+            .await
+            .unwrap();
         let end = tokio::time::timeout(Duration::from_secs(3), stream.next())
             .await
             .expect("panicked handler left the socket open");
-        assert!(matches!(end, None | Some(Err(_) | Ok(WsMessage::Close(_)))), "{end:?}");
+        assert!(
+            matches!(end, None | Some(Err(_) | Ok(WsMessage::Close(_)))),
+            "{end:?}"
+        );
 
         let list = request("noded.list", "list");
         let reply = raw_call(&mut other, &mut replies, list, "list").await;
