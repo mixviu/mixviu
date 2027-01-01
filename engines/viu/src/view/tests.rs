@@ -1973,8 +1973,14 @@ fn calendar_navigation_stays_on_one_line_inside_the_page_at_large_text() {
         let mut left = view.layout.nodes["cal_title"].right();
         for id in ["cal_prev", "cal_today", "cal_next"] {
             let rect = view.layout.nodes[id];
-            assert!(rect.left() >= left - 0.5, "{scale}×: {id} {rect:?} after {left}");
-            assert!(rect.right() <= page.right() + 0.5, "{scale}×: {id} {rect:?} in {page:?}");
+            assert!(
+                rect.left() >= left - 0.5,
+                "{scale}×: {id} {rect:?} after {left}"
+            );
+            assert!(
+                rect.right() <= page.right() + 0.5,
+                "{scale}×: {id} {rect:?} in {page:?}"
+            );
             left = rect.right();
         }
     }

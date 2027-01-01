@@ -140,7 +140,10 @@ mod tests {
             end_sent: false,
         };
         let tops = [0., 48., 96., 144., 192.];
-        let at = |anchor| view.restore("inbox", None, anchor, &view.keys, &tops).unwrap();
+        let at = |anchor| {
+            view.restore("inbox", None, anchor, &view.keys, &tops)
+                .unwrap()
+        };
         // "d" starts 60 below the top of the viewport and keeps that place.
         assert_eq!(at(Some("d")), 84.);
         assert!(144. < at(Some("d")) + view.height);
