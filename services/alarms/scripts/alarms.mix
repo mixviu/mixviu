@@ -141,6 +141,12 @@ end
 fn start_child($id)
   halt($id, "connecting")
   forget($id)
+  for $timer in keys($S.restarts)
+    if $S.restarts[$timer] == $id then
+      cancel_timer($timer)
+      $S.restarts = delete($S.restarts, $timer)
+    end
+  end
   $c = $S.accounts[$id].conf
   $public = {id: $id, email: $c.email, url: $c.url, ca_path: $c.ca_path}
   $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix", json_encode($public)],
@@ -276,9 +282,15 @@ fn settled($key)
   for $member in $v.members
     $id = split($member, "/")[0]
     $pair = substr($member, len($id) + 1)
+    $seen = $same and $cards.seen($r.value.outcome)
+    if ($S.saved[$id] ?? {})[$pair] != nil then
+      -- The account is off: a mark that could not be sent is told when it is on.
+      $S.saved[$id][$pair] = if $seen then "failed" else "quiet" end
+      continue
+    end
     if $S.live[$id] == nil or $S.live[$id].shown[$pair] == nil then continue end
     $S.live[$id].shown[$pair] = "quiet"
-    if $same and $cards.seen($r.value.outcome) then
+    if $seen then
       $S.live[$id].shown[$pair] = "marking"
       enqueue($id, $pair)
     end
