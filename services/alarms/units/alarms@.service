@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu calendar alarms for session %i
+After=noded@%i.service noded.service settingsd@%i.service notifyd@%i.service
+PartOf=session@%i.target
+
+[Service]
+Type=simple
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/alarms/alarms.mix --name alarms
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=session@%i.target

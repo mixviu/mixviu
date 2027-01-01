@@ -17,7 +17,7 @@ end
 try
   $tracked = lines(trim(run_argv_must(["git", "-C", $repo, "ls-files", "services"])))
   $owners = $services.discover($tracked, $repo)
-  $required = ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "noded"]
+  $required = ["sound", "clipd", "notifyd", "alarms", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "noded"]
   if any($required, fn($owner) = not contains($owners, $owner)) or any(["udev-forwarder", "daily"], fn($owner) = contains($owners, $owner)) then
     raise("BUNDLE", "real-tree service owners: " .. json_encode($owners) .. "; required: " .. json_encode($required))
   end
@@ -87,7 +87,7 @@ try
   print("PASS discovered service scripts, exclusions, manifest paths and root-owned 0644 archive")
   mkdir($tmp .. "/source", {parents: true})
   $entries = []
-  for $svc in ["agentd", "peersd", "releasesd", "daylight"]
+  for $svc in ["agentd", "alarms", "peersd", "releasesd", "daylight"]
     for $file in sort(glob($repo .. "/services/" .. $svc .. "/units/*"))
       copy($file, $tmp .. "/source/" .. basename($file))
       push($entries, {source: basename($file), kind: "unit",
@@ -98,14 +98,14 @@ try
   $layout.bundle($tmp .. "/source", $tmp .. "/installed")
   remove_dir($tmp .. "/source")
   $rendered = $layout.plan($tmp .. "/installed", $roots)
-  if len($rendered) != 5 then raise("BUNDLE", "expected five installed units") end
+  if len($rendered) != 6 then raise("BUNDLE", "expected six installed units") end
   for $unit in $rendered
     if not contains($unit.text, "ExecStart=/srv/fixture/bin/mix --serve /srv/fixture/lib/") or contains($unit.text, "@{") then
       raise("BUNDLE", "unresolved installed unit " .. $unit.path)
     end
   end
-  print("PASS five bundled service units render without repository sources")
-  -- Full closure, not just the five services above. This runs in CI's
+  print("PASS six bundled service units render without repository sources")
+  -- Full closure, not just the services above. This runs in CI's
   -- mix-services stage (also called by test/all and the PR CBC gate).
   $layout.bundle($repo .. "/share/layout", $tmp .. "/full")
   $maps = [
@@ -165,7 +165,7 @@ try
   end
   if not $layout.desk_unit(read_file($repo .. "/services/noded/units/noded@.service")) then raise("BUNDLE", "desk session unit excluded") end
   -- Deliberately omit lib: the former desk installer map must fail, even
-  -- though none of the five service-only fixtures above needed that root.
+  -- though none of the six service-only fixtures above needed that root.
   $missing = {prefix:"/opt/mix", share:"/opt/mix/share", etc:"/opt/mix/etc", var:"/opt/mix/var", run:"/opt/mix/run", cache:"/opt/mix/cache"}
   $rejected = false
   try
