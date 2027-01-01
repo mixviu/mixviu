@@ -577,17 +577,18 @@ fn a_grabbed_popup_returns_past_a_closed_window_to_the_remaining_window() {
     f.bottom.roundtrip();
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"Escape"}));
-    // The deferred return runs in a later pass than the end of the grab.
-    let until = Instant::now() + Duration::from_secs(10);
-    while f.bottom.state.keyboard_focus.as_ref() != Some(&f.bottom.surface) {
-        assert!(
-            Instant::now() < until,
-            "the keyboard stayed with {:?}",
-            f.bottom.state.keyboard_focus
-        );
+    // The deferred return runs at the end of a pass, so the first answers can
+    // overtake it. A few passes are enough, however slow the machine is.
+    for _ in 0..5 {
         f.bottom.roundtrip();
-        thread::sleep(Duration::from_millis(20));
+        if f.bottom.state.keyboard_focus.as_ref() == Some(&f.bottom.surface) {
+            break;
+        }
     }
+    assert_eq!(
+        f.bottom.state.keyboard_focus.as_ref(),
+        Some(&f.bottom.surface)
+    );
     f.bus
         .call("comp.input.key", json!({"seat":"human","key":"a"}));
     f.bottom.roundtrip();
