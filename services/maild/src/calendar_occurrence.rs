@@ -168,11 +168,11 @@ fn expand_schedule(
                 continue;
             };
             let time = change.start.as_ref().unwrap_or(&change.original);
-            // Cancellations reserve the original identity so that the rule
-            // and any RDATE cannot produce it again.
+            // Terminal overrides reserve their identity so the rule and any
+            // RDATE cannot offer them again as open occurrences.
             add(
                 original,
-                (!change.cancelled && !(first_only && change.finished)).then_some(time),
+                (!(change.cancelled || first_only && change.finished)).then_some(time),
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
                 false,
@@ -200,10 +200,11 @@ fn expand_schedule(
                 );
             }
         }
-        if (!first_only || !anchored) && let Some(rule) = schedule
-            .rule
-            .as_deref()
-            .and_then(|raw| rule::Rule::parse(raw, start))
+        if (!first_only || !anchored)
+            && let Some(rule) = schedule
+                .rule
+                .as_deref()
+                .and_then(|raw| rule::Rule::parse(raw, start))
         {
             let first_day = start.local().date();
             let lookback = schedule

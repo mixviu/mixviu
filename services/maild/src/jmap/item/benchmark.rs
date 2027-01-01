@@ -356,7 +356,13 @@ async fn combined_list_release_proof() {
                 cursor = page[side]["cursor"].clone();
                 assert!(cursor.is_string());
             }
-            scenarios.push((side, person, explicit_pim, first, json!({"cursor":cursor,"limit":50})));
+            scenarios.push((
+                side,
+                person,
+                explicit_pim,
+                first,
+                json!({"cursor":cursor,"limit":50}),
+            ));
         }
     }
     for incoming in [false, true] {

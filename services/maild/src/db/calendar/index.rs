@@ -244,7 +244,11 @@ fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Inst
         }
         (schedule.event, expanded)
     });
-    Prepared { expanded, people, pim }
+    Prepared {
+        expanded,
+        people,
+        pim,
+    }
 }
 
 fn write_prepared(

@@ -11,7 +11,10 @@ fn rows<'a>(response: &'a Value, side: &str) -> &'a [Value] {
 }
 
 fn titles<'a>(response: &'a Value, side: &str) -> Vec<&'a str> {
-    rows(response, side).iter().map(|row| row["title"].as_str().unwrap()).collect()
+    rows(response, side)
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect()
 }
 
 fn instant(time: &str) -> i64 {
@@ -22,7 +25,11 @@ fn instant(time: &str) -> i64 {
 async fn todo_sides_and_change_timer_follow_status_not_dates() {
     let (_dir, db, store, _cal) = event_fixture().await;
     let now = datetime::Utc::now();
-    let date = |days| (now + datetime::Duration::days(days)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let date = |days| {
+        (now + datetime::Duration::days(days))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
     let created = event_set(&db, 1, json!({"create":{
         "dated":{"item":{"kind":"todo","title":"Dated","start":{"local":date(1),"zone":"UTC"},"due":{"local":date(2),"zone":"UTC"}}},
         "overdue":{"item":{"kind":"todo","title":"Overdue","due":{"local":date(-366),"zone":"UTC"}}},
@@ -30,24 +37,47 @@ async fn todo_sides_and_change_timer_follow_status_not_dates() {
         "done":{"item":{"kind":"todo","title":"Done","status":"COMPLETED","done":{"local":date(-2),"zone":"UTC"}}},
         "cancelled":{"item":{"kind":"todo","title":"Cancelled","status":"CANCELLED"}}
     }})).await.unwrap();
-    assert_eq!(created["created"].as_object().unwrap().len(), 5, "{created}");
+    assert_eq!(
+        created["created"].as_object().unwrap().len(),
+        5,
+        "{created}"
+    );
     let default = query(&db, &store, 1, json!({})).await.unwrap();
-    assert_eq!(titles(&default,"ahead"), ["Overdue", "Dated"]);
-    assert!(rows(&default,"past").is_empty());
-    let all = query(&db, &store, 1, json!({"show":["todo"]})).await.unwrap();
-    assert_eq!(titles(&all,"ahead"), ["Overdue", "Dated", "Undated"]);
-    assert_eq!(titles(&all,"past"), ["Cancelled", "Done"]);
-    assert_eq!(all["ahead"]["rows"][1]["at"], instant(&format!("{}Z",date(2))));
-    assert_eq!(all["past"]["rows"][1]["at"], instant(&format!("{}Z",date(-2))));
+    assert_eq!(titles(&default, "ahead"), ["Overdue", "Dated"]);
+    assert!(rows(&default, "past").is_empty());
+    let all = query(&db, &store, 1, json!({"show":["todo"]}))
+        .await
+        .unwrap();
+    assert_eq!(titles(&all, "ahead"), ["Overdue", "Dated", "Undated"]);
+    assert_eq!(titles(&all, "past"), ["Cancelled", "Done"]);
+    assert_eq!(
+        all["ahead"]["rows"][1]["at"],
+        instant(&format!("{}Z", date(2)))
+    );
+    assert_eq!(
+        all["past"]["rows"][1]["at"],
+        instant(&format!("{}Z", date(-2)))
+    );
     assert_eq!(all["nextChange"], Value::Null);
 
     let id = created["created"]["overdue"]["id"].as_str().unwrap();
-    let update = event_set(&db, 1, json!({"update":{(id):{"item":{"status":"COMPLETED"}}}})).await.unwrap();
+    let update = event_set(
+        &db,
+        1,
+        json!({"update":{(id):{"item":{"status":"COMPLETED"}}}}),
+    )
+    .await
+    .unwrap();
     assert!(update["updated"].get(id).is_some(), "{update}");
-    let after = query(&db, &store, 1, json!({"show":["todo"]})).await.unwrap();
+    let after = query(&db, &store, 1, json!({"show":["todo"]}))
+        .await
+        .unwrap();
     assert_eq!(titles(&after, "ahead"), ["Dated", "Undated"]);
-    assert!(titles(&after,"past").contains(&"Overdue"));
-    assert_ne!(all["states"]["CalendarEvent"], after["states"]["CalendarEvent"]);
+    assert!(titles(&after, "past").contains(&"Overdue"));
+    assert_ne!(
+        all["states"]["CalendarEvent"],
+        after["states"]["CalendarEvent"]
+    );
 }
 
 fn raw_document(components: &str) -> Value {
@@ -55,33 +85,75 @@ fn raw_document(components: &str) -> Value {
 }
 
 async fn phone_put(db: &Db, cal: uuid::Uuid, uid: &str, data: &Value) -> Result<EventPutOutcome> {
-    calendar::conditional_upsert_event_by_uid(&db.conn, 1, cal, uid, data, &DavPrecondition::default()).await
+    calendar::conditional_upsert_event_by_uid(
+        &db.conn,
+        1,
+        cal,
+        uid,
+        data,
+        &DavPrecondition::default(),
+    )
+    .await
 }
 
 #[tokio::test]
 async fn phone_recurrence_completion_and_moved_series() {
     let (_dir, db, store, event_calendar) = event_fixture().await;
-    let todo_calendar = calendar::create_calendar(&db.conn, 1, "Phone Tasks", None, None, None, &["todo"]).await.unwrap();
+    let todo_calendar =
+        calendar::create_calendar(&db.conn, 1, "Phone Tasks", None, None, None, &["todo"])
+            .await
+            .unwrap();
     let raw = raw_document(concat!(
         "BEGIN:VTODO\r\nUID:daily\r\nDTSTAMP:20240101T080000Z\r\nDTSTART:20240101T080000Z\r\nDUE:20240101T100000Z\r\nRRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:Daily\r\nEND:VTODO\r\n",
         "BEGIN:VTODO\r\nUID:daily\r\nRECURRENCE-ID:20240101T080000Z\r\nSTATUS:COMPLETED\r\nCOMPLETED:20240101T110000Z\r\nEND:VTODO\r\n",
         "BEGIN:VTODO\r\nUID:daily\r\nRECURRENCE-ID:20240102T080000Z\r\nSTATUS:COMPLETED\r\nCOMPLETED:20240102T110000Z\r\nEND:VTODO\r\n",
     ));
-    let error = phone_put(&db,event_calendar,"daily",&raw).await.err().unwrap();
+    let error = phone_put(&db, event_calendar, "daily", &raw)
+        .await
+        .err()
+        .unwrap();
     assert!(error.is::<calendar::KindNotAllowed>());
-    assert!(matches!(phone_put(&db,todo_calendar,"daily",&raw).await.unwrap(), EventPutOutcome::Stored { created: true, .. }));
+    assert!(matches!(
+        phone_put(&db, todo_calendar, "daily", &raw).await.unwrap(),
+        EventPutOutcome::Stored { created: true, .. }
+    ));
 
-    let moved = |date| raw_document(&format!("BEGIN:VTODO\r\nUID:moved\r\nDTSTAMP:20240101T080000Z\r\nDTSTART:{date}T080000Z\r\nDUE:{date}T090000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Moved\r\nEND:VTODO\r\n"));
-    phone_put(&db,todo_calendar,"moved",&moved("20240101")).await.unwrap();
-    phone_put(&db,todo_calendar,"moved",&moved("20240104")).await.unwrap();
-    let result = query(&db, &store, 1, json!({"show":["todo"]})).await.unwrap();
-    assert_eq!(titles(&result,"ahead"), ["Daily", "Moved"]);
-    assert_eq!(result["ahead"]["rows"][0]["at"], instant("2024-01-03T10:00:00Z"));
-    assert_eq!(result["ahead"]["rows"][0]["occurrence"], "2024-01-03T08:00:00");
-    assert_eq!(result["ahead"]["rows"][1]["at"], instant("2024-01-04T09:00:00Z"));
-    assert_eq!(titles(&result,"past"), ["Daily"]);
-    assert_eq!(result["past"]["rows"][0]["at"], instant("2024-01-02T11:00:00Z"));
-    assert_eq!(result["past"]["rows"][0]["occurrence"], "2024-01-02T08:00:00");
+    let moved = |date| {
+        raw_document(&format!(
+            "BEGIN:VTODO\r\nUID:moved\r\nDTSTAMP:20240101T080000Z\r\nDTSTART:{date}T080000Z\r\nDUE:{date}T090000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Moved\r\nEND:VTODO\r\n"
+        ))
+    };
+    phone_put(&db, todo_calendar, "moved", &moved("20240101"))
+        .await
+        .unwrap();
+    phone_put(&db, todo_calendar, "moved", &moved("20240104"))
+        .await
+        .unwrap();
+    let result = query(&db, &store, 1, json!({"show":["todo"]}))
+        .await
+        .unwrap();
+    assert_eq!(titles(&result, "ahead"), ["Daily", "Moved"]);
+    assert_eq!(
+        result["ahead"]["rows"][0]["at"],
+        instant("2024-01-03T10:00:00Z")
+    );
+    assert_eq!(
+        result["ahead"]["rows"][0]["occurrence"],
+        "2024-01-03T08:00:00"
+    );
+    assert_eq!(
+        result["ahead"]["rows"][1]["at"],
+        instant("2024-01-04T09:00:00Z")
+    );
+    assert_eq!(titles(&result, "past"), ["Daily"]);
+    assert_eq!(
+        result["past"]["rows"][0]["at"],
+        instant("2024-01-02T11:00:00Z")
+    );
+    assert_eq!(
+        result["past"]["rows"][0]["occurrence"],
+        "2024-01-02T08:00:00"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -103,25 +175,69 @@ async fn concurrent_first_items_share_the_phone_lists() {
 #[tokio::test]
 async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     let (_dir, db, store, _cal) = event_fixture().await;
-    let note_cal = calendar::create_calendar(&db.conn, 1, "Phone Notes", None, None, None, &["note"]).await.unwrap();
+    let note_cal =
+        calendar::create_calendar(&db.conn, 1, "Phone Notes", None, None, None, &["note"])
+            .await
+            .unwrap();
     let unknown = "x-Phone;custom=\"X,Y\":their value\r\n  preserved folding\r\n";
-    let raw = raw_document(&format!("BEGIN:VJOURNAL\r\nUID:note\r\nDTSTAMP:20240101T080000Z\r\nLAST-MODIFIED:20240102T080000Z\r\nCONTACT:guest@example.org\r\nLINK:mid:shared%40example.org\r\nLINK:mid:gone@example.org\r\nRELATED-TO:calendar-item\r\n{unknown}SUMMARY:Note\r\nEND:VJOURNAL\r\n"));
+    let raw = raw_document(&format!(
+        "BEGIN:VJOURNAL\r\nUID:note\r\nDTSTAMP:20240101T080000Z\r\nLAST-MODIFIED:20240102T080000Z\r\nCONTACT:guest@example.org\r\nLINK:mid:shared%40example.org\r\nLINK:mid:gone@example.org\r\nRELATED-TO:calendar-item\r\n{unknown}SUMMARY:Note\r\nEND:VJOURNAL\r\n"
+    ));
     let EventPutOutcome::Stored { id, .. } = calendar::conditional_upsert_event_by_uid(
-        &db.conn, 1, note_cal, "note", &raw, &DavPrecondition::default(),
-    ).await.unwrap() else { panic!("note rejected") };
-    let mailbox = |name, special_use: Option<&str>| store.create_mailbox(1, name, None, mds::ContainerAttrs {
-        special_use: special_use.map(str::to_owned), subscribed: false, extra: json!({}),
-    }).unwrap();
+        &db.conn,
+        1,
+        note_cal,
+        "note",
+        &raw,
+        &DavPrecondition::default(),
+    )
+    .await
+    .unwrap() else {
+        panic!("note rejected")
+    };
+    let mailbox = |name, special_use: Option<&str>| {
+        store
+            .create_mailbox(
+                1,
+                name,
+                None,
+                mds::ContainerAttrs {
+                    special_use: special_use.map(str::to_owned),
+                    subscribed: false,
+                    extra: json!({}),
+                },
+            )
+            .unwrap()
+    };
     let inbox = mailbox("Inbox", Some("\\Inbox"));
     let other = mailbox("Other", None);
     let trash = mailbox("Trash", Some("\\Trash"));
     let blob = store.put_blob(b"Subject: Linked\r\n\r\nBody\r\n").unwrap();
-    let mail = |folders: &[mds::ContainerId], mid: &str, at| store.create_with_memberships(
-        1, folders, blob, EmailEnvelope {
-            from:"owner@example.org".into(), to:vec![], cc:vec![], bcc:vec![], reply_to:vec![],
-            subject:"Linked".into(), date:at, message_id:Some(mid.into()),
-        }, &[], mds::Flags(0), mds::Tags::default(), at, false, 0,
-    ).unwrap();
+    let mail = |folders: &[mds::ContainerId], mid: &str, at| {
+        store
+            .create_with_memberships(
+                1,
+                folders,
+                blob,
+                EmailEnvelope {
+                    from: "owner@example.org".into(),
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    subject: "Linked".into(),
+                    date: at,
+                    message_id: Some(mid.into()),
+                },
+                &[],
+                mds::Flags(0),
+                mds::Tags::default(),
+                at,
+                false,
+                0,
+            )
+            .unwrap()
+    };
     let (older, _) = mail(&[other], "shared@example.org", 1);
     let (visible, _) = mail(&[inbox, other], "<shared@example.org>", 2);
     mail(&[trash], "shared@example.org", 3);
@@ -129,8 +245,8 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     store.delete_email(1, gone).unwrap();
     let person = json!({"person":["guest@example.org"]});
     let reply = query(&db, &store, 1, person.clone()).await.unwrap();
-    assert!(rows(&reply,"ahead").is_empty());
-    let note = &rows(&reply,"past")[0];
+    assert!(rows(&reply, "ahead").is_empty());
+    let note = &rows(&reply, "past")[0];
     assert_eq!(note["kind"], "note");
     assert_eq!(note["who"][0]["email"], "guest@example.org");
     assert_eq!(note["at"], instant("2024-01-02T08:00:00Z"));
@@ -138,12 +254,24 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     assert_eq!(note["links"][1]["emailId"], Value::Null);
     assert_eq!(note["relatedTo"], json!(["calendar-item"]));
     store.delete_email(1, visible).unwrap();
-    let updated = event_set(&db, 1, json!({"update":{(id.to_string()):{"item":{"title":"Changed"}}}})).await.unwrap();
-    assert!(updated["updated"].get(id.to_string()).is_some(), "{updated}");
-    let stored = calendar::get_event_by_uid(&db.conn, 1, note_cal, "note").await.unwrap().unwrap();
+    let updated = event_set(
+        &db,
+        1,
+        json!({"update":{(id.to_string()):{"item":{"title":"Changed"}}}}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        updated["updated"].get(id.to_string()).is_some(),
+        "{updated}"
+    );
+    let stored = calendar::get_event_by_uid(&db.conn, 1, note_cal, "note")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(stored.document().unwrap().contains(unknown));
     let reply = query(&db, &store, 1, person).await.unwrap();
-    let note = &rows(&reply,"past")[0];
+    let note = &rows(&reply, "past")[0];
     assert_eq!(note["title"], "Changed");
     assert!(note["at"].as_i64().unwrap() > instant("2024-01-02T08:00:00Z"));
     assert_eq!(note["links"][0]["emailId"], older.0.to_string());
@@ -155,7 +283,9 @@ async fn equal_times_page_across_calendar_kinds() {
     let now = datetime::Utc::now() - datetime::Duration::hours(2);
     let time = now.format("%Y-%m-%dT%H:%M:%S").to_string();
     let clock = now.format("%Y%m%dT%H%M%SZ");
-    let note = raw_document(&format!("BEGIN:VJOURNAL\r\nUID:note\r\nDTSTAMP:{clock}\r\nLAST-MODIFIED:{clock}\r\nCONTACT:guest@example.org\r\nEND:VJOURNAL\r\n"));
+    let note = raw_document(&format!(
+        "BEGIN:VJOURNAL\r\nUID:note\r\nDTSTAMP:{clock}\r\nLAST-MODIFIED:{clock}\r\nCONTACT:guest@example.org\r\nEND:VJOURNAL\r\n"
+    ));
     let made = event_set(&db, 1, json!({"create":{
         "t":{"item":{"kind":"todo","status":"COMPLETED","done":{"local":time,"zone":"UTC"},"contacts":["guest@example.org"]}},
         "n":{(davproto::ical::RAW_ICAL_KEY):note[davproto::ical::RAW_ICAL_KEY],"uid":"note"},
@@ -165,7 +295,7 @@ async fn equal_times_page_across_calendar_kinds() {
     let mut args = json!({"sides":["past"],"person":["guest@example.org"],"limit":1});
     for kind in ["todo", "note", "event"] {
         let page = query(&db, &store, 1, args).await.unwrap();
-        assert_eq!(rows(&page,"past").len(), 1);
+        assert_eq!(rows(&page, "past").len(), 1);
         assert_eq!(page["past"]["rows"][0]["kind"], kind);
         assert_eq!(page["past"]["rows"][0]["at"], now.timestamp() * 1000);
         args = json!({"limit":1,"cursor":page["past"]["cursor"]});

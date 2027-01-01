@@ -200,20 +200,33 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
     }
     for (kind, component) in [("todo", "VTODO"), ("note", "VJOURNAL")] {
         let mask = if kind == "todo" { 2 } else { 4 };
-        tx.execute("INSERT INTO calendars(id,account_id,name) VALUES(?1,1,?1)", [kind])?;
-        tx.execute("INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES(?1,?2)", rusqlite::params![kind,mask])?;
+        tx.execute(
+            "INSERT INTO calendars(id,account_id,name) VALUES(?1,1,?1)",
+            [kind],
+        )?;
+        tx.execute(
+            "INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES(?1,?2)",
+            rusqlite::params![kind, mask],
+        )?;
         for n in 0..3_000 {
             let id = format!("{kind}-{n:05}");
             let clock = datetime::DateTime::<datetime::Utc>::from_timestamp(now - (n + 1) * 173, 0)
-                .unwrap().format("%Y%m%dT%H%M%SZ");
-            let address = if n % 3 == 0 { person } else { "other@example.org" };
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ");
+            let address = if n % 3 == 0 {
+                person
+            } else {
+                "other@example.org"
+            };
             let properties = match (kind, n % 5) {
                 ("todo", 0) => format!("STATUS:COMPLETED\r\nCOMPLETED:{clock}\r\n"),
                 ("todo", 1) => String::new(),
                 ("todo", _) => format!("DUE:{clock}\r\n"),
                 _ => format!("LAST-MODIFIED:{clock}\r\n"),
             };
-            let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{id}\r\nDTSTAMP:{clock}\r\n{properties}SUMMARY:{id}\r\nCONTACT:{address}\r\nEND:{component}\r\nEND:VCALENDAR\r\n");
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{id}\r\nDTSTAMP:{clock}\r\n{properties}SUMMARY:{id}\r\nCONTACT:{address}\r\nEND:{component}\r\nEND:VCALENDAR\r\n"
+            );
             let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
             tx.prepare_cached(
                 "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,?2,1,?1,?3)",

@@ -35,10 +35,15 @@ pub(super) fn project(
         past: None,
         stamp: schedule.stamp.map(|at| at * 1000),
     };
-    let changed = schedule.modified_at.map(|at| at * 1000);
+    let changed = schedule.modified_at.or(schedule.stamp).map(|at| at * 1000);
     let mut status = ExpansionStatus::Complete;
     match schedule.kind {
-        "note" => result.past = Some(Entry { at: changed, original: None }),
+        "note" => {
+            result.past = Some(Entry {
+                at: changed,
+                original: None,
+            })
+        }
         "todo" if schedule.finished => {
             result.past = Some(Entry {
                 at: schedule.completed_at.map(|at| at * 1000).or(changed),
@@ -46,7 +51,9 @@ pub(super) fn project(
             });
         }
         "todo" => {
-            let repeated = schedule.rule.is_some() || !schedule.added.is_empty() || !schedule.changes.is_empty();
+            let repeated = schedule.rule.is_some()
+                || !schedule.added.is_empty()
+                || !schedule.changes.is_empty();
             let expanded = first_open(schedule, deadline);
             status = expanded.status;
             if let Some(occurrence) = expanded.occurrences.into_iter().next() {
@@ -55,15 +62,27 @@ pub(super) fn project(
                     original: repeated.then_some(occurrence.original_local_start),
                 });
             } else if schedule.start.is_none() {
-                result.ahead = Some(Entry { at: Some(UNDATED), original: None });
+                result.ahead = Some(Entry {
+                    at: Some(UNDATED),
+                    original: None,
+                });
             }
             if let Some(start) = &schedule.start {
-                result.past = schedule.changes.iter().filter(|change| change.finished)
+                result.past = schedule
+                    .changes
+                    .iter()
+                    .filter(|change| change.finished)
                     .filter_map(|change| {
                         let original = schedule.zones.original_key(&change.original, start)?;
-                        let at = change.completed_at.or(change.modified_at).map(|at| at * 1000)
+                        let at = change
+                            .completed_at
+                            .or(change.modified_at)
+                            .map(|at| at * 1000)
                             .or(changed);
-                        Some(Entry { at, original: Some(original) })
+                        Some(Entry {
+                            at,
+                            original: Some(original),
+                        })
                     })
                     .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)));
             }
@@ -75,10 +94,19 @@ pub(super) fn project(
 
 fn due_at(schedule: &Schedule, occurrence: &Occurrence) -> i64 {
     let zones = &schedule.zones;
-    if let Some(due) = schedule.changes.iter().find(|change| {
-        schedule.start.as_ref().and_then(|start| zones.original_key(&change.original, start))
-            .as_ref() == Some(&occurrence.original_local_start)
-    }).and_then(|change| change.due.as_ref()) {
+    if let Some(due) = schedule
+        .changes
+        .iter()
+        .find(|change| {
+            schedule
+                .start
+                .as_ref()
+                .and_then(|start| zones.original_key(&change.original, start))
+                .as_ref()
+                == Some(&occurrence.original_local_start)
+        })
+        .and_then(|change| change.due.as_ref())
+    {
         return zones.instant(due, false).unwrap_or(occurrence.instant);
     }
     if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
@@ -111,16 +139,30 @@ pub(super) fn write(
             None => {
                 let updated: Option<String> = tx.query_row(
                     "SELECT updated_at FROM calendar_events WHERE account_id=?1 AND id=?2",
-                    params![account, id], |row| row.get(0),
+                    params![account, id],
+                    |row| row.get(0),
                 )?;
-                updated.as_deref().and_then(super::super::parse_stored_dt)
-                    .map(|time| time.timestamp_millis()).or(projection.stamp).unwrap_or(0)
+                updated
+                    .as_deref()
+                    .and_then(super::super::parse_stored_dt)
+                    .map(|time| time.timestamp_millis())
+                    .or(projection.stamp)
+                    .unwrap_or(0)
             }
         };
         tx.prepare_cached(
             "INSERT INTO calendar_item_pim(event_id,account_id,generation,kind,ahead,at,original)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        )?.execute(params![id, account, generation, projection.kind, ahead, at, entry.original])?;
+        )?
+        .execute(params![
+            id,
+            account,
+            generation,
+            projection.kind,
+            ahead,
+            at,
+            entry.original
+        ])?;
     }
     Ok(())
 }
@@ -194,11 +236,19 @@ pub(crate) fn pim_page(
     let mut page_bindings = bindings.to_vec();
     let take = scope.take as i64;
     page_bindings.extend(named_params! {":at": at, ":kind": kind, ":id": id, ":take": take});
-    let rows = conn.prepare_cached(&sql)?.query_map(page_bindings.as_slice(), |row| {
-        Ok(PimRow {
-            id: row.get(0)?, kind: row.get(1)?, at: row.get(2)?, original: row.get(3)?,
-            calendar: row.get(4)?, zone: row.get(5)?, data: row.get(6)?,
-        })
-    })?.collect::<rusqlite::Result<_>>()?;
+    let rows = conn
+        .prepare_cached(&sql)?
+        .query_map(page_bindings.as_slice(), |row| {
+            Ok(PimRow {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                at: row.get(2)?,
+                original: row.get(3)?,
+                calendar: row.get(4)?,
+                zone: row.get(5)?,
+                data: row.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(PimPage { rows, total })
 }

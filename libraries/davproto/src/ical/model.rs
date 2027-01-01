@@ -151,7 +151,9 @@ impl Schedule {
 fn finished(component: &Component) -> bool {
     component.kind == "VTODO"
         && (cancelled(component)
-            || component.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("COMPLETED")))
+            || component
+                .value("STATUS")
+                .is_some_and(|s| s.eq_ignore_ascii_case("COMPLETED")))
 }
 
 fn cancelled(component: &Component) -> bool {
@@ -499,9 +501,22 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
     if !guests.is_empty() {
         item["guests"] = json!(guests);
     }
-    for (key, name) in [("contacts", "CONTACT"), ("links", "LINK"), ("relatedTo", "RELATED-TO")] {
-        let values: Vec<_> = component.properties.iter().filter(|p| p.name == name)
-            .map(|p| if name == "LINK" { p.value.clone() } else { unescape_text(&p.value) })
+    for (key, name) in [
+        ("contacts", "CONTACT"),
+        ("links", "LINK"),
+        ("relatedTo", "RELATED-TO"),
+    ] {
+        let values: Vec<_> = component
+            .properties
+            .iter()
+            .filter(|p| p.name == name)
+            .map(|p| {
+                if name == "LINK" {
+                    p.value.clone()
+                } else {
+                    unescape_text(&p.value)
+                }
+            })
             .collect();
         if !values.is_empty() {
             item[key] = json!(values);
@@ -586,7 +601,10 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         };
         !known.contains(&name)
             || extra_parameters(p, allowed)
-            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO") && !seen.insert(name)
+            || !matches!(
+                name,
+                "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO"
+            ) && !seen.insert(name)
     });
     item["more"] = json!(more);
     item
@@ -736,13 +754,23 @@ fn edit_fields(
                     }
                 }
                 "contacts" | "links" | "relatedTo" => {
-                    for entry in value.as_array().context("expected calendar property list")? {
+                    for entry in value
+                        .as_array()
+                        .context("expected calendar property list")?
+                    {
                         let entry = token(entry)?;
                         ensure!(!entry.is_empty(), "empty calendar property");
                         if key == "contacts" {
-                            ensure!(entry.contains('@') && !entry.chars().any(char::is_whitespace), "expected a contact address");
+                            ensure!(
+                                entry.contains('@') && !entry.chars().any(char::is_whitespace),
+                                "expected a contact address"
+                            );
                         }
-                        let value = if key == "links" { entry.to_owned() } else { esc_text(entry) };
+                        let value = if key == "links" {
+                            entry.to_owned()
+                        } else {
+                            esc_text(entry)
+                        };
                         lines.push(format!("{property}:{value}"));
                     }
                 }

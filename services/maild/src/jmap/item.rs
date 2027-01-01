@@ -311,14 +311,33 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     let past = events(past_events, false)?;
     let filter = &query.filter;
     let calendar_items = |ahead: bool, todos, notes| {
-        calendar::pim_page(conn, account, &window, calendar::PimScope {
-            people: &person, ahead, todos, notes, undated: filter.names(Kind::Todo), cursor, take,
-        })
+        calendar::pim_page(
+            conn,
+            account,
+            &window,
+            calendar::PimScope {
+                people: &person,
+                ahead,
+                todos,
+                notes,
+                undated: filter.names(Kind::Todo),
+                cursor,
+                take,
+            },
+        )
     };
     let calendar_data = filter.text.is_none();
-    let pim_ahead = calendar_items(true, calendar_data && query.ahead && filter.shows(Kind::Todo), false)?;
-    let past_kind = |kind| calendar_data && query.past && filter.shows(kind)
-        && (!filter.person.is_empty() || filter.names(kind));
+    let pim_ahead = calendar_items(
+        true,
+        calendar_data && query.ahead && filter.shows(Kind::Todo),
+        false,
+    )?;
+    let past_kind = |kind| {
+        calendar_data
+            && query.past
+            && filter.shows(kind)
+            && (!filter.person.is_empty() || filter.names(kind))
+    };
     let pim_past = calendar_items(false, past_kind(Kind::Todo), past_kind(Kind::Note))?;
     let past_chats = chat_scope(conn, query)?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
@@ -391,8 +410,14 @@ fn people<'a>(field: impl Fn(&str) -> &'a Value) -> Vec<Value> {
             Some(json!({"email":email,"name":p["name"]}))
         })
         .collect();
-    who.extend(field("contacts").as_array().into_iter().flatten().filter_map(Value::as_str)
-        .map(|address| json!({"email": address})));
+    who.extend(
+        field("contacts")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|address| json!({"email": address})),
+    );
     who
 }
 

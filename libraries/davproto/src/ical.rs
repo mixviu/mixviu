@@ -389,10 +389,16 @@ pub fn stamp_item_edit(
     let status = master.value("STATUS");
     if master.kind == "VJOURNAL"
         || master.kind == "VTODO"
-            && status != document::Document::parse(previous)?.master()?.value("STATUS")
+            && status
+                != document::Document::parse(previous)?
+                    .master()?
+                    .value("STATUS")
     {
         let stamp = now.format("%Y%m%dT%H%M%SZ");
-        return Ok(doc.patch(master, &[("LAST-MODIFIED", vec![format!("LAST-MODIFIED:{stamp}")])]));
+        return Ok(doc.patch(
+            master,
+            &[("LAST-MODIFIED", vec![format!("LAST-MODIFIED:{stamp}")])],
+        ));
     }
     Ok(updated)
 }

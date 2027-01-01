@@ -462,7 +462,10 @@ pub async fn event_set(
                 .and_then(|s| s.parse::<Uuid>().ok());
             if calendar_id.is_none() {
                 let kind = obj["item"]["kind"].as_str().or_else(|| {
-                    ical::raw_ical(obj).ok().flatten().and_then(|raw| ical::read_kind(raw).ok())
+                    ical::raw_ical(obj)
+                        .ok()
+                        .flatten()
+                        .and_then(|raw| ical::read_kind(raw).ok())
                 });
                 if !obj["calendarId"].is_null() || !matches!(kind, Some("todo" | "note")) {
                     continue;
@@ -498,10 +501,7 @@ pub async fn event_set(
                     if calendar_id.is_none() {
                         result["calendarId"] = calendar.into();
                     }
-                    created_map.insert(
-                        client_id.clone(),
-                        result,
-                    );
+                    created_map.insert(client_id.clone(), result);
                 }
                 Err(error) => {
                     not_created.insert(client_id.clone(), event_set_error(&error));

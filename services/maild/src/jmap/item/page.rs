@@ -20,11 +20,7 @@ impl Row {
 
     pub(super) fn unreadable(kind: Kind, id: String, at: i64) -> Self {
         Self {
-            key: SortKey {
-                at,
-                kind,
-                id,
-            },
+            key: SortKey { at, kind, id },
             value: Value::Null,
             blob: None,
         }

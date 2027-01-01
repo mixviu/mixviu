@@ -14,8 +14,8 @@ mod index;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use index::item::fill_benchmark_events;
 pub(crate) use index::item::{EventPage, EventRow, EventWindow, event_page, event_window};
-pub(crate) use index::pim::{PimPage, PimRow, Scope as PimScope, pim_page};
 pub(super) use index::migrate_item_index;
+pub(crate) use index::pim::{PimPage, PimRow, Scope as PimScope, pim_page};
 pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
 pub(crate) use index::{refresh, set_index_push};
 
@@ -867,21 +867,30 @@ fn default_item_list(tx: &Connection, account: i32, kind: &str) -> Result<String
         "note" => "Notes",
         _ => anyhow::bail!("calendarId is required for events"),
     };
-    let existing = tx.query_row(
-        "SELECT calendar_id FROM calendar_default_item_list WHERE account_id=?1 AND kind=?2",
-        params![account, kind], |row| row.get(0),
-    ).optional()?;
+    let existing = tx
+        .query_row(
+            "SELECT calendar_id FROM calendar_default_item_list WHERE account_id=?1 AND kind=?2",
+            params![account, kind],
+            |row| row.get(0),
+        )
+        .optional()?;
     if let Some(id) = existing {
         return Ok(id);
     }
     let id = Uuid::new_v4();
     let calendar = id.to_string();
-    tx.execute("INSERT INTO calendars(id,account_id,name) VALUES (?1,?2,?3)",
-        params![calendar, account, name])?;
-    tx.execute("INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES (?1,?2)",
-        params![calendar, kind_mask(&[kind])?])?;
-    tx.execute("INSERT INTO calendar_default_item_list(account_id,kind,calendar_id) VALUES (?1,?2,?3)",
-        params![account, kind, calendar])?;
+    tx.execute(
+        "INSERT INTO calendars(id,account_id,name) VALUES (?1,?2,?3)",
+        params![calendar, account, name],
+    )?;
+    tx.execute(
+        "INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES (?1,?2)",
+        params![calendar, kind_mask(&[kind])?],
+    )?;
+    tx.execute(
+        "INSERT INTO calendar_default_item_list(account_id,kind,calendar_id) VALUES (?1,?2,?3)",
+        params![account, kind, calendar],
+    )?;
     crate::db::changelog::record_tx(tx, account, "Calendar", id, "created")?;
     Ok(calendar)
 }
