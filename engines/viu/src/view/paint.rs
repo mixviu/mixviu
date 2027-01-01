@@ -1144,10 +1144,11 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
+        let icon = toolkit::chrome::Chrome::of(ui.ctx()).style.icon_small as f32;
         let size = viu::icons::logical_size(
             number(node, "w")
-                .unwrap_or(16.0)
-                .min(number(node, "h").unwrap_or(16.0)),
+                .unwrap_or(icon)
+                .min(number(node, "h").unwrap_or(icon)),
         );
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));

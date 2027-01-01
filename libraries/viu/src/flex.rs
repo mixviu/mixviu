@@ -1267,7 +1267,10 @@ fn leaf_size(
         Leaf::Field { rows } => Size {
             width: 160.0,
             height: rows.map_or_else(
-                || line(false, styles.ui.size) + 8.0,
+                || {
+                    let chrome = toolkit::chrome::Chrome::of(measure.0);
+                    line(false, styles.ui.size) + 2.0 * chrome.style.space_sm.round() as f32
+                },
                 |rows| toolkit::field::text_height(measure.0, styles.ui.size, rows),
             ),
         },
