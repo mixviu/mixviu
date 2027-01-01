@@ -9,6 +9,13 @@ repository.workspace = true
 [lib]
 name = "viu"
 
+[[bin]]
+name = "viu-video-stub"
+path = "src/bin/viu_video_stub.rs"
+required-features = ["test-support"]
+test = false
+doc = false
+
 [features]
 default = ["shell-profile"]
 shell-profile = ["mix/json", "mix/regex", "mix/toml", "mix/datetime", "mix/url", "mix/crypto", "mix/http", "mix/sqlite", "mix/ws", "mix/archive"]
@@ -64,6 +71,7 @@ mix = { path = "../mix", package = "lib-mix", features = ["regex", "tokio-sleep"
 thumbs.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 media-av1 = { path = "../media/av1", default-features = false }
+media-play-wire = { path = "../media/play-wire" }
 media-webm = { path = "../media/webm" }
 png = "=0.18.1"
 unicode-segmentation = "=1.14.0"

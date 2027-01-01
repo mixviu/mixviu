@@ -798,6 +798,21 @@ not use those selectors. `shell.ui.stats` has separate validation: a non-string
 
 ## Shell panel snapshots
 
+An edge scene can request `shell.launch.token {}` for its latest physical
+event, once and within three seconds. The host checks the broker-stamped
+local citizen and clears its eligibility when it sends that citizen a Bus
+input event. It calls `comp.launch.token {output, edge, surface, generation}`
+over the panel reporter connection. The compositor checks the mapped
+holder, its reporter identity and a recent Human press to that layer's
+Wayland client. Each press can mint one token while the session is unlocked.
+The behaviour forwards the token to `apps.launch` and still launches if the
+request is refused. Scene-menu selections use a separate layer and launch
+without token-based focus. A click gives a bar the keyboard, so the host adds
+`release_serial`, the Wayland serial of that press: if it is still the newest
+press, the mint gives the keyboard back, as `comp.panel.focus` does. The host
+leaves it out while a page is open on the edge: a page gives the keyboard back
+when it closes.
+
 The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
 not change the panel mode, reserved area or OnDemand interactivity. Only the

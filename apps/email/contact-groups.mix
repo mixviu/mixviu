@@ -168,7 +168,7 @@ fn group_prepare($form,$full)
     $r=wire_start("contacts.check",{account:$id,ids:keys($plan.expected[$id]),ticket:$ticket,form_key:$form.key},nil,"group-check")
     if $r.rc!=0 then
       group_verified({account:$id,args:{ticket:$ticket,form_key:$form.key}},$r)
-      break
+      return $r
     end
   end
   return {rc:0,body:{accepted:true}}

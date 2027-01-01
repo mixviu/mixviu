@@ -7,7 +7,7 @@
 -- answer can't be used.
 $op=require("operations.mix")
 $fc=require("../../libraries/viu/mix/file-chooser.mix")
-fn body($s,$correlation)
+fn body($s,$correlation,$parent=nil)
   $save=$s.ui.dialog=="save_as"
   $request={mode:if $save then "save" else "open" end,title:if $save then "Save PNG" else "Open image" end,correlation:$correlation}
   if $save then
@@ -16,7 +16,7 @@ fn body($s,$correlation)
     $request.filters=[{name:"PNG images",patterns:["*.png"],mime_types:[]}]
   else $request.current_folder=$s.folder end
   if not is_dir($request.current_folder) then $request=delete($request,"current_folder") end
-  return $request
+  return $fc.request_body($request,$parent)
 end
 fn wait_for($id)
   $fc.arm_poll(2000,{kind:"file-chooser",request:$id})
@@ -25,7 +25,7 @@ fn ask($s)
   $s.chooser_tried=$s.dialog_serial
   if $s.ui.dialog=="save_as" then try mkdir($s.folder,{parents:true}) catch $m end end
   try
-    $request=body($s,"screenshot-"..uuid())
+    $request=body($s,"screenshot-"..uuid(),viu_window_handle())
     send "files" "files.choose" body=$request timeout=3
     if $rc==0 and type($reply?.request)=="string" then
       $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,deadline:monotonic()+90,polls:0,missed:0,window:{app_id:"mix.dopus.choose",title:$request.title}}

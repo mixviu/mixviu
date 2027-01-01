@@ -94,3 +94,8 @@ fn cancel($id,$timeout=2)
   if type($id)!="string" or $id=="" then return end
   try send "files" "files.choose.cancel" body={request:$id} timeout=$timeout catch $message end
 end
+
+fn request_body($body,$parent)
+  if $parent!=nil then $body.parent_window=$parent end
+  return $body
+end
