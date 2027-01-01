@@ -17,6 +17,7 @@ fn heard($line)
   elif starts_with($line, "data:") then
     $wait = 0.2
     if $kind == "chat" and json_parse(trim(substr($line, 5))).notify == true then print("look") end
+    if $kind == "state" and any(values(json_parse(trim(substr($line, 5))).changed ?? {}), fn($s) = $s.EmailDelivery != nil) then print("look") end
   end
   return true
 end
@@ -26,7 +27,7 @@ $opts.idle_timeout = 90
 -- mailbox and whatever comes after it is on the stream.
 $opts.on_open = fn($r) if $r.status == 200 then print("look") end end
 while true
-  $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Chat&closeafter=no&ping=30", fn($l) = heard($l), nil,
+  $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Chat,EmailDelivery&closeafter=no&ping=30", fn($l) = heard($l), nil,
     merge($M.headers($address, $conf), {Accept: "text/event-stream"}), $opts)
   if $r.status != 200 and $r.status != 0 then eprint("agentmail: the stream of " .. $address .. " gave status " .. to_string($r.status)) end
   sleep($wait)

@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- No registered Bus connection. All calls must stop at the schema boundary.
+$tools = dirname(realpath(script_path())) .. "/../scripts/tools.mix"
+$input = [{id:1,method:"initialize"}, {id:2,method:"tools/list"},
+  {id:3,method:"tools/call",params:{name:"do",arguments:{act:"mail.send",to:"a@example.test",subject:"hi",text:"hello",bcc:["b@example.test"]}}},
+  {id:4,method:"tools/call",params:{name:"send",arguments:{text:"hi",to:["a@example.test"]}}},
+  {id:5,method:"tools/call",params:{name:"read",arguments:{key:"mail:1",extra:true}}},
+  {id:6,method:"tools/call",params:{name:"do",arguments:{act:"chat.send",text:"hi",chat:"c",line_id:"fake"}}}]
+$r = run_argv(["mix",$tools,"--stdio"],{stdin: join(map($input,fn($x) = json_encode($x)),"\n") .. "\n", timeout: 3})
+if not $r.ok then raise("FAIL","stdio: " .. $r.stderr) end
+$out = map(split(trim($r.stdout),"\n"),fn($line) = json_parse($line).result)
+if len($out) != len($input) or not deep_eq(map($out[1].tools,fn($t) = $t.name),["do","read"]) then raise("FAIL","tools/list") end
+for $i in range(2,5)
+  if $out[$i].isError != true then raise("FAIL","invalid call accepted") end
+end
+if not contains($out[2].content[0].text,"unknown argument bcc") then raise("FAIL","unknown field") end
+print("stdio passed")

@@ -4,7 +4,9 @@
 -- mailbox: maild over JMAP, as any mail client uses it, for one address.
 
 $CHAT = "https://mixviu.ai/jmap/chat"
-$USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $CHAT]
+$R = require("rules.mix")
+$USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $CHAT,
+  "urn:ietf:params:jmap:submission", "urn:ietf:params:jmap:contacts", "https://mixviu.ai/jmap/pim"]
 $PAGE = 50
 
 fn password($path)
@@ -26,7 +28,7 @@ fn options($conf, $timeout)
 end
 
 fn call($box, $calls)
-  $r = http_request("POST", $box.url .. "/jmap", json_encode({using: $USING, methodCalls: $calls}), $box.headers, options($box, 8))
+  $r = $box.post(json_encode({using: $USING, methodCalls: $calls}))
   if $r.status != 200 then raise("MAILD", "maild gave status " .. to_string($r.status) .. " " .. to_string($r.error_code ?? "")) end
   $out = json_parse($r.body).methodResponses
   for each $m in $out
@@ -42,8 +44,16 @@ fn open($address, $conf)
   $s = json_parse($r.body)
   if $s.capabilities[$CHAT] == nil then raise("MAILD", "this maild has no chat") end
   $box.account = $s.primaryAccounts["urn:ietf:params:jmap:mail"]
+  $url = $box.url .. "/jmap"
+  $headers = $box.headers
+  $opts = options($box, 8)
+  $box.post = fn($body) = http_request("POST", $url, $body, $headers, $opts)
   $boxes = call($box, [["Mailbox/get", {accountId: $box.account}, "a"]])[0].list
-  $box.inbox = filter($boxes, fn($b) = $b.role == "inbox")[0].id
+  for $b in $boxes
+    if contains(["inbox","junk","drafts"], $b.role) then $box[$b.role] = $b.id end
+  end
+  if $box.inbox == nil then raise("MAILD", "Inbox missing") end
+  $box.verification = supports_verification($box)
   return $box
 end
 
@@ -100,8 +110,20 @@ end
 fn mark_read($box, $marks)
   if len(keys($marks)) == 0 then return nil end
   $u = {}
-  for each $chat in keys($marks) $u[$chat] = {readTo: $marks[$chat]} end
-  call($box, [["Chat/set", {accountId: $box.account, update: $u}, "a"]])
+  $emails = {}
+  $calls = []
+  for $chat in keys($marks)
+    if starts_with($chat, "mail:") then
+      $emails[$R.key_id($chat)] = {"keywords/$seen": true}
+    else
+      $u[$chat] = {readTo: $marks[$chat]}
+    end
+  end
+  if len(keys($u)) > 0 then push($calls, ["Chat/set", {accountId: $box.account, update: $u}, "a"]) end
+  if len(keys($emails)) > 0 then push($calls, ["Email/set", {accountId: $box.account, update: $emails}, "b"]) end
+  for $r in call($box, $calls)
+    if len(keys($r.notUpdated ?? {})) > 0 then raise("MAILD","read mark refused") end
+  end
 end
 
 -- {lineId, text, id | to, topic} -> the line maild made, or {refused, why}
@@ -117,5 +139,205 @@ end
 
 fn last_lines($box, $chat, $limit)
   $r = call($box, [["Chat/lines", {accountId: $box.account, chatId: $chat, limit: $limit}, "a"]])[0]
-  return {more: $r.more, lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email, mine: $l.mine, text: $l.text})}
+  $peer = (one($box, "Chat/get", $chat).peer ?? {}).email
+  return {more: $r.more, lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
+end
+
+fn method($box, $name, $args)
+  $args.accountId = $box.account
+  return call($box, [[$name, $args, "a"]])[0]
+end
+
+fn one($box, $name, $id)
+  $rows = method($box, $name, {ids: [$id]}).list
+  if len($rows) != 1 or $rows[0].id != $id then raise("MAILD","item unavailable") end
+  return $rows[0]
+end
+
+fn cards($box, $query = "")
+  $args = {position: 0, limit: $PAGE}
+  if trim($query) != "" then $args.filter = {text: $query} end
+  $out = []
+  loop
+    $q = method($box, "ContactCard/query", $args)
+    if len($q.ids) == 0 then break end
+    $page = method($box, "ContactCard/get", {ids: $q.ids, properties: ["name","emails"]})
+    $out = concat($out, $page.list)
+    $args.position = $args.position + len($q.ids)
+    if $args.position >= $q.total then break end
+  end
+  return $out
+end
+fn contacts($box) = $R.addresses(cards($box))
+
+fn supports_verification($box)
+  try
+    method($box, "Email/get", {ids: [], properties: ["id",$R.VERIFIED]})
+  catch $m
+    if contains($m, "invalidArguments") then return false end
+    raise("MAILD","verification probe failed")
+  end
+  return true
+end
+
+fn emails($box, $ids, $props, $body = false)
+  if $box.verification then $props = concat($props, [$R.VERIFIED]) end
+  $args = {ids: $ids, properties: $props, fetchTextBodyValues: $body}
+  return method($box, "Email/get", $args).list
+end
+
+-- Take the fence before scanning. Arrivals during the scan are harmless
+-- duplicates in the next changes response.
+fn inbox($box)
+  $state = method($box, "Email/get", {ids: [], properties: ["id"]}).state
+  $q = {filter: {inMailbox: $box.inbox, notKeyword: "$seen"}, position: 0, limit: $PAGE}
+  $ids = []
+  loop
+    $p = method($box, "Email/query", $q)
+    $ids = concat($ids, $p.ids)
+    if len($p.ids) < $PAGE then break end
+    $q.position = len($ids)
+  end
+  return {state: $state, ids: $ids}
+end
+
+fn arrivals($box, $state)
+  if $state == nil then return inbox($box) end
+  $ids = []
+  loop
+    try
+      $page = method($box, "Email/changes", {sinceState: $state})
+    catch $m
+      if contains($m,"cannotCalculateChanges") then return inbox($box) end
+      raise("MAILD","changes unavailable")
+    end
+    $ids = concat($ids, $page.created ?? [])
+    $state = $page.newState
+    if $page.hasMoreChanges != true then return {state: $state, ids: $ids} end
+  end
+end
+
+$BODY = ["id","from","subject","receivedAt","textBody","bodyValues","attachments"]
+fn fresh_mail($box, $a, $contacts)
+  $delta = arrivals($box, $a.email_state)
+  $ids = $R.pending(concat($a.pending ?? [], $delta.ids), $a.given)
+  $out = []
+  if len($ids) > 0 then
+    $own = map(method($box, "Identity/get", {}).list, fn($p) = lower($p.email))
+    $props = concat($BODY, ["mailboxIds","keywords","to","cc","headers"])
+    while len($ids) > 0
+      $rows = emails($box, slice($ids,0,$PAGE), $props, true)
+      for $e in $rows
+        if not has_key($e, $R.VERIFIED) then return {unsupported: true, items: []} end
+        if $R.mail_wakes($e, $box, $own, $contacts) then push($out, $R.wake_mail($e)) end
+      end
+      $ids = slice($ids, $PAGE)
+    end
+  end
+  return {items: $out, state: $delta.state, pending: map($out, fn($l) = $l.mail)}
+end
+
+fn read_page($box, $b)
+  $r = method($box, "Item/query", $R.page_args($b))
+  $side = if $r.past != nil then "past" else "ahead" end
+  $page = $r[$side]
+  $ids = map(filter($page.rows, fn($row) = $row.kind == "mail" and $row.held == nil), fn($row) = $row.id)
+  $verified = {}
+  $contacts = []
+  if len($ids) > 0 and $box.verification then
+    for $e in emails($box, $ids, ["id"]) $verified[$e.id] = $R.verified($e) end
+    $contacts = contacts($box)
+  end
+  $rows = map($page.rows, fn($row) = $R.list_row($row, $verified, $contacts))
+  return {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}
+end
+
+fn read_item($box, $b)
+  if $b.contacts != nil then return {value: cards($box, $b.contacts)} end
+  if $b.key == nil then return {value: read_page($box, $b)} end
+  $id = $R.key_id($b.key)
+  if starts_with($b.key,"chat:") then
+    $chat = last_lines($box, $id, 50)
+    return {value: $chat, stranger: $R.stranger_chat($chat.lines, contacts($box))}
+  elif starts_with($b.key,"event:") then
+    $event = one($box, "CalendarEvent/get", $id)
+    return {value: $event.item}
+  end
+  $e = emails($box, [$id], concat($BODY, ["threadId"]), true)[0]
+  $mail = $R.plain_mail($e)
+  $mail.thread = [$b.key]
+  if $e.threadId != nil then
+    $mail.thread = map(one($box,"Thread/get",$e.threadId).emailIds, fn($i) = "mail:" .. $i)
+  end
+  return {value: $mail, stranger: not $R.is_person(contacts($box), $R.verified($e))}
+end
+
+fn destination($box, $b)
+  if $b.act == "mail.reply" then
+    if not $box.verification then return {to: []} end
+    $e = emails($box, [$R.key_id($b.key)], ["id","subject","messageId","references"])[0]
+    return {to: $R.reply_to($e), original: $e}
+  end
+  if $b.chat != nil then return {to: $R.targets(one($box,"Chat/get",$b.chat))} end
+  return {to: $R.as_list($b.to ?? [])}
+end
+
+fn submit_mail($box, $b, $dest)
+  if $box.drafts == nil then return {refused: "no drafts mailbox"} end
+  $e = $R.compose($box.address, $box.drafts, $dest.to, $b, $dest.original)
+  $draft = method($box,"Email/set",{create: {a: $e}})
+  $id = (($draft.created ?? {}).a ?? {}).id
+  if $id == nil then return {refused: "draft refused"} end
+  $s = method($box,"EmailSubmission/set",{create: {a: {emailId: $id}}})
+  if ($s.created ?? {}).a == nil then
+    if (($s.notCreated ?? {}).a ?? {}).type == "forbiddenToSend" then return {refused: "sending refused"} end
+    raise("MAILD","submission unconfirmed")
+  end
+  return {key: "mail:" .. $id}
+end
+
+fn event_write($box, $b)
+  if $b.act == "event.remove" then
+    $id = $R.key_id($b.key)
+    $old = method($box,"CalendarEvent/get",{ids: [$id]})
+    if contains($old.notFound ?? [], $id) then return {removed: true} end
+    if $old.list[0].kind != "event" or not $R.private_event($old.list[0].item) then return {refused: "not a private event"} end
+    $r = method($box,"CalendarEvent/set",{destroy: [$id]})
+    if contains($r.destroyed ?? [], $id) then return {removed: true} end
+    return {refused: "event not removed"}
+  end
+  $calendars = method($box,"Calendar/get",{}).list
+  $own = filter($calendars, fn($c) = contains($c.allowedKinds ?? ["event"],"event"))
+  if len($own) == 0 then return {refused: "no calendar for events"} end
+  $e = {calendarId: $own[0].id, uid: $b.line_id, title: $b.title, start: $b.start, end: $b.end}
+  $r = method($box,"CalendarEvent/set",{create: {a: $e}})
+  if ($r.created ?? {}).a != nil then return {key: "event:" .. $r.created.a.id} end
+  -- A duplicate uid and other storage failures both give serverFail.
+  if (($r.notCreated ?? {}).a ?? {}).type == "serverFail" then
+    $q = {filter: {calendarId: $e.calendarId}}
+    loop
+      $page = method($box,"CalendarEvent/query",$q)
+      if len($page.ids) > 0 then
+        for $event in method($box,"CalendarEvent/get",{ids: $page.ids}).list
+          if $event.uid == $e.uid then return {key: "event:" .. $event.id} end
+        end
+      end
+      if $page.cursor == nil then break end
+      $q.cursor = $page.cursor
+    end
+  end
+  return {refused: "event not confirmed"}
+end
+
+fn perform($box, $b, $dest)
+  if $R.is_mail($b.act) then return submit_mail($box, $b, $dest) end
+  if $b.act != "chat.send" then return event_write($box, $b) end
+  $line = {lineId: $b.line_id, text: $b.text}
+  if $b.chat != nil then
+    $line.id = $b.chat
+  else
+    $line.to = if len($dest.to) == 1 then $dest.to[0] else $dest.to end
+    $line.topic = $b.topic ?? ""
+  end
+  return say($box, $line)
 end
