@@ -27,6 +27,7 @@ fn build_registry($s)
     if $a.id=="bus.observe" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh.observe_ticket==nil
     elif $a.id=="mesh.ping" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh.ping_ticket==nil and any($s.mesh.nodes,fn($n)=not $n.self) end
     if $a.id=="bus.health" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and not $s.checking end
+    if $a.id=="mesh.programs" then $a.checked=$s.picture.on;$a.enabled=not $s.quitting and $s.dialog==nil end
     if $a.id=="mesh.replay" then
       $a.checked=$s.mesh_history.replay!=nil or $s.mesh_history.wanted!=nil
       $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh_history.error==nil

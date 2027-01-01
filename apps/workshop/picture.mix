@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The busiest programs as blocks: height is the messages of the time counted,
+-- orange is failures, and a small cube is a pair that talked just now. Pure:
+-- the traffic totals go in, a composition comes out.
+$history=require("history.mix")
+$PLACES=12;$COLUMNS=4;$CUBES=24;$BEAT_MS=950
+fn initial() return {on:false,places:{},programs:[],moved:[],seen:nil,since:nil,beat:0} end
+-- "maild on mail" is part of the block of that node.
+fn block_of($name)
+  $at=split($name," on ")
+  return if len($at)==2 then {name:$at[1],node:true} else {name:$name,node:false} end
+end
+-- One turn: who is busy, and who talked since the last turn. A new count (an
+-- hour read again, a replay) starts from its own totals and moves nothing.
+fn turn($p,$totals,$ids,$self)
+  if $totals==nil then return merge(initial(),{on:$p.on}) end
+  $same=$p.seen!=nil and $p.since==$totals.since_ms;$sums={};$pairs={};$seen={}
+  for $key in keys($totals.flows)
+    $f=$totals.flows[$key];$seen[$key]=$f.messages
+    $from=block_of($history.program($f.from,$ids,$self));$to=block_of($history.program($f.to,$ids,$self))
+    for $end in [$from,$to]
+      $sum=$sums[$end.name] ?? {name:$end.name,node:$end.node,messages:0,bad:0}
+      $sum.messages=$sum.messages+$f.messages;$sum.bad=$sum.bad+$f.failed+$f.rejected;$sums[$end.name]=$sum
+    end
+    $new=if $same then $f.messages-($p.seen[$key] ?? 0) else 0 end
+    if $new>0 and $from.name!=$to.name then
+      $pair=$from.name.."\n"..$to.name;$old=$pairs[$pair] ?? {from:$from.name,to:$to.name,messages:0}
+      $old.messages=$old.messages+$new;$pairs[$pair]=$old
+    end
+  end
+  $top=take(sort_by(values($sums),fn($s)=-$s.messages),$PLACES);$names=map($top,fn($s)=$s.name)
+  -- A program keeps its place for as long as it is one of the busiest.
+  $places={};$free=range(0,$PLACES-1)
+  for $name in $names
+    if $p.places[$name]!=nil then $places[$name]=$p.places[$name] end
+  end
+  $taken=values($places);$free=filter($free,fn($i)=not contains($taken,$i))
+  for $name in $names
+    if $places[$name]==nil then $places[$name]=$free[0];$free=slice($free,1) end
+  end
+  $moved=take(sort_by(filter(values($pairs),fn($m)=$places[$m.from]!=nil and $places[$m.to]!=nil),fn($m)=-$m.messages),$CUBES)
+  return merge($p,{places:$places,programs:$top,moved:$moved,seen:$seen,since:$totals.since_ms,beat:$p.beat+1})
+end
+fn ground($place) return [($place%$COLUMNS)*5-7.5,floor($place/$COLUMNS)*4.5-4.5] end
+fn blocks($p)
+  $out=[]
+  for $s in $p.programs
+    $at=ground($p.places[$s.name])
+    push($out,{position:[$at[0],0,$at[1]],size:[1.5,0.2+min(3,log10(1+$s.messages)*0.75),1.5],tone:if $s.bad>0 then 1 elif $s.node then 2 else 0 end,glow:0,label:$s.name.." · "..to_string($s.messages),label_visible:true,motion:[0,0,0]})
+  end
+  for $m in $p.moved
+    $a=ground($p.places[$m.from]);$z=ground($p.places[$m.to]);$side=0.25+min(0.5,log10(1+$m.messages)*0.2)
+    push($out,{position:[$z[0],1.2,$z[1]],size:[$side,$side,$side],tone:2,glow:2,label:"",label_visible:false,motion:[$a[0]-$z[0],0,$a[1]-$z[1]]})
+  end
+  return $out
+end
+fn project($p,$enabled,$window_height)
+  $still=len($p.moved)==0
+  return {picture_on:$p.on,picture_off:not $p.on,picture_room:round(max(240,$window_height*0.42)),
+    picture_switch:{id:"picture-switch",kind:"button",label:"Picture",initial:"",properties:{text:if $p.on then "Show nodes" else "Show programs" end,style:"secondary",enabled:$enabled}},
+    picture:{id:"picture",kind:"composition",label:"Busiest programs",initial:{nodes:if $p.on then [{id:"programs",kind:"world",blocks:blocks($p)}] else [] end,transition:if $still or not $p.on then {beat:0,duration_ms:0} else {beat:$p.beat,duration_ms:$BEAT_MS,frame_ms:100} end}}}
+end
