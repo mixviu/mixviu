@@ -183,7 +183,7 @@ fn every_key_is_read_by_exactly_one_view() {
             continue;
         }
         if path == "appearance.density" {
-            assert_eq!(readers, ["Appearance", "Window", "Panels"]);
+            assert_eq!(readers, ["Appearance", "Window"]);
         } else {
             assert_eq!(readers.len(), 1, "{path}: read by {readers:?}");
         }

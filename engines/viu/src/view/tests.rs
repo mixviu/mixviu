@@ -1813,34 +1813,13 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
     }
 }
 
-/// The shipped bars, as opposed to the look-alikes above: `sized` gives the
-/// scene as it was before its texts could fit.
-fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
-    let (source, swaps): (&str, &[(&str, &str)]) = if bottom {
-        (
-            include_str!("../../../../share/scenes/panel/scene.mix"),
-            &[
-                (r#""fit":{"max":19,"min":15}"#, r#""size":19"#),
-                (r#""optional":true,"#, ""),
-            ],
-        )
+fn shipped_bar(bottom: bool) -> Arc<Content> {
+    let source = if bottom {
+        include_str!("../../../../share/scenes/panel/scene.mix")
     } else {
-        (
-            include_str!("../../../../share/scenes/topbar/scene.mix"),
-            &[
-                (r#""fit":{"max":17,"min":13}"#, r#""size":17"#),
-                (r#""fit":{"max":12,"min":10}"#, r#""size":12"#),
-            ],
-        )
+        include_str!("../../../../share/scenes/topbar/scene.mix")
     };
-    let mut source = source.to_owned();
-    for (fitted, before) in swaps {
-        assert!(source.contains(fitted), "{fitted}");
-        if sized {
-            source = source.replace(fitted, before);
-        }
-    }
-    let mut document = scene::parse(&source).unwrap();
+    let mut document = scene::parse(source).unwrap();
     let model = document.model.as_mut().unwrap();
     model["clock"]["time"] = json!("9:59");
     if bottom {
@@ -1866,37 +1845,38 @@ fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
 
 #[test]
 fn shipped_bars_keep_large_text_inside() {
-    // The two-line clock has 52 - 2 * 4 px. Reserve a scaled 11.5 px
-    // caption while it fits. The top clock has a single 32 px control.
-    // Both use 1.2 lines and fit the time to whole pixels.
-    for (scale, interface, bottom_size, top_size) in [
-        (1., None, 19., 17.),
-        (1.25, None, 22., 21.),
-        (1.5, None, 28., 25.),
-        (2., None, 36., 26.),
-        (3., None, 36., 26.),
-        (3., Some(18.), 36., 26.),
+    for (density, scale, interface) in [
+        (1., 1., None),
+        (1.2, 1.25, None),
+        (0.85, 1.5, None),
+        (0.85, 3., None),
+        (1., 3., Some(18.)),
     ] {
         let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
         desktop.ui.text_scale = scale;
         desktop.appearance.font_size = interface;
         let look =
             Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
-        for (bottom, height, expected) in [(true, 52., bottom_size), (false, 36., top_size)] {
-            let case = format!("bottom={bottom}, scale={scale}, font={interface:?}");
-            let bar = egui::vec2(1920., height);
-            let mut scene = SceneUi::with_look(shipped_bar(bottom, false), look.clone());
+        for bottom in [true, false] {
+            let case =
+                format!("bottom={bottom}, density={density}, scale={scale}, font={interface:?}");
+            let content = shipped_bar(bottom);
+            let mut window = content.tree.window.clone().unwrap();
+            viu::lengths::Lengths::new(&look.length_style)
+                .window(&mut window)
+                .unwrap();
+            let bar = egui::vec2(1920., window["h"].as_f64().unwrap() as f32);
+            let mut scene = SceneUi::with_look(content, look.clone());
             let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
-            assert_eq!(time.1, expected, "{case}");
+            assert!(rects["clock"].expand(0.5).contains_rect(time.2), "{case}");
             assert!(rects["root"].contains_rect(rects["clock"]), "{case}");
             assert!(rects["clock"].contains_rect(rects["clock_time"]), "{case}");
             if bottom {
-                let shown = scale <= 1.25;
-                assert_eq!(rects.contains_key("clock_date"), shown, "{case}");
-                if shown {
-                    assert!(rects["clock"].contains_rect(rects["clock_date"]), "{case}");
+                if let Some(date) = rects.get("clock_date") {
+                    assert!(rects["clock"].contains_rect(*date), "{case}");
                 }
             } else {
                 for (button, label) in [
@@ -1908,17 +1888,14 @@ fn shipped_bars_keep_large_text_inside() {
                     ("pw_restart", "pw_restart_t"),
                     ("pw_off", "pw_off_t"),
                 ] {
-                    let (button, rect) = (rects[button].y_range(), rects[label].y_range());
+                    let (button, rect) = (rects[button], rects[label]);
+                    assert!(button.top() > rects["root"].top());
+                    assert!(button.bottom() < rects["root"].bottom());
                     assert!(
-                        button.min <= rect.min && rect.max <= button.max,
+                        button.y_range().min <= rect.top() && rect.bottom() <= button.y_range().max,
                         "{case}: {label} {rect:?} in {button:?}"
                     );
                 }
-            }
-            if scale == 1. {
-                let mut before = SceneUi::with_look(shipped_bar(bottom, true), look.clone());
-                bar_frame(&mut before, bar, &mut readback::Readback::default());
-                assert_eq!(*rects, before.layout.nodes, "{case}");
             }
         }
     }

@@ -120,22 +120,22 @@ The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
 by role. Open sections have separate header and content inset comparisons.
-The checker compares neighbouring button and combo label sizes on the same
-horizontal row. A dock's `sidebar-slot/<id>` part gives the reference top
-for its sidebar. The sidebar starts at the slot's top below any earlier
-docked strips.
+The checker compares primary control labels with `body_size` at the
+reported zoom and checks that labels fit within their paint clip. A dock's
+`sidebar-slot/<id>` part gives the reference top for its sidebar below any
+earlier docked strips.
 For each horizontal tool group the first gap is checked against the entry's
 `gap_size` token. Ordinary tool rows and section actions use `space_md`.
 Gold command bars with hosting enabled use `space_snug`.
 Separators start a new group. Vertical bars and single items have no
 horizontal gap to check. The vertical tool gap is `space_xs`.
 
-For a published row, the checker compares direct controls on the same
-horizontal band. For a scrolling column with viewport data, it checks direct
-controls and command-bar parts against the scrollbar target and checks
-their viewport clipping at zero offset. A legacy reply without scroll
-geometry cannot establish either condition. A smaller window can legitimately
-clip the last tools at rest, so inspect that finding at the normal size too.
+For a published row, the checker compares the centres of direct controls
+unless the row has an explicit non-centred alignment. In a scrolling
+column it follows nested containers and checks controls and command-bar
+parts for scrollbar overlap and horizontal clipping. A nested scroller
+has its own viewport. Controls farther down the page can scroll into view.
+These checks need a reply that includes scroll geometry.
 Pane tint, field fill and corner radius are paint properties absent from this
 query. Calendar and Launcher also run in the separate furniture scene host.
 

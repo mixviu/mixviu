@@ -568,7 +568,10 @@ mod tests {
             assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
             assert!(!next.values.contains_key("window.gaps"));
             assert_eq!(Window::of(&next.values).gaps, 8);
-            assert!(Panels::of(&next.values).bottom.gap);
+            let panels = Panels::of(&next.values);
+            for panel in [panels.bottom, panels.left, panels.right] {
+                assert!(!panel.gap);
+            }
             let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
             drop(store);
             let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();

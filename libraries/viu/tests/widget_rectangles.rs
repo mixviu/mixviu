@@ -532,7 +532,7 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
             "field":{"widget":"field","value":"Input","fill":true},
             "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"Pages","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long tab name"]}}},
             "radio":{"widget":"control","definition":{"id":"radio","kind":"radio","label":"Choices","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long radio name"]}}},
-            "push":{"widget":"button","label":"Save","fill":true},
+            "push":{"widget":"button","label":"Save the selected changes"},
             "space":{"widget":"spacer","size":500}
         })
     );
@@ -611,6 +611,24 @@ fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
         let gutter = right(&scroll["scroll"]["viewport"]) - right(&button["clip_rect"]);
         assert!((0.0..=40.0 * f64::from(zoom)).contains(&gutter), "{parts}");
     }
+}
+
+#[test]
+fn scrolling_scene_uses_its_painted_background_for_the_fade() {
+    let source = "---\nscene: 1\nname: fade\ncitizen: test\n---\n```mix\nroot:{widget:column,background:\"#112d46\",fill:true,scroll:true,children:[space]}\nspace:{widget:spacer,size:600}\n```\n";
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
+    ctx.global_style_mut(|style| {
+        style.spacing.scroll.fade.strength = 1.0;
+        style.spacing.scroll.fade.size = 12.0;
+    });
+    let mut view = SceneView::new(source).unwrap();
+    let output = paint(&mut view, &ctx, 300., 180., Vec::new());
+    let fill = egui::Color32::from_rgb(17, 45, 70);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|vertex| vertex.color == fill))
+    }));
+    output.drop_without_applying_deltas();
 }
 
 #[test]
@@ -693,7 +711,14 @@ fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard
 #[test]
 fn launcher_search_keeps_its_accessible_name_and_submits_after_typing() {
     use egui_kittest::{Harness, kittest::Queryable};
-    let view = SceneView::new(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+    let search = include_str!("../../../share/scenes/launcher/scene.mix")
+        .lines()
+        .find(|line| line.starts_with("search: "))
+        .unwrap();
+    let source = format!(
+        "---\nscene: 1\nname: search\ncitizen: test\nmodel: {{\"query\":\"\"}}\n---\n```mix\nroot: {{widget:column,children:[search]}}\n{search}\n```\n"
+    );
+    let view = SceneView::new(&source).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(440.0, 700.0))
         .with_accessibility_check(false)

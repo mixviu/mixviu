@@ -60,7 +60,10 @@ impl Lengths {
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its
             // fractional height cannot shift the card's descendant rounding.
-            ("notes_header_height", style.row.round()),
+            (
+                "notes_header_height",
+                style.row.round().max(bar_line + 2.0 * style.space_xs),
+            ),
         ] {
             values.insert(name.into(), value);
         }
