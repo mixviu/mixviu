@@ -824,6 +824,13 @@ pub(crate) fn is_native_event(command: &str) -> bool {
     )
 }
 
+/// What `mix --serve` tells a script about its own Bus connection. Unlike the
+/// events above, these come down the same path as Bus messages, but without
+/// headers. A message always has some: its command is one.
+pub(crate) fn is_connection_event(command: &str) -> bool {
+    matches!(command, "bus.connected" | "bus.disconnected")
+}
+
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
         caller: None,

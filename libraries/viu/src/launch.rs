@@ -45,7 +45,7 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
             .replace("${", "\\${")
     };
     let source = format!(
-        "$app_args=json_parse({})\n{}\nviu_launch_plan(plan($app_args))",
+        "$app_args=json_parse({}); {}",
         quoted(&serde_json::json!(args)),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
     );
@@ -53,7 +53,14 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(eval.execute_script_source(&source))
+        .block_on(async {
+            eval.execute_script_source(&source)
+                .await
+                .map_err(|e| crate::runtime::in_file(e, &source, &path))?;
+            // On its own, so that no error of the file ends up in this text.
+            eval.execute_script_source("viu_launch_plan(plan($app_args))")
+                .await
+        })
         .map_err(|e| e.to_string())?;
     let plan = result
         .borrow_mut()
@@ -146,7 +153,7 @@ fn policy(bundle: &Bundle, args: &[String], comp: &str) -> Result<serde_json::Va
         return Err("launch policy escapes bundle".into());
     }
     let source = format!(
-        "$app_args=json_parse({})\n$app_launch=json_parse({})\n{}",
+        "$app_args=json_parse({}); $app_launch=json_parse({}); {}",
         mix_json(&args),
         mix_json(&serde_json::json!({"comp": comp})),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
@@ -365,8 +372,10 @@ pub(crate) fn load_with_bundle_read(
     plan["title"] = serde_json::json!(bundle.manifest.title);
     let launch = serde_json::to_string(&plan).unwrap();
 
+    // On the file's own first line, as in `Bundle::load`: the lines an error
+    // names are the file's.
     bundle.program.source = format!(
-        "$app_launch = json_parse({})\n{}",
+        "$app_launch = json_parse({}); {}",
         serde_json::to_string(&launch)
             .unwrap()
             .replace("${", "\\${"),
@@ -501,6 +510,50 @@ mod tests {
             vec!["--noded-url", ""],
         ] {
             assert!(super::parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+        }
+    }
+    #[test]
+    fn an_error_in_a_launch_program_names_its_own_file_and_place() {
+        for (host, text, place) in [
+            (
+                serde_json::json!({"launch": "own.mix"}),
+                "$x = [1 2]\n",
+                "1:9:",
+            ),
+            (
+                serde_json::json!({"launch": "own.mix"}),
+                "-- first\r\n$x = [1 2]",
+                "2:9:",
+            ),
+            (serde_json::json!({"launch": "own.mix"}), "$x = (", "1:"),
+            (
+                serde_json::json!({"launch": "own.mix", "launch_model": true}),
+                "$x = [1 2]\n",
+                "1:9:",
+            ),
+            (
+                serde_json::json!({"launch": "own.mix", "launch_model": true}),
+                "-- first\r\n$x = [1 2]",
+                "2:9:",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("app.mix"), "nil\n").unwrap();
+            std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
+            std::fs::write(dir.path().join("own.mix"), text).unwrap();
+            std::fs::write(
+                dir.path().join("contract.json"),
+                serde_json::json!({"host": host}).to_string(),
+            )
+            .unwrap();
+            let error = super::load(dir.path(), &["a\"b".into()])
+                .err()
+                .expect("a mistake is an error");
+            let file = dir.path().join("own.mix").canonicalize().unwrap();
+            assert!(
+                error.contains(&format!(" error at {}:{place}", file.display())),
+                "{host} {text:?}: {error}"
+            );
         }
     }
     #[test]

@@ -1,6 +1,98 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
+$record=require("recording.mix")
+fn av_path()
+  return which("av") ?? path_join(env("MIX_PREFIX","/opt/mix"),"bin/av")
+end
+fn av_progress($log,$id)
+  for $line in reverse(split($log,"\n"))
+    if starts_with($line,"AVP ") then
+      try
+        $p=json_parse(slice($line,4))
+        return {id:$id,stage:$p.stage,frames:$p.frames_out,total:$p.frames_total}
+      catch $message end
+    end
+  end
+  return nil
+end
+fn av_receipt($argv,$take,$cancelled)
+  $stdout=path_join($take.dir,"av-receipt.json");$stderr=path_join($take.dir,"av-progress.log")
+  write_atomic($stdout,"",{mode:0o600});write_atomic($stderr,"",{mode:0o600})
+  -- Keep the child owned by the Viu job. The receipt and stderr are private
+  -- process output; only changed progress is sent to the app over the Bus.
+  -- tail_lines below is a limit in bytes, not a number of lines.
+  $child=spawn(concat([av_path(),"--private"],$argv),{exit_event:true,stdout:{file:$stdout},stderr:{file:$stderr}})
+  $last=nil
+  try
+    while process_alive($child)
+      if $cancelled() then raise("CANCELLED","Video cancelled") end
+      $update=av_progress(viu_read_optional($stderr,{tail_lines:8192}).text,$take.id)
+      if $update!=nil and not deep_eq($last,$update) then
+        $last=$update
+        try publish("screenshot.record.progress",json_encode($update)) catch $message end
+      end
+      sleep(0.2)
+    end
+    if $cancelled() then raise("CANCELLED","Video cancelled") end
+    $body=nil
+    try $body=json_parse(read_file($stdout)) catch $message end
+    if $body==nil then
+      $lines=filter(split(trim(viu_read_optional($stderr,{tail_lines:8192}).text),"\n"),fn($line)=not starts_with($line,"AVP ") and $line!="")
+      raise("AV_FAILED",reverse($lines)[0] ?? "av could not finish the video")
+    end
+    return $body
+  finally
+    if process_alive($child) then kill($child,9) end
+  end
+end
+fn publish_video($part,$folder,$stamp,$format)
+  chmod($part,0o600)
+  for $n=1 to 999
+    $suffix=if $n==1 then "" else "_"..to_string($n) end
+    $target=path_join($folder,$stamp..$suffix.."."..$format)
+    run_argv_must(["mv","-nT","--",$part,$target])
+    if not exists($part,{follow_symlinks:false}) then return $target end
+  end
+  raise("FAILED","Too many recordings with the same name")
+end
+fn render_video($a,$cancelled)
+  $take=$a.take;$work=nil
+  try
+    $name=$record.take_source($take)
+    if $name==nil then return {rc:0,empty:true} end
+    try
+      $probe=av_receipt(["probe",path_join($take.dir,$name),"--json"],$take,$cancelled)
+    catch $message,$error
+      if contains($message,"no usable frames") then return {rc:0,empty:true} end
+      raise($error.code,$message)
+    end
+    if $probe.fps!=30 then raise("FAILED","The recording is not 30 frames per second") end
+    $timeline=path_join($take.dir,"timeline.json")
+    $plan=$record.timeline($probe,$name,$take.full)
+    write_atomic($timeline,json_encode($plan),{mode:0o600})
+    mkdir($a.videos,{parents:true})
+    $work=trim(run_argv_must(["mktemp","-d",path_join($a.videos,".screenshot-part-XXXXXXXXXX")]))
+    $part=path_join($work,"video."..$take.format)
+    $rendered=av_receipt(["render",$timeline,"--out",$part,"--progress"],$take,$cancelled)
+    if $rendered.frames_out!=$probe.frames or not is_file($part) then raise("FAILED","av did not publish the complete video") end
+    $preview=path_join($work,"first.png")
+    run_argv_must([av_path(),"--private","frame",$part,$preview,"--at","0"],{timeout:60})
+    if $cancelled() then raise("CANCELLED","Video cancelled") end
+    chmod($preview,0o600)
+    run_argv_must(["mv","-nT","--",$preview,$a.preview])
+    if exists($preview,{follow_symlinks:false}) then raise("FAILED","Recording preview already exists") end
+    $path=publish_video($part,$a.videos,date_format($take.started_at,"%Y%m%d_%H%M%S"),$take.format)
+    return {rc:0,path:$path,preview:$a.preview,seconds:$probe.frames/30,bytes:stat($path).size,width:$plan.video.width,height:$plan.video.height,source_error:$probe.error ?? if $probe.complete then nil else "interrupted" end}
+  catch $message,$error
+    return {rc:10,error_code:$error.code,message:$message}
+  finally
+    if $work!=nil then
+      try run_argv_must(["rm","-r","--",$work]) catch $message eprint($message) end
+    end
+  end
+end
+
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn check_cancelled()
   if viu_cancelled() then raise("CANCELLED","cancelled") end
@@ -27,10 +119,9 @@ fn restore_capture($a,$own)
   return true
 end
 fn capture_image($a)
-  $r=$a.request;$own=nil;$out={op:"capture",restore_failed:false,cancelled:false}
+  $r=$a.request;$own=nil;$out={op:$a.op,restore_failed:false,cancelled:false}
   try
-    $deadline=monotonic()+$r.delay
-    while monotonic()<$deadline check_cancelled();sleep(min(0.05,max(0,$deadline-monotonic()))) end
+    if $a.op=="capture" then capture_delay($r.delay) end
     check_cancelled()
     if $a.hide then
       send $a.comp "comp.window.wait" body={match:{app_id:"mix.screenshot"},until:"mapped",timeout_ms:10000} timeout=12
@@ -59,6 +150,25 @@ fn capture_image($a)
       $frame.output=$reply.output;$frame.region=$reply.region;$frame.output_generation=$reply.output_generation
     end
     check_cancelled()
+    if $a.op=="record-start" then
+      capture_delay($r.delay)
+      $take=$a.take;$take.own=$own;$take.started_at=time()
+      $target=delete(delete($frame,"path"),"cursor")
+      -- Kept before it is sent: the same request again finds a recording whose answer was lost.
+      $take.request={request_id:$take.id,target:$target,path:$a.path,cursor:$r.cursor,fps:30,max_seconds:3600,max_bytes:20000000000}
+      $record.receipt($take)
+      send $a.comp "comp.record.start" body=$take.request timeout=25
+      if $rc!=0 then
+        $out.refusal=$reply?.error
+        if $rc<0 or $record.take_source($take)!=nil then $out.uncertain=true end
+        raise("RECORD_START_FAILED",$reply?.message ?? json_encode($reply))
+      end
+      $take.session=$reply.session;$take.recovery_path=$reply.recovery_path;$take.started_at=time()
+      $out.take=$take;$out.rc=0
+      try $record.receipt($take)
+      catch $message eprint("Screenshot recording receipt: "..$message) end
+      return $out
+    end
     send $a.comp "comp.capture.frame" body=$frame timeout=8
     if $rc!=0 then raise("FAILED","comp.capture.frame refused (rc "..to_string($rc).."): "..json_encode($reply)) end
     $out.metadata=$reply
@@ -67,18 +177,33 @@ fn capture_image($a)
     if viu_cancelled() then viu_document("close",{handle:$opened.handle});raise("CANCELLED","cancelled") end
     $out.path=$a.path;$out.handle=$opened.handle;$out.document=$opened.document;$out.rc=0
   catch $message,$error
-    $out.rc=10;$out.error_code=if viu_cancelled() then "CANCELLED" else "FAILED" end;$out.message=$message
+    $out.rc=10;$out.error_code=if viu_cancelled() then "CANCELLED" else $out.refusal ?? $error.code end;$out.message=$message
     $out.cancelled=viu_cancelled()
     if is_file($a.path) then remove($a.path) end
   finally
-    $out.restore_failed=restore_capture($a,$own);$out.own=$own
+    if $out.take==nil then $out.restore_failed=restore_capture($a,$own) end
+    $out.own=$own
   end
   return $out
+end
+fn capture_delay($delay)
+  $deadline=monotonic()+$delay
+  while monotonic()<$deadline check_cancelled();sleep(min(0.05,max(0,$deadline-monotonic()))) end
 end
 on job.run
   $a=$event.args
   try
-    if $a.op=="capture" then $out=capture_image($a)
+    if contains(["capture","record-start"],$a.op) then $out=capture_image($a)
+    elif $a.op=="record-stop" then
+      send $a.comp "comp.record.stop" body={session:$a.take.session} timeout=45
+      if $rc!=0 then
+        if not contains($reply?.message ?? "","unknown session") then raise("RECORD_STOP_FAILED",$reply?.message ?? to_string($result)) end
+        $out={op:$a.op,rc:0,terminal:{error:"The compositor no longer knows this recording"}}
+      else $out={op:$a.op,rc:0,terminal:$reply} end
+      $a.focus=true
+      restore_capture($a,$a.take.own)
+    elif $a.op=="record-video" then
+      $out=render_video($a,fn()=viu_cancelled())
     elif $a.op=="open" then
       $opened=viu_document("open",{path:$a.path})
       $out={op:"open",rc:0,path:$a.path,handle:$opened.handle,document:$opened.document}

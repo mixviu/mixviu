@@ -80,3 +80,8 @@ $draft=$chat_state.form
 $wire_data.one.person_to=$ann.email
 equal(message_new({group:"family",to:nil},true).body.error_code,"BUSY")
 equal($chat_state.form,$draft)
+new_group_message("email")
+$wire_sessions.two=nil
+$refused=group_press(group_button())
+equal([$refused.body.error_code,$chat_state.form.busy,$chat_state.form.group_send],["NOT_CONNECTED",false,nil])
+equal(len(group_jobs("message-send")),0)
