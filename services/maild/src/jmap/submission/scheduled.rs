@@ -153,6 +153,17 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+#[derive(Debug)]
+struct CancelFailed(Uuid, Value);
+
+impl std::fmt::Display for CancelFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Original submission could not be canceled")
+    }
+}
+
+impl std::error::Error for CancelFailed {}
+
 fn reject(kind: &str, description: &str) -> Rejected {
     Rejected(json!({"type":kind,"description":description}))
 }
@@ -829,7 +840,11 @@ pub(in crate::jmap) async fn set(
                 hold.key = token;
                 hold
             });
-            commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await
+            // A concurrent replacement can win both the cancellation and
+            // the key. Give that race the same second lookup as an insert.
+            commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES)
+                .await?
+                .map_err(|(id, error)| CancelFailed(id, error).into())
         })
         .await;
         match result {
@@ -839,7 +854,7 @@ pub(in crate::jmap) async fn set(
                     not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"A replay cannot replace another submission"}));
                 }
             }
-            Ok(Creation::Fresh(Ok((result, state)))) => {
+            Ok(Creation::Fresh((result, state))) => {
                 created.insert(key, result);
                 last_write = Some(state);
                 if let Some(id) = replacement {
@@ -847,11 +862,12 @@ pub(in crate::jmap) async fn set(
                 }
                 db.scheduled_wake.notify_one();
             }
-            Ok(Creation::Fresh(Err((id, error)))) => {
-                not_updated.insert(id.to_string(), error);
-                not_created.insert(key, json!({"type":"forbiddenToSend","description":"Original submission could not be canceled"}));
-            }
             Err(error) => {
+                if let Some(failure) = error.downcast_ref::<CancelFailed>() {
+                    not_updated.insert(failure.0.to_string(), failure.1.clone());
+                    not_created.insert(key, json!({"type":"forbiddenToSend","description":failure.to_string()}));
+                    continue;
+                }
                 not_created.insert(key, set_error(error));
                 if let Some(id) = replacement {
                     not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"Replacement submission was refused"}));

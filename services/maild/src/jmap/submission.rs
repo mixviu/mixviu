@@ -389,11 +389,11 @@ async fn create_submission(
         let mut work = Vec::new();
         for (account, (target, recipients)) in local {
             let id = queue::enqueue_entry(tx, &from_addr, &recipients, blob_hash,
-                Some(submission_id), Some((account, &target)), None)?;
+                Some(submission_id), Some((account, &target)))?;
             work.push((id, account, recipients[0].clone()));
         }
         if !remote.is_empty() {
-            let id = queue::enqueue_entry(tx, &from_addr, &remote, blob_hash, Some(submission_id), None, None)?;
+            let id = queue::enqueue_entry(tx, &from_addr, &remote, blob_hash, Some(submission_id), None)?;
             tracing::info!(queue_id=id,from=%from_addr,to=?remote,"EmailSubmission queued for remote delivery");
         }
         Ok(((work, from_addr, send_at, state), true))

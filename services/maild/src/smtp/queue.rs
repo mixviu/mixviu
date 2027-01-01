@@ -338,7 +338,7 @@ async fn enqueue_message(
     let from_addr = from_addr.to_string();
     let to_addrs = to_addrs.to_vec();
     let (id, from_addr) = enqueue_transaction(db, move |tx| {
-        let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None, None)?;
+        let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None)?;
         Ok(((id, from_addr), true))
     })
     .await?;
@@ -383,7 +383,6 @@ pub(crate) fn enqueue_entry(
     blob_hash: BlobHash,
     submission: Option<Uuid>,
     local: Option<(i32, &str)>,
-    error: Option<&str>,
 ) -> Result<i64> {
     let blob_hash_hex = mds::blob::hex(&blob_hash);
     let retired_path: Option<String> = tx.query_row(
@@ -400,7 +399,6 @@ pub(crate) fn enqueue_entry(
         Some(&blob_hash_hex),
         submission,
         local,
-        error,
     )
 }
 
@@ -411,7 +409,7 @@ pub(crate) fn enqueue_scheduled(
     submission: Uuid,
     local: Option<(i32, &str)>,
 ) -> Result<i64> {
-    let id = insert_entry(tx, from, recipients, None, Some(submission), local, None)?;
+    let id = insert_entry(tx, from, recipients, None, Some(submission), local)?;
     tx.execute(
         "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
         params![id, submission.to_string()],
@@ -475,7 +473,7 @@ pub(crate) async fn enqueue_scheduled_redirect(
         {
             return Ok(((), false));
         }
-        let id = insert_entry(tx, &from, &to, None, None, None, None)?;
+        let id = insert_entry(tx, &from, &to, None, None, None)?;
         tx.execute(
             "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
             params![id, key.to_string()],
@@ -492,23 +490,25 @@ fn insert_entry(
     blob_hash_hex: Option<&str>,
     submission: Option<Uuid>,
     local: Option<(i32, &str)>,
-    error: Option<&str>,
 ) -> Result<i64> {
     let to_addrs_json = serde_json::to_string(to_addrs)?;
     tx.execute(
-            "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
-            params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
-        )?;
+        "INSERT INTO smtp_queue(from_addr,to_addrs,blob_hash,local_account_id)
+         VALUES(?1,?2,?3,?4)",
+        params![from_addr, to_addrs_json, blob_hash_hex, local.map(|l| l.0)],
+    )?;
     let id = tx.last_insert_rowid();
     for recipient in to_addrs {
         tx.execute(
-                "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
-                params![id,submission.map(|s| s.to_string()),recipient,local.map(|l| l.1).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
-            )?;
-        let domain = recipient_domain(recipient);
-        tx.execute(
-            "UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2",
-            params![id, recipient, domain],
+            "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,recipient_domain)
+             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
+            params![
+                id,
+                submission.map(|s| s.to_string()),
+                recipient,
+                local.map(|l| l.1).unwrap_or(""),
+                recipient_domain(recipient)
+            ],
         )?;
     }
     Ok(id)
