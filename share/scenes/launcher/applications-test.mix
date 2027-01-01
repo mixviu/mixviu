@@ -108,6 +108,7 @@ ui_filter({args:{value:"Vector"}})
 check(len(model().rows)==1 and model().rows[0].id=="craft:vectorcraft","search includes catalogue apps")
 ui_filter({args:{value:""}})
 $state.entries=[]
+$state.listed=true
 ui_launcher_tab({args:{tab:"other"}})
 check(model().empty and model().empty_text=="No other apps installed" and len(keys(model().tabs))==3,"empty tab and one-line state remain visible")
 ui_launcher_tab({args:{tab:"invalid"}})

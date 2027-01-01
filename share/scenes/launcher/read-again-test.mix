@@ -25,6 +25,37 @@ fn reopen()
 end
 $r.popup_event = fn($c, $e) = $e.opened
 $state.ready = true
+-- What the panel says last; a list that was never read is not an empty one.
+fn says()
+  $m = $calls.models[len($calls.models) - 1]
+  return $m.count .. "|" .. $m.empty_text
+end
+$calls.read_fail = "apps.list"
+ui_scenes_changed({opened: true})
+check(says() == "|Reading the list of apps…", "an opened panel reads first: " .. says())
+again()
+check(says() == "|Could not read the list of apps. Trying again…", "a failed first read says so: " .. says())
+$state.query = "calc"
+check(starts_with(model().empty_text, "Could not read"), "a search finds nothing in a list that was not read")
+$state.query = ""
+for $i in range(1, 6)
+  if $state.retry.waiting then wake() end
+  again()
+end
+check(asked([1, 2, 4, 8]) and says() == "|Could not read the list of apps. Close this panel and open it to try again.", "and when it gives up: " .. says())
+reopen()
+check(says() == "|Reading the list of apps…", "the next opening starts over: " .. says())
+$calls.read_fail = ""
+again()
+check(says() == to_string(len(model().rows)) .. " apps|No MixViu apps installed" and len(model().rows) > 0, "a list that arrives is counted: " .. says())
+$calls.read_fail = "apps.list"
+$shown = len($calls.models)
+again()
+check(len($calls.models) == $shown, "a later failure leaves the old list on show")
+$calls.read_fail = ""
+again()
+$calls.tasks = []
+$calls.sleeps = []
 set_open(true)
 check(again().ok and len($state.entries) > 0 and asked([]), "a good read asks for no retry")
 $had = $state.entries
