@@ -536,6 +536,13 @@ fn bash_tests_and_process_substitution_point_to_runnable_forms() {
     assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
     let (code, out, err) = run(&["-c", "echo START; sort -u <(echo a)"]);
     assert_eq!((code, out.as_str()), (2, ""), "{err}");
-    let (code, out, err) = run(&["-c", r#"echo '<(echo a)'"#]);
-    assert_eq!((code, out.as_str()), (0, "<(echo a)\n"), "{err}");
+    for (source, expected) in [
+        (r#"echo '<(echo a)'"#, "<(echo a)\n"),
+        (r#"echo "a <(b)""#, "a <(b)\n"),
+        (r#"echo "a\" <(b)""#, "a\" <(b)\n"),
+        (r"echo \<\(b\)", "<(b)\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, expected), "{source}: {err}");
+    }
 }

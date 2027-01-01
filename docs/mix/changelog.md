@@ -38,11 +38,6 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Fixed
 
-- At the prompt, `for`, `while`, `loop`, `on` and `try` can be typed over
-  several lines, as `if` could. They were refused at their first line, and the
-  rest ran line by line. In a script or `mix -c`, a loop without its `end` is
-  named with the line it was opened on.
-
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
@@ -80,6 +75,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   `git status; if $n > 0 then … end`, is refused with the program and its form
   in Mix, `sh 'git status'`. The refusal called the `if` bash and told the
   author to write the `if … then … end` that was there.
+
+- At the prompt, `for`, `while`, `loop`, `on` and `try` can be typed over
+  several lines, as `if` could. They were refused at their first line, and the
+  rest ran line by line. In a script or `mix -c`, a loop without its `end` is
+  named with the line it was opened on.
 
 ### Added
 

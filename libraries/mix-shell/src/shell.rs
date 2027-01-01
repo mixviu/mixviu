@@ -1235,6 +1235,25 @@ mod prop_tests {
     }
 
     #[test]
+    fn explicit_command_continuation_is_spliced_before_classification() {
+        assert!(matches!(
+            classify_input("echo one \\", &HashMap::new()),
+            InputKind::Incomplete
+        ));
+        match classify_input("echo one \\\ntwo", &HashMap::new()) {
+            InputKind::ExternalCommand(command) => assert_eq!(command, "echo one two"),
+            other => panic!("expected external command, got {:?}", disc(&other)),
+        }
+        match classify_input(r"echo one \\", &HashMap::new()) {
+            InputKind::ExternalCommand(command) => assert_eq!(command, r"echo one \\"),
+            other => panic!(
+                "even backslashes must stay external, got {:?}",
+                disc(&other)
+            ),
+        }
+    }
+
+    #[test]
     fn every_open_block_waits_for_its_next_line() {
         for (open, rest) in [
             ("if true then", "end"),
@@ -1279,25 +1298,6 @@ mod prop_tests {
                 !matches!(classify_input(wrong, &HashMap::new()), InputKind::Incomplete),
                 "{wrong:?} must be refused at once"
             );
-        }
-    }
-
-    #[test]
-    fn explicit_command_continuation_is_spliced_before_classification() {
-        assert!(matches!(
-            classify_input("echo one \\", &HashMap::new()),
-            InputKind::Incomplete
-        ));
-        match classify_input("echo one \\\ntwo", &HashMap::new()) {
-            InputKind::ExternalCommand(command) => assert_eq!(command, "echo one two"),
-            other => panic!("expected external command, got {:?}", disc(&other)),
-        }
-        match classify_input(r"echo one \\", &HashMap::new()) {
-            InputKind::ExternalCommand(command) => assert_eq!(command, r"echo one \\"),
-            other => panic!(
-                "even backslashes must stay external, got {:?}",
-                disc(&other)
-            ),
         }
     }
 
