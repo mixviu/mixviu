@@ -12,6 +12,124 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use toolkit::tooltip::TooltipResponse;
 
+const EDIT_REPLY_TIMEOUT: f64 = 1.0;
+const PLAIN_SECTION_HEADING_SCALE: f32 = 1.1;
+const PREVIEW_GAP_SPACES: f32 = 3.0;
+const PREVIEW_GAP_SHARE: f32 = 0.1;
+const PREVIEW_WINDOW_INSET_SHARE: f32 = 0.1;
+const SEGMENT_PADDING_SHARE: f32 = 0.25;
+const SLIDER_AVAILABLE_SHARE: f32 = 0.5;
+const IMAGE_WINDOW_INSET_SHARE: f32 = 0.17;
+const IMAGE_WINDOW_WIDTH_SHARE: f32 = 0.66;
+const MAX_AUTHORED_GRID_LENGTH: f64 = 64.0;
+const MAX_AUTHORED_ROW_GAP: f64 = 64.0;
+const DEFAULT_SLIDER_DIVISIONS: f64 = 20.0;
+const MIN_PAINT_WIDTH: f32 = 1.0;
+
+// Project the sizes used by Prefs so copying a Look for a child surface
+// carries only the fields the widget needs.
+macro_rules! sizes {
+    ($($field:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct Sizes {
+            $($field: f32,)+
+        }
+
+        impl Sizes {
+            fn from_style(style: &design::ResolvedStyle) -> Self {
+                Self { $($field: style.$field as f32,)+ }
+            }
+        }
+    };
+}
+
+sizes! {
+    combo_width,
+    control,
+    control_small,
+    focus_ring,
+    hairline_width,
+    icon_small,
+    pane_header,
+    pane_inset,
+    row,
+    row_tall,
+    slider_min_width,
+    space_lg,
+    space_md,
+    space_roomy,
+    space_sm,
+    space_snug,
+    space_xs,
+    text_display,
+    text_label,
+    text_small,
+    text_title,
+    toggle_box_radius,
+    settings_alert_icon,
+    settings_append_button_slot,
+    settings_button_padding,
+    settings_card_padding_y,
+    settings_card_row_gap,
+    settings_card_row_height,
+    settings_child_height,
+    settings_child_icon_inset,
+    settings_child_icon_size,
+    settings_child_title_inset,
+    settings_child_trailing_inset,
+    settings_colour_chip_padding,
+    settings_colour_chip_radius,
+    settings_colour_width,
+    settings_condensed_width,
+    settings_control_width,
+    settings_drawer_title_size,
+    settings_drawer_width,
+    settings_form_gap_y,
+    settings_form_label_width,
+    settings_hex_width,
+    settings_image_sample_height,
+    settings_image_sample_left,
+    settings_image_sample_top,
+    settings_image_sample_width,
+    settings_image_window_height,
+    settings_image_window_top,
+    settings_label_min_width,
+    settings_number_width,
+    settings_order_menu_width,
+    settings_page_action_reserve,
+    settings_page_heading_height,
+    settings_page_link_padding,
+    settings_page_width,
+    settings_picker_height,
+    settings_preview_caption_height,
+    settings_preview_height,
+    settings_preview_inset,
+    settings_preview_sample_height,
+    settings_preview_sample_inset,
+    settings_preview_sample_radius,
+    settings_preview_sample_width,
+    settings_preview_top,
+    settings_preview_width,
+    settings_preview_window_height,
+    settings_records_width,
+    settings_round_preview_radius,
+    settings_scheme_chip_size,
+    settings_scheme_label_inset,
+    settings_scheme_width_padding,
+    settings_search_group_gap,
+    settings_section_heading_height,
+    settings_segment_height,
+    settings_sidebar_width,
+    settings_slider_slot_width,
+    settings_slider_width,
+    settings_soft_preview_radius,
+    settings_swatch_check_inset,
+    settings_swatch_size,
+    settings_table_gap_x,
+    settings_text_width,
+    settings_toggle_width,
+}
+
 fn rgba(c: design::SrgbColour) -> Color32 {
     let [r, g, b, a] = c.to_srgba8();
     Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -76,6 +194,7 @@ impl Ink {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     ink: Option<Ink>,
+    sizes: Sizes,
     pub dark: bool,
     pub window: Color32,
     pub sidebar: Color32,
@@ -273,6 +392,9 @@ impl Look {
         let text = rgba(derived.primary.on);
         Self {
             ink: None,
+            // Authored logical points, with density-dependent spacing read
+            // separately from the COSMIC table.
+            sizes: Sizes::from_style(&theme.raw_style()),
             dark: derived.is_dark,
             window: rgba(derived.background.base),
             sidebar,
@@ -313,16 +435,19 @@ impl Look {
 
     /// A one-line row's height (40 compact, 48, 56).
     pub fn row_height(&self) -> f32 {
-        match self.density {
-            Density::Compact => 40.0,
-            Density::Standard => 48.0,
-            Density::Spacious => 56.0,
-        }
+        f32::from(self.density.settings_heights().row)
     }
 
     /// A row's side padding (16, 24, 32).
     pub fn row_pad(&self) -> f32 {
         self.m
+    }
+
+    fn card_margin(&self) -> egui::Margin {
+        egui::Margin::symmetric(
+            self.row_pad() as i8,
+            self.sizes.settings_card_padding_y as i8,
+        )
     }
 
     pub fn radius(r: f32) -> CornerRadius {
@@ -607,7 +732,7 @@ pub(crate) fn typed_left(ctx: &egui::Context, key: egui::Id) {
     }) else {
         return;
     };
-    let left = 1.0 - (now - edited);
+    let left = EDIT_REPLY_TIMEOUT - (now - edited);
     if left > 0.0 {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
     } else {
@@ -713,23 +838,27 @@ pub(crate) fn draw(
     // model revision can arrive independently of an effective auto-mode or
     // window theme change; it cannot be a palette invalidation key.
     ui.painter().rect_filled(area, 0.0, look.window);
-    let condensed = area.width() < 648.0;
+    let condensed = area.width() < look.sizes.settings_condensed_width;
     let mut content = area;
     if !condensed || value["sidebar_open"] == true {
         let card = Rect::from_min_max(
-            pos2(area.left() + 8.0, area.top()),
-            pos2(area.left() + 288.0, area.bottom() - 8.0),
+            pos2(area.left() + look.sizes.pane_inset, area.top()),
+            pos2(
+                area.left() + (look.sizes.pane_inset + look.sizes.settings_sidebar_width),
+                area.bottom() - look.sizes.pane_inset,
+            ),
         );
         let (fill, look) = look.layer(look.sidebar);
         ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
-        let inner = card.shrink(look.xxs.max(4.0));
+        let inset = look.xxs.max(look.sizes.space_sm);
+        let inner = card.shrink(inset);
         let mut side = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt((id, "sidebar"))
                 .max_rect(inner)
                 .layout(Layout::top_down(Align::Min)),
         );
-        side.spacing_mut().item_spacing.y = look.xxs.max(4.0);
+        side.spacing_mut().item_spacing.y = inset;
         let accepted_query = text(value, "query");
         let query_key = egui::Id::unique((
             ui.ctx().viewport_id(),
@@ -853,14 +982,18 @@ pub(crate) fn draw(
                     }
                 }
             });
-        content.min.x = area.left() + 296.0;
+        content.min.x =
+            area.left() + (2.0 * look.sizes.pane_inset + look.sizes.settings_sidebar_width);
     }
     if value["drawer"].is_object() {
-        let width = (344.0 + 2.0 * look.l).min(content.width());
+        let width = (look.sizes.settings_drawer_width + 2.0 * look.l).min(content.width());
         let rect = Rect::from_min_max(pos2(content.right() - width, content.top()), content.max);
         // Native right panels reserve one point at their edge before handing
         // the remaining rectangle to the drawer's own padding.
-        let inner = Rect::from_min_max(pos2(rect.left() + 1.0, rect.top()), rect.max);
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + look.sizes.hairline_width, rect.top()),
+            rect.max,
+        );
         let mut drawer = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt((id, "drawer"))
@@ -872,8 +1005,10 @@ pub(crate) fn draw(
                 .layout(Layout::top_down(Align::Min)),
         );
         drawer.horizontal(|ui| {
-            let font =
-                toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 20.0)));
+            let font = toolkit::fonts::bound(
+                ui.ctx(),
+                toolkit::fonts::heading(text_size(ui, look.sizes.settings_drawer_title_size)),
+            );
             ui.label(
                 RichText::new(text(&value["drawer"], "title"))
                     .font(font)
@@ -883,7 +1018,7 @@ pub(crate) fn draw(
                 if ui
                     .add(
                         toolkit::button::IconButton::new(toolkit::Icon::X)
-                            .size(16.0)
+                            .size(look.sizes.icon_small)
                             .tooltip(text(value, "drawer_close")),
                     )
                     .clicked()
@@ -919,7 +1054,7 @@ pub(crate) fn draw(
         content.max.x = rect.left();
     }
     let side = if condensed { look.s } else { look.l };
-    let width = (content.width() - 2.0 * side).clamp(0.0, 800.0);
+    let width = (content.width() - 2.0 * side).clamp(0.0, look.sizes.settings_page_width);
     let column = Rect::from_min_max(
         pos2(content.center().x - width / 2.0, content.top()),
         pos2(content.center().x + width / 2.0, content.bottom()),
@@ -943,17 +1078,17 @@ pub(crate) fn draw(
                 if array(&value["search_groups"]).next().is_none() {
                     ui.label(
                         RichText::new(text(value, "search_empty"))
-                            .size(text_size(ui, 14.0))
+                            .size(text_size(ui, look.sizes.text_title))
                             .color(look.text),
                     );
                 }
                 for group in array(&value["search_groups"]) {
                     if let Some(parent) = group["parent_title"].as_str() {
                         ui.horizontal(|ui| {
-                            ui.add_space(6.0);
+                            ui.add_space(look.sizes.space_snug);
                             ui.label(
                                 RichText::new(parent)
-                                    .size(text_size(ui, 14.0))
+                                    .size(text_size(ui, look.sizes.text_title))
                                     .color(look.text),
                             );
                         });
@@ -961,7 +1096,7 @@ pub(crate) fn draw(
                     let link = ui.add(
                         egui::Label::new(
                             RichText::new(text(group, "title"))
-                                .size(text_size(ui, 14.0))
+                                .size(text_size(ui, look.sizes.text_title))
                                 .color(look.text),
                         )
                         .sense(Sense::click()),
@@ -977,7 +1112,7 @@ pub(crate) fn draw(
                             json!({"page":group["page"],"row":group["row"]}),
                         );
                     }
-                    ui.add_space(10.0 + look.xs);
+                    ui.add_space(look.sizes.settings_search_group_gap + look.xs);
                     for section in array(&group["sections"]) {
                         let before = events.len();
                         ui.horizontal(|ui| {
@@ -1000,18 +1135,18 @@ pub(crate) fn draw(
         if !value["parent"].is_null() {
             let r = body
                 .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = look.sizes.space_sm;
                     ui.add(crate::icons::image_of(
                         ui.ctx(),
                         crate::icons::Icon::from_name("chevron-left").unwrap(),
-                        16.0,
+                        look.sizes.icon_small,
                         look.text,
                     ));
                     ui.add(
                         egui::Label::new(
                             RichText::new(text(value, "parent_title"))
                                 .color(look.text)
-                                .size(text_size(ui, 14.0)),
+                                .size(text_size(ui, look.sizes.text_title)),
                         )
                         .sense(Sense::click()),
                     )
@@ -1028,17 +1163,28 @@ pub(crate) fn draw(
             if r.clicked() {
                 emit(events, id, "navigate", json!({"page":value["parent"]}));
             }
-            body.add_space(6.0);
+            body.add_space(look.sizes.space_snug);
         }
         let title = body.painter().layout_no_wrap(
             text(value, "title").into(),
-            toolkit::fonts::bound(body.ctx(), toolkit::fonts::heading(text_size(&body, 24.0))),
+            toolkit::fonts::bound(
+                body.ctx(),
+                toolkit::fonts::heading(text_size(&body, look.sizes.text_display)),
+            ),
             look.text,
         );
         let title_width = title.size().x;
-        let extra_height = 24.0_f32.max(text_height(&body, 14.0));
-        let (rect, _) =
-            body.allocate_exact_size(vec2(width, 36.0_f32.max(title.size().y)), Sense::hover());
+        let extra_height = look
+            .sizes
+            .control_small
+            .max(text_height(&body, look.sizes.text_title));
+        let (rect, _) = body.allocate_exact_size(
+            vec2(
+                width,
+                look.sizes.settings_page_heading_height.max(title.size().y),
+            ),
+            Sense::hover(),
+        );
         body.painter().galley(
             pos2(rect.left(), rect.center().y - title.size().y / 2.0),
             title,
@@ -1047,25 +1193,32 @@ pub(crate) fn draw(
         let extras_width: f32 = array(&value["extras"])
             .map(|e| {
                 body.painter()
-                    .layout_no_wrap(text(e, "label").into(), text_font(&body, 14.0), look.text)
+                    .layout_no_wrap(
+                        text(e, "label").into(),
+                        text_font(&body, look.sizes.text_title),
+                        look.text,
+                    )
                     .size()
                     .x
-                    + 32.0
+                    + look.sizes.settings_page_action_reserve
             })
             .sum();
         if extras_width > 0.0 {
             let slot = if title_width + look.l + extras_width <= width {
                 rect
             } else {
-                body.allocate_exact_size(vec2(width, 28.0_f32.max(extra_height)), Sense::hover())
-                    .0
+                body.allocate_exact_size(
+                    vec2(width, look.sizes.control.max(extra_height)),
+                    Sense::hover(),
+                )
+                .0
             };
             body.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(slot)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = look.sizes.space_md;
                     for extra in array(&value["extras"])
                         .collect::<Vec<_>>()
                         .into_iter()
@@ -1080,11 +1233,14 @@ pub(crate) fn draw(
                             let ink = look.link_ink(ink);
                             let galley = ui.painter().layout_no_wrap(
                                 text(extra, "label").into(),
-                                text_font(ui, 14.0),
+                                text_font(ui, look.sizes.text_title),
                                 ink,
                             );
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(galley.size().x + 20.0, extra_height),
+                                vec2(
+                                    galley.size().x + look.sizes.settings_page_link_padding,
+                                    extra_height,
+                                ),
                                 Sense::hover(),
                             );
                             ui.painter().galley(
@@ -1095,8 +1251,8 @@ pub(crate) fn draw(
                             toolkit::button::paint_icon(
                                 ui,
                                 toolkit::Icon::MoveUpRight,
-                                pos2(rect.right() - 8.0, rect.center().y),
-                                16.0,
+                                pos2(rect.right() - look.sizes.icon_small / 2.0, rect.center().y),
+                                look.sizes.icon_small,
                                 ink,
                             );
                             response.widget_info(|| {
@@ -1138,16 +1294,16 @@ pub(crate) fn draw(
                         egui::Frame::NONE
                             .fill(fill)
                             .corner_radius(Look::radius(look.r_s))
-                            .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+                            .inner_margin(look.card_margin())
                             .show(ui, |ui| {
                                 ui.set_width((width - 2.0 * look.row_pad()).max(0.0));
-                                ui.set_min_height(32.0);
+                                ui.set_min_height(look.sizes.settings_card_row_height);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.vertical(|ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(text(&value["pending"], "title"))
-                                                .size(text_size(ui, 14.0))
+                                                .size(text_size(ui, look.sizes.text_title))
                                                 .color(look.text),
                                         )
                                         .wrap(),
@@ -1155,7 +1311,7 @@ pub(crate) fn draw(
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(text(&value["pending"], "description"))
-                                                .size(text_size(ui, 12.0))
+                                                .size(text_size(ui, look.sizes.text_small))
                                                 .color(look.text),
                                         )
                                         .wrap(),
@@ -1170,7 +1326,10 @@ pub(crate) fn draw(
                         let (rect, r) = ui.allocate_exact_size(
                             vec2(
                                 width,
-                                (40.0 + 2.0 * look.s).max(2.0 + 2.0 * text_height(ui, 14.0)),
+                                (look.sizes.settings_child_height + 2.0 * look.s).max(
+                                    2.0 * (look.sizes.hairline_width
+                                        + text_height(ui, look.sizes.text_title)),
+                                ),
                             ),
                             Sense::click(),
                         );
@@ -1185,42 +1344,50 @@ pub(crate) fn draw(
                             toolkit::button::paint_icon(
                                 ui,
                                 glyph,
-                                pos2(rect.left() + look.m + 18.0, rect.center().y),
-                                20.0,
+                                pos2(
+                                    rect.left() + look.m + look.sizes.settings_child_icon_inset,
+                                    rect.center().y,
+                                ),
+                                look.sizes.settings_child_icon_size,
                                 look.icon,
                             );
                         }
-                        let x = rect.left() + look.m + 40.0;
-                        let right = (rect.right() - look.m - 36.0).max(x);
+                        let x = rect.left() + look.m + look.sizes.settings_child_title_inset;
+                        let right =
+                            (rect.right() - look.m - look.sizes.settings_child_trailing_inset)
+                                .max(x);
                         elided_text(
                             ui,
                             Rect::from_min_max(
                                 pos2(x, rect.top()),
-                                pos2(right, rect.center().y - 1.0),
+                                pos2(right, rect.center().y - look.sizes.hairline_width),
                             ),
                             egui::Align2::LEFT_BOTTOM,
                             text(p, "title"),
-                            text_font(ui, 14.0),
+                            text_font(ui, look.sizes.text_title),
                             look.text,
                         );
                         if !text(p, "description").is_empty() {
                             elided_text(
                                 ui,
                                 Rect::from_min_max(
-                                    pos2(x, rect.center().y + 1.0),
+                                    pos2(x, rect.center().y + look.sizes.hairline_width),
                                     pos2(right, rect.bottom()),
                                 ),
                                 egui::Align2::LEFT_TOP,
                                 text(p, "description"),
-                                text_font(ui, 12.0),
+                                text_font(ui, look.sizes.text_small),
                                 look.text,
                             );
                         }
                         toolkit::button::paint_icon(
                             ui,
                             toolkit::Icon::ChevronRight,
-                            pos2(rect.right() - look.m - 18.0, rect.center().y),
-                            20.0,
+                            pos2(
+                                rect.right() - look.m - look.sizes.settings_child_icon_inset,
+                                rect.center().y,
+                            ),
+                            look.sizes.settings_child_icon_size,
                             look.icon,
                         );
                         r.widget_info(|| {
@@ -1323,7 +1490,10 @@ fn cards(
                 }
                 ui.add_space(ui.spacing().item_spacing.y);
                 let size = egui::TextStyle::Body.resolve(ui.style()).size;
-                let font = toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(size * 1.1));
+                let font = toolkit::fonts::bound(
+                    ui.ctx(),
+                    toolkit::fonts::heading(size * PLAIN_SECTION_HEADING_SCALE),
+                );
                 ui.label(RichText::new(title).font(font).strong());
                 ui.add_space(ui.spacing().item_spacing.y);
             }
@@ -1368,11 +1538,19 @@ fn cards(
         if let Some(title) = section["title"].as_str() {
             let galley = ui.painter().layout_no_wrap(
                 title.into(),
-                toolkit::fonts::bound(ui.ctx(), toolkit::fonts::heading(text_size(ui, 14.0))),
+                toolkit::fonts::bound(
+                    ui.ctx(),
+                    toolkit::fonts::heading(text_size(ui, look.sizes.text_title)),
+                ),
                 look.text,
             );
             let (rect, _) = ui.allocate_exact_size(
-                vec2(galley.size().x, 21.0_f32.max(galley.size().y)),
+                vec2(
+                    galley.size().x,
+                    look.sizes
+                        .settings_section_heading_height
+                        .max(galley.size().y),
+                ),
                 Sense::hover(),
             );
             ui.painter().galley(
@@ -1423,7 +1601,7 @@ fn cards(
                     .enumerate()
                 {
                     if index > 0 {
-                        ui.add_space(1.0);
+                        ui.add_space(look.sizes.settings_card_row_gap);
                     }
                     if quiet {
                         let mut row = row.clone();
@@ -1460,12 +1638,12 @@ fn browser_notice(ui: &mut Ui, look: &Look, notice: &str) {
         ui.add(crate::icons::image_of(
             ui.ctx(),
             crate::icons::Icon::from_name("circle-alert").unwrap(),
-            16.0,
+            look.sizes.icon_small,
             look.warning_ink(),
         ));
         ui.label(
             RichText::new(notice)
-                .size(text_size(ui, 12.0))
+                .size(text_size(ui, look.sizes.text_small))
                 .color(look.text),
         );
     });
@@ -1479,75 +1657,85 @@ struct Labels {
 impl Labels {
     fn new(ui: &Ui, row: &Value, look: &Look, width: f32) -> Self {
         let lay = |s: &str, size, width: f32| {
-            ui.painter()
-                .layout(s.into(), text_font(ui, size), look.text, width.max(1.0))
+            ui.painter().layout(
+                s.into(),
+                text_font(ui, size),
+                look.text,
+                width.max(MIN_PAINT_WIDTH),
+            )
         };
         Self {
-            title: lay(text(row, "title"), 14.0, width),
+            title: lay(text(row, "title"), look.sizes.text_title, width),
             description: row["description"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| lay(s, 12.0, width)),
+                .map(|s| lay(s, look.sizes.text_small, width)),
             reason: row
                 .get("reason")
                 .unwrap_or(&row["blocked"])
                 .as_str()
-                .map(|s| lay(s, 12.0, width - 16.0)),
+                .map(|s| lay(s, look.sizes.text_small, width - look.sizes.icon_small)),
         }
     }
-    fn height(&self) -> f32 {
+    fn height(&self, look: &Look) -> f32 {
         self.title.size().y
-            + self.description.as_ref().map_or(0.0, |g| 2.0 + g.size().y)
-            + self.reason.as_ref().map_or(0.0, |g| 2.0 + g.size().y)
+            + self
+                .description
+                .as_ref()
+                .map_or(0.0, |g| look.sizes.space_xs + g.size().y)
+            + self
+                .reason
+                .as_ref()
+                .map_or(0.0, |g| look.sizes.space_xs + g.size().y)
     }
     fn paint(self, ui: &Ui, look: &Look, mut at: egui::Pos2) {
         let height = self.title.size().y;
         ui.painter().galley(at, self.title, look.text);
-        at.y += height + 2.0;
+        at.y += height + look.sizes.space_xs;
         if let Some(g) = self.description {
             let h = g.size().y;
             ui.painter().galley(at, g, look.text);
-            at.y += h + 2.0;
+            at.y += h + look.sizes.space_xs;
         }
         if let Some(g) = self.reason {
             toolkit::button::paint_icon(
                 ui,
                 toolkit::Icon::CircleAlert,
-                at + vec2(6.0, 8.0),
-                12.0,
+                at + vec2(look.sizes.space_snug, look.sizes.space_md),
+                look.sizes.settings_alert_icon,
                 look.warning_ink(),
             );
-            ui.painter().galley(at + vec2(16.0, 0.0), g, look.text);
+            ui.painter()
+                .galley(at + vec2(look.sizes.icon_small, 0.0), g, look.text);
         }
     }
 }
 fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, look: &Look) {
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.expand(1.0),
+            rect.expand(look.sizes.hairline_width),
             Look::radius(radius),
-            Stroke::new(1.0, look.accent),
+            Stroke::new(look.sizes.hairline_width, look.accent),
             StrokeKind::Outside,
         );
     }
 }
 fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
-    let height: f32 = match look.density {
-        Density::Compact => 24.0,
-        Density::Standard => 32.0,
-        Density::Spacious => 48.0,
-    };
+    let height = f32::from(look.density.settings_heights().button);
     // The fill (and hence the ink) is known only after hover testing.
     let colour = if look.ink.is_some() {
         Color32::PLACEHOLDER
     } else {
         look.text
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.into(), text_font(ui, 14.0), colour);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.into(), text_font(ui, look.sizes.text_title), colour);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(galley.size().x + 24.0, height.max(galley.size().y)),
+        vec2(
+            galley.size().x + look.sizes.settings_button_padding,
+            height.max(galley.size().y),
+        ),
         Sense::click(),
     );
     let fill = if !ui.is_enabled() {
@@ -1585,19 +1773,19 @@ fn radio_rows(
     let key = text(row, "id");
     if let Some(reason) = row.get("reason").unwrap_or(&row["blocked"]).as_str() {
         egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+            .inner_margin(look.card_margin())
             .show(ui, |ui| browser_notice(ui, look, reason));
-        ui.add_space(1.0);
+        ui.add_space(look.sizes.settings_card_row_gap);
     }
     for (index, choice) in array(&row["choices"]).enumerate() {
         if index > 0 {
-            ui.add_space(1.0);
+            ui.add_space(look.sizes.settings_card_row_gap);
         }
         let selected = choice["value"] == row["value"];
         let response = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+            .inner_margin(look.card_margin())
             .show(ui, |ui| {
-                ui.set_min_height(32.0);
+                ui.set_min_height(look.sizes.settings_card_row_height);
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let side = toolkit::toggle::box_of(ui.ctx());
@@ -1606,15 +1794,15 @@ fn radio_rows(
                     if text(choice, "description").is_empty() {
                         ui.label(
                             RichText::new(text(choice, "label"))
-                                .size(text_size(ui, 14.0))
+                                .size(text_size(ui, look.sizes.text_title))
                                 .color(look.text),
                         );
                     } else {
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = look.sizes.space_xs;
                             ui.label(
                                 RichText::new(text(choice, "label"))
-                                    .size(text_size(ui, 14.0))
+                                    .size(text_size(ui, look.sizes.text_title))
                                     .color(look.text),
                             );
                             if let Some(description) =
@@ -1622,7 +1810,7 @@ fn radio_rows(
                             {
                                 ui.label(
                                     RichText::new(description)
-                                        .size(text_size(ui, 12.0))
+                                        .size(text_size(ui, look.sizes.text_small))
                                         .color(look.text),
                                 );
                             }
@@ -1689,13 +1877,13 @@ fn draw_row(
 ) {
     if row["kind"] == "plain-row" {
         egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+            .inner_margin(look.card_margin())
             .show(ui, |ui| {
-                ui.set_min_height(32.0);
+                ui.set_min_height(look.sizes.settings_card_row_height);
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(text(row, "title"))
-                            .size(text_size(ui, 14.0))
+                            .size(text_size(ui, look.sizes.text_title))
                             .color(look.text),
                     );
                 });
@@ -1715,42 +1903,50 @@ fn draw_row(
     let kind = text(row, "kind");
     let mut edited = None;
     let response = egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+        .inner_margin(look.card_margin())
         .show(ui, |ui| {
             let width = ui.available_width();
             ui.set_width(width);
             let stacked = row["presentation"] != "dropdown"
                 && matches!(kind, "choice" | "previews" | "swatches" | "image");
             let control_width = match kind {
-                "toggle" => 48.0,
-                "link" => 16.0,
+                "toggle" => look.sizes.settings_toggle_width,
+                "link" => look.sizes.icon_small,
                 "colour" => {
                     if row["auto_link"] == true && row["value"] == "auto" {
-                        text_width(ui, text(row, "auto_label"), 14.0) + 28.0
+                        text_width(ui, text(row, "auto_label"), look.sizes.text_title)
+                            + look.sizes.control
                     } else {
-                        48.0
+                        look.sizes.settings_colour_width
                     }
                 }
-                "number" => 96.0,
-                "slider" | "steps" => 360.0,
+                "number" => look.sizes.settings_number_width,
+                "slider" | "steps" => look.sizes.settings_slider_slot_width,
                 // One long choice must not push the control under its label.
-                "choice" if !stacked => {
-                    dropdown_width(ui, row).min((width - look.xs - 200.0).max(120.0))
-                }
+                "choice" if !stacked => dropdown_width(ui, row, look).min(
+                    (width - look.xs - look.sizes.settings_label_min_width)
+                        .max(look.sizes.combo_width),
+                ),
                 "buttons" => {
                     let widths = array(&row["choices"]).map(|item| row_button(item).width(ui));
                     (widths.map(|width| width + look.xs).sum::<f32>() - look.xs).max(0.0)
                 }
-                "pick" => text_width(ui, text(row, "display_value"), 14.0) + 28.0,
-                "info" => text_width(ui, text(row, "value"), 14.0),
-                _ => 180.0,
+                "pick" => {
+                    text_width(ui, text(row, "display_value"), look.sizes.text_title)
+                        + look.sizes.control
+                }
+                "info" => text_width(ui, text(row, "value"), look.sizes.text_title),
+                _ => look.sizes.settings_control_width,
             };
-            let beside = !stacked && width - control_width - look.xs >= 200.0;
+            let beside =
+                !stacked && width - control_width - look.xs >= look.sizes.settings_label_min_width;
             if beside {
                 let labels = Labels::new(ui, row, look, width - control_width - look.xs);
-                let height = labels.height();
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(width, height.max(32.0)), Sense::hover());
+                let height = labels.height(look);
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(width, height.max(look.sizes.settings_card_row_height)),
+                    Sense::hover(),
+                );
                 labels.paint(ui, look, pos2(rect.left(), rect.center().y - height / 2.0));
                 // Tab follows drawing order, so buttons are drawn left to right.
                 let (left, layout) = if kind == "buttons" {
@@ -1774,7 +1970,7 @@ fn draw_row(
                 if kind != "previews" || !row.get("reason").unwrap_or(&row["blocked"]).is_null() {
                     let labels = Labels::new(ui, row, look, width);
                     let (rect, _) =
-                        ui.allocate_exact_size(vec2(width, labels.height()), Sense::hover());
+                        ui.allocate_exact_size(vec2(width, labels.height(look)), Sense::hover());
                     labels.paint(ui, look, rect.min);
                     ui.add_space(look.xs);
                 }
@@ -1827,12 +2023,20 @@ fn draw_control(
     let mut edit = None;
     match text(row, "kind") {
         "previews" => {
-            let gap = (look.xl * 3.0).min(ui.available_width() * 0.1);
-            let width = 191.0_f32.min((ui.available_width() - gap) / 2.0).max(1.0);
+            let gap = (look.xl * PREVIEW_GAP_SPACES).min(ui.available_width() * PREVIEW_GAP_SHARE);
+            let width = look
+                .sizes
+                .settings_preview_width
+                .min((ui.available_width() - gap) / 2.0)
+                .max(MIN_PAINT_WIDTH);
             let (area, _) = ui.allocate_exact_size(
                 vec2(
                     ui.available_width(),
-                    100.0 + 30.0_f32.max(8.0 + text_height(ui, 14.0)),
+                    look.sizes.settings_preview_height
+                        + look
+                            .sizes
+                            .settings_preview_caption_height
+                            .max(look.sizes.space_md + text_height(ui, look.sizes.text_title)),
                 ),
                 Sense::hover(),
             );
@@ -1846,15 +2050,19 @@ fn draw_control(
                 };
                 let rect = Rect::from_min_size(
                     pos2(left + index as f32 * (width + gap), area.top()),
-                    vec2(width, 100.0),
+                    vec2(width, look.sizes.settings_preview_height),
                 );
                 let r = ui.interact(rect, ui.scope_id().with((id, key, index)), Sense::click());
                 ui.painter()
                     .rect_filled(rect, Look::radius(look.r_s), rgba(palette.gray_1));
-                let inset = (rect.width() * 0.1).min(20.0);
+                let inset = (rect.width() * PREVIEW_WINDOW_INSET_SHARE)
+                    .min(look.sizes.settings_preview_inset);
                 let inner = Rect::from_min_size(
-                    rect.min + vec2(inset, 18.0),
-                    vec2(rect.width() - 2.0 * inset, 64.0),
+                    rect.min + vec2(inset, look.sizes.settings_preview_top),
+                    vec2(
+                        rect.width() - 2.0 * inset,
+                        look.sizes.settings_preview_window_height,
+                    ),
                 );
                 ui.painter().rect_filled(
                     inner,
@@ -1862,7 +2070,13 @@ fn draw_control(
                     rgba(palette.neutral[if dark { 2 } else { 1 }]),
                 );
                 ui.painter().rect_filled(
-                    Rect::from_min_size(inner.min + vec2(10.0, 10.0), vec2(36.0, 10.0)),
+                    Rect::from_min_size(
+                        inner.min + egui::Vec2::splat(look.sizes.settings_preview_sample_inset),
+                        vec2(
+                            look.sizes.settings_preview_sample_width,
+                            look.sizes.settings_preview_sample_height,
+                        ),
+                    ),
                     Look::radius(look.r_xs),
                     look.accent,
                 );
@@ -1872,15 +2086,15 @@ fn draw_control(
                     ui.painter().rect_stroke(
                         rect,
                         Look::radius(look.r_s),
-                        Stroke::new(2.0, look.accent),
+                        Stroke::new(look.sizes.focus_ring, look.accent),
                         StrokeKind::Inside,
                     );
                 }
                 ui.painter().text(
-                    pos2(rect.center().x, rect.bottom() + 8.0),
+                    pos2(rect.center().x, rect.bottom() + look.sizes.space_md),
                     egui::Align2::CENTER_TOP,
                     text(choice, "label"),
-                    text_font(ui, 14.0),
+                    text_font(ui, look.sizes.text_title),
                     look.text,
                 );
                 r.widget_info(|| {
@@ -1907,7 +2121,10 @@ fn draw_control(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(look.m, look.m);
                 for (index, choice) in array(&row["choices"]).enumerate() {
-                    let (rect, r) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(
+                        egui::Vec2::splat(look.sizes.settings_swatch_size),
+                        Sense::click(),
+                    );
                     let colour = palette
                         .swatch(text(choice, "palette"))
                         .map(rgba)
@@ -1920,8 +2137,12 @@ fn draw_control(
                         toolkit::button::paint_icon(
                             ui,
                             toolkit::Icon::Check,
-                            pos2(rect.left() + 12.0, rect.bottom() - 12.0),
-                            16.0,
+                            rect.left_bottom()
+                                + vec2(
+                                    look.sizes.settings_swatch_check_inset,
+                                    -look.sizes.settings_swatch_check_inset,
+                                ),
+                            look.sizes.icon_small,
                             Color32::WHITE,
                         );
                     }
@@ -1940,7 +2161,10 @@ fn draw_control(
                     }
                 }
                 if let Some(name) = row["custom_label"].as_str() {
-                    let (rect, r) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(
+                        egui::Vec2::splat(look.sizes.settings_swatch_size),
+                        Sense::click(),
+                    );
                     if let Some(colour) = parse_colour(text(row, "value")) {
                         ui.painter()
                             .rect_filled(rect, Look::radius(look.r_s), colour);
@@ -1948,14 +2172,14 @@ fn draw_control(
                         ui.painter().rect_stroke(
                             rect,
                             Look::radius(look.r_s),
-                            Stroke::new(1.0, look.swatch_border),
+                            Stroke::new(look.sizes.hairline_width, look.swatch_border),
                             StrokeKind::Inside,
                         );
                         toolkit::button::paint_icon(
                             ui,
                             toolkit::Icon::Plus,
                             rect.center(),
-                            16.0,
+                            look.sizes.icon_small,
                             look.icon,
                         );
                     }
@@ -1974,11 +2198,11 @@ fn draw_control(
             let length = |group: &str, name: &str, default: f32| {
                 grid[group][name]
                     .as_f64()
-                    .filter(|n| n.is_finite() && *n > 0.0 && *n <= 64.0)
+                    .filter(|n| n.is_finite() && *n > 0.0 && *n <= MAX_AUTHORED_GRID_LENGTH)
                     .map_or(default, |n| n as f32)
             };
-            let chip = length("chip", "height", 12.0);
-            let chip_width = length("chip", "width", 12.0);
+            let chip = length("chip", "height", look.sizes.space_roomy);
+            let chip_width = length("chip", "width", look.sizes.space_roomy);
             let count = |group: &str, name: &str, default: usize| {
                 grid[group][name]
                     .as_u64()
@@ -1987,13 +2211,13 @@ fn draw_control(
             };
             let columns = count("layout", "columns", 2);
             let rows = count("column", "rows", 3);
-            let font_size = length("name", "size", 12.0);
-            let height = length("item", "height", 28.0).max(text_height(ui, font_size));
-            let padding = length("item", "padding", 5.0);
-            let radius = length("item", "radius", 6.0);
-            let gap = length("layout", "gap", 6.0);
-            let row_gap = length("column", "gap", 4.0);
-            let outline = length("item", "outline_width", 1.0);
+            let font_size = length("name", "size", look.sizes.text_small);
+            let height = length("item", "height", look.sizes.row).max(text_height(ui, font_size));
+            let padding = length("item", "padding", look.sizes.settings_colour_chip_padding);
+            let radius = length("item", "radius", look.sizes.settings_colour_chip_radius);
+            let gap = length("layout", "gap", look.sizes.space_snug);
+            let row_gap = length("column", "gap", look.sizes.space_sm);
+            let outline = length("item", "outline_width", look.sizes.hairline_width);
             let theme = crate::appearance::session_theme(ui.ctx());
             let (raised, accent) =
                 design::desktop_tint::grid_treatment(theme.dictionary(), theme.context());
@@ -2004,7 +2228,7 @@ fn draw_control(
             let choices = array(&row["choices"]).collect::<Vec<_>>();
             let each = ((ui.available_width() - gap * columns.saturating_sub(1) as f32)
                 / columns as f32)
-                .max(1.0);
+                .max(MIN_PAINT_WIDTH);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for col in 0..columns {
@@ -2083,13 +2307,14 @@ fn draw_control(
                     let ink = item.text;
                     let galley = ui.painter().layout_no_wrap(
                         text(choice, "label").into(),
-                        text_font(ui, 13.0),
+                        text_font(ui, look.sizes.text_label),
                         ink,
                     );
                     let (rect, r) = ui.allocate_exact_size(
                         vec2(
-                            (galley.size().x + 40.0).min(ui.max_rect().width()),
-                            28.0_f32.max(galley.size().y),
+                            (galley.size().x + look.sizes.settings_scheme_width_padding)
+                                .min(ui.max_rect().width()),
+                            look.sizes.row.max(galley.size().y),
                         ),
                         Sense::click(),
                     );
@@ -2100,20 +2325,27 @@ fn draw_control(
                         row["resolved_dark"].as_bool().unwrap_or(look.dark),
                     ) {
                         let chip = Rect::from_center_size(
-                            pos2(rect.left() + 16.0, rect.center().y),
-                            vec2(14.0, 14.0),
+                            pos2(rect.left() + look.sizes.space_lg, rect.center().y),
+                            egui::Vec2::splat(look.sizes.settings_scheme_chip_size),
                         );
-                        ui.painter().rect_filled(chip, 3.0, fill);
+                        ui.painter().rect_filled(
+                            chip,
+                            Look::radius(look.sizes.toggle_box_radius),
+                            fill,
+                        );
                         if let Some(ink) = ink {
                             ui.painter().rect_filled(
                                 Rect::from_min_max(pos2(chip.center().x, chip.top()), chip.max),
-                                3.0,
+                                Look::radius(look.sizes.toggle_box_radius),
                                 ink,
                             );
                         }
                     }
                     ui.painter().galley(
-                        pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
+                        pos2(
+                            rect.left() + look.sizes.settings_scheme_label_inset,
+                            rect.center().y - galley.size().y / 2.0,
+                        ),
                         galley,
                         ink,
                     );
@@ -2121,7 +2353,7 @@ fn draw_control(
                         ui.painter().rect_stroke(
                             rect,
                             Look::radius(look.r_xl),
-                            Stroke::new(1.0, look.accent),
+                            Stroke::new(look.sizes.hairline_width, look.accent),
                             StrokeKind::Inside,
                         );
                     }
@@ -2142,7 +2374,10 @@ fn draw_control(
             });
         }
         "choice" if row["presentation"] == "segmented" => {
-            let height = 32.0_f32.max(text_height(ui, 14.0));
+            let height = look
+                .sizes
+                .settings_segment_height
+                .max(text_height(ui, look.sizes.text_title));
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             let (fill, field) = look.layer(look.field);
@@ -2158,8 +2393,11 @@ fn draw_control(
                 let response = ui.interact(r, ui.scope_id().with((id, key, index)), Sense::click());
                 let selected = choice["value"] == row["value"];
                 if selected {
-                    ui.painter()
-                        .rect_filled(r.shrink(1.0), Look::radius(look.r_xl), selection);
+                    ui.painter().rect_filled(
+                        r.shrink(look.sizes.hairline_width),
+                        Look::radius(look.r_xl),
+                        selection,
+                    );
                 }
                 let title = if selected {
                     format!("✓ {}", text(choice, "label"))
@@ -2168,10 +2406,10 @@ fn draw_control(
                 };
                 elided_text(
                     ui,
-                    r.shrink2(vec2(look.xs.min(r.width() * 0.25), 0.0)),
+                    r.shrink2(vec2(look.xs.min(r.width() * SEGMENT_PADDING_SHARE), 0.0)),
                     egui::Align2::CENTER_CENTER,
                     &title,
-                    text_font(ui, 14.0),
+                    text_font(ui, look.sizes.text_title),
                     if selected { active.text } else { field.text },
                 );
                 response.widget_info(|| {
@@ -2234,7 +2472,7 @@ fn draw_control(
                 .round()
                 .clamp(min, max);
             let step = row["step"].as_f64().unwrap_or(1.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = look.sizes.space_sm;
             let plus = cosmic_icon_button(
                 ui,
                 toolkit::Icon::Plus,
@@ -2244,7 +2482,7 @@ fn draw_control(
             );
             ui.label(
                 RichText::new(value.to_string())
-                    .size(text_size(ui, 14.0))
+                    .size(text_size(ui, look.sizes.text_title))
                     .color(look.value),
             );
             let minus = cosmic_icon_button(
@@ -2315,7 +2553,10 @@ fn draw_control(
         }
         "text" => {
             let mut value = text(row, "value").to_owned();
-            let r = ui.add(toolkit::field::text_edit(&mut value, "", 160.0).id_salt((id, key)));
+            let r = ui.add(
+                toolkit::field::text_edit(&mut value, "", look.sizes.settings_text_width)
+                    .id_salt((id, key)),
+            );
             record(geometry, id, &format!("row.{key}.control"), &r);
             if r.changed() && ui.is_enabled() {
                 edit = Some(json!(value));
@@ -2327,11 +2568,11 @@ fn draw_control(
             let pad = chrome.style.field_padding_x as f32;
             let icon = chrome.style.icon_width as f32;
             let trailing = pad + icon + pad;
-            let width = dropdown_width(ui, row).min(ui.available_width() - look.xs);
+            let width = dropdown_width(ui, row, look).min(ui.available_width() - look.xs);
             let (rect, r) = ui.allocate_exact_size(
                 vec2(
                     width,
-                    (chrome.style.field_height as f32).max(text_height(ui, 14.0)),
+                    (chrome.style.field_height as f32).max(text_height(ui, look.sizes.text_title)),
                 ),
                 Sense::click(),
             );
@@ -2363,7 +2604,7 @@ fn draw_control(
                 ),
                 egui::Align2::RIGHT_CENTER,
                 current,
-                text_font(ui, 14.0),
+                text_font(ui, look.sizes.text_title),
                 ink,
             );
             if r.has_focus() && r.enabled() {
@@ -2386,7 +2627,8 @@ fn draw_control(
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
-                    let label = RichText::new(text(choice, "label")).font(text_font(ui, 14.0));
+                    let label = RichText::new(text(choice, "label"))
+                        .font(text_font(ui, look.sizes.text_title));
                     if toolkit::selectable(ui, selected, label).clicked() && !selected {
                         edit = Some(choice["value"].clone());
                         ui.close();
@@ -2413,12 +2655,12 @@ fn draw_control(
             ui.add(crate::icons::image_of(
                 ui.ctx(),
                 crate::icons::Icon::from_name("chevron-right").unwrap(),
-                16.0,
+                look.sizes.icon_small,
                 look.icon,
             ));
             ui.label(
                 RichText::new(text(row, "display_value"))
-                    .size(text_size(ui, 14.0))
+                    .size(text_size(ui, look.sizes.text_title))
                     .color(look.value),
             );
         }
@@ -2427,14 +2669,17 @@ fn draw_control(
             let (rect, r) = ui.allocate_exact_size(
                 vec2(
                     if auto {
-                        text_width(ui, text(row, "auto_label"), 14.0) + 28.0
+                        text_width(ui, text(row, "auto_label"), look.sizes.text_title)
+                            + look.sizes.control
                     } else {
-                        48.0
+                        look.sizes.settings_colour_width
                     },
                     if auto {
-                        24.0_f32.max(text_height(ui, 14.0))
+                        look.sizes
+                            .control_small
+                            .max(text_height(ui, look.sizes.text_title))
                     } else {
-                        24.0
+                        look.sizes.control_small
                     },
                 ),
                 Sense::click(),
@@ -2443,15 +2688,18 @@ fn draw_control(
                 toolkit::button::paint_icon(
                     ui,
                     toolkit::Icon::ChevronRight,
-                    pos2(rect.right() - 8.0, rect.center().y),
-                    16.0,
+                    pos2(rect.right() - look.sizes.icon_small / 2.0, rect.center().y),
+                    look.sizes.icon_small,
                     look.icon,
                 );
                 ui.painter().text(
-                    pos2(rect.right() - 20.0, rect.center().y),
+                    pos2(
+                        rect.right() - (look.sizes.icon_small + look.sizes.space_sm),
+                        rect.center().y,
+                    ),
                     egui::Align2::RIGHT_CENTER,
                     text(row, "auto_label"),
-                    text_font(ui, 14.0),
+                    text_font(ui, look.sizes.text_title),
                     look.value,
                 );
             } else {
@@ -2468,7 +2716,7 @@ fn draw_control(
                 ui.painter().rect_stroke(
                     rect,
                     Look::radius(look.r_xs),
-                    Stroke::new(1.0, look.swatch_border),
+                    Stroke::new(look.sizes.hairline_width, look.swatch_border),
                     StrokeKind::Inside,
                 );
             }
@@ -2493,7 +2741,7 @@ fn draw_control(
             ui.add(crate::icons::image_of(
                 ui.ctx(),
                 crate::icons::Icon::from_name("chevron-right").unwrap(),
-                16.0,
+                look.sizes.icon_small,
                 look.icon,
             ));
         }
@@ -2734,12 +2982,14 @@ fn draw_inline_row(
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (position, (index, choice)) in choices.iter().enumerate() {
                                         if position > 0 {
-                                            ui.add_space(1.0);
+                                            ui.add_space(look.sizes.settings_card_row_gap);
                                         }
                                         let (rect, r) = ui.allocate_exact_size(
                                             vec2(
                                                 ui.available_width(),
-                                                36.0_f32.max(text_height(ui, 14.0)),
+                                                look.sizes
+                                                    .row_tall
+                                                    .max(text_height(ui, look.sizes.text_title)),
                                             ),
                                             Sense::click(),
                                         );
@@ -2747,7 +2997,11 @@ fn draw_inline_row(
                                         let left = rect.left() + look.m;
                                         let right = rect.right()
                                             - look.m
-                                            - if selected { 16.0 + look.xs } else { 0.0 };
+                                            - if selected {
+                                                look.sizes.icon_small + look.xs
+                                            } else {
+                                                0.0
+                                            };
                                         elided_text(
                                             ui,
                                             Rect::from_min_max(
@@ -2756,15 +3010,19 @@ fn draw_inline_row(
                                             ),
                                             egui::Align2::LEFT_CENTER,
                                             text(choice, "label"),
-                                            text_font(ui, 14.0),
+                                            text_font(ui, look.sizes.text_title),
                                             look.text,
                                         );
                                         if selected {
                                             toolkit::button::paint_icon(
                                                 ui,
                                                 toolkit::Icon::Check,
-                                                rect.right_center() - vec2(look.m + 8.0, 0.0),
-                                                16.0,
+                                                rect.right_center()
+                                                    - vec2(
+                                                        look.m + look.sizes.icon_small / 2.0,
+                                                        0.0,
+                                                    ),
+                                                look.sizes.icon_small,
                                                 look.link_ink(look.accent),
                                             );
                                         }
@@ -2813,7 +3071,7 @@ fn draw_inline_row(
                         egui::Grid::new((id, key, "table"))
                             .num_columns(array(&row["columns"]).count())
                             .striped(true)
-                            .spacing([18.0, 6.0])
+                            .spacing([look.sizes.settings_table_gap_x, look.sizes.space_snug])
                             .show(ui, |ui| {
                                 for column in array(&row["columns"]) {
                                     toolkit::panel::section_label(
@@ -2898,7 +3156,7 @@ fn draw_inline_row(
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             if row["split"] == true {
-                                ui.set_width(220.0);
+                                ui.set_width(look.sizes.settings_records_width);
                                 toolkit::panel::section_label(ui, text(row, "title"));
                             }
                             if array(&row["choices"]).next().is_none() {
@@ -2972,7 +3230,10 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([design::text_field::FORM_LABEL_GAP, 10.0])
+                        .spacing([
+                            design::text_field::FORM_LABEL_GAP,
+                            look.sizes.settings_form_gap_y,
+                        ])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(
@@ -2980,14 +3241,14 @@ fn draw_inline_row(
                                         if text(row, "title").is_empty() {
                                             0.0
                                         } else {
-                                            144.0
+                                            look.sizes.settings_form_label_width
                                         },
                                         ui.spacing().interact_size.y,
                                     ),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         if !text(row, "title").is_empty() {
-                                            ui.set_min_width(144.0);
+                                            ui.set_min_width(look.sizes.settings_form_label_width);
                                             ui.style_mut().wrap_mode =
                                                 Some(egui::TextWrapMode::Wrap);
                                             ui.label(text(row, "title"));
@@ -3004,7 +3265,7 @@ fn draw_inline_row(
                                         edit = value;
                                     }
                                     "pick" => {
-                                        let (r, value) = picker(ui, id, row);
+                                        let (r, value) = picker(ui, id, row, look);
                                         record(geometry, id, &format!("row.{key}.control"), &r);
                                         edit = value;
                                     }
@@ -3026,7 +3287,7 @@ fn draw_inline_row(
                                     }
                                     "choice" => {
                                         if row["presentation"] == "dropdown" {
-                                            let (r, value) = picker(ui, id, row);
+                                            let (r, value) = picker(ui, id, row, look);
                                             record(geometry, id, &format!("row.{key}.control"), &r);
                                             edit = value;
                                             return;
@@ -3127,7 +3388,7 @@ fn draw_inline_row(
         emit(events, id, "edit", json!({"row":key,"value":value}));
     }
     if let Some(gap) = row["space_after"].as_f64() {
-        ui.add_space(gap.clamp(0.0, 64.0) as f32);
+        ui.add_space(gap.clamp(0.0, MAX_AUTHORED_ROW_GAP) as f32);
     }
 }
 
@@ -3199,9 +3460,9 @@ fn append_list(
             .corner_radius(Look::radius(look.r_s))
             .show(ui, |ui| {
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+                    .inner_margin(look.card_margin())
                     .show(ui, |ui| {
-                        ui.set_min_height(32.0);
+                        ui.set_min_height(look.sizes.settings_card_row_height);
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3214,7 +3475,7 @@ fn append_list(
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(text(row, "more_label"))
-                                            .size(text_size(ui, 14.0))
+                                            .size(text_size(ui, look.sizes.text_title))
                                             .color(look.text),
                                     );
                                 });
@@ -3240,22 +3501,27 @@ fn append_list(
             ui.spacing_mut().item_spacing.y = 0.0;
             if choices.is_empty() {
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+                    .inner_margin(look.card_margin())
                     .show(ui, |ui| {
-                        ui.set_min_height(32.0);
+                        ui.set_min_height(look.sizes.settings_card_row_height);
                         ui.label(
                             RichText::new(text(row, "empty_label"))
-                                .size(text_size(ui, 14.0))
+                                .size(text_size(ui, look.sizes.text_title))
                                 .color(look.text),
                         );
                     });
             }
             for (position, (index, choice)) in choices.iter().enumerate() {
                 if position > 0 {
-                    ui.add_space(1.0);
+                    ui.add_space(look.sizes.settings_card_row_gap);
                 }
                 let (rect, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), 40.0_f32.max(text_height(ui, 14.0))),
+                    vec2(
+                        ui.available_width(),
+                        look.sizes
+                            .pane_header
+                            .max(text_height(ui, look.sizes.text_title)),
+                    ),
                     Sense::hover(),
                 );
                 if !ui.is_rect_visible(rect) {
@@ -3276,7 +3542,10 @@ fn append_list(
                     array(&row["value"]).count() >= row["max_items"].as_u64().unwrap_or(8) as usize;
                 let word = text(row, if have { "added_label" } else { "add_label" });
                 let slot = Rect::from_min_max(
-                    pos2(rect.right() - 160.0, rect.top()),
+                    pos2(
+                        rect.right() - look.sizes.settings_append_button_slot,
+                        rect.top(),
+                    ),
                     rect.max - vec2(look.m, 0.0),
                 );
                 let button = ui
@@ -3317,7 +3586,7 @@ fn append_list(
                     Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())),
                     egui::Align2::LEFT_CENTER,
                     text(choice, "label"),
-                    text_font(ui, 14.0),
+                    text_font(ui, look.sizes.text_title),
                     look.text,
                 );
             }
@@ -3379,7 +3648,7 @@ fn numeric(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
     )
 }
 
-fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
+fn picker(ui: &mut Ui, id: &str, row: &Value, look: &Look) -> (Response, Option<Value>) {
     let key = text(row, "id");
     let mut picked = None;
     let current = array(&row["choices"])
@@ -3409,11 +3678,9 @@ fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
                         .contains(&query.to_lowercase())
                 })
                 .collect();
-            egui::ScrollArea::vertical().max_height(360.0).show_rows(
-                ui,
-                24.0,
-                choices.len(),
-                |ui, range| {
+            egui::ScrollArea::vertical()
+                .max_height(look.sizes.settings_picker_height)
+                .show_rows(ui, look.sizes.control_small, choices.len(), |ui, range| {
                     for index in range {
                         let item = choices[index];
                         let r =
@@ -3423,8 +3690,7 @@ fn picker(ui: &mut Ui, id: &str, row: &Value) -> (Response, Option<Value>) {
                             ui.close();
                         }
                     }
-                },
-            );
+                });
         })
         .response;
     response.widget_info(|| {
@@ -3473,12 +3739,12 @@ fn draw_ordered(
     let list = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                ui.add_space(1.0);
+                ui.add_space(look.sizes.settings_card_row_gap);
             }
             egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
+                .inner_margin(look.card_margin())
                 .show(ui, |ui| {
-                    ui.set_min_height(32.0);
+                    ui.set_min_height(look.sizes.settings_card_row_height);
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3491,7 +3757,7 @@ fn draw_ordered(
                             );
                             record(geometry, id, &format!("row.{key}.{index}.more"), &more);
                             toolkit::menu::button_popup(ui, &more).show(|ui| {
-                                ui.set_min_width(160.0);
+                                ui.set_min_width(look.sizes.settings_order_menu_width);
                                 for (action, title, enabled) in [
                                     ("up", text(row, "move_up"), index > 0),
                                     ("down", text(row, "move_down"), index + 1 < items.len()),
@@ -3536,7 +3802,7 @@ fn draw_ordered(
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(text(item, "label"))
-                                        .size(text_size(ui, 14.0))
+                                        .size(text_size(ui, look.sizes.text_title))
                                         .color(look.text),
                                 );
                             });
@@ -3570,7 +3836,11 @@ fn cosmic_slider(
     // label, whichever way the row lays it out.
     let rtl = ui.layout().prefer_right_to_left();
     let text = |ui: &mut Ui, s: String| {
-        ui.label(RichText::new(s).size(text_size(ui, 14.0)).color(look.text));
+        ui.label(
+            RichText::new(s)
+                .size(text_size(ui, look.sizes.text_title))
+                .color(look.text),
+        );
     };
     let value_text = show_value.then(|| format!("{shown:.0}"));
     if rtl {
@@ -3588,10 +3858,13 @@ fn cosmic_slider(
     // Beside its labels the rail is COSMIC's 250; stacked under them it
     // spans the row, its end label at the card padding.
     let width = if rtl {
-        250.0_f32.min(ui.available_width() * 0.5).max(120.0)
+        look.sizes
+            .settings_slider_width
+            .min(ui.available_width() * SLIDER_AVAILABLE_SHARE)
+            .max(look.sizes.combo_width)
     } else {
-        let end_width = end.map_or(0.0, |e| text_width(ui, e, 14.0) + look.xs);
-        (ui.available_width() - end_width).max(60.0)
+        let end_width = end.map_or(0.0, |e| text_width(ui, e, look.sizes.text_title) + look.xs);
+        (ui.available_width() - end_width).max(look.sizes.slider_min_width)
     };
 
     let span = range.1 - range.0;
@@ -3603,7 +3876,7 @@ fn cosmic_slider(
     slider = if step > 0.0 {
         slider.snap(step)
     } else {
-        slider.step(span / 20.0)
+        slider.step(span / DEFAULT_SLIDER_DIVISIONS)
     };
     let response = ui.add(slider);
     // The slider follows the pointer on press, before egui classifies the
@@ -3652,12 +3925,12 @@ fn chosen_label(row: &Value) -> &str {
 }
 
 /// A dropdown wide enough for any of its choices.
-fn dropdown_width(ui: &Ui, row: &Value) -> f32 {
+fn dropdown_width(ui: &Ui, row: &Value, look: &Look) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
     array(&row["choices"])
         .map(|c| text(c, "label"))
         .chain([chosen_label(row)])
-        .map(|label| text_width(ui, label, 14.0))
+        .map(|label| text_width(ui, label, look.sizes.text_title))
         .fold(0.0_f32, f32::max)
         + 3.0 * style.field_padding_x as f32
         + style.icon_width as f32
@@ -3676,14 +3949,20 @@ fn images(
     let count = options.len().max(1) as f32;
     let gap = look.xs;
     // Below three cells' width the images shrink to fit, never clip.
-    let cell = 191.0_f32
+    let cell = look
+        .sizes
+        .settings_preview_width
         .min((ui.available_width() - gap * (count - 1.0)) / count)
-        .max(1.0);
+        .max(MIN_PAINT_WIDTH);
     let total = cell * count + gap * (count - 1.0);
     let (area, _) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
-            100.0 + 30.0_f32.max(8.0 + text_height(ui, 14.0)),
+            look.sizes.settings_preview_height
+                + look
+                    .sizes
+                    .settings_preview_caption_height
+                    .max(look.sizes.space_md + text_height(ui, look.sizes.text_title)),
         ),
         Sense::hover(),
     );
@@ -3692,31 +3971,50 @@ fn images(
         let selected = option["value"] == row["value"];
         let text = text(option, "label").to_owned();
         let radius = match option["value"].as_str() {
-            Some("round") => 16.0,
-            Some("slightly_round") => 6.0,
+            Some("round") => look.sizes.settings_round_preview_radius,
+            Some("slightly_round") => look.sizes.settings_soft_preview_radius,
             _ => 0.0,
         };
         let rect = Rect::from_min_size(
             pos2(left + i as f32 * (cell + gap), area.min.y),
-            vec2(cell, 100.0),
+            vec2(cell, look.sizes.settings_preview_height),
         );
         let response = ui.interact(rect, ui.scope_id().with(("image", key, i)), Sense::click());
         ui.painter()
             .rect_filled(rect, Look::radius(look.r_s), look.window);
-        let window =
-            Rect::from_min_size(rect.min + vec2(cell * 0.17, 24.0), vec2(cell * 0.66, 60.0));
+        let window = Rect::from_min_size(
+            rect.min
+                + vec2(
+                    cell * IMAGE_WINDOW_INSET_SHARE,
+                    look.sizes.settings_image_window_top,
+                ),
+            vec2(
+                cell * IMAGE_WINDOW_WIDTH_SHARE,
+                look.sizes.settings_image_window_height,
+            ),
+        );
         ui.painter()
             .rect_filled(window, Look::radius(radius), look.card);
         ui.painter().rect_filled(
-            Rect::from_min_size(window.min + vec2(12.0, 14.0), vec2(48.0, 18.0)),
-            Look::radius(radius.min(9.0)),
+            Rect::from_min_size(
+                window.min
+                    + vec2(
+                        look.sizes.settings_image_sample_left,
+                        look.sizes.settings_image_sample_top,
+                    ),
+                vec2(
+                    look.sizes.settings_image_sample_width,
+                    look.sizes.settings_image_sample_height,
+                ),
+            ),
+            Look::radius(radius.min(look.sizes.settings_preview_sample_radius)),
             look.accent,
         );
         if selected {
             ui.painter().rect_stroke(
                 rect,
                 Look::radius(look.r_s),
-                Stroke::new(2.0, look.accent),
+                Stroke::new(look.sizes.focus_ring, look.accent),
                 StrokeKind::Inside,
             );
         }
@@ -3734,10 +4032,10 @@ fn images(
             );
         }
         ui.painter().text(
-            pos2(rect.center().x, rect.max.y + 8.0),
+            pos2(rect.center().x, rect.max.y + look.sizes.space_md),
             egui::Align2::CENTER_TOP,
             &text,
-            text_font(ui, 14.0),
+            text_font(ui, look.sizes.text_title),
             look.text,
         );
     }
@@ -3787,10 +4085,13 @@ fn colour_editor(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut V
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(text(row, "hex_label"))
-                .size(text_size(ui, 12.0))
+                .size(text_size(ui, look.sizes.text_small))
                 .color(look.text),
         );
-        let edit = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
+        let edit = ui.add(
+            toolkit::field::text_edit(&mut value, "", look.sizes.settings_hex_width)
+                .id_salt(hex_id),
+        );
         if edit.changed() {
             ui.data_mut(|d| d.insert_temp(hex_id, value.clone()));
         }
@@ -3855,10 +4156,13 @@ fn colour_adder(ui: &mut Ui, id: &str, row: &Value, look: &Look, events: &mut Ve
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(text(row, "hex_label"))
-                .size(text_size(ui, 12.0))
+                .size(text_size(ui, look.sizes.text_small))
                 .color(look.text),
         );
-        let r = ui.add(toolkit::field::text_edit(&mut value, "", 120.0).id_salt(hex_id));
+        let r = ui.add(
+            toolkit::field::text_edit(&mut value, "", look.sizes.settings_hex_width)
+                .id_salt(hex_id),
+        );
         if r.changed() {
             ui.data_mut(|d| {
                 d.insert_temp(hex_id, value.clone());
@@ -3903,17 +4207,19 @@ fn cosmic_icon_button(
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), sense);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(look.sizes.control_small), sense);
     let ink = if response.hovered() && enabled {
         let (fill, button) = look.layer(look.button_hover);
-        ui.painter().circle_filled(rect.center(), 12.0, fill);
+        ui.painter()
+            .circle_filled(rect.center(), look.sizes.control_small / 2.0, fill);
         button.value
     } else if enabled {
         look.value
     } else {
         look.faded(look.value, 0.5)
     };
-    toolkit::button::paint_icon(ui, icon, rect.center(), 16.0, ink);
+    toolkit::button::paint_icon(ui, icon, rect.center(), look.sizes.icon_small, ink);
     focus_ring(ui, &response, rect, look.r_xl, look);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     response
@@ -3925,6 +4231,69 @@ mod look_tests {
     use design::family::style::StyleColour;
     use design::{Contrast, DesignContext, Mode, Scheme};
     use toolkit::Theme;
+
+    #[test]
+    fn prefs_geometry_at_each_density() {
+        for (density, row_height, row_pad, button_height, child_height) in [
+            ("compact", 40.0, 16.0, 24.0, 56.0),
+            ("standard", 48.0, 24.0, 32.0, 72.0),
+            ("spacious", 56.0, 32.0, 48.0, 88.0),
+        ] {
+            let ctx = egui::Context::default();
+            let theme = Theme::embedded();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let value = json!({
+                "title": "Appearance",
+                "settings": {"appearance.density": density},
+                "children": [{"id":"child", "title":"Child page"}],
+                "sections": [
+                    {"rows": [
+                        {"id":"info", "title":"Info", "kind":"info"},
+                        {"id":"swatches", "title":"Colour", "kind":"swatches", "choices":[
+                            {"value":"blue", "colour":"#336699"},
+                            {"value":"red", "colour":"#993333"}
+                        ]}
+                    ]},
+                    {"standalone":true, "rows":[{"id":"save", "title":"Save"}]}
+                ]
+            });
+            let look = Look::of(&theme, &value["settings"]);
+            let mut geometry = BTreeMap::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "prefs", &value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            let child = geometry["prefs.child.child"];
+            let info = geometry["prefs.row.info"];
+            let swatches = geometry["prefs.row.swatches"];
+            let chip = geometry["prefs.row.swatches.choice.0"];
+            let second = geometry["prefs.row.swatches.choice.1"];
+            for (name, actual, expected) in [
+                ("density row height", look.row_height(), row_height),
+                ("row side padding", chip.left() - swatches.left(), row_pad),
+                (
+                    "standalone button",
+                    geometry["prefs.row.save"].height(),
+                    button_height,
+                ),
+                ("page width", child.width(), 800.0),
+                ("child card height", child.height(), child_height),
+                ("info card height", info.height(), 40.0),
+                ("card row gap", swatches.top() - info.bottom(), 1.0),
+                ("swatch width", chip.width(), 48.0),
+                ("swatch height", chip.height(), 48.0),
+                ("swatch gap", second.left() - chip.right(), row_pad),
+            ] {
+                assert_eq!(actual, expected, "{density} {name}");
+            }
+        }
+    }
 
     fn with_text(colour: Color32) -> Theme {
         tuned(Mode::Dark, &[("text", colour)])
