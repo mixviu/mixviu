@@ -900,7 +900,10 @@ impl<'a> DataTable<'a> {
                                     state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
                                     if let Some(anchor) = &state.anchor {
                                         header_ui.ctx().data_mut(|data| {
-                                            data.insert_temp(viewport_id.with("range"), anchor.clone())
+                                            data.insert_temp(
+                                                viewport_id.with("range"),
+                                                anchor.clone(),
+                                            )
                                         });
                                     }
                                 }
