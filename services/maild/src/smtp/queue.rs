@@ -330,7 +330,8 @@ pub async fn enqueue_submission(
 /// Taken after a panic too: every change is one insert or remove, and a guard
 /// that is dropped while unwinding must not stop the process.
 fn first_attempts(ids: &Mutex<BTreeSet<i64>>) -> std::sync::MutexGuard<'_, BTreeSet<i64>> {
-    ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    ids.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Created inside the enqueue transaction and carried with the work across
