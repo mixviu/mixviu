@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- rows are live only. shown survives the session, including dismissals.
+fn fresh($shown = {})
+  return {rows: {}, shown: $shown, first: true, more: false, delay: nil}
+end
+
+fn snapshot($a, $page, $now, $followup = false)
+  $partial = $page.pending == true
+  $a.delay = nil
+  if $partial and len($page.list) == 0 then return $a end
+  if $partial and not $followup then $a.delay = 60 end
+  $rows = if $partial then $a.rows else {} end
+  $shown = if $partial then $a.shown else {} end
+  for $r in $page.list
+    $key = json_encode([$r.id, $r.due])
+    $rows[$key] = $r
+    $mode = $a.shown[$key] ?? "ready"
+    if $a.first and $mode == "ready" and date_parse($r.due) < $now - 3600 then $mode = "old" end
+    $shown[$key] = $mode
+  end
+  $a.rows = $rows
+  $a.shown = $shown
+  $a.more = $page.more == true or ($partial and $a.more)
+  $a.first = $partial
+  return $a
+end
+
+fn plain($text, $limit)
+  if type($text) != "string" then return "" end
+  return slice(trim(re_replace($text, '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+', " ")), 0, $limit)
+end
+
+fn card($row, $more, $failed)
+  $title = plain($row.title, 120)
+  $parts = []
+  if $failed then push($parts, "Couldn't mark as seen.") end
+  if $row.limited != true then
+    $start = $row.start ?? {}
+    $when = $start.local ?? $start.date
+    if $when == nil then $when = date_format(date_parse($row.due), "%Y-%m-%d %H:%M") end
+    push($parts, plain(replace($when, "T", " "), 32))
+  end
+  $place = plain($row.place, 240)
+  if $place != "" then push($parts, $place) end
+  if $more then push($parts, "and others") end
+  return {summary: if $title == "" then "Calendar alarm" else $title end,
+    body: join($parts, " · "), actions: [{id: "seen", label: "Seen"}]}
+end
+
+fn total($n, $label, $more)
+  return {summary: to_string($n) .. $label .. (if $n == 1 then "" else "s" end),
+    body: if $more then "and others" else "" end, actions: []}
+end
+
+-- One budget across all accounts. Keep current slots before filling vacancies.
+-- A card's key is independent of its text and of notifyd's sequence number.
+fn plan($accounts, $open, $slots = 3)
+  $keep = []
+  $queue = []
+  $old = []
+  $more = false
+  for $id in keys($accounts)
+    $a = $accounts[$id]
+    $more = $more or $a.more
+    for $pair in keys($a.shown)
+      $key = $id .. "/" .. $pair
+      $mode = $a.shown[$pair]
+      if $mode == "quiet" then continue end
+      if $mode == "old" then
+        push($old, $key)
+      elif $open[$key] != nil then
+        push($keep, $key)
+      elif $a.rows[$pair] != nil then
+        push($queue, $key)
+      end
+    end
+  end
+  $want = {}
+  $rest = []
+  for $key in concat($keep, $queue)
+    if $slots <= 0 then
+      push($rest, $key)
+      continue
+    end
+    $slots = $slots - 1
+    $id = split($key, "/")[0]
+    $pair = substr($key, len($id) + 1)
+    $a = $accounts[$id]
+    $want[$key] = {members: [$key]}
+    if $open[$key] == nil then
+      $want[$key].post = card($a.rows[$pair], $a.more, $a.shown[$pair] == "failed")
+    end
+  end
+  if len($old) > 0 then $want.old = {members: $old, post: total(len($old), " overdue alarm", $more)} end
+  if len($rest) > 0 then $want.rest = {members: $rest, post: total(len($rest), " more alarm", $more)} end
+  $close = []
+  for $key in keys($open)
+    if $want[$key] == nil or (contains(["old", "rest"], $key) and not deep_eq($open[$key].post, $want[$key].post)) then
+      push($close, $key)
+    else
+      $want[$key].post = nil
+    end
+  end
+  return {want: $want, close: $close}
+end

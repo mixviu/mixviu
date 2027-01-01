@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn assert($ok)
+  if not $ok then raise("FAILED", "unexpected card plan") end
+end
+$c = require("../scripts/lib/cards.mix")
+$now = date_parse("2027-01-02T01:00:00Z")
+$r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", start: {local: "2027-01-02T11:30:00"}}
+$past = merge($r, {due: "2027-01-01T23:59:59Z"})
+$p = {list: [$r, $past, merge($past, {id: "y"})]}
+$a = $c.snapshot($c.fresh(), $p, $now)
+$plan = $c.plan({a: $a}, {})
+$key = keys($plan.want)[0]
+$one = $plan.want[$key].post
+assert(len(keys($plan.want)) == 2 and $plan.want.old.post.summary == "2 overdue alarms")
+assert($one.summary == "Meeting" and $one.body == "2027-01-02 11:30:00 · Office")
+assert(deep_eq($one.actions, [{id: "seen", label: "Seen"}]))
+$again = $c.snapshot($a, $p, $now + 6000)
+$same = $c.plan({a: $again}, $plan.want)
+assert(len($same.close) == 0 and all(values($same.want), fn($v) = $v.post == nil))
+$empty = $c.snapshot($again, {pending: true, list: []}, $now)
+assert($empty.delay == nil and len(keys($empty.rows)) == 3)
+$partial = $c.snapshot($empty, {pending: true, list: [$r]}, $now)
+assert($partial.delay == 60 and len(keys($partial.rows)) == 3)
+assert($c.snapshot($partial, {pending: true, list: [$r]}, $now, true).delay == nil)
+$gone = $c.snapshot($partial, {list: []}, $now)
+assert(len(keys($gone.shown)) == 0 and len($c.plan({a: $gone}, $plan.want).close) == 2)
+assert(len(keys($c.plan({a: $c.snapshot($gone, $p, $now)}, {}).want)) == 3)
+$bad = merge($r, {title: "\nGo\0" .. repeat("🙂", 140), limited: true, place: "Room\t1\nhttps://example.org"})
+$text = $c.card($bad, true, false)
+assert(len($text.summary) == 120 and starts_with($text.summary, "Go "))
+assert($text.body == "Room 1 https://example.org · and others" and deep_eq($text.actions, $one.actions))
+assert(len(keys($text)) == 3)
+assert(contains($c.card(merge($r, {start: nil}), false, true).body, date_format($now - 3600, "%Y-%m-%d %H:%M")))
+assert(deep_eq($c.card(merge($r, {action: "AUDIO"}), false, false), $one))
+$two = $c.snapshot($c.fresh(), {list: [$r, merge($r, {id: "z"})]}, $now)
+$many = {a: $two, b: $two, c: $two}
+$full = $c.plan($many, {})
+assert(len(keys($full.want)) == 4 and $full.want.rest.post.summary == "3 more alarms" and len($full.want.rest.post.actions) == 0)
+$many.a.shown[keys($two.shown)[0]] = "quiet"
+$next = $c.plan($many, delete($full.want, $key))
+assert($next.want.rest.post.summary == "2 more alarms" and $next.close[0] == "rest")
+assert($next.want[$full.want.rest.members[0]].post.actions[0].id == "seen")
+print("PASS alarm snapshots, local text, pending reads and desk slots")
