@@ -150,15 +150,12 @@ end
 fn picked($option) return {outcome: "selected", optionId: $option} end
 $yes = told($card.state, $card, picked("accept"))
 check("codex: Allow accepts this one call", $yes.id == 0 and $yes.result.action == "accept" and $yes.result._meta == nil)
-check("codex: Allow for this session says so to codex", deep_eq(told($card.state, $card, picked("acceptForSession")).result, {action: "accept", content: {}, _meta: {persist: "session"}}))
+check("codex: a tool call is never allowed for longer than once", deep_eq(map($q.options ?? [], fn($o) = $o.optionId), ["accept", "decline"]) and deep_eq(told($card.state, $card, picked("acceptForSession")).result, {action: "decline"}))
 check("codex: Deny declines the call", deep_eq(told($card.state, $card, picked("decline")).result, {action: "decline"}))
 check("codex: an unknown option declines the call", deep_eq(told($card.state, $card, picked("always")).result, {action: "decline"}))
 $stopping = $card.state
 $stopping.cancelling = true
 check("codex: a stop cancels the open question", deep_eq(told($stopping, $card, {outcome: "cancelled"}).result, {action: "cancel"}))
-$once = $ask
-$once.params._meta = delete($once.params._meta, "persist")
-check("codex: without persist, only this one call can be allowed", deep_eq(map(((($dcx.ingress($st0, json_encode($once)).msgs[0] ?? {}).params ?? {}).options ?? []), fn($o) = $o.optionId), ["accept", "decline"]))
 -- A server's own question to the person is no tool approval.
 $form = $ask
 $form.params._meta = nil

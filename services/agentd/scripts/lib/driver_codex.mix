@@ -106,10 +106,10 @@ fn _mcp_names($p)
 end
 
 -- Codex asks about an MCP tool with an elicitation, which has its own answers.
+-- An accept is for this one call: a longer one would need _meta.persist.
 fn tool_answer($decision)
   if $decision == "accept" then return {action: "accept", content: {}} end
-  if $decision == "acceptForSession" then return {action: "accept", content: {}, _meta: {persist: "session"}} end
-  return {action: $decision}
+  return {action: if $decision == "cancel" then "cancel" else "decline" end}
 end
 
 fn egress($st, $f)
@@ -229,8 +229,7 @@ end
 -- own. Only the ones that codex marks as its question about a call are approvals.
 fn _tool_approval($st, $m)
   $t = $m.params._meta
-  $options = if contains($t.persist ?? [], "session") then $PERMISSION_OPTIONS
-    else filter($PERMISSION_OPTIONS, fn($o) = $o.optionId != "acceptForSession") end
+  $options = filter($PERMISSION_OPTIONS, fn($o) = $o.kind != "allow_always")
   $title = "Use " .. to_string($m.params.serverName) .. "." .. to_string($t.tool_name) .. ": " .. json_encode($t.tool_params ?? {})
   return _approval($st, $m, "other", $title, true, $options)
 end
