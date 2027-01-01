@@ -100,7 +100,7 @@ fn collect()
   if $good then $state.catalogue = $rel.value end
   $catalogue = $state.catalogue
   -- No answer in time (20) is what an install by any other program looks like.
-  $note = if $good then "" elif $rel.rc == 20 then "releasesd has not answered yet: it may be busy with an install" else "App catalogue unavailable: releasesd is not answering" end
+  $note = if $good then "" elif $rel.rc == 20 then "No answer from releasesd: it may be busy, for example with an install" else "App catalogue unavailable: releasesd did not give the list" end
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   $missed = false
