@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::key::{self, Creation, InvalidKey, Key};
 use crate::db::{Db, changelog};
 use crate::mailstore::{MailStore, SqliteMailStore};
 use crate::smtp::{envelope::valid_address, queue};
@@ -165,6 +166,7 @@ fn invalid_time() -> Rejected {
 }
 
 struct Hold {
+    key: Key,
     id: Uuid,
     email: Uuid,
     identity: String,
@@ -371,6 +373,7 @@ async fn prepare(
         .into());
     }
     Ok(Hold {
+        key: Key::default(),
         id: Uuid::new_v4(),
         email,
         identity,
@@ -680,10 +683,10 @@ fn insert(
     let id = hold.id.to_string();
     let send_at = utc_date(hold.due);
     tx.execute(
-        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status,authenticated)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',1)",
+        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status,authenticated,submission_key,payload_hash)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',1,?8,?9)",
         params![id, account, hold.email.to_string(), hold.identity, hold.from,
-            serde_json::to_string(&hold.recipients)?, send_at],
+            serde_json::to_string(&hold.recipients)?, send_at, hold.key.value, hold.key.hash],
     )?;
     tx.execute(
         "INSERT INTO scheduled_submissions(id,account_id,due_ms,snapshot,filing,parameters,thread_id)
@@ -701,6 +704,9 @@ fn insert(
 }
 
 fn set_error(error: anyhow::Error) -> Value {
+    if let Some(error) = error.downcast_ref::<InvalidKey>() {
+        return error.response();
+    }
     if let Some(Rejected(value)) = error.downcast_ref() {
         return value.clone();
     }
@@ -798,17 +804,31 @@ pub(in crate::jmap) async fn set(
             .get(&key)
             .cloned()
             .unwrap_or_else(|| Ok(filing(&args, &key)));
-        let hold = match filing {
-            Ok(filing) => {
-                prepare(db, store, aliases, account, &obj, filing, replacement, now).await
+        let object = &obj;
+        let result = key::create(db, account, object, |token| async move {
+            let hold = match filing {
+                Ok(filing) => {
+                    prepare(db, store, aliases, account, object, filing, replacement, now).await
+                }
+                Err(property) => Err(Rejected(json!({
+                    "type":"invalidProperties","properties":[property]
+                }))
+                .into()),
+            };
+            let hold = hold.map(|mut hold| {
+                hold.key = token;
+                hold
+            });
+            commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await
+        }).await;
+        match result {
+            Ok(Creation::Replay(answer)) => {
+                created.insert(key, answer);
+                if let Some(id) = replacement {
+                    not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"A replay cannot replace another submission"}));
+                }
             }
-            Err(property) => Err(Rejected(json!({
-                "type":"invalidProperties","properties":[property]
-            }))
-            .into()),
-        };
-        match commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await {
-            Ok(Ok((result, state))) => {
+            Ok(Creation::Fresh(Ok((result, state)))) => {
                 created.insert(key, result);
                 last_write = Some(state);
                 if let Some(id) = replacement {
@@ -816,7 +836,7 @@ pub(in crate::jmap) async fn set(
                 }
                 db.scheduled_wake.notify_one();
             }
-            Ok(Err((id, error))) => {
+            Ok(Creation::Fresh(Err((id, error)))) => {
                 not_updated.insert(id.to_string(), error);
                 not_created.insert(key, json!({"type":"forbiddenToSend","description":"Original submission could not be canceled"}));
             }

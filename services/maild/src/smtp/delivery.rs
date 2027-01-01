@@ -557,6 +557,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
 
     for entry in entries {
         let _delivery = queue::DELIVERY_LOCK.lock().await;
+        if !queue::ready_after_inline(&state.db, &entry).await? {
+            continue;
+        }
         // Cancellation may have retired a row after fetch_ready took its snapshot.
         if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
             queue::mark_delivered(&state.db.conn, entry.id).await?;
@@ -608,6 +611,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                                 hash,
                                 &entry.from_addr,
                                 &local_pending[0],
+                                entry.id,
                                 submitter,
                             )
                             .await

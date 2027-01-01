@@ -157,6 +157,7 @@ pub async fn cancel(
     let conn = db.conn.clone();
     let root = store.mds().blobs_root();
     let actor = actor.to_string();
+    drop(INLINE_DELIVERY.write().await);
     let cancelled = tokio::task::spawn_blocking(move || -> Result<bool> {
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
@@ -279,25 +280,52 @@ pub async fn enqueue_submission(
     enqueue_message(db, from_addr, to_addrs, blob_hash, Some(submission)).await
 }
 
-pub(crate) fn enqueue_local(
-    tx: &rusqlite::Transaction<'_>,
-    from_addr: &str,
-    recipient: &str,
-    target: &str,
-    account_id: i32,
-    blob_hash: BlobHash,
-    submission: Uuid,
-    error: &str,
-) -> Result<i64> {
-    enqueue_entry(
-        tx,
-        from_addr,
-        &[recipient.to_string()],
-        blob_hash,
-        Some(submission),
-        Some((account_id, target)),
-        Some(error),
-    )
+// Immediate submissions may file concurrently. A worker that already fetched
+// one of their rows waits for the first attempt before checking its snapshot.
+// Never make the submitter wait on the remote SMTP delivery lock.
+pub(crate) static INLINE_DELIVERY: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+pub(crate) async fn ready_after_inline(db: &Db, entry: &QueueEntry) -> Result<bool> {
+    if entry.local_account_id.is_none() || entry.attempts != 0 {
+        return Ok(true);
+    }
+    drop(INLINE_DELIVERY.write().await);
+    let id = entry.id;
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1 AND attempts=0)",
+            [id],
+            |row| row.get(0),
+        )?)
+    })
+    .await?
+}
+
+pub(crate) async fn finish_inline(db: &Db, id: i64, reply: Option<&'static str>) -> Result<()> {
+    enqueue_transaction(db, move |tx| {
+        let (status, reply) = match reply {
+            Some(reply) => ("delivered", reply),
+            None => ("deferred", LOCAL_DEFERRED_REPLY),
+        };
+        tx.execute(
+            "UPDATE smtp_delivery SET status=?2,last_reply=?3,updated_at=datetime('now')
+             WHERE queue_id=?1 AND status='queued'",
+            params![id, status, reply],
+        )?;
+        if status == "delivered" {
+            tx.execute("DELETE FROM smtp_queue WHERE id=?1", [id])?;
+        } else {
+            tx.execute(
+                "UPDATE smtp_queue SET attempts=1,next_retry=datetime('now','+1 minute'),last_error=?2
+                 WHERE id=?1",
+                params![id, reply],
+            )?;
+        }
+        Ok(((), false))
+    })
+    .await
 }
 
 async fn enqueue_message(
@@ -775,6 +803,7 @@ pub(crate) const IO_REPLY: &str = "451 4.3.0 The message could not be read from 
 pub(crate) const IO_FAILED_REPLY: &str = "554 5.3.0 The message could not be read from the store";
 
 /// The same local delivery operation serves initial submission and queue retries.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn deliver_local(
     db: &crate::db::Db,
     store: &Arc<crate::mailstore::SqliteMailStore>,
@@ -782,6 +811,7 @@ pub(crate) async fn deliver_local(
     blob_hash: BlobHash,
     from: &str,
     to: &str,
+    queue_id: i64,
     submitter: Option<super::inbound::LocalSubmitter<'_>>,
 ) -> Result<&'static str> {
     use mds::Mds;
@@ -790,7 +820,8 @@ pub(crate) async fn deliver_local(
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    deliver_local_bytes(db, store, &account, &data, from, to, None, submitter).await
+    let attempt = crate::sieve::delivery::ScheduledAttempt::new(queue_id);
+    deliver_local_bytes(db, store, &account, &data, from, to, Some(attempt), submitter).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1132,7 +1163,7 @@ mod cleanup_regressions {
             vec![fresh],
             "terminal local recipients must not starve fresh local work"
         );
-        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org", None).await?;
+        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org", fresh, None).await?;
         recipient_result(
             &db.conn,
             fresh,

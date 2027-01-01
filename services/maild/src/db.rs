@@ -190,6 +190,21 @@ impl Db {
                          WHERE id IN (SELECT id FROM scheduled_submissions);",
                     )?;
                 }
+                let has_key: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_submissions') WHERE name='submission_key')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_key {
+                    tx.execute_batch(
+                        "ALTER TABLE email_submissions ADD COLUMN submission_key TEXT;
+                         ALTER TABLE email_submissions ADD COLUMN payload_hash TEXT;",
+                    )?;
+                }
+                tx.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_submission_key
+                     ON email_submissions(account_id,submission_key) WHERE submission_key IS NOT NULL",
+                )?;
                 tx.commit()?;
             }
             // : smtp_queue.blob_hash column for CAS BlobHash
@@ -801,6 +816,8 @@ CREATE TABLE IF NOT EXISTS email_submissions (
     email_id        TEXT NOT NULL,
     identity_id     TEXT,
     authenticated   INTEGER NOT NULL DEFAULT 0,
+    submission_key  TEXT,
+    payload_hash    TEXT,
     envelope_from   TEXT NOT NULL,
     envelope_to     TEXT NOT NULL DEFAULT '[]',
     send_at         TEXT NOT NULL DEFAULT (datetime('now')),

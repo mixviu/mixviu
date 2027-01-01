@@ -202,6 +202,27 @@ download may take ten minutes and the time that the bytes sent so far need at
 minutes. The client can go on with a range. Until a download ends, its file
 counts in the account's share, also when it has been deleted.
 
+## Retrying an EmailSubmission
+
+An `EmailSubmission/set` create may include `https://mixviu.ai/jmap/mail:key`,
+a case-sensitive string of 1 to 128 visible ASCII characters (`!` through
+`~`). Use one key per send per account. Retry with the same `emailId`,
+`identityId`, envelope (including hold parameters) and `sendAt`. A change
+returns `invalidProperties` naming the key. A refused create leaves it free.
+
+A retry returns the original create result even after the draft is gone or
+a hold has been released or cancelled. It costs no send allowance and repeats
+no filing actions. Ask for the key by name in `EmailSubmission/get` and use
+`undoStatus` and `deliveryStatus` there for the current outcome. Acceptance
+means maild has durable work for the recipients. Immediate local deliveries
+run before the reply and any deferred work resumes from the queue.
+
+The key expires with the submission. Deleting the account removes its rows.
+The delivery worker sweeps finished submissions after their receipts, history
+and pending work have cleared (`delivery_retention_days` defaults to 30,
+zero disables age-based removal). Cancelling a hold also trims cancelled
+submissions to the latest 200 per account.
+
 ## Ingress authentication
 
 Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`

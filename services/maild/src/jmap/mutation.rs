@@ -191,6 +191,7 @@ pub(super) async fn call(
     base.as_object_mut().unwrap().remove("ifInState");
     let mut pending = creates;
     let mut submission_emails = HashMap::new();
+    let mut replayed = std::collections::HashSet::new();
     while !pending.is_empty() {
         // Mailbox creates may depend on a sibling that sorts later in JSON.
         let ready = pending
@@ -251,12 +252,27 @@ pub(super) async fn call(
                 HashMap::from([(key.clone(), filing)]),
             )
             .await?
+        } else if method == "EmailSubmission/set" {
+            let (result, fresh) = super::submission::set_immediate(
+                &state.db,
+                &state.mailstore,
+                &state.aliases_runtime,
+                account,
+                call,
+            )
+            .await?;
+            if !fresh.contains(&key) {
+                replayed.insert(format!("#{key}"));
+            }
+            result
         } else {
             invoke(state, account, method, call).await?
         };
         if let Some(id) = result["created"][&key]["id"].as_str() {
             ids.insert(key.clone(), id.to_owned());
-            if method == "EmailSubmission/set" && result["created"][&key]["undoStatus"] != "pending"
+            if method == "EmailSubmission/set"
+                && result["created"][&key]["undoStatus"] != "pending"
+                && !replayed.contains(&format!("#{key}"))
             {
                 submission_emails.insert(id.to_owned(), entry["emailId"].clone());
             }
@@ -325,7 +341,8 @@ pub(super) async fn call(
         let mut errors = json!({});
         if let Some(entries) = args.get("onSuccessUpdateEmail").and_then(Value::as_object) {
             for (key, patch) in entries {
-                if let Some(id) = resolve_id(key, ids)
+                if !replayed.contains(key)
+                    && let Some(id) = resolve_id(key, ids)
                     && let Some(email) = submission_emails.get(&id).and_then(Value::as_str)
                 {
                     let mut patch = patch.clone();
@@ -346,7 +363,8 @@ pub(super) async fn call(
         }
         if let Some(entries) = args.get("onSuccessDestroyEmail").and_then(Value::as_array) {
             for key in entries.iter().filter_map(Value::as_str) {
-                if let Some(id) = resolve_id(key, ids)
+                if !replayed.contains(key)
+                    && let Some(id) = resolve_id(key, ids)
                     && let Some(email) = submission_emails.get(&id)
                 {
                     destroy.push(email.clone());
