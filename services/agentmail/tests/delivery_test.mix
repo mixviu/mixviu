@@ -19,6 +19,12 @@ fn decision($id)
   if $mode == "missing" and $id == "c" then return delete($e,$R.VERIFIED) end
   if $mode == "replay" then $e.to = [{email:$eve}] end
   if $mode == "stranger" then $e[$R.VERIFIED] = nil end
+  if $mode == "all" then
+    $e.to = [{email:$me},{name:"Bob",email:"Bob@example.test"}]
+    $e.cc = [{email:$alias},{email:upper($ann)},{email:$me},{email:"bob@example.test"},{email:$eve}]
+    $e.replyTo = [{email:"other@example.test"}]
+    $e.bcc = $e.replyTo
+  end
   if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
   if $mode == "quoted" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}],keywords:$keywords} end
   if $mode == "junk" then $e.mailboxIds = {j:true} end
@@ -436,6 +442,25 @@ $next = $M.fresh_mail($box,scan_state($copies),$book,false,$copies.items,$copies
 $wake = $R.next_wake([$ann],$me,$next.items,$limits,[$ann],$plan.recent)
 check("the next batch finds a genuine person mail after copies",
   deep_eq($bodies,[["new"]]) and $wake.lines[0].mail == "new" and $wake.lines[0].person)
+$mode = "all"
+$reply = {act:"mail.reply",key:"mail:a",text:"yes",all:true}
+$bob = "bob@example.test"
+$calls = []
+$dest = $M.destination($box,$reply)
+check("request both recipient lists",contains($calls[0][1].properties,"to") and contains($calls[0][1].properties,"cc"))
+check("one permission check covers everyone",$R.validate_tool("do",$reply) and deep_eq($dest.to,[$ann,$bob,$eve]))
+check("stranger in Cc",$R.permission($reply.act,$dest.to,[$ann],[$ann,$bob],false) == "CONTACTS")
+check("contact outside persons",$R.permission($reply.act,$dest.to,[$ann,$bob],$dest.to,true) == "STRANGER")
+$calls = []
+$M.draft_mail($box,$reply,$dest)
+$message = $calls[0][1].create.a
+check("sender only in To, distinct others in Cc",deep_eq($message.to,[{email:$ann}]) and deep_eq($message.cc,[{email:$bob},{email:$eve}]) and $message.bcc == nil)
+$plain = delete($reply,"all")
+check("one reply goal",deep_eq($M.destination($box,$plain).to,[$ann]) and $R.goal($plain) == $R.goal($reply) and $R.action_payload($plain) == $R.action_payload($reply))
+$read = $M.read_item($box,{key:"mail:a"},[$ann])
+$ids = ["a"]
+$wake = $M.fresh_mail($box,$initial,$book,true)
+check("names and aliases absent from wake and read",deep_eq($read.value.others,[$bob,$eve]) and deep_eq($wake.items[0].others,$read.value.others))
 $mode = "held"
 $rows = $M.read_item($box,{side:"ahead"},[]).value.rows
 check("ahead shows only safe fields",deep_eq($rows,[{key:"mail:draft",at:123,title:"hello",who:[{email:$ann}]},{key:"mail:limited",at:123}]))

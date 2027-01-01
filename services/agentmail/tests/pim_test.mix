@@ -94,6 +94,17 @@ check("verified stranger reply",not allowed("mail.reply",$R.reply_to(signed($eve
 check("no verified reply",not allowed("mail.reply",$R.reply_to($e)))
 $draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$good)
 check("ignore Reply-To",deep_eq($draft.to,[{email:$ann}]) and not contains(json_encode($draft),$eve) and deep_eq($draft.inReplyTo,$good.messageId))
+check("alone is a plain reply",deep_eq($R.reply_to($good,[$me]),[$ann]) and not has_key($R.plain_mail($good,[$me]),"others") and $draft.cc == nil)
+$many = $good
+$many.cc = concat([{email:"not an address"},{email:nil}],map(range(1,21),fn($i) = {name:"private",email:to_string($i) .. "@example.test"}))
+$many.subject = repeat("x",16384)
+$all = $R.reply_to($many,[$me])
+check("unreadable refuses all",$R.permission("mail.reply",$all,[],filter($all,fn($p) = $p != nil),false) == "CONTACTS")
+$one = batch([$R.wake_mail($many,[$me])]).lines[0]
+check("display cap counts unreadable",len($one.others) == 20 and $one.others_left == 3 and $one.others[0] == "1@example.test")
+check("addresses reduce text allowance",byte_length($one.subject) + byte_length(join($one.others,"")) < 16384 and $R.item_bytes($one) == 16384)
+$many.cc = slice($many.cc,2)
+check("all recipients beyond display cap",len($R.reply_to($many,[$me])) == 22)
 $odd = merge($good,{messageId:["new@example.test"],references:["a@example.test","x@[192.0.2.1]","no-at","b c@example.test",repeat("l",900) .. "@example.test"],subject:repeat("é",150)})
 $draft = $R.compose($me,"d",$R.reply_to($good),{text:"yes"},$odd)
 check("an id or subject the server refuses can't stop a reply",deep_eq($draft.references,["a@example.test","new@example.test"])
@@ -135,7 +146,7 @@ end
 for $extra in [{bcc:[$eve]},{cc:[$eve]},{attachments:[]},{forward:true},{html:"x"},{at:"later"},{unknown:true}]
   check("closed send",invalid("do",merge($send,$extra)))
 end
-check("no reply-all",invalid("do",{act:"mail.reply",key:"mail:1",text:"yes",all:true}))
+check("reply-all takes a boolean",invalid("do",{act:"mail.reply",key:"mail:1",text:"yes",all:"true"}))
 check("no contact writes",invalid("do",{act:"contacts.add",email:$eve}))
 check("no guests or email alarm",invalid("do",merge($event,{guests:[$eve]})) and invalid("do",merge($event,{alarm:"EMAIL"})))
 for $bad in [{},{title:""},{title:"hi\nthere"},{title:"meeting",start:$event.start},{end:$event.end},{start:$event.end,end:$event.start},{title:"hi",place:"here"}]

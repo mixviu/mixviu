@@ -419,8 +419,11 @@ end
 fn destination($box, $b)
   if $b.act == "mail.reply" then
     if not $box.verification then return {to: []} end
-    $e = email_one($box, $R.key_id($b.key), ["id","subject","messageId","references"])
-    return {to: $R.reply_to($e), original: $e}
+    $props = ["id","subject","messageId","references"]
+    if $b.all then $props = concat($props,["to","cc"]) end
+    $e = email_one($box, $R.key_id($b.key), $props)
+    $own = if $b.all then identities($box) else nil end
+    return {to: $R.reply_to($e,$own), original: $e}
   end
   if $b.chat != nil then return {to: $R.targets(one($box,"Chat/get",$b.chat))} end
   return {to: $R.as_list($b.to ?? [])}
@@ -550,7 +553,7 @@ fn mail_body($box,$id,$source,$own,$contacts)
   if not has_key($body,$R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
   if not deep_eq($body[$R.VERIFIED],$source) then raise("MAILD","Email/get: senderChanged") end
   if not $R.mail_wakes($body,$box,$own,$contacts) then return nil end
-  return $R.wake_mail($body)
+  return $R.wake_mail($body,$own)
 end
 
 -- The stubs keep the wake's ordering and person budget, with zero text
@@ -768,12 +771,13 @@ fn read_item($box, $b, $contacts)
     return {value: $item.item, stranger: $R.stranger_event($item.item,$contacts,identities($box))}
   end
   $e = email_one($box, $id, unique(concat($BODY, $SOURCE, ["threadId"])), true)
-  $mail = $R.plain_mail($e)
+  $own = identities($box)
+  $mail = $R.plain_mail($e,$own)
   $mail.thread = [$b.key]
   if $e.threadId != nil then
     $mail.thread = map(one($box,"Thread/get",$e.threadId).emailIds, fn($i) = "mail:" .. $i)
   end
-  return {value: $mail, stranger: not $R.trusted_mail($e,$box,identities($box),$contacts)}
+  return {value: $mail, stranger: not $R.trusted_mail($e,$box,$own,$contacts)}
 end
 
 fn rejected($name, $error)
@@ -803,11 +807,11 @@ fn draft_mail($box,$b,$dest)
   end
   $id = (($draft.created ?? {}).a ?? {}).id
   if type($id) != "string" or $id == "" then return rejected("Email/set",($draft.notCreated ?? {}).a) end
-  $result = {email:$id}
+  $attempt = {email:$id}
   if $b.at != nil then
-    $result.envelope = {mailFrom:{email:$box.address,parameters:{HOLDUNTIL:$b.at}},rcptTo:$e.to}
+    $attempt.envelope = {mailFrom:{email:$box.address,parameters:{HOLDUNTIL:$b.at}},rcptTo:$e.to}
   end
-  return $result
+  return $attempt
 end
 
 -- Only a receipt settles a repeat at once. A refusal says that maild had not

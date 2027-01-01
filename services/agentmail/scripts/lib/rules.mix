@@ -50,6 +50,7 @@ fn check_conf($c)
 end
 
 fn _address($a) = type($a) == "string" and re_match($a, "^[^@# ]+@[^@# ]+$")
+fn recipient($p) = _address($p) and not re_match($p, '[\s,;<>\x00]')
 
 -- The full address, or the first part of it, as a word.
 fn names($text, $address)
@@ -267,7 +268,26 @@ fn mail_wakes($e, $box, $identities, $contacts)
   return true
 end
 
-fn plain_mail($e)
+-- Keep a placeholder for every unreadable recipient. It counts in a read
+-- and fails the same permission check as an invalid chat member.
+fn other_recipients($e,$own,$from)
+  $out = []
+  $seen = {}
+  for $p in concat($e.to ?? [],$e.cc ?? [])
+    $email = if type($p) == "map" then $p.email else nil end
+    if not recipient($email) then
+      push($out,nil)
+      continue
+    end
+    $email = lower($email)
+    if $email == $from or is_person($own,$email) or $seen[$email] then continue end
+    $seen[$email] = true
+    push($out,$email)
+  end
+  return $out
+end
+
+fn plain_mail($e,$own = nil)
   $parts = []
   for $p in $e.textBody ?? []
     if lower($p.type ?? "") == "text/plain" and lower($p.disposition ?? "") != "attachment" and $p.name == nil then
@@ -276,8 +296,15 @@ fn plain_mail($e)
   end
   $files = map($e.attachments ?? [], fn($a) = {name: $a.name, size: $a.size})
   $from = if len($e.from ?? []) > 0 then $e.from[0].email else nil end
-  return {mail: $e.id, key: "mail:" .. $e.id, from: verified($e) ?? $from, at: $e.receivedAt,
+  $mail = {mail: $e.id, key: "mail:" .. $e.id, from: verified($e) ?? $from, at: $e.receivedAt,
     subject: $e.subject ?? "", text: join($parts, "\n"), attachments: $files}
+  if $own != nil then
+    $all = other_recipients($e,$own,lower($mail.from ?? ""))
+    $shown = slice(filter($all,fn($p) = plain_address($p)),0,20)
+    if len($shown) > 0 then $mail.others = $shown end
+    if len($all) > len($shown) then $mail.others_left = len($all) - len($shown) end
+  end
+  return $mail
 end
 
 -- DKIM's relaxed form lets white space change under a valid signature.
@@ -285,10 +312,10 @@ fn _spaced($s) = trim(re_replace($s ?? "", "\\s+", " "))
 
 -- Carry an opaque fingerprint through agentd so a recovered wait records
 -- exactly what it took. A scan or an offer alone never records a fingerprint.
-fn wake_mail($e)
-  $l = merge(plain_mail($e), {how: $e[$VERIFIED].how})
-  $to = map($e.to ?? [], fn($p) = [_spaced(lower($p.email)),_spaced($p.name)])
-  $cc = map($e.cc ?? [], fn($p) = [_spaced(lower($p.email)),_spaced($p.name)])
+fn wake_mail($e,$own = nil)
+  $l = merge(plain_mail($e,$own), {how: $e[$VERIFIED].how})
+  $to = map($e.to ?? [], fn($p) = [_spaced(lower($p.email ?? "")),_spaced($p.name)])
+  $cc = map($e.cc ?? [], fn($p) = [_spaced(lower($p.email ?? "")),_spaced($p.name)])
   $l.message = hash_sha256(json_encode([verified($e),$to,$cc,_spaced($l.subject),_spaced($l.text)]))
   -- Don't retain a page of full-size eligible bodies while assembling a wake.
   if byte_length($l.text) > $MAX_BYTES then
@@ -344,8 +371,13 @@ fn prefix_bytes($s, $n)
   return slice($s, 0, $lo)
 end
 
+fn other_bytes($one)
+  if $one.others == nil and $one.others_left == nil then return 0 end
+  return byte_length(join($one.others ?? [],"")) + byte_length(to_string($one.others_left ?? ""))
+end
+
 fn item_bytes($one)
-  $n = byte_length($one.text) + byte_length($one.subject ?? $one.topic ?? "")
+  $n = byte_length($one.text) + byte_length($one.subject ?? $one.topic ?? "") + other_bytes($one)
   for $a in $one.attachments ?? [] $n = $n + byte_length($a.name ?? "") end
   return $n
 end
@@ -354,8 +386,14 @@ fn wake_item($l, $person, $address, $contacts)
   if $l.mail != nil then
     $one = delete(delete($l, "how"), "replay")
     $one.person = $person
-    $one.subject = prefix_bytes($l.subject, $MAX_BYTES)
-    $left = $MAX_BYTES - byte_length($one.subject)
+    while other_bytes($one) > $MAX_BYTES
+      $one.others = slice($one.others,0,len($one.others) - 1)
+      $one.others_left = ($one.others_left ?? 0) + 1
+      if len($one.others) == 0 then $one = delete($one,"others") end
+    end
+    $left = $MAX_BYTES - other_bytes($one)
+    $one.subject = prefix_bytes($l.subject, $left)
+    $left = $left - byte_length($one.subject)
     $files = []
     for $a in $l.attachments
       if byte_length($a.name ?? "") > $left then
@@ -472,9 +510,11 @@ fn mail_failure($code, $message)
   return "Nobody confirmed this mail. Do not send it again."
 end
 
-fn reply_to($e)
+fn reply_to($e,$own = nil)
   $from = verified($e)
-  return if $from == nil then [] else [$from] end
+  if $from == nil then return [] end
+  if $own == nil then return [$from] end
+  return concat([$from],other_recipients($e,$own,$from))
 end
 
 fn targets($chat)
@@ -631,7 +671,8 @@ fn validate_tool($name, $b, $now = nil)
     _only($b, ["act","to","subject","text","at"])
     if $b.to == nil or type($b.subject) != "string" or re_match($b.subject, '[\r\n\x00]') then _usage("give to and a single-line subject") end
   elif contains(["mail.reply","mail.stop"],$b.act) then
-    _only($b, if $b.act == "mail.reply" then ["act","key","text"] else ["act","key"] end)
+    _only($b, if $b.act == "mail.reply" then ["act","key","text","all"] else ["act","key"] end)
+    if $b.all != nil and type($b.all) != "bool" then _usage("all must be true or false") end
     if not _need($b.key) or not re_match($b.key, '^mail:[^:\s]+$') then _usage("give a mail key") end
     if $b.act != "mail.reply" then return true end
   elif contains(["event.add","event.change","event.remove"],$b.act) then
@@ -658,7 +699,7 @@ fn validate_tool($name, $b, $now = nil)
   if not _need($b.text) then _usage("text is missing") end
   if $b.to != nil then
     $to = as_list($b.to)
-    if len($to) < 1 or ($b.act == "chat.send" and len($to) > 5) or any($to, fn($p) = not _address($p) or re_match($p, '[\s,;<>]')) then _usage("give recipient addresses") end
+    if len($to) < 1 or ($b.act == "chat.send" and len($to) > 5) or any($to, fn($p) = not recipient($p)) then _usage("give recipient addresses") end
   end
   return true
 end
@@ -741,6 +782,10 @@ fn compose($address, $drafts, $to, $b, $original)
   $e.mailboxIds[$drafts] = true
   if $b.limited then $e.keywords[$LIMITED_MAIL] = true end
   if $original != nil then
+    if len($e.to) > 1 then
+      $e.cc = slice($e.to,1)
+      $e.to = [$e.to[0]]
+    end
     -- maild takes 200 bytes of subject.
     $e.subject = prefix_bytes("Re: " .. re_replace($original.subject ?? "", '[\r\n\x00]', " "), 200)
     $ids = reply_ids($original.messageId ?? [])
