@@ -255,15 +255,15 @@ map_test!(placement_focus_41_unlock_after_the_window_went, {
         f.focus("b", true);
         f.focus("a", false);
         f.assert_focus("a");
+        // lock_session waits for ext_session_lock_v1.locked on each request.
         let lock = f.b.lock_session();
-        f.pump_for(60);
         lock.unlock_and_destroy();
         f.b.roundtrip();
         f.pump_for(100);
         f.assert_focus("a");
 
+        let order = f.survivors("a");
         let lock = f.b.lock_session();
-        f.pump_for(60);
         if gone == "unmapped" {
             f.a.unmap();
         } else {
@@ -273,12 +273,7 @@ map_test!(placement_focus_41_unlock_after_the_window_went, {
         lock.unlock_and_destroy();
         f.b.roundtrip();
         f.pump_for(100);
-        assert_eq!(f.keyboard("human"), target(&f.row("b")), "{gone}");
-        assert_eq!(f.b.state.keyboard_focus.as_ref(), Some(&f.b.surface));
-        let (a, b) = (f.a.state.keys, f.b.state.keys);
-        f.type_key();
-        assert_eq!(f.a.state.keys, a, "{gone}: a key for a window nobody sees");
-        assert!(f.b.state.keys > b, "{gone}: no typing after the unlock");
+        f.check_receiver("b", order);
     }
 });
 
@@ -301,6 +296,178 @@ map_test!(placement_focus_26_other_workspace, {
     f.check_map(away, "example.away", false);
     f.assert_focus("a");
     f.reply(true);
+});
+
+// Compare both engine and published stacks, ignoring only the departing
+// window (an unmapped window can retain its placement).
+struct Survivors {
+    gone: Value,
+    stacks: [Value; 2],
+}
+
+impl Fixture {
+    fn survivors(&self, name: &str) -> Survivors {
+        self.without(&self.row(name))
+    }
+
+    fn without(&self, row: &Value) -> Survivors {
+        Survivors {
+            gone: row["id"].clone(),
+            stacks: self.stack_orders(),
+        }
+    }
+
+    fn check_receiver(&mut self, name: &str, before: Survivors) {
+        self.pump_for(70);
+        let keys = (self.a.state.keys, self.b.state.keys);
+        let reply = self.bus.request(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":"r"}),
+        );
+        self.pump_for(40);
+        let expected = match name {
+            "a" => (2, 0),
+            "b" => (0, 2),
+            "none" => (0, 0),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            (self.a.state.keys - keys.0, self.b.state.keys - keys.1),
+            expected,
+            "receiver {name}: {reply}"
+        );
+        let wanted = if name == "none" {
+            assert!(reply.to_string().contains("no_keyboard_target"), "{reply}");
+            Value::Null
+        } else {
+            let row = self.row(name);
+            assert_eq!(row["activated"], true);
+            target(&row)
+        };
+        assert_eq!(self.keyboard("human"), wanted);
+        for row in self.rows().as_array().unwrap() {
+            assert_eq!(row["focused"], row["id"] == wanted["id"], "{row}");
+        }
+        let remaining = |stack: Value| {
+            let mut ids = stack.as_array().unwrap().clone();
+            ids.retain(|id| id != &before.gone);
+            ids
+        };
+        assert_eq!(
+            self.stack_orders().map(remaining),
+            before.stacks.map(remaining)
+        );
+    }
+}
+
+map_test!(placement_focus_42_destroy_unmap_and_withdraw, {
+    use smithay::reexports::x11rb::protocol::xproto::ConnectionExt;
+    for edge in ["destroy", "unmap", "role"] {
+        let mut f = Fixture::new("close-window", false, 0, "titlebar");
+        let order = f.survivors("a");
+        match edge {
+            "destroy" => f.a.destroy_window(),
+            "unmap" => f.a.unmap(),
+            _ => f.a.destroy_toplevel(),
+        }
+        f.check_receiver("b", order);
+    }
+    let (mut f, conn, screen) = xwayland_fixture("close-x11");
+    let xid = map_x11(&mut f, &conn, screen, "Withdraw", None);
+    let row = f.app_row("Withdraw").unwrap();
+    f.bus.call(COMP, "comp.window.focus", target(&row));
+    f.pump_for(70);
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    conn.unmap_window(xid).unwrap().check().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.app_row("Withdraw").is_some() {
+        assert!(Instant::now() < deadline, "X11 withdraw");
+        f.pump_for(10);
+    }
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_43_unfocused_and_empty, {
+    let mut f = Fixture::new("close-unfocused", false, 0, "titlebar");
+    let order = f.survivors("b");
+    f.b.destroy_window();
+    f.check_receiver("a", order);
+    f.bus.call(COMP, "comp.window.minimize", target(&f.row("a")));
+    f.pump_for(50);
+    assert!(f.keyboard("human").is_null());
+    let order = f.survivors("a");
+    f.a.destroy_window();
+    f.check_receiver("none", order);
+});
+
+map_test!(placement_focus_44_dialog_parent_below_another, {
+    let mut f = Fixture::new("close-dialog", false, 0, "titlebar");
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let (surface, xdg, dialog) = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    dialog.destroy();
+    xdg.destroy();
+    surface.destroy();
+    f.a.roundtrip();
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_45_only_shown_windows, {
+    let mut f = Fixture::new("close-hidden", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"example.away","workspace":2,"placement":"floating"}),
+    );
+    let mut away = f.a.another_window("example.away");
+    let mut hidden = f.b.another_window("example.hidden");
+    f.pump_for(80);
+    assert_eq!(f.app_row("example.away").unwrap()["workspace"], 2);
+    let mut args = target(&f.app_row("example.hidden").unwrap());
+    args["visible"] = json!(false);
+    f.bus.call(COMP, "comp.window.place", args);
+    f.bus.call(COMP, "comp.window.minimize", target(&f.row("b")));
+    f.focus("a", true);
+    f.pump_for(50);
+    let order = f.survivors("a");
+    f.a.unmap();
+    f.check_receiver("none", order);
+    away.roundtrip();
+    hidden.roundtrip();
+    assert_eq!((away.state.keys, hidden.state.keys), (0, 0));
+});
+
+map_test!(placement_focus_46_pointer_or_highest, {
+    for follows in [true, false] {
+        let mut f = Fixture::new("close-pointer", follows, 0, "titlebar");
+        let mut c = f.a.another_window("dev.mix.focusc");
+        f.pump_for(70);
+        f.place("c", 850, 100);
+        f.focus("b", true);
+        f.motion("human", "a", 50, 80);
+        f.pump_for(60);
+        f.focus("c", true);
+        f.pump_for(60);
+        assert_eq!(f.keyboard("human"), target(&f.row("c")));
+        assert_eq!(f.human_pointer()["pointer_focus"]["id"], f.row("a")["id"]);
+        let order = f.survivors("c");
+        assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+        c.destroy_window();
+        f.check_receiver(if follows { "a" } else { "b" }, order);
+    }
 });
 
 use ::bus::native_client::NodedClient;
@@ -436,6 +603,113 @@ impl Fixture {
         assert!(child.state.keys > prior);
     }
 }
+
+// #41 covers the session lock. Exercise the other keyboard owners through
+// their own release paths, including a panel release during a popup grab.
+map_test!(placement_focus_47_guards_give_back, {
+    for guard in ["exclusive", "bar", "popup"] {
+        let mut f = Fixture::new("close-guard", false, 0, "titlebar");
+        let order = f.survivors("a");
+        let exclusive = guard == "exclusive";
+        let mode = if exclusive {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::OnDemand
+        };
+        let (reporter, layer, role) = f.launch_panel(mode);
+        if !exclusive {
+            f.bottom_press();
+        }
+        let popup = (guard == "popup").then(|| f.a.layer_popup_grabbed(&role, true));
+        let owner = popup.as_ref().map_or(&layer, |(surface, _)| surface);
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(owner));
+        f.a.destroy_window();
+        f.pump_for(50);
+        let keys = f.a.state.keys;
+        f.type_key();
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(owner));
+        assert_eq!(f.a.state.keys, keys + 2);
+        assert_eq!(f.b.state.keys, 0);
+        if exclusive {
+            role.destroy();
+            layer.destroy();
+        } else {
+            reporter.call("comp.panel.focus", "bottom", json!({"acquire":false}), 0);
+            if let Some((surface, popup)) = popup {
+                assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+                popup.destroy();
+                surface.destroy();
+            }
+        }
+        f.a.roundtrip();
+        f.check_receiver("b", order);
+    }
+    let mut menu = KeyMenu::new("close-menu");
+    let order = menu.f.survivors("a");
+    menu.open();
+    menu.key("9", "tap");
+    menu.f.pump_for(40);
+    assert_eq!(menu.f.b.state.keys, 0);
+    menu.f.a.destroy_window();
+    menu.expect(false);
+    menu.f.check_receiver("b", order);
+});
+
+map_test!(placement_focus_48_agent_keyboard_and_close, {
+    let mut f = Fixture::new("close-agent-seat", false, 0, "titlebar");
+    f.motion("agent", "b", 50, 80);
+    f.click("agent");
+    f.pump_for(50);
+    assert_eq!(f.keyboard("agent"), target(&f.row("b")));
+    let order = f.survivors("b");
+    f.b.destroy_window();
+    f.check_receiver("a", order);
+    assert!(f.keyboard("agent").is_null());
+
+    let mut f = Fixture::new("close-agent-request", false, 0, "titlebar");
+    let order = f.survivors("a");
+    f.bus.call(COMP, "comp.window.close", target(&f.row("a")));
+    f.a.roundtrip();
+    f.a.destroy_window();
+    f.check_receiver("b", order);
+});
+
+map_test!(placement_focus_49_no_replayed_press, {
+    let mut f = Fixture::new("close-held", false, 0, "titlebar");
+    let order = f.survivors("a");
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"x","action":"press"}),
+    );
+    f.a.roundtrip();
+    assert_eq!(f.a.state.key_codes, [45]);
+    f.a.destroy_window();
+    f.check_receiver("b", order);
+    assert_eq!(f.b.state.key_codes, [19, 19]);
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"x","action":"release"}),
+    );
+});
+
+map_test!(placement_focus_50_launch_grant_survives, {
+    let mut f = Fixture::new("close-launch", true, 0, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    f.bottom_press();
+    let token = reporter.mint();
+    f.focus("a", true);
+    let order = f.survivors("a");
+    f.a.destroy_window();
+    f.pump_for(70);
+    assert_eq!(f.keyboard("human"), target(&f.row("b")));
+    assert_eq!(f.row("b")["focused"], true);
+    // A real key before the first map would revoke the grant.
+    let child = f.a.window_with_token("launch.after-close", token);
+    f.check_map(child, "launch.after-close", true);
+    f.check_receiver("b", order);
+});
 
 map_test!(placement_focus_32_launch_token, {
     let mut f = Fixture::new("launch-token", true, 30, "titlebar");
@@ -955,59 +1229,67 @@ map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
     assert_eq!(keyboard.current_focus(), Some(focus));
 });
 
-map_test!(placement_focus_28_x11_transient, {
+fn map_x11(
+    f: &mut Fixture,
+    conn: &smithay::reexports::x11rb::rust_connection::RustConnection,
+    screen: usize,
+    name: &str,
+    parent: Option<u32>,
+) -> u32 {
     use smithay::reexports::x11rb::{
         connection::Connection,
         protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
-        rust_connection::RustConnection,
         wrapper::ConnectionExt as _,
     };
+    let wid = conn.generate_id().unwrap();
+    conn.create_window(
+        0,
+        wid,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        260,
+        180,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    conn.change_property8(
+        PropMode::REPLACE,
+        wid,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        format!("map\0{name}\0").as_bytes(),
+    )
+    .unwrap();
+    if let Some(owner) = parent {
+        conn.change_property32(
+            PropMode::REPLACE,
+            wid,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[owner],
+        )
+        .unwrap();
+    }
+    conn.map_window(wid).unwrap().check().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.app_row(name).is_none() {
+        assert!(Instant::now() < deadline, "{name} not mapped");
+        f.pump_for(15);
+    }
+    f.pump_for(100);
+    wid
+}
+
+map_test!(placement_focus_28_x11_transient, {
+    use smithay::reexports::x11rb::protocol::xproto::ConnectionExt;
     let (mut f, conn, screen) = xwayland_fixture("map-x11");
     Fixture::write(&f.bus, true, 30, "titlebar");
     f.wait_policy(true, 30, "titlebar");
-    let map = |f: &mut Fixture, conn: &RustConnection, name: &str, parent: Option<u32>| {
-        let wid = conn.generate_id().unwrap();
-        conn.create_window(
-            0,
-            wid,
-            conn.setup().roots[screen].root,
-            0,
-            0,
-            260,
-            180,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            0,
-            &CreateWindowAux::new(),
-        )
-        .unwrap();
-        conn.change_property8(
-            PropMode::REPLACE,
-            wid,
-            AtomEnum::WM_CLASS,
-            AtomEnum::STRING,
-            format!("map\0{name}\0").as_bytes(),
-        )
-        .unwrap();
-        if let Some(owner) = parent {
-            conn.change_property32(
-                PropMode::REPLACE,
-                wid,
-                AtomEnum::WM_TRANSIENT_FOR,
-                AtomEnum::WINDOW,
-                &[owner],
-            )
-            .unwrap();
-        }
-        conn.map_window(wid).unwrap().check().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while f.app_row(name).is_none() {
-            assert!(Instant::now() < deadline, "{name} not mapped");
-            f.pump_for(15);
-        }
-        f.pump_for(100);
-        wid
-    };
+    let map = |f: &mut Fixture, conn: &_, name: &str, parent| map_x11(f, conn, screen, name, parent);
     let parent = map(&mut f, &conn, "MapParent", None);
     f.bus.call(
         COMP,
