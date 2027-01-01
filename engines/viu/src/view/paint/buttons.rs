@@ -214,7 +214,7 @@ fn shell_button_labels_fit() {
             if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
                 failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
             }
-            let size = scene.theme().style().body_size as f32 * scale;
+            let size = (scene.theme().style().body_size * f64::from(scale)) as f32;
             assert_eq!(
                 text.galley.job.sections[0].format.font_id.size, size,
                 "{case}"

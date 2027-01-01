@@ -323,7 +323,7 @@ impl Capture {
         self.kind.clone_from(&widget.kind);
         match widget.kind.as_str() {
             "button" | "combo" | "field" | "label" | "checkbox" | "toggle" | "menu" | "dialog"
-            | "number" => {
+            | "number" | "multiline" | "link" | "collapse" => {
                 if let Some(&r) = geometry.get(id) {
                     self.add(
                         props["role"].as_str().unwrap_or(&widget.kind),
@@ -498,7 +498,7 @@ impl Capture {
             && !self.row_label
             && !matches!(
                 kind,
-                "button" | "field" | "status-line" | "band" | "tree-table" | "list"
+                "button" | "field" | "toggle" | "status-line" | "band" | "tree-table" | "list"
             )
         {
             return self.parts;
@@ -515,7 +515,7 @@ impl Capture {
             .texts
             .sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
         let items = &mut self.parts.items;
-        if (matches!(kind, "button" | "field") || self.row_label) && items.is_empty() {
+        if (matches!(kind, "button" | "field" | "toggle") || self.row_label) && items.is_empty() {
             items.push(Part::new(kind, rect));
         }
         if self.gold {

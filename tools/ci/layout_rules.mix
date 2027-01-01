@@ -146,7 +146,7 @@ fn pane_edge($entries,$list)
 end
 
 fn interactive_control($w)
-  return $w.clickable==true or contains(["button","field","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$w.kind)
+  return $w.clickable==true or contains(["button","field","multiline","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$w.kind)
 end
 
 fn row_alignment($row,$by_id)
@@ -287,12 +287,12 @@ fn one_window($entries,$sizes)
           push($headers,{owner:$w.id,rect:$p.rect,at:$at})
         end
       end
-      if $p.text_rect!=nil and $p.text_clip!=nil and $kind!="field" then
+      if $p.text_rect!=nil and $p.text_clip!=nil and not contains(["field","multiline"],$kind) then
         $available=intersection($p.rect,$p.text_clip)
         $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
         $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
       end
-      $body=$p.secondary!=true and ($role=="button" or interactive_control($w) or ($list and contains(["label","cell"],$role)) or $kind=="menubar")
+      $body=$p.secondary!=true and (contains(["button","tab"],$role) or interactive_control($w) or ($list and contains(["label","cell"],$role)) or $kind=="menubar")
       if $p.text_size!=nil and $body then
         $out=concat($out,compare("control-text-size",point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
       end

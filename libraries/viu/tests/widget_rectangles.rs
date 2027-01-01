@@ -654,12 +654,26 @@ fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard
             h.run_steps(3);
             let rects = h.state().0.widget_rectangles(&json!({"ids":[id]})).unwrap();
             assert_eq!(rects[0]["kind"], "button", "{label}");
+            let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+            h.hover_at(at.center());
             h.get_by_role_and_label(egui::accesskit::Role::Button, label)
                 .focus();
             h.run_steps(2);
             assert!(
                 h.get_by_role_and_label(egui::accesskit::Role::Button, label)
                     .is_focused()
+            );
+            let focus_width = toolkit::chrome::Chrome::of(&h.ctx).style.focus_ring as f32;
+            assert!(
+                h.output().shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(r)
+                        if r.rect.contains(at.center())
+                            && (r.rect.size() - at.size()).length() <= 1.0
+                            && r.corner_radius.nw > 0
+                            && r.stroke.width == focus_width
+                            && r.stroke_kind == egui::StrokeKind::Middle)
+                }),
+                "{label} has no rounded focus ring when hovered"
             );
             h.state_mut().1.clear();
             h.key_press(egui::Key::Enter);

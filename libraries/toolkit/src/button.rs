@@ -1212,7 +1212,7 @@ pub fn icon_button_of(ctx: &egui::Context) -> f32 {
 
 /// The installed value of the former `PUSH_SIZE` constant.
 pub fn push_size_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.text_label as f32
+    body_font(&Chrome::of(ctx).style).size
 }
 
 /// The installed value of the former `FOCUS_RING` constant.

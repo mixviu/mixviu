@@ -392,7 +392,7 @@ mod focus_ring_tests {
         let value = json!({
             "key":"mail",
             "columns":[
-                {"id":"subject","label":"Subject","fraction":0.20,"min_width":60},
+                {"id":"subject","label":"Subject","fraction":0.15,"min_width":60},
                 {"id":"from","label":"From","remainder":true,"min_width":45},
                 {"id":"date","label":"Date","samples":["28/05/2025"],"align":"right"}
             ],
@@ -401,7 +401,7 @@ mod focus_ring_tests {
         });
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(310., 180.))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360., 180.))),
                 ..Default::default()
             },
             |ui| {
