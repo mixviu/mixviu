@@ -389,7 +389,9 @@ pub async fn update_calendar(
         if reindex {
             index::invalidate(&tx, account_id)?;
         }
-        let alarm = visibility.then(|| alarm::record(&tx, account_id, id)).transpose()?;
+        let alarm = visibility
+            .then(|| alarm::record(&tx, account_id, id))
+            .transpose()?;
         tx.commit()?;
         if visibility {
             alarm::notify(&update_conn, account_id, alarm);
@@ -429,7 +431,9 @@ pub async fn delete_calendar(
         if changes != 0 {
             crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "destroyed")?;
         }
-        let state = alarms.then(|| alarm::record(&tx, account_id, id)).transpose()?;
+        let state = alarms
+            .then(|| alarm::record(&tx, account_id, id))
+            .transpose()?;
         tx.commit()?;
         if alarms {
             alarm::notify(&signals, account_id, state);
@@ -961,10 +965,18 @@ pub async fn update_event(
     id: Uuid,
     edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
-    Ok(edit_event(conn, account_id, id, move |event, zone| {
-        edit(event, zone)?;
-        Ok(((), true))
-    }, false).await?.is_some())
+    Ok(edit_event(
+        conn,
+        account_id,
+        id,
+        move |event, zone| {
+            edit(event, zone)?;
+            Ok(((), true))
+        },
+        false,
+    )
+    .await?
+    .is_some())
 }
 
 /// Read, edit and reindex under the same lock. An idempotent acknowledgement
@@ -1024,7 +1036,8 @@ pub(crate) async fn edit_event<T: Send + 'static>(
             &event.document()?,
             zone.as_deref(),
         )?;
-        let event_state = crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
+        let event_state =
+            crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
         if acknowledge {
             write.event = Some(event_state);
             if write.state.is_none() {

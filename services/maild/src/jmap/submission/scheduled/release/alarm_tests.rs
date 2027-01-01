@@ -38,27 +38,49 @@ async fn one_realtime_timer_takes_the_earlier_deadline_in_either_order() {
 async fn add(state: &AppState, count: usize, at: i64) {
     let db = &state.db;
     let cal = calendar::create_calendar(&db.conn, 1, "Alarm test", None, None, None, &["todo"])
-        .await.unwrap();
+        .await
+        .unwrap();
     {
         let conn = db.conn.lock().unwrap();
         calendar::alarm::ready(&conn, 1).unwrap();
-        conn.execute("UPDATE calendar_item_window SET ready=1 WHERE account_id=1", []).unwrap();
+        conn.execute(
+            "UPDATE calendar_item_window SET ready=1 WHERE account_id=1",
+            [],
+        )
+        .unwrap();
     }
-    let trigger = DateTime::<Utc>::from_timestamp_millis(at).unwrap().format("%Y%m%dT%H%M%SZ");
+    let trigger = DateTime::<Utc>::from_timestamp_millis(at)
+        .unwrap()
+        .format("%Y%m%dT%H%M%SZ");
     for n in 0..count {
-        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{n}\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n");
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{n}\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        );
         calendar::conditional_upsert_event_by_uid(
-            &db.conn, 1, cal, &n.to_string(), &json!({(davproto::ical::RAW_ICAL_KEY):raw}),
-            &DavPrecondition::default()
-        ).await.unwrap();
+            &db.conn,
+            1,
+            cal,
+            &n.to_string(),
+            &json!({(davproto::ical::RAW_ICAL_KEY):raw}),
+            &DavPrecondition::default(),
+        )
+        .await
+        .unwrap();
     }
 }
 
 fn changes(state: &AppState) -> usize {
-    state.db.conn.lock().unwrap().query_row(
-        "SELECT COUNT(DISTINCT object_id) FROM changelog WHERE object_type='Alarm'",
-        [], |row| row.get(0)
-    ).unwrap()
+    state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(DISTINCT object_id) FROM changelog WHERE object_type='Alarm'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 #[tokio::test]
@@ -80,7 +102,12 @@ async fn startup_after_missed_deadline_takes_64_then_yields_and_pushes_once() {
     restarted.step(&state, due + 1000).await;
     assert_eq!(changes(&state), 65);
     let frame = rx.try_recv().unwrap();
-    assert_eq!(frame.changed["Alarm"], changelog::current_state(&state.db.conn, 1, "Alarm").await.unwrap());
+    assert_eq!(
+        frame.changed["Alarm"],
+        changelog::current_state(&state.db.conn, 1, "Alarm")
+            .await
+            .unwrap()
+    );
     assert_eq!(restarted.step(&state, due + 1000).await, None);
     assert!(rx.try_recv().is_err());
 }
@@ -95,7 +122,10 @@ async fn alarm_failure_waits_sixty_seconds_without_delaying_a_send_and_vice_vers
         let now = Utc::now().timestamp_millis();
         add(&state, 1, now - 1000).await;
         let sql = |sql: &str| state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
-        sql(&format!("UPDATE scheduled_submissions SET due_ms={}", now - 1000));
+        sql(&format!(
+            "UPDATE scheduled_submissions SET due_ms={}",
+            now - 1000
+        ));
         sql(if fail_alarm {
             "CREATE TRIGGER fault BEFORE INSERT ON changelog WHEN NEW.object_type='Alarm'
              BEGIN SELECT RAISE(ABORT,'alarm fault'); END"

@@ -74,9 +74,10 @@ fn value(
         super::item::use_calendar_zone(&mut result, zone);
         result
     };
-    let end = ring.start.as_ref().and_then(|start| {
-        zones.local_at(ring.end?.div_euclid(1000), start)
-    });
+    let end = ring
+        .start
+        .as_ref()
+        .and_then(|start| zones.local_at(ring.end?.div_euclid(1000), start));
     let due = DateTime::<Utc>::from_timestamp_millis(ring.due)
         .ok_or_else(|| anyhow::anyhow!("alarm time outside UTC range"))?;
     let mut result = json!({
@@ -96,19 +97,31 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut wanted = if args["ids"].is_null() {
         None
     } else {
-        let ids = args["ids"].as_array().ok_or_else(|| invalid("ids must be an array or null"))?;
+        let ids = args["ids"]
+            .as_array()
+            .ok_or_else(|| invalid("ids must be an array or null"))?;
         if ids.len() > super::MAX_OBJECTS_PER_CALL {
             return Err(invalid("too many ids").into());
         }
-        Some(ids.iter().map(|v| {
-            v.as_str().map(str::to_owned).ok_or_else(|| invalid("ids must be strings"))
-        }).collect::<Result<BTreeSet<_>, _>>()?)
+        Some(
+            ids.iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("ids must be strings"))
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?,
+        )
     };
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<Value> {
         let items = wanted.as_ref().map(|ids| {
-            json!(ids.iter().filter_map(|key| decode(key).map(|(id, _)| id.to_string()))
-                .collect::<BTreeSet<_>>()).to_string()
+            json!(
+                ids.iter()
+                    .filter_map(|key| decode(key).map(|(id, _)| id.to_string()))
+                    .collect::<BTreeSet<_>>()
+            )
+            .to_string()
         });
         let (now, state, docs) = {
             let guard = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -119,7 +132,11 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
                 return Ok(json!({"accountId":account.to_string(),"state":state,
                     "pending":true,"list":[],"notFound":[],"more":false}));
             }
-            (now, state, alarm::candidates(&guard, account, now, items.as_deref())?)
+            (
+                now,
+                state,
+                alarm::candidates(&guard, account, now, items.as_deref())?,
+            )
         };
         let mut rows = Vec::new();
         let mut pending = false;
@@ -152,13 +169,22 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
                     }
                     rows.pop();
                 }
-                rows.insert(at, (ring.due, value(item, &model, &ring, &zones, zone, found.limited)?));
+                rows.insert(
+                    at,
+                    (
+                        ring.due,
+                        value(item, &model, &ring, &zones, zone, found.limited)?,
+                    ),
+                );
             }
         }
         let list: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
-        Ok(json!({"accountId":account.to_string(),"state":state,"list":list,
-            "notFound":wanted.unwrap_or_default(),"more":more,"pending":pending}))
-    }).await?
+        Ok(
+            json!({"accountId":account.to_string(),"state":state,"list":list,
+            "notFound":wanted.unwrap_or_default(),"more":more,"pending":pending}),
+        )
+    })
+    .await?
 }
 
 fn mark(
@@ -175,9 +201,11 @@ fn mark(
     let mut keys = BTreeMap::new();
     let written = ical::alarms(&raw, zone)?;
     for request in ids {
-        if let Some(ring) = found.ringing.iter().find(|r| {
-            id(item, r.occurrence.as_deref(), &r.alarm) == *request
-        }) {
+        if let Some(ring) = found
+            .ringing
+            .iter()
+            .find(|r| id(item, r.occurrence.as_deref(), &r.alarm) == *request)
+        {
             // The latest due comes first. One mark covers earlier dates too.
             keys.entry(&ring.alarm).or_insert(ring.due);
             updated.insert(request.clone());
@@ -206,7 +234,11 @@ fn mark(
 pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
     let old = changelog::current_state(&db.conn, account, "Alarm").await?;
     if !args["ifInState"].is_null() && args["ifInState"] != old {
-        return Err(JmapMethodError { error_type: "stateMismatch".into(), description: None }.into());
+        return Err(JmapMethodError {
+            error_type: "stateMismatch".into(),
+            description: None,
+        }
+        .into());
     }
     let mut reply = json!({"accountId":account.to_string(),"oldState":old,
         "created":null,"destroyed":null,"updated":null,
@@ -230,7 +262,10 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
         }
         for (key, patch) in updates {
             if *patch != json!({"acknowledged":true}) {
-                failures.insert(key.clone(), json!({"type":"invalidProperties","properties":["acknowledged"]}));
+                failures.insert(
+                    key.clone(),
+                    json!({"type":"invalidProperties","properties":["acknowledged"]}),
+                );
             } else if let Some((item, _)) = decode(key) {
                 items.entry(item).or_default().push(key.clone());
             } else {
@@ -240,8 +275,14 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
     }
     for (item, ids) in items {
         let requests = ids.clone();
-        let result = calendar::edit_event(&db.conn, account, item,
-            move |event, zone| mark(event, zone, item, &requests), true).await;
+        let result = calendar::edit_event(
+            &db.conn,
+            account,
+            item,
+            move |event, zone| mark(event, zone, item, &requests),
+            true,
+        )
+        .await;
         for key in ids {
             match &result {
                 Ok(Some(updated)) if updated.contains(&key) => reply["updated"][&key] = Value::Null,
@@ -264,8 +305,12 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
 
 #[cfg(all(test, not(debug_assertions)))]
 pub(super) async fn release_proof(db: &Db) {
-    let count: usize = db.conn.lock().unwrap()
-        .query_row("SELECT COUNT(*) FROM calendar_alarm", [], |row| row.get(0)).unwrap();
+    let count: usize = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM calendar_alarm", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(count, 2_000);
     let mut reads = Vec::new();
     let mut writes = [Vec::new(), Vec::new()];
@@ -278,16 +323,20 @@ pub(super) async fn release_proof(db: &Db) {
         // Two weekly series with identical recurrence and index work.
         for (times, item) in writes.iter_mut().zip([2_001, 1_001]) {
             let clock = Instant::now();
-            assert!(calendar::update_event(&db.conn, 1, Uuid::from_u128(item), |event, _| {
-                let raw = event.document()?;
-                let (from, to) = if raw.contains("SUMMARY:Event") {
-                    ("SUMMARY:Event", "SUMMARY:Edited")
-                } else {
-                    ("SUMMARY:Edited", "SUMMARY:Event")
-                };
-                event.data[ical::RAW_ICAL_KEY] = json!(raw.replace(from, to));
-                Ok(())
-            }).await.unwrap());
+            assert!(
+                calendar::update_event(&db.conn, 1, Uuid::from_u128(item), |event, _| {
+                    let raw = event.document()?;
+                    let (from, to) = if raw.contains("SUMMARY:Event") {
+                        ("SUMMARY:Event", "SUMMARY:Edited")
+                    } else {
+                        ("SUMMARY:Edited", "SUMMARY:Event")
+                    };
+                    event.data[ical::RAW_ICAL_KEY] = json!(raw.replace(from, to));
+                    Ok(())
+                })
+                .await
+                .unwrap()
+            );
             times.push(clock.elapsed());
         }
     }
@@ -296,7 +345,10 @@ pub(super) async fn release_proof(db: &Db) {
         times.sort_unstable();
     }
     let extra = writes[1][12].saturating_sub(writes[0][12]);
-    println!("ALARM items=10000 alarms=2000 get={:?} p95={:?} write_extra={extra:?}", reads[12], reads[23]);
+    println!(
+        "ALARM items=10000 alarms=2000 get={:?} p95={:?} write_extra={extra:?}",
+        reads[12], reads[23]
+    );
     assert!(extra < Duration::from_millis(5));
     assert!(reads[12] < Duration::from_millis(50));
 }

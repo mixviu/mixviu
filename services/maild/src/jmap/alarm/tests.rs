@@ -55,17 +55,26 @@ async fn guessed_dates_are_marked_and_unrelated_documents_are_never_read() {
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
+        let db = Db::connect(":memory:", dir.path().to_str().unwrap())
+            .await
+            .unwrap();
         db.migrate().await.unwrap();
         db.conn.lock().unwrap().execute_batch(
             "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','x'),(2,'b@example.org','x')"
         ).unwrap();
-        let cal = calendar::create_calendar(&db.conn, 1, "Home", None, None, None, &["event", "todo"])
-            .await.unwrap();
+        let cal =
+            calendar::create_calendar(&db.conn, 1, "Home", None, None, None, &["event", "todo"])
+                .await
+                .unwrap();
         let push = StateChannels::default();
         let changes = push.subscribe(1).unwrap();
         calendar::set_index_push(&db, push);
-        let mut f = Self { _dir: dir, db, cal, changes };
+        let mut f = Self {
+            _dir: dir,
+            db,
+            cal,
+            changes,
+        };
         assert_eq!(f.page().await["pending"], true);
         f.frame().await;
         f.wake().await;
@@ -73,12 +82,24 @@ impl Fixture {
     }
 
     async fn put(&self, kind: &str, uid: &str, body: &str) -> (Uuid, String) {
-        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{kind}\r\nUID:{uid}\r\nSUMMARY:Work\r\n{body}END:{kind}\r\nEND:VCALENDAR\r\n");
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{kind}\r\nUID:{uid}\r\nSUMMARY:Work\r\n{body}END:{kind}\r\nEND:VCALENDAR\r\n"
+        );
         let data = json!({(ical::RAW_ICAL_KEY):raw});
         let calendar::EventPutOutcome::Stored { id, etag, .. } =
             calendar::conditional_upsert_event_by_uid(
-                &self.db.conn, 1, self.cal, uid, &data, &DavPrecondition::default()
-            ).await.unwrap() else { panic!("DAV write failed") };
+                &self.db.conn,
+                1,
+                self.cal,
+                uid,
+                &data,
+                &DavPrecondition::default(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("DAV write failed")
+        };
         (id, etag)
     }
 
@@ -88,18 +109,26 @@ impl Fixture {
 
     async fn wake(&self) {
         tokio::time::timeout(Duration::from_secs(2), self.db.scheduled_wake.notified())
-            .await.unwrap();
+            .await
+            .unwrap();
     }
 
     async fn frame(&mut self) -> StateChange {
         let frame = tokio::time::timeout(Duration::from_secs(5), self.changes.recv())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         assert!(frame.changed.contains_key("Alarm"));
         frame
     }
 
     fn count(&self, sql: &str) -> usize {
-        self.db.conn.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+        self.db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
     }
 }
 
@@ -112,7 +141,13 @@ async fn dav_acknowledgement_and_completion_stop_an_undated_todo() {
     let batch = alarm::batch(&f.db, now).await.unwrap();
     assert!(batch.states.contains_key(&1));
     assert_eq!(alarm::next(&f.db).await.unwrap(), None);
-    assert!(alarm::batch(&f.db, now + 86_400_000).await.unwrap().states.is_empty());
+    assert!(
+        alarm::batch(&f.db, now + 86_400_000)
+            .await
+            .unwrap()
+            .states
+            .is_empty()
+    );
     let page = f.page().await;
     let row = &page["list"][0];
     assert_eq!(row["itemId"], item.to_string());
@@ -128,7 +163,8 @@ async fn dav_acknowledgement_and_completion_stop_an_undated_todo() {
     assert_eq!(f.page().await["list"], json!([]));
     f.put("VTODO", "task", TODO).await;
     assert_eq!(f.page().await["list"].as_array().unwrap().len(), 1);
-    f.put("VTODO", "task", &format!("STATUS:COMPLETED\r\n{TODO}")).await;
+    f.put("VTODO", "task", &format!("STATUS:COMPLETED\r\n{TODO}"))
+        .await;
     f.frame().await;
     assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), 0);
 }
@@ -142,18 +178,26 @@ async fn visibility_and_rebuild_each_signal_once_and_preserve_the_document() {
     for visible in [false, true] {
         for _ in 0..2 {
             calendar::update_calendar(&f.db.conn, 1, f.cal, &json!({"isVisible":visible}))
-                .await.unwrap();
+                .await
+                .unwrap();
         }
         f.frame().await;
         f.wake().await;
         assert!(f.changes.try_recv().is_err());
         assert_eq!(alarm::next(&f.db).await.unwrap().is_some(), visible);
-        assert_eq!(f.page().await["list"].as_array().unwrap().len(), usize::from(visible));
+        assert_eq!(
+            f.page().await["list"].as_array().unwrap().len(),
+            usize::from(visible)
+        );
     }
-    f.db.conn.lock().unwrap().execute_batch(
-        "DELETE FROM calendar_alarm;
-         UPDATE calendar_item_window SET zone_data='old' WHERE account_id=1"
-    ).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM calendar_alarm;
+         UPDATE calendar_item_window SET zone_data='old' WHERE account_id=1",
+        )
+        .unwrap();
     assert_eq!(f.page().await["pending"], true);
     let frame = f.frame().await;
     f.wake().await;
@@ -169,7 +213,9 @@ async fn visibility_and_rebuild_each_signal_once_and_preserve_the_document() {
 async fn two_occurrences_one_acknowledgement_and_one_dav_revision() {
     let mut f = Fixture::new().await;
     let start = (Utc::now() - datetime::Duration::hours(25)).format("%Y%m%dT%H%M%SZ");
-    let body = format!("DTSTART:{start}\r\nDURATION:P2D\r\nRRULE:FREQ=DAILY;COUNT=2\r\nLOCATION:Office\r\nATTENDEE;PARTSTAT=DECLINED:mailto:a@example.org\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:PT0S\r\nEND:VALARM\r\n");
+    let body = format!(
+        "DTSTART:{start}\r\nDURATION:P2D\r\nRRULE:FREQ=DAILY;COUNT=2\r\nLOCATION:Office\r\nATTENDEE;PARTSTAT=DECLINED:mailto:a@example.org\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:PT0S\r\nEND:VALARM\r\n"
+    );
     let (_, etag) = f.put("VEVENT", "series", &body).await;
     let page = f.page().await;
     let list = page["list"].as_array().unwrap();
@@ -198,7 +244,10 @@ async fn two_occurrences_one_acknowledgement_and_one_dav_revision() {
     assert_eq!(again["updated"], first["updated"]);
     assert_eq!(again["newState"], first["newState"]);
     assert!(f.changes.try_recv().is_err());
-    let dav = calendar::get_event_by_uid(&f.db.conn, 1, f.cal, "series").await.unwrap().unwrap();
+    let dav = calendar::get_event_by_uid(&f.db.conn, 1, f.cal, "series")
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(etag, dav.etag());
     assert_eq!(dav.document().unwrap().matches("ACKNOWLEDGED:").count(), 1);
     assert_eq!(f.count("SELECT COUNT(*) FROM changelog WHERE object_type='CalendarEvent' AND change_type='updated'"), 1);
@@ -221,7 +270,12 @@ async fn bounded_get_is_fresh_and_set_rejects_untrusted_fields() {
     assert_eq!(result["notUpdated"]["invalid"]["type"], "notFound");
     assert_eq!(result["notUpdated"][key]["type"], "invalidProperties");
     for hint in [&result["notCreated"]["c"], &result["notDestroyed"][key]] {
-        assert!(hint["description"].as_str().unwrap().contains("CalendarEvent/set"));
+        assert!(
+            hint["description"]
+                .as_str()
+                .unwrap()
+                .contains("CalendarEvent/set")
+        );
     }
     assert!(decode(&"A".repeat(65)).is_none());
     assert_eq!(result["oldState"], result["newState"]);
@@ -231,7 +285,10 @@ async fn bounded_get_is_fresh_and_set_rejects_untrusted_fields() {
 async fn outside_the_window_a_clock_step_rings_once_and_expiry_is_silent() {
     let f = Fixture::new().await;
     let start = Utc::now() + datetime::Duration::days(1_000);
-    let body = format!("DTSTART:{}\r\nDURATION:PT1H\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n", start.format("%Y%m%dT%H%M%SZ"));
+    let body = format!(
+        "DTSTART:{}\r\nDURATION:PT1H\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n",
+        start.format("%Y%m%dT%H%M%SZ")
+    );
     f.put("VEVENT", "later", &body).await;
     assert_eq!(f.count("SELECT COUNT(*) FROM calendar_item_occurrence"), 0);
     let due = (start.timestamp() - 600) * 1000;
@@ -243,8 +300,19 @@ async fn outside_the_window_a_clock_step_rings_once_and_expiry_is_silent() {
     assert_eq!(alarm::next(&f.db).await.unwrap(), Some(end));
     assert!(alarm::batch(&f.db, end).await.unwrap().states.is_empty());
     assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), 0);
-    assert_eq!(changelog::current_state(&f.db.conn, 1, "Alarm").await.unwrap(), batch.states[&1].to_string());
+    assert_eq!(
+        changelog::current_state(&f.db.conn, 1, "Alarm")
+            .await
+            .unwrap(),
+        batch.states[&1].to_string()
+    );
     f.put("VEVENT", "missed", &body).await;
-    assert!(alarm::batch(&f.db, end + 1).await.unwrap().states.is_empty());
+    assert!(
+        alarm::batch(&f.db, end + 1)
+            .await
+            .unwrap()
+            .states
+            .is_empty()
+    );
     assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), 0);
 }

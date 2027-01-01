@@ -93,7 +93,11 @@ pub(in crate::db::calendar) fn notify(
 ) {
     if let Some(db) = super::index_push(conn) {
         if let Some(state) = state {
-            let _ = db.push.send(StateChange::single(account, "Alarm".into(), state.to_string()));
+            let _ = db.push.send(StateChange::single(
+                account,
+                "Alarm".into(),
+                state.to_string(),
+            ));
         }
         db.wake.notify_one();
     }
@@ -216,7 +220,8 @@ pub(crate) fn candidates(
          AND r.account_id=?1 AND r.first<=?2 AND (r.until IS NULL OR r.until>?2)
          AND (?3 IS NULL OR r.event_id IN (SELECT value FROM json_each(?3)))"
     ))?;
-    Ok(stmt.query_map(params![account, now, items], Document::read)?
+    Ok(stmt
+        .query_map(params![account, now, items], Document::read)?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -255,10 +260,12 @@ pub(crate) async fn batch_with_budget(db: &Db, now: i64, budget: Duration) -> Re
              (SELECT event_id FROM calendar_alarm WHERE next IS NULL AND until<=?1 LIMIT 64)",
             [now],
         )?;
-        let docs = tx.prepare_cached(&format!(
-            "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
+        let docs = tx
+            .prepare_cached(&format!(
+                "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
              AND r.next<=?1 ORDER BY r.next LIMIT ?2"
-        ))?.query_map(params![now, 64 - expired], Document::read)?
+            ))?
+            .query_map(params![now, 64 - expired], Document::read)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         result.full = expired + docs.len() == 64;
         for doc in docs {

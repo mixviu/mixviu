@@ -857,7 +857,9 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
         .arm(Some(Utc::now().timestamp_millis() + 60_000))
         .unwrap();
     state.db.scheduled_wake.notify_one();
-    run_step(&state, &timer, &mut alarms::Pass::default()).await.unwrap();
+    run_step(&state, &timer, &mut alarms::Pass::default())
+        .await
+        .unwrap();
 
     let mut spec = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
     // SAFETY: the descriptor is owned by timer and spec is writable.

@@ -460,14 +460,18 @@ pub(crate) fn set_index_push(db: &crate::db::Db, push: crate::jmap::StateChannel
 
 fn index_push(conn: &Arc<Mutex<Connection>>) -> Option<IndexPush> {
     let conn = Arc::downgrade(conn);
-    INDEX_PUSH.lock().ok()?.iter().find(|db| db.conn.ptr_eq(&conn)).cloned()
+    INDEX_PUSH
+        .lock()
+        .ok()?
+        .iter()
+        .find(|db| db.conn.ptr_eq(&conn))
+        .cloned()
 }
 
 fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, (event, alarm): (i64, i64)) {
     if let Some(db) = index_push(conn) {
-        let mut change = crate::jmap::StateChange::single(
-            account, "CalendarEvent".into(), event.to_string(),
-        );
+        let mut change =
+            crate::jmap::StateChange::single(account, "CalendarEvent".into(), event.to_string());
         change.changed.insert("Alarm".into(), alarm.to_string());
         let _ = db.push.send(change);
         db.wake.notify_one();

@@ -183,7 +183,9 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             let trigger = datetime::DateTime::<datetime::Utc>::from_timestamp(at, 0)
                 .unwrap()
                 .format("%Y%m%dT%H%M%SZ");
-            format!("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n")
+            format!(
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n"
+            )
         } else {
             String::new()
         };
