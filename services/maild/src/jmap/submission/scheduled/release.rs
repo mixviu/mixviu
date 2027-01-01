@@ -850,9 +850,7 @@ async fn idle_scheduler_keeps_only_the_watch_for_a_clock_change() {
     let state = built.app_state.clone();
     drop(built);
     let timer = RealtimeTimer::new().unwrap();
-    timer
-        .arm(Utc::now().timestamp_millis() + 60_000)
-        .unwrap();
+    timer.arm(Utc::now().timestamp_millis() + 60_000).unwrap();
     state.db.scheduled_wake.notify_one();
     run_step(&state, &timer, &mut alarms::Pass::default())
         .await
