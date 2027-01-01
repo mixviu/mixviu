@@ -15,7 +15,21 @@ fn private_file($s)
   return $s.is_file and $s.uid == uid() and contains([0o400, 0o600], $s.perm)
 end
 
+-- The password goes only over HTTPS, or to this very machine. settingsd
+-- refuses other addresses too, but this is the last place to look.
+fn safe_url($text)
+  try
+    $url = url_parse($text)
+    $host = re_split(split($text, "://")[1] ?? "", "[/?#]")[0]
+    if contains($host, "@") or $url.fragment != nil or ($url.host ?? "") == "" then return false end
+    return $url.scheme == "https" or ($url.scheme == "http" and $url.host == "127.0.0.1")
+  catch $ignored
+    return false
+  end
+end
+
 fn headers($conf)
+  if not safe_url($conf.url) then return nil end
   try
     $path = secrets()
     $s = stat($path, {follow_symlinks: false})

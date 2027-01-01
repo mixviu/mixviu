@@ -65,6 +65,10 @@ end
 -- "gone"; "answered": somebody was faster, and what was pressed counts, so the
 -- plan is out of date; or "stuck": no answer.
 fn withdraw($key)
+  if $S.open[$key].closed == true then
+    $S.open = delete($S.open, $key)
+    return "gone"
+  end
   if $S.open[$key].id == nil then return "stuck" end
   $r = notify_call("notify.close", {id: $S.open[$key].id})
   if contains([0, 14], $r.rc) then
@@ -85,8 +89,11 @@ fn render($slots = 3)
   for $try in range(1, 6)
     if draw($slots) then break end
   end
-  -- A pressed button or a new card must not wait for the next alarm.
-  if $S.again == nil and any(values($S.open), fn($v) = $v.unsure == true) then
+  -- A pressed button or a new card must not wait for the next alarm. Once:
+  -- a notifyd that comes back registers, and that is an event.
+  $ask = filter(keys($S.open), fn($k) = $S.open[$k].unsure == true and $S.open[$k].asked != true)
+  if $S.again == nil and len($ask) > 0 then
+    for $key in $ask $S.open[$key].asked = true end
     $S.again = timer_once(30, "alarms")
   end
   save()
@@ -177,8 +184,8 @@ fn start_child($id)
   end
   $c = $S.accounts[$id].conf
   $public = {id: $id, email: $c.email, url: $c.url, ca_path: $c.ca_path}
-  $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix", json_encode($public)],
-    {tag: $id, overflow: "block"})
+  $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix"],
+    {tag: $id, overflow: "block", env: {ALARMS_ACCOUNT: json_encode($public)}})
 end
 
 -- Serialise reads and Seen for one account. Other streams and the Bus keep
@@ -186,7 +193,8 @@ end
 fn enqueue($id, $pair = nil, $followup = false)
   $a = $S.accounts[$id]
   if $a == nil then return end
-  $jobs = $a.jobs
+  -- One waiting read is enough, and it comes after the marks.
+  $jobs = if $pair == nil then filter($a.jobs, fn($j) = $j.pair != nil) else $a.jobs end
   push($jobs, {pair: $pair, followup: $followup})
   $S.accounts[$id].jobs = $jobs
   dispatch_next($id)
@@ -223,6 +231,7 @@ on alarms.request
   $r = $S.results[$j.token] ?? {}
   $S.results = delete($S.results, $j.token)
   if ($S.accounts[$id] ?? {}).busy != $j.token then return end
+  $S.accounts[$id].busy = nil
   if $r.stop != nil then halt($id, $r.stop) end
   if $j.pair != nil then
     if $r.gone == true then
@@ -233,8 +242,13 @@ on alarms.request
       $S.live[$id].shown[$j.pair] = "failed"
     end
   elif $r.page != nil then
-    $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
-    $S.live[$id] = $next
+    $next = {}
+    try
+      $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
+      $S.live[$id] = $next
+    catch $ignored
+      eprint("alarms: an answer of the server could not be read; the cards stay")
+    end
     cancel_read($id)
     if $next.delay != nil then
       $timer = timer_once($next.delay, "alarms")
@@ -242,7 +256,6 @@ on alarms.request
       $S.accounts[$id].timer = $timer
     end
   end
-  $S.accounts[$id].busy = nil
   render()
   dispatch_next($id)
 end
@@ -314,10 +327,15 @@ fn settled($key)
     $S.open[$key].unsure = true
     return
   end
-  $S.open[$key] = delete($S.open[$key], "unsure")
+  $S.open[$key] = delete(delete($S.open[$key], "unsure"), "asked")
   $same = $r.rc == 0 and $r.value.request_id == $v.request
   if $same and $r.value.status == "open" then return end
   $S.open = delete($S.open, $key)
+  if $key == "rest" and $same then
+    -- Its alarms have not been on a card. Only another count shows it again.
+    $S.open.rest = {closed: true, post: $v.post, members: $v.members}
+    return
+  end
   for $member in $v.members
     $id = split($member, "/")[0]
     $pair = substr($member, len($id) + 1)
@@ -338,7 +356,10 @@ end
 fn changed($number = nil)
   if not $S.ready then return end
   for $key in keys($S.open)
-    if $number == nil or $S.open[$key].id == $number then $S.open[$key].unsure = true end
+    if $S.open[$key].closed != true and ($number == nil or $S.open[$key].id == $number) then
+      $S.open[$key].unsure = true
+      $S.open[$key].asked = false
+    end
   end
   render()
 end

@@ -13,6 +13,30 @@ assert($mail.private_file($file))
 assert(not $mail.private_file(merge($file, {uid: uid() + 1})))
 assert(not $mail.private_file(merge($file, {perm: 0o640})))
 assert(not $mail.private_file(merge($file, {is_file: false})))
+for $url in ["https://mail.example.org", "https://192.0.2.1:8443/x", "http://127.0.0.1:81"] assert($mail.safe_url($url)) end
+for $url in ["http://mail.example.org", "http://127.0.0.1.example.org", "https://me:pw@mail.example.org", "ftp://127.0.0.1", "", nil]
+  assert(not $mail.safe_url($url))
+end
+-- Email writes the password file, this service reads it: with Email's own code.
+$tmp = "/tmp/alarms-secrets-" .. uuid()
+export MIX_APP_HOME=$tmp
+fn viu_app_dirs($app) = {config: $tmp .. "/config"}
+fn viu_read_optional($path) = if exists($path) then {found: true, text: read_file($path)} else {found: false} end
+fn viu_private_directory($path) = mkdir($path, {parents: true})
+fn viu_atomic_replace($path, $text)
+  write_new($path, $text, 0o600)
+end
+try
+  $email = require("../../../apps/email/accounts.mix")
+  assert($email.secrets_path() == $mail.secrets())
+  $email.save_password("acct-1", "pa$$ \"word\" ü")
+  $conf = {id: "acct-1", email: "me@example.org", url: "https://mail.example.org"}
+  assert($mail.headers($conf).Authorization == "Basic " .. base64_encode("me@example.org:pa$$ \"word\" ü"))
+  assert($mail.headers(merge($conf, {id: "acct-2"})) == nil)
+  assert($mail.headers(merge($conf, {url: "http://mail.example.org"})) == nil)
+finally
+  run_argv_must(["rm", "-rf", $tmp])
+end
 $now = date_parse("2027-01-02T01:00:00Z")
 $r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", at: "2027-01-02T01:30:00Z", start: {local: "2027-01-01T20:30:00", zone: "America/New_York"}}
 $past = merge($r, {due: "2027-01-01T23:59:59Z"})

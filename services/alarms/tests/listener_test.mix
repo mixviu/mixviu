@@ -167,6 +167,10 @@ try
   check(len(notes(true)) == $initial, "stable overflow at the shared button limit")
   ask("notify", "notify.close", {id: $others[0]})
   until_ok(fn() = any(notes(), fn($n) = $n.summary == "1 more alarm"), "third slot")
+  -- Nobody has seen what the count card stands for: closing it changes nothing else.
+  ask("notify", "notify.dismiss", {id: filter(notes(), fn($n) = $n.summary == "1 more alarm")[0].id})
+  sleep(0.08)
+  check(not any(notes(), fn($n) = $n.summary == "1 more alarm"), "a closed count stays closed")
   $prior = len(notes(true))
   $stopped = kill($pid, 15)
   until_ok(fn() = control({check: true}).closed, "open cards survive restart")

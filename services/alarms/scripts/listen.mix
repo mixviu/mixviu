@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- One owned process per account. No credentials in the control channel.
+-- One owned process per account. No credentials in the control channel. The
+-- account comes in the environment: other users can read arguments.
 $mail = require("lib/mail.mix")
-$conf = json_parse(args()[0])
+$conf = json_parse(env("ALARMS_ACCOUNT"))
 $kind = ""
 $wait = 0.2
 fn heard($line)
