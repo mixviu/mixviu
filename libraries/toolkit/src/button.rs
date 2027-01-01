@@ -47,36 +47,24 @@ pub struct Face {
 }
 
 impl Face {
-    pub fn for_scene(
-        style: &design::ResolvedStyle,
-        cell: &ResolvedButtonCell,
-        variant: ButtonVariant,
-        panel: bool,
-        icon_only: bool,
-        icon_gap: f32,
-    ) -> Self {
-        let colour = |c: design::LinearRgba| {
-            egui::Rgba::from_rgba_unmultiplied(
-                c.red as f32,
-                c.green as f32,
-                c.blue as f32,
-                c.alpha as f32,
-            )
-            .into()
-        };
+    fn for_scene(chrome: &Chrome, cell: &ResolvedButtonCell, panel: bool) -> Self {
+        use crate::style::colour;
+        let style = &chrome.style;
         let radius = if panel {
             cell.radius as f32
         } else {
             style.control_radius as f32
         };
-        let border = if panel || (variant == ButtonVariant::Default && !icon_only) {
+        let border = if chrome.high_contrast {
             let line = if panel {
-                cell.border_width as f32
+                cell.border_width.max(style.hairline_width) as f32
             } else {
                 style.hairline_width as f32
             };
-            cell.border
-                .map_or(Stroke::NONE, |ink| Stroke::new(line, colour(ink)))
+            cell.border.map_or_else(
+                || Stroke::new(line, chrome.palette.field_border),
+                |ink| Stroke::new(line, colour(ink)),
+            )
         } else {
             Stroke::NONE
         };
@@ -88,7 +76,7 @@ impl Face {
                 Stroke::new(style.focus_ring as f32, colour(ink))
             }),
             ink: colour(cell.pair.foreground),
-            icon_gap,
+            icon_gap: style.space_snug as f32,
         }
     }
 
@@ -144,6 +132,7 @@ struct SceneStyle {
     roles: design::roles::Roles,
     line_height: f32,
     scale: f32,
+    house: bool,
 }
 
 impl SceneStyle {
@@ -160,6 +149,7 @@ impl SceneStyle {
             roles: crate::style::roles(theme),
             line_height,
             scale,
+            house: design::desktop_tint::is_projected(theme.dictionary()),
         }
     }
 
@@ -175,6 +165,10 @@ impl SceneStyle {
                     .clone()
             })
     }
+}
+
+pub(crate) fn control_selection(ctx: &egui::Context) -> design::roles::ControlSelection {
+    SceneStyle::of(ctx).roles.control_selection()
 }
 
 pub(crate) fn install_scene_style(
@@ -202,6 +196,7 @@ pub struct SceneButton {
     panel: bool,
     icon_only: bool,
     selected: Option<bool>,
+    exclusive: bool,
     pill: bool,
     activate_on_press: bool,
     outline: String,
@@ -356,6 +351,7 @@ impl SceneButton {
             },
             panel: text("button_style") == "panel",
             selected: flag("selected"),
+            exclusive: flag("exclusive") == Some(true),
             pill: text("button_style") == "pill",
             activate_on_press: flag("activate_on_press") == Some(true),
             outline: text("outline").into(),
@@ -555,7 +551,8 @@ impl SceneButton {
         };
         let mut key = self.key(interaction);
         key.focus_visible = enabled && response.has_focus();
-        let sizes = Chrome::of(ui.ctx()).style;
+        let chrome = Chrome::of(ui.ctx());
+        let sizes = &chrome.style;
         let rect = if self.panel {
             let travel = crate::scene_motion::scalar(
                 ui.ctx(),
@@ -573,34 +570,48 @@ impl SceneButton {
             rect
         };
         let style = SceneStyle::of(ui.ctx());
-        let mut face = Face::for_scene(
-            &sizes,
-            style.table.cell(key),
-            self.variant,
-            self.panel,
-            self.icon.is_some() && self.label().is_empty(),
-            sizes.space_snug as f32,
-        );
+        let mut face = Face::for_scene(&chrome, style.table.cell(key), self.panel);
         if self.pill {
             face.radius = rect.width().min(rect.height()) * 0.5;
         }
         let role = |name| crate::style::colour(style.roles.colour(name).expect("design role"));
-        if interaction == InteractionState::Pressed {
-            face.fill = Some(role("accent"));
-            face.ink = role("on.accent");
-            face.border = Stroke::NONE;
-        } else if self.selected == Some(true) && enabled {
+        if interaction == InteractionState::Pressed || (self.selected == Some(true) && enabled) {
             let hover = interaction == InteractionState::Hovered;
-            face.fill = Some(role(if hover { "selected.hover" } else { "selected" }));
-            face.ink = role("selected.ink");
-            face.border = Stroke::new(
-                sizes.hairline_width as f32,
-                role(if hover {
-                    "selected.hover.border"
-                } else {
-                    "selected.border"
-                }),
-            );
+            let selected = style.roles.control_selection();
+            face.fill = Some(crate::style::colour(if hover {
+                selected.hover
+            } else {
+                selected.fill
+            }));
+            face.ink = crate::style::colour(selected.ink);
+            if chrome.high_contrast {
+                face.border = Stroke::new(
+                    face.border.width,
+                    role(if hover {
+                        "selected.hover.border"
+                    } else {
+                        "selected.border"
+                    }),
+                );
+            }
+        } else if interaction == InteractionState::Resting && self.exclusive {
+            face.fill = None;
+        } else if interaction == InteractionState::Resting && self.variant == ButtonVariant::Default
+        {
+            face.fill = Some(if style.house {
+                chrome.palette.well()
+            } else {
+                crate::chrome::well(
+                    face.fill.expect("button cell fill"),
+                    chrome.palette.chrome,
+                    face.ink,
+                )
+            });
+        } else if interaction == InteractionState::Hovered
+            && self.variant == ButtonVariant::Default
+            && style.house
+        {
+            face.fill = Some(chrome.palette.well_hover());
         }
         let radius = face.radius;
         let focus = std::mem::replace(&mut face.focus, Stroke::NONE);
@@ -1141,7 +1152,11 @@ impl Link {
                 ui.spacing().interact_size.y,
             )
         };
-        let font = egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale);
+        let font = if pane {
+            label_font(ui.ctx())
+        } else {
+            egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale)
+        };
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
@@ -1294,6 +1309,127 @@ mod tests {
         // Selected rows are framed in every state already.
         let (rest, hovered) = rest_and_hover(|ui| selectable(ui, true, "Applications"));
         assert_eq!(rest, hovered);
+    }
+
+    #[test]
+    fn labelled_pane_actions_use_the_push_button_font() {
+        for text_scale in [1., 1.5] {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            ctx.run_ui(Default::default(), |ui| {
+                let (label, _, _, _) = Link::layout(ui, "Save", true);
+                assert_eq!(label.job.sections[0].format.font_id, label_font(&ctx));
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn scene_controls_paint_wells_and_only_high_contrast_outlines() {
+        for contrast in design::Contrast::ALL {
+            let ctx = styled(design::DesignContext {
+                contrast,
+                ..Default::default()
+            });
+            let chrome = Chrome::of(&ctx);
+            for (style, selected) in [("panel", false), ("pill", true), ("standard", false)] {
+                let ports = serde_json::json!({
+                    "label": "Apply", "button_style": style, "selected": selected,
+                });
+                let button = SceneButton::parse(|key| ports.get(key));
+                let mut rect = Rect::NOTHING;
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let layout = button.inline_layout(ui, f32::INFINITY);
+                    rect = button.inline(ui, layout).rect;
+                });
+                let fill = if selected {
+                    crate::style::colour(SceneStyle::of(&ctx).roles.control_selection().fill)
+                } else {
+                    chrome.palette.well()
+                };
+                let shapes = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(shape) if shape.rect == rect => Some(shape),
+                    _ => None,
+                });
+                assert!(shapes.clone().any(|shape| shape.fill == fill), "{style}");
+                assert_eq!(
+                    shapes.into_iter().any(|shape| shape.stroke.width > 0.0),
+                    contrast == design::Contrast::High,
+                    "{style}"
+                );
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn scene_control_contrast_in_the_shipped_schemes() {
+        use design::roles::{ControlSelection, from_bytes, ratio};
+        for scheme in design::Scheme::ALL {
+            for mode in design::Mode::ALL {
+                for contrast in design::Contrast::ALL {
+                    let ctx = styled(design::DesignContext {
+                        scheme,
+                        mode,
+                        contrast,
+                        ..Default::default()
+                    });
+                    let style = SceneStyle::of(&ctx);
+                    let roles = &style.roles;
+                    let chrome = Chrome::of(&ctx);
+                    let selected = roles.control_selection();
+                    let colour = |name| roles.colour(name).unwrap();
+                    let regular = ratio(colour("ink"), colour("surface"));
+                    let lit = ratio(selected.ink, selected.fill);
+                    let lit_hover = ratio(selected.ink, selected.hover);
+                    let score = |ink: Color32, fill: Color32| {
+                        ratio(from_bytes(ink.to_array()), from_bytes(fill.to_array()))
+                    };
+                    let well = chrome.palette.well();
+                    let cell = style
+                        .table
+                        .cell(SceneButton::parse(|_| None).key(InteractionState::Resting));
+                    let rest_before = ratio(cell.pair.foreground, cell.pair.surface);
+                    let rest = |surface: Color32| {
+                        score(
+                            crate::style::colour(cell.pair.foreground),
+                            surface.blend(well),
+                        )
+                    };
+                    let page = crate::style::colour(colour("surface"));
+                    let raised = crate::style::colour(colour("raised"));
+                    eprintln!(
+                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} step={:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3} brand_before={:.3}",
+                        ratio(selected.fill, colour("surface")),
+                        ratio(colour("selected.ink"), colour("selected")),
+                        rest(page),
+                        rest(raised),
+                        ratio(design::LinearRgba::WHITE, colour("selected")),
+                    );
+                    assert!(
+                        lit >= ControlSelection::INK && lit_hover >= ControlSelection::INK,
+                        "{scheme:?}/{mode:?}/{contrast:?}"
+                    );
+                    let step = ratio(selected.fill, colour("surface"));
+                    assert!(
+                        step >= ControlSelection::STEP,
+                        "{scheme:?}/{mode:?}/{contrast:?} step {step:.3}"
+                    );
+                    if mode == design::Mode::Dark {
+                        assert!(
+                            ratio(selected.fill, design::LinearRgba::BLACK)
+                                > ratio(colour("surface"), design::LinearRgba::BLACK),
+                            "{scheme:?}/{contrast:?} the highlight is darker than a dark page"
+                        );
+                    }
+                    assert!(rest(page) >= 4.5 && rest(raised) >= 4.5);
+                }
+            }
+        }
     }
 
     #[test]

@@ -219,7 +219,8 @@ pub fn scroll<R>(
     } else {
         area
     };
-    let out = area.id_salt(("saved-scroll", name, key)).show(ui, body);
+    let area = area.id_salt(("saved-scroll", name, key));
+    let out = crate::pane_scroll::show(ui, area, body);
     // Scrolled by the user before the rows were ready: the user's place
     // wins, so the saved offset is never applied over it.
     let user_scrolled = !ready && out.state.clamped_offset() != egui::Vec2::ZERO;

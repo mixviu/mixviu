@@ -17,7 +17,7 @@ n_list: {"fill":true,"gap":"design.space_snug","hidden":"= $model.empty","on_cli
 n_pager: {"align":"center","children":["n_newer","n_older"],"gap":"design.space_md","hidden":"= not ($model.newer or $model.older)","justify":"center","widget":"row"}
 n_newer: {"button_style":"panel","height":"design.pane_footer","hidden":"= not $model.newer","label":"Newer","on_click":"notes_newer","widget":"button"}
 n_older: {"button_style":"panel","height":"design.pane_footer","hidden":"= not $model.older","label":"Older","on_click":"notes_older","widget":"button"}
-n_row: {"align":"stretch","background":"panel.raised","children":["n_col"],"context_menu":[{"id":"note_close","label":"Dismiss notification"}],"hover":"panel.hover","on_click":"note_body","padding":"design.space_md","radius":"design.control_radius","widget":"row"}
+n_row: {"align":"stretch","background":"panel.raised","children":["n_col"],"context_menu":[{"id":"note_close","label":"Dismiss notification"}],"hover":"panel.hover","on_click":"note_body","padding":"design.popup_card_inset","radius":"design.control_radius","widget":"row"}
 n_col: {"children":["n_head","n_text","n_buttons"],"fill":true,"gap":"design.space_snug","widget":"column"}
 n_head: {"align":"center","children":["n_dot","n_open","n_app","n_head_fill","n_dismiss"],"gap":"design.space_md","max_height":"design.control_small","min_height":"design.control_small","shrink":0,"widget":"row"}
 n_dot: {"background":"panel.accent","children":[],"height":"design.space_md","hidden":"= not $item.open","min_width":"design.space_md","radius":"design.radius_pill","widget":"row"}

@@ -87,21 +87,26 @@ fn row(
 ) -> (Rect, Response, Option<std::sync::Arc<egui::Galley>>) {
     let chrome = Chrome::of(ui.ctx());
     let gap = chrome.style.space_sm as f32;
-    let width = ui.max_rect().width();
+    let width = if ui.layout().main_wrap {
+        ui.max_rect().width()
+    } else {
+        ui.available_width()
+    };
+    let room = (width - control.x - gap).max(0.0);
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
         let mut job = egui::text::LayoutJob::single_section(
             label.to_owned(),
             egui::TextFormat::simple(font, Color32::PLACEHOLDER),
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         ui.painter().layout_job(job)
     });
-    let elided = galley.as_ref().is_some_and(|g| g.elided);
-    let width = control.x
-        + galley.as_ref().map_or(0.0, |g| {
-            (gap + g.size().x).min((width - control.x).max(0.0))
-        });
+    // Without room for even one letter the label is left to the tooltip. A
+    // layout may exceed its limit by a fraction of a point.
+    let galley = galley.filter(|g| g.size().x <= room + 1.0);
+    let elided = !label.is_empty() && galley.as_ref().is_none_or(|g| g.elided);
+    let width = control.x + galley.as_ref().map_or(0.0, |g| gap + g.size().x.min(room));
     let height = (chrome.style.control_small as f32)
         .max(control.y)
         .max(galley.as_ref().map_or(0.0, |g| g.size().y));
@@ -516,6 +521,63 @@ mod tests {
         );
         assert_eq!(knob_x(track, 0.0), 18.0);
         assert_eq!(knob_x(track, 1.0), 34.0);
+    }
+
+    #[test]
+    fn a_long_label_ends_where_its_row_ends() {
+        let ctx = egui::Context::default();
+        chrome::install(&ctx, &Chrome::for_theme(&crate::Theme::embedded()));
+        let long = "Show the traffic of every service on this desk";
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0));
+        let row = egui::Layout::left_to_right(egui::Align::Center);
+        for layout in [
+            row,
+            row.with_main_wrap(true),
+            egui::Layout::top_down(egui::Align::Min),
+        ] {
+            // Down to a row with no room for anything but the control.
+            for (taken, switch, label) in (120..=244).step_by(4).flat_map(|taken| {
+                [true, false]
+                    .map(|switch| (taken, switch, long))
+                    .into_iter()
+                    .chain([true, false].map(|switch| (taken, switch, "W")))
+            }) {
+                let control = if switch { 32 } else { 16 };
+                let left = 260 - taken;
+                if left < control {
+                    continue;
+                }
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let builder = egui::UiBuilder::new().max_rect(area).layout(layout);
+                    ui.scope_builder(builder, |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.allocate_exact_size(vec2(taken as f32, 20.0), Sense::hover());
+                        let mut on = true;
+                        let rect = if switch {
+                            ui.add(Switch::new(&mut on, label)).rect
+                        } else {
+                            ui.add(Checkbox::new(&mut on, label)).rect
+                        };
+                        assert!(rect.right() <= area.right() + 0.5, "{layout:?} {rect}");
+                        if layout.main_wrap && label == long {
+                            assert!(rect.top() >= 20.0 && rect.width() > 200.0);
+                        }
+                    });
+                });
+                let mut drawn = false;
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        drawn = true;
+                        let right = text.pos.x + text.galley.size().x;
+                        assert!(right <= area.right() + 1.0, "{layout:?} {taken} {right}");
+                    }
+                }
+                // Only a row that can't wrap runs out of room.
+                let tight = layout.is_horizontal() && !layout.main_wrap && left < control + 4 + 16;
+                assert!(drawn || tight, "{layout:?} {taken} {switch}");
+                output.drop_without_applying_deltas();
+            }
+        }
     }
 
     #[test]
