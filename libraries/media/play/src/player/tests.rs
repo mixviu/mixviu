@@ -385,6 +385,40 @@ fn steps_back_come_from_the_pictures_of_the_last_pass() {
 }
 
 #[test]
+fn the_kept_pictures_stay_within_their_limits() {
+    use video::{KEPT_BYTES, KEPT_PICTURES};
+    let picture = |pts, bytes| Picture {
+        pts,
+        pixels: Arc::new(DecodedFrame {
+            width: 1,
+            height: 1,
+            timestamp_ns: 0,
+            planes: [vec![0; bytes], Vec::new(), Vec::new()],
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: false,
+        }),
+    };
+    // Different pictures: the oldest go once the bytes are used up.
+    let mut kept = Kept::default();
+    for pts in 0..6 {
+        kept.push(picture(pts, KEPT_BYTES / 4));
+    }
+    assert_eq!(kept.len(), 4);
+    let left: Vec<_> = std::iter::from_fn(|| kept.pop()).map(|p| p.pts).collect();
+    assert_eq!(left, [5, 4, 3, 2]);
+
+    // A still shares its pixels and counts once, up to the count of pictures.
+    let still = picture(0, KEPT_BYTES / 2);
+    for pts in 0..KEPT_PICTURES as u64 + 5 {
+        kept.push(Picture { pts, ..still.clone() });
+    }
+    assert_eq!(kept.len(), KEPT_PICTURES);
+    assert_eq!(kept.pop().unwrap().pts, KEPT_PICTURES as u64 + 4);
+}
+
+#[test]
 fn a_film_plays_on_from_a_step_back() {
     let mut player = player(sequenced_clip(&[0], 10, false), false);
     player.seek(0, 360 * MS, SeekMode::Exact, 1).unwrap();

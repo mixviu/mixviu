@@ -2456,7 +2456,9 @@ impl Host {
                         self.view.text_input_active(),
                     )
                 });
-                let held = if self.model["keyboard_events"] == true {
+                let held = if self.model["keyboard_events"] == true
+                    && self.model["keyboard_capture"] != true
+                {
                     let typing = self.view.text_input_active();
                     ui.input(|i| {
                         crate::input::held_events(&i.events, &self.model["keyboard_repeat"], typing)

@@ -1121,6 +1121,19 @@ mod provider_video {
         );
         assert_eq!(win.state()["media"]["position_ms"], 1500);
         assert_eq!(win.model()["values"]["gold-toolbar"][2]["icon"], "play");
+        // The model shows the phase as it is now, so another event can put
+        // `ended` there before Viewer has handled the end itself.
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "the end is published",
+            |_| {
+                let events = published.lock().unwrap();
+                events.iter().any(|(t, _)| t == "files.view.ended")
+            },
+        );
         assert_eq!(
             published
                 .lock()

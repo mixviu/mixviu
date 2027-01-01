@@ -755,6 +755,35 @@ mod tests {
         assert!(held_events(&events, &Value::Null, false).is_empty());
     }
 
+    #[test]
+    fn capture_leaves_no_repeat_of_a_held_key() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        let names = serde_json::json!(["Period"]);
+        let press = egui::Event::Key {
+            key: egui::Key::Period,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // egui marks the second press of a key that is still down.
+        for (capture, want) in [(false, 0), (false, 1), (true, 0)] {
+            let input = egui::RawInput {
+                events: vec![press.clone()],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                if capture {
+                    capture_scene_events(ui.ctx(), true, false, false);
+                }
+                let held = ui.input(|i| held_events(&i.events, &names, false));
+                assert_eq!(held.len(), want, "capture {capture}");
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     fn button_focused_between_passes() -> (egui::Context, egui::Pos2) {
         let ctx = egui::Context::default();
         key_focus(&ctx, false);

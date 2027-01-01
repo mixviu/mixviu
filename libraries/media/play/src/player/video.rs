@@ -7,10 +7,10 @@ use std::{
     sync::Arc,
 };
 
-/// What the pictures before the one on screen may take: 15 of them in 4K,
-/// 61 in HD.
-const KEPT_BYTES: usize = 192 << 20;
-const KEPT_PICTURES: usize = 600;
+/// What the pictures before the one on screen may take: 32 different ones in
+/// 4K, about a second, and 129 in HD.
+pub(super) const KEPT_BYTES: usize = 384 << 20;
+pub(super) const KEPT_PICTURES: usize = 600;
 
 #[derive(Clone)]
 pub(super) struct Picture {
