@@ -457,7 +457,16 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         result = tokio::time::timeout(Duration::from_secs(45), outcome) => result.expect("unknown authoritative recipient must receive a local NDR")?,
     }
     if let Some(held) = held {
-        let rows = queue::list(&built.app_state.db.conn, 100).await?;
+        // The worker records a bounce first and removes its queue row in a
+        // second step, so a bounced delivery can still have its row here.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let rows = loop {
+            let rows = queue::list(&built.app_state.db.conn, 100).await?;
+            if rows.len() <= 1 || tokio::time::Instant::now() >= deadline {
+                break rows;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
         assert_eq!(
             rows.len(),
             1,
