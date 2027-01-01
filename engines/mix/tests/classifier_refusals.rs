@@ -507,12 +507,14 @@ fn stderr_is_also_a_run_argv_field() {
 fn bash_status_uses_the_previous_simple_command() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("Makefile"), "all:\n").unwrap();
+    // Some systems have a directory named /nonexistent.
+    let ls_status = format!("{}\n", run(&["-c", "ls /nonexistent"]).0);
     for (source, argv, expected) in [
         (r#"make; echo "rc=$?""#, r#"["make"]"#, "0\n"),
         (
             "ls /nonexistent; echo $?",
             r#"["ls", "/nonexistent"]"#,
-            "2\n",
+            ls_status.as_str(),
         ),
         ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
