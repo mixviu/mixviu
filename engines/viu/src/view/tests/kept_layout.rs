@@ -560,10 +560,21 @@ label: {widget:text, text:Pick}
 
 type RowEvents = Vec<(String, serde_json::Value)>;
 
+mod row_hits;
+
 fn row_pass(
     source: &str,
     app: bool,
     ctx: &egui::Context,
+) -> impl FnMut(Vec<egui::Event>) -> (egui::FullOutput, RowEvents) {
+    row_pass_with_overlay(source, app, ctx, |_| {})
+}
+
+fn row_pass_with_overlay(
+    source: &str,
+    app: bool,
+    ctx: &egui::Context,
+    overlay: impl Fn(&egui::Context),
 ) -> impl FnMut(Vec<egui::Event>) -> (egui::FullOutput, RowEvents) {
     let mut scene = SceneUi::new(content(source, None, false));
     scene.setup(ctx);
@@ -588,12 +599,20 @@ fn row_pass(
             } else {
                 let mut emit = Vec::new();
                 scene.show(ui, &mut emit);
-                commands.extend(
-                    emit.iter()
-                        .filter_map(event_of)
-                        .map(|(_, c, body)| (c.to_owned(), body)),
-                );
+                for message in &emit {
+                    if let SceneMessage::Menu(route, _, entries) = message {
+                        // The panel passes this route to the window menu.
+                        let command = entries[0].row().unwrap().id.as_deref().unwrap();
+                        commands.push((
+                            command.to_owned(),
+                            json!({"node":route.node,"item":route.item}),
+                        ));
+                    } else if let Some((_, command, body)) = event_of(message) {
+                        commands.push((command.to_owned(), body));
+                    }
+                }
             }
+            overlay(ui.ctx());
         });
         (out, commands)
     }
@@ -710,8 +729,12 @@ action: {widget:row, children:[], on_click:open}
     } else {
         source
     };
+    copy_selection(&source, app)
+}
+
+fn copy_selection(source: &str, app: bool) -> Option<String> {
     let ctx = egui::Context::default();
-    let mut frame = row_pass(&source, app, &ctx);
+    let mut frame = row_pass(source, app, &ctx);
     frame(vec![]).0.drop_without_applying_deltas();
     let (out, _) = frame(vec![]);
     let (pos, text) = painted(&out, "Selectable");
@@ -743,9 +766,8 @@ action: {widget:row, children:[], on_click:open}
 fn check_row_selection(condition: &str) {
     for app in [false, true] {
         let plain = copy_row_text(app, "");
-        if app {
-            assert_eq!(plain.as_deref(), Some("Selectable"));
-        }
+        // Shell labels are painted galleys. Only inline labels support selection.
+        assert_eq!(plain.as_deref(), app.then_some("Selectable"));
         assert_eq!(copy_row_text(app, condition), plain, "app={app}");
     }
 }
