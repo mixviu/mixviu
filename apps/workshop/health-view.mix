@@ -54,8 +54,8 @@ fn project_health($s,$shown)
     health_when:$when,health_history_error:if $s.mesh_history.error!=nil then "noded's history can't be read: "..$s.mesh_history.error else "" end,
     health_problems_title:if len($problems)==0 then (if $busy or $h.checked_ms==nil then "" else "Nothing needs attention" end) else "Needs attention · "..to_string(len($problems))..(if len($problems)>60 then ", the first 60 shown" else "" end) end,
     health_has_problems:len($problems)>0,
-    health_problems:table("health-problems","Needs attention",[{id:"who",label:"Program or node",width:170,min_width:110,sortable:false},{id:"what",label:"What is wrong",min_width:160,remainder:true,sortable:false}],$wrong),
-    health_programs:table("health-programs","Programs on this node",[{id:"name",label:"Program",min_width:120,remainder:true,sortable:false},{id:"state",label:"State",width:120,min_width:90,sortable:false},number_column("commands","Commands",80),number_column("ms","Reply",64),number_column("sent","Sent",64),number_column("received","Received",72),number_column("bad","Failed",60)],$all)
+    health_problems:table("health-problems","Needs attention",[{id:"who",label:"Program or node",fraction:0.24,sortable:false},{id:"what",label:"What is wrong",remainder:true,sortable:false}],$wrong),
+    health_programs:table("health-programs","Programs on this node",[{id:"name",label:"Program",remainder:true,sortable:false},{id:"state",label:"State",fraction:0.16,sortable:false},number_column("commands","Commands",80),number_column("ms","Reply",64),number_column("sent","Sent",64),number_column("received","Received",72),number_column("bad","Failed",60)],$all)
   }
 end
 fn identity_rows($i,$uptime)

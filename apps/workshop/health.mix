@@ -50,7 +50,8 @@ fn observed($t)
   if $t==nil then return $out end
   if $t.failed>0 then push($out,to_string($t.failed).." of "..plural($t.replies,"reply","replies").." failed in the last hour") end
   if $t.rejected>0 then push($out,plural($t.rejected,"message","messages").." to it rejected in the last hour") end
-  if $t.undeclared>0 then push($out,plural($t.undeclared,"message","messages").." used a command name it never declared") end
+  -- It registered without a manifest, so history has "unknown" for the command.
+  if $t.undeclared>0 then push($out,"Gave noded no list of its commands, so history can't name "..plural($t.undeclared,"message","messages").." to it") end
   return $out
 end
 -- A node, from what discovery got: it answers, refuses, or is not reached.
