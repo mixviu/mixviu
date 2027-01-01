@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 media-av1 = { path = "../av1", default-features = false, features = ["decode-asm"] }
 media-opus = { path = "../opus" }
+media-play-wire = { path = "../play-wire" }
 media-webm = { path = "../webm" }
 
 [dev-dependencies]

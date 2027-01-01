@@ -5,7 +5,7 @@ $core=require("core.mix");$actions=require("actions.mix");$view=require("model.m
 $ctx=viu_context()
 $theme=require("../../libraries/viu/mix/theme.mix")
 $io=require("../../libraries/viu/mix/action-io.mix")
-$state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
+$state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},text_scale:1,mode:nil,pressed:nil,focus:nil,closed:false}
 fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
 end
@@ -104,6 +104,7 @@ on viu.frame.intent
 end
 on viu.frame.close $state.closed=true;publish_calc() end
 on viu.session
+  $state.text_scale=$event.args.appearance.text_scale ?? 1
   $state.appearance=$theme.apply_theme_changed($event.args.appearance,$state.mode);publish_calc()
 end
 on viu.theme.changed

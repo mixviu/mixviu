@@ -279,6 +279,30 @@ pub struct FocusDecision {
 /// The maximum age of an activation grant, inclusive. Callers supply age, not a clock.
 pub const ACTIVATION_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchFocus {
+    Reject,
+    Defer,
+    Grant,
+}
+
+pub fn launch_focus(
+    age: std::time::Duration,
+    spent: bool,
+    visible: bool,
+    press_current: bool,
+    same_lock_generation: bool,
+    guarded: bool,
+) -> LaunchFocus {
+    if age > ACTIVATION_MAX_AGE || spent || !visible || !press_current || !same_lock_generation {
+        LaunchFocus::Reject
+    } else if guarded {
+        LaunchFocus::Defer
+    } else {
+        LaunchFocus::Grant
+    }
+}
+
 /// Creation-time seat authority. Serials alone are guessable; focus ownership is essential.
 pub fn activation_grant(
     has_serial: bool,

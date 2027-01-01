@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- What the chat-limits tests share. Include chat-fixture.mix first. The tests are four scripts because the
--- gate runs each on a debug build with 20 seconds.
+-- What the chat-limits tests share. They are four scripts because the gate runs each on a debug build with
+-- 20 seconds.
+-- lint: ignore MIX-W2401
+include "chat-fixture.mix"
 fn rows($from,$to)
   $out=[]
   for $i=$from to $to push($out,line($i)) end
