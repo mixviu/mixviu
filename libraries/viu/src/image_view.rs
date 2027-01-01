@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Key = (String, String);
+type Decoder = crate::thumbnail::Decoder<Key, Result<Option<egui::ColorImage>, String>>;
 pub fn validate(value: &Value) -> Result<(), String> {
     if !value["video"].is_null()
         && (value["handle"].is_null()
@@ -48,15 +49,120 @@ struct Slot {
     error: Option<String>,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
+    resize: Option<SvgResize>,
     frame: usize,
     elapsed: std::time::Duration,
     last: std::time::Instant,
     active: bool,
 }
+
+struct SvgResize {
+    target: [u32; 2],
+    phase: ResizePhase,
+}
+
+enum ResizePhase {
+    Waiting(f64),
+    Rendering,
+    Failed,
+}
+
+fn render_svg(svg: &crate::svg_image::Svg, size: [u32; 2]) -> Result<egui::ColorImage, String> {
+    let rgba = svg.render(size)?;
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size.map(|n| n as usize),
+        rgba.as_raw(),
+    ))
+}
+
+impl Slot {
+    fn resize_svg(
+        &mut self,
+        id: &str,
+        target: [u32; 2],
+        ctx: &egui::Context,
+        decoder: &mut Decoder,
+        rasters: &crate::raster::Rasters,
+    ) -> Result<(), String> {
+        let Some(svg) = self.pixels.as_ref().and_then(|p| p.svg.as_ref()) else {
+            return Ok(());
+        };
+        let Some(texture) = self.texture.as_mut() else {
+            return Ok(());
+        };
+        let old = texture.size();
+        let key = || (id.to_owned(), self.path.clone());
+        if let Some(resize) = self.resize.take_if(|r| r.target != target)
+            && matches!(resize.phase, ResizePhase::Rendering)
+        {
+            // Remove queued work and invalidate any reply already in flight.
+            decoder.withdraw(&key());
+        }
+        if target.map(|n| n as usize) == old {
+            return Ok(());
+        }
+        let immediate = target[0] as f32 > old[0] as f32 * 1.25
+            || target[1] as f32 > old[1] as f32 * 1.25
+            || (target[0] as f32) < old[0] as f32 * 0.5;
+        let image = if immediate {
+            render_svg(svg, target)?
+        } else {
+            let now = ctx.input(|i| i.time);
+            let resize = self.resize.get_or_insert(SvgResize {
+                target,
+                phase: ResizePhase::Waiting(now + 0.150),
+            });
+            match resize.phase {
+                ResizePhase::Waiting(deadline) => {
+                    if now < deadline {
+                        // egui clears the delay each pass. An intervening frame
+                        // needs only the remainder of the same one-shot timer.
+                        let delay = std::time::Duration::from_secs_f64(deadline - now);
+                        ctx.request_repaint_after(delay);
+                        return Ok(());
+                    }
+                    let svg = svg.clone();
+                    resize.phase = if decoder.ask_with(&key(), ctx, move || {
+                        render_svg(&svg, target).map(Some)
+                    }) {
+                        ResizePhase::Rendering
+                    } else {
+                        ResizePhase::Failed
+                    };
+                    return Ok(());
+                }
+                ResizePhase::Rendering => {
+                    let Some(reply) = decoder.take(&key()) else {
+                        return Ok(());
+                    };
+                    // A failed render or lease keeps the stretched image until
+                    // the requested size changes.
+                    resize.phase = ResizePhase::Failed;
+                    let Ok(Some(image)) = reply else {
+                        return Ok(());
+                    };
+                    image
+                }
+                ResizePhase::Failed => return Ok(()),
+            }
+        };
+        let bytes = u64::from(target[0]) * u64::from(target[1]) * 4;
+        let lease = match rasters.texture(bytes) {
+            Ok(lease) => lease,
+            Err(error) if immediate => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        texture.set(image, egui::TextureOptions::LINEAR);
+        self._lease = Some(lease);
+        self.resize = None;
+        Ok(())
+    }
+}
+
 pub(crate) struct Images {
     fills: BTreeMap<String, crate::raster_fill::Fill>,
     rasters: Option<crate::raster::Rasters>,
-    decoder: crate::thumbnail::Decoder<Key, Result<Option<egui::ColorImage>, String>>,
+    decoder: Decoder,
     slots: BTreeMap<String, Slot>,
     visible: BTreeSet<String>,
     capacity: usize,
@@ -447,10 +553,12 @@ impl Images {
         }
         let handle = value["handle"].as_str();
         let path = handle.or_else(|| value["path"].as_str()).unwrap_or("");
-        if handle.is_none() && self.slots.get(id).is_some_and(|s| s.path != path) {
-            self.slots.remove(id);
+        if self.slots.get(id).is_some_and(|s| s.path != path)
+            && let Some(old) = self.slots.remove(id)
+        {
+            self.decoder.withdraw(&(id.to_owned(), old.path));
         }
-        if !self.slots.contains_key(id) || self.slots.get(id).is_some_and(|s| s.path != path) {
+        if !self.slots.contains_key(id) {
             if self.slots.len() >= self.capacity {
                 return ui.label("Preview capacity reached");
             }
@@ -472,6 +580,7 @@ impl Images {
                                 error: None,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
+                                resize: None,
                                 frame: 0,
                                 elapsed: std::time::Duration::ZERO,
                                 last: std::time::Instant::now(),
@@ -497,6 +606,7 @@ impl Images {
                         error: None,
                         pixels: None,
                         _lease: None,
+                        resize: None,
                         frame: 0,
                         elapsed: std::time::Duration::ZERO,
                         last: std::time::Instant::now(),
@@ -512,22 +622,24 @@ impl Images {
                 ui.ctx(),
             );
         }
-        for ((id, path), image) in self.decoder.drain() {
-            if let Some(slot) = self.slots.get_mut(&id).filter(|s| s.path == path) {
-                slot.answered = true;
-                match image {
-                    Ok(image) => {
-                        slot.error = None;
-                        slot.texture = image.map(|image| {
-                            ui.ctx().load_texture(
-                                format!("preview:{id}:{path}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            )
-                        });
-                    }
-                    Err(error) => slot.error = Some(error),
+        // SVG replies must wait until this view's current target is known.
+        if handle.is_none()
+            && let Some(image) = self.decoder.take(&(id.to_owned(), path.to_owned()))
+            && let Some(slot) = self.slots.get_mut(id)
+        {
+            slot.answered = true;
+            match image {
+                Ok(image) => {
+                    slot.error = None;
+                    slot.texture = image.map(|image| {
+                        ui.ctx().load_texture(
+                            format!("preview:{id}:{path}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
                 }
+                Err(error) => slot.error = Some(error),
             }
         }
         let ppp = ui.ctx().pixels_per_point();
@@ -608,51 +720,25 @@ impl Images {
         }
         if let Some(slot) = self.slots.get_mut(id)
             && let Some(svg) = slot.pixels.as_ref().and_then(|p| p.svg.as_ref())
-            && let Some(texture) = slot.texture.as_mut()
+            && let Some(rasters) = &self.rasters
         {
-            let zoom = value["zoom"].as_f64().unwrap_or(1.0) as f32;
+            let zoom = value["zoom"].as_f64().unwrap_or(1.0);
             let scale = if value["actual"] == true {
                 zoom
             } else {
-                (rect.width() * ppp / svg.size[0] as f32)
-                    .min(rect.height() * ppp / svg.size[1] as f32)
+                (f64::from(rect.width() * ppp) / f64::from(svg.size[0]))
+                    .min(f64::from(rect.height() * ppp) / f64::from(svg.size[1]))
                     * zoom
             };
             // Past the SVG budget, keep the largest raster it allows and let
             // the texture scale up, instead of refusing the whole picture.
-            let target = crate::svg_image::fit_budget([
-                (svg.size[0] as f32 * scale).ceil().max(1.0) as u32,
-                (svg.size[1] as f32 * scale).ceil().max(1.0) as u32,
-            ]);
-            let old = texture.size();
-            if target[0] as f32 > old[0] as f32 * 1.25
-                || target[1] as f32 > old[1] as f32 * 1.25
-                || (target[0] as f32) < old[0] as f32 * 0.5
-            {
-                match svg.render(target) {
-                    Ok(rgba) => {
-                        if let Some(rasters) = &self.rasters {
-                            match rasters.texture(u64::from(target[0]) * u64::from(target[1]) * 4) {
-                                Ok(lease) => slot._lease = Some(lease),
-                                Err(error) => {
-                                    ui.label(error);
-                                    return ui.allocate_rect(rect, egui::Sense::hover());
-                                }
-                            }
-                        }
-                        texture.set(
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [target[0] as usize, target[1] as usize],
-                                rgba.as_raw(),
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        );
-                    }
-                    Err(error) => {
-                        ui.label(error);
-                        return ui.allocate_rect(rect, egui::Sense::hover());
-                    }
-                }
+            // A product like 100 * 1.1 can land one float above an integer.
+            // Avoid asking for an extra pixel when rounding up.
+            let size = svg.size.map(|n| (f64::from(n) * scale).next_down().ceil() as u32);
+            let target = crate::svg_image::fit_budget(size);
+            if let Err(error) = slot.resize_svg(id, target, ui.ctx(), &mut self.decoder, rasters) {
+                ui.label(error);
+                return ui.allocate_rect(rect, egui::Sense::hover());
             }
         }
         if let Some(texture) = self.slots.get(id).and_then(|s| s.texture.as_ref()) {
