@@ -76,12 +76,16 @@ pub(crate) fn background_input(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Install root-window integration while retaining the native window owner.
-/// This is a no-op without the optional shadow feature or on other backends.
+/// Install frame tracking for a native surface without a winit shadow owner.
+pub fn initialise_frame(ctx: &egui::Context) {
+    crate::window_frame::install(ctx);
+}
+
+/// Install frame tracking and retain the root window for native shadows.
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::Window>>) {
     if let Some(window) = window {
-        crate::window_frame::install(ctx);
+        initialise_frame(ctx);
         crate::shadow::install(ctx, window);
     }
 }
@@ -89,7 +93,7 @@ pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::
 #[cfg(not(all(target_os = "linux", feature = "shadow")))]
 pub fn initialise_window<W>(ctx: &egui::Context, window: Option<Arc<W>>) {
     if window.is_some() {
-        crate::window_frame::install(ctx);
+        initialise_frame(ctx);
     }
 }
 

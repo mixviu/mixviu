@@ -85,6 +85,8 @@ swallowed. Closed help keeps keypad Tab cycling. The scene declares
 press never also acts on a native button.
 
 The default window is 380×553 pt, fitted to the natural keypad and readout.
+With a larger text size the text grows to 1.5 times at most, which the keys
+still hold. A long number in the readout grows less, so that every digit shows.
 The hint and keypad anchor to the bottom with an 18 pt margin, matching the
 keypad side padding. Taller windows expand the readout area while keys keep
 their 54 pt height. Operator keys use the readout card role in both modes;

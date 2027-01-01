@@ -69,6 +69,18 @@ fn what_delete_and_delete_a_file_surface_remove() {
         );
     }
 
+    // Plain requests whose words must stand in one description.
+    for (request, name) in [
+        ("home directory", "  env  (system)"),
+        ("expand a path", "  realpath  (io)"),
+    ] {
+        let found = stdout(&["what", request]);
+        assert!(
+            found.contains(name),
+            "mix what \"{request}\" must list{name}:\n{found}"
+        );
+    }
+
     let exact = stdout(&["what", "delete"]);
     assert!(
         exact.starts_with("delete:"),

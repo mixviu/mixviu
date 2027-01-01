@@ -332,6 +332,10 @@ die("RETURNED")"#,
     }
 }
 
+// The mask of blocked signals (`SigBlk`) belongs to a thread. `/proc/self/status`
+// shows the first one, where libc blocks all that it can for a moment while it
+// starts another. A script runs on a thread of its own, so it reads
+// `/proc/thread-self/status`.
 fn sigfield(status: &str, name: &str) -> u64 {
     u64::from_str_radix(
         status
@@ -417,7 +421,7 @@ fn failures_restore_state_env_and_cwd_and_continue() {
         (denied.to_str().unwrap(), "EACCES"),
     ] {
         let source = format!(
-            r#"$before = read_file("/proc/self/status")
+            r#"$before = read_file("/proc/thread-self/status")
 $cwd = cwd()
 try
   exec_argv([{target:?}], {{cwd: {dir:?}, clear_env: true, env: {{EXEC_SENTINEL: "changed"}}}})
@@ -427,7 +431,7 @@ end
 print("CWD_SAME=" .. (cwd() == $cwd))
 print("ENV_SAME=" .. (env("EXEC_SENTINEL") == ""))
 write_file({before:?}, $before)
-write_file({after:?}, read_file("/proc/self/status"))
+write_file({after:?}, read_file("/proc/thread-self/status"))
 print("CONTINUED")"#,
             dir = dir.path(),
             before = dir.path().join("before"),
@@ -523,8 +527,10 @@ fn bad_cwd_fails_before_signal_changes() {
     let dir = tempfile::tempdir().unwrap();
     let before = dir.path().join("before");
     let after = dir.path().join("after");
+    let first = dir.path().join("first");
     let source = format!(
-        r#"write_file({before:?}, read_file("/proc/self/status"))
+        r#"write_file({first:?}, read_file("/proc/self/status"))
+write_file({before:?}, read_file("/proc/thread-self/status"))
 $cwd = cwd()
 try
   exec_argv(["/usr/bin/true"], {{cwd: "/no/such/exec_argv/cwd"}})
@@ -532,7 +538,7 @@ catch $e
   print($e)
 end
 print("CWD_SAME=" .. (cwd() == $cwd))
-write_file({after:?}, read_file("/proc/self/status"))"#
+write_file({after:?}, read_file("/proc/thread-self/status"))"#
     );
     let out = fixture_command("pending")
         .env("EXEC_SOURCE", source)
@@ -548,7 +554,11 @@ write_file({after:?}, read_file("/proc/self/status"))"#
     for field in ["SigIgn:", "SigBlk:", "SigCgt:"] {
         assert_eq!(sigfield(&before, field), sigfield(&after, field), "{field}");
     }
-    let pending = sigfield(&before, "SigPnd:") | sigfield(&before, "ShdPnd:");
+    let inherited = 1 << (libc::SIGUSR1 - 1) | 1 << (libc::SIGTERM - 1);
+    assert_eq!(sigfield(&before, "SigBlk:") & inherited, inherited);
+    // The fixture raised the signal on the thread that is mix's first now.
+    let first = std::fs::read_to_string(first).unwrap();
+    let pending = sigfield(&first, "SigPnd:") | sigfield(&first, "ShdPnd:");
     assert_ne!(
         pending & (1 << (libc::SIGUSR1 - 1)),
         0,

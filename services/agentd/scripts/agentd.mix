@@ -1033,16 +1033,13 @@ end
 
 fn ask_human($id, $key, $params)
   $c = $CONF.agents[$S.sessions[$id].agent]
-  $buttons = $a.permission_buttons($params.options)
-  $title = (if type($params.toolCall) == "map" then $params.toolCall.title else nil end) ?? "a tool call"
-  $req = {summary: slice($S.sessions[$id].agent .. " wants: " .. $title, 0, 120),
-    body: slice("Session " .. $id .. " in " .. $S.sessions[$id].cwd, 0, 500),
+  $secrets = $S.sessions[$id].secrets ?? []
+  $buttons = $a.permission_buttons($params.options, $secrets)
+  $card = $a.ask_card($S.sessions[$id].agent, $params.toolCall, $id, $S.sessions[$id].cwd, $secrets)
+  $req = {summary: $card.summary, body: $card.body, literal: true,
     app: "agentd", source: "agent." .. $id, human_only: true,
     actions: map($buttons, fn($b) = {id: $b.id, label: $b.label}),
     timeout_ms: $c.permission_timeout_s * 1000, request_id: $id .. "-" .. $key}
-  $req.summary = $a.redact($req.summary, $S.sessions[$id].secrets ?? [])
-  $req.body = $a.redact($req.body, $S.sessions[$id].secrets ?? [])
-  $req.actions = map($req.actions, fn($b) = {id: $b.id, label: $a.redact($b.label, $S.sessions[$id].secrets ?? [])})
   send notify notify.send body=json_encode($req) timeout=5
   if $rc == 0 and type($result) == "map" and type($result.id) == "number" then
     $S.sessions[$id].perms[$key].notify = $result.id
@@ -1062,9 +1059,9 @@ fn on_request($id, $msg)
       write_frame($id, $a.response_frame($msg.id, $a.permission_result(nil)))
       return nil
     end
-    -- This boundary owns the card's single scrub. Store and publish that
+    -- permission_topic owns the card's single scrub. Store and publish that
     -- copy directly; view() returns it without going through emit_event.
-    $card = $a.redact_envelope($a.permission_topic($id, $key, $msg.params), $S.sessions[$id].secrets ?? [])
+    $card = $a.permission_topic($id, $key, $msg.params, $S.sessions[$id].secrets ?? [])
     $card.asked_at = time()
     $card.expires_at = $card.asked_at + $CONF.agents[$S.sessions[$id].agent].permission_timeout_s
     $S.sessions[$id].perms[$key] = {rpc: $msg.id, options: $msg.params.options ?? [], notify: nil, card: $card}

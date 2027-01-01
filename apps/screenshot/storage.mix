@@ -21,24 +21,29 @@ end
 fn screenshots_directory()
   $base=absolute_env("MIX_SCREENSHOTS_DIR")
   if $base!=nil then return $base end
+  return path_join(user_directory("PICTURES","Pictures"),"Screenshots")
+end
+fn recordings_directory()
+  return path_join(user_directory("VIDEOS","Videos"),"Recordings")
+end
+fn user_directory($name,$fallback)
   $home=absolute_env("HOME")
   if $home==nil then raise("FAILED","HOME is not an absolute path") end
   $config=absolute_env("XDG_CONFIG_HOME") ?? path_join($home,".config")
-  $pictures=path_join($home,"Pictures")
+  $default=path_join($home,$fallback)
+  $prefix="XDG_"..$name.."_DIR="
   try
     for $line in split(read_file(path_join($config,"user-dirs.dirs")),"\n")
       $line=trim($line)
-      if starts_with($line,"XDG_PICTURES_DIR=") then
-        $value=trim(trim(slice($line,17)),"\"")
+      if starts_with($line,$prefix) then
+        $value=trim(trim(slice($line,len($prefix))),"\"")
         if starts_with($value,"$HOME") then $value=path_join($home,trim(slice($value,5),"/")) end
-        if starts_with($value,"/") and $value!=$home then $pictures=$value end
+        if starts_with($value,"/") and $value!=$home then return $value end
         break
       end
     end
-  catch $message
-    $pictures=path_join($home,"Pictures")
-  end
-  return path_join($pictures,"Screenshots")
+  catch $message end
+  return $default
 end
 fn secure_directory($path)
   mkdir($path,{parents:true})

@@ -44,6 +44,90 @@ fn unquoted_newline_is_a_separator() {
 }
 
 #[test]
+fn a_shell_pipeline_goes_on_after_a_line_end() {
+    for (source, status, stdout) in [
+        ("echo hi |\ncat", 0, "hi\n"),
+        ("printf 'b\\na\\n' |\n  sort |\n  head -1", 0, "a\n"),
+        ("echo hi | # note\n\ncat", 0, "hi\n"),
+        ("echo hi |\ncat\necho bye", 0, "hi\nbye\n"),
+        ("echo hi |\nfalse", 1, ""),
+        ("echo '|'\necho bye", 0, "|\nbye\n"),
+        ("echo \\|\necho bye", 0, "|\nbye\n"),
+        ("echo \"it's\" |\ncat\necho bye", 0, "it's\nbye\n"),
+        ("echo \"it's\" | tr a-z A-Z", 0, "IT'S\n"),
+        ("echo a &&\necho b", 0, "a\nb\n"),
+        ("echo a ||\necho b", 0, "a\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (status, stdout, ""),
+            "{source:?}"
+        );
+    }
+
+    let (code, out, err) = run(&["-c", "zqxbare |\ncat"]);
+    assert_eq!((code, out.as_str()), (127, ""), "{err}");
+    assert!(err.contains("zqxbare: No such file"), "{err}");
+
+    // Nothing follows: refused as before.
+    for source in ["echo hi |", "echo hi |\n\n", "echo hi | ;\necho bye"] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source:?} {err}");
+        assert!(err.contains("empty command segment"), "{source:?} {err}");
+    }
+}
+
+#[test]
+fn shell_line_comments_are_ignored() {
+    for (source, status, stdout) in [
+        ("echo hi # note", 0, "hi\n"),
+        ("echo hi # a <b", 0, "hi\n"),
+        ("echo hi # a | b; false", 0, "hi\n"),
+        ("false # x", 1, ""),
+        ("echo hi # cat <<EOF", 0, "hi\n"),
+        ("echo hi # it's", 0, "hi\n"),
+        ("echo hi # note\necho bye", 0, "hi\nbye\n"),
+        ("# header\necho hi", 0, "hi\n"),
+        ("echo hi\n# only a comment\necho bye", 0, "hi\nbye\n"),
+        ("false; # note\n# another comment", 1, ""),
+        ("echo -- path # note", 0, "-- path\n"),
+        ("# header\nprint(42)", 0, "42\n"),
+        // The first unquoted `)` ends a substitution, also in its comment.
+        ("echo $(echo hi # note)", 0, "hi\n"),
+        ("echo $(echo hi # note ; echo no\n)", 0, "hi\n"),
+        ("print(<<EOF\n# keep this\nEOF\n)", 0, "# keep this\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (status, stdout, ""),
+            "{source:?}"
+        );
+    }
+
+    let (code, out, err) = run(&["-c", "zqxbare # note"]);
+    assert_eq!((code, out.as_str()), (127, ""), "{err}");
+
+    let (code, _, err) = run(&["-c", "time sleep 0 & # note"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("backgrounded (&)"), "{err}");
+
+    let (code, out, err) = run(&["-c", "echo hi # note\n# another\ncat <<EOF"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("line 3: `<<` after a program"), "{err}");
+}
+
+#[test]
+fn sourced_shell_line_ignores_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shell-comment.mix");
+    std::fs::write(&path, "echo hi # it's a comment | cat <<EOF\n").unwrap();
+    let (code, out, err) = run(&["-c", &format!("source {:?}", path.to_str().unwrap())]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "hi\n", ""));
+}
+
+#[test]
 fn bash_keyword_refuses_the_whole_list() {
     let (code, out, err) = run(&["-c", "for x in 1; do echo hi; done; echo END"]);
     assert_eq!(code, 2, "a bash keyword head must refuse the whole list");
@@ -124,10 +208,26 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ("readonly x=1", "Mix has no read-only variables"),
         ("command -v ls", "`print(which(\"NAME\"))`"),
         ("type ls", "`print(which(\"NAME\"))`"),
+        (r#"eval "print(1)""#, "write `mix -c TEXT`"),
+        ("trap cleanup EXIT", "`try … finally … end`"),
+        (
+            "shopt -s nullglob",
+            "gives an empty list when nothing matches",
+        ),
+        ("cd /; alias ll=ls", "put it in `~/.mixrc`"),
     ] {
         let (code, out, err) = run_with_path(&["-c", line], empty.path());
         assert_eq!((code, out.as_str()), (127, ""), "{line}: {err}");
         assert!(err.contains(hint), "{line}: {err}");
+    }
+    // The forms the hints name do run.
+    for (line, wanted) in [
+        (r#"mix -c "print(1)""#, "1\n"),
+        ("try print(1) finally print(2) end", "1\n2\n"),
+        (r#"print(len(glob("/nonexistent/*.txt")))"#, "0\n"),
+    ] {
+        let (code, out, err) = run(&["-c", line]);
+        assert_eq!((code, out.as_str()), (0, wanted), "{line}: {err}");
     }
     let (code, out, err) = run(&["-c", "set -e; echo next"]);
     assert_eq!((code, out.as_str()), (0, "next\n"), "{err}");
@@ -324,5 +424,229 @@ fn the_text_of_a_bash_heredoc_never_runs() {
     ] {
         let (code, out, err) = run(&["-c", source]);
         assert_eq!((code, out.as_str()), (0, wanted), "{source}: {err}");
+    }
+}
+
+#[test]
+fn an_unclosed_mix_loop_with_a_semicolon_is_unfinished_input() {
+    let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f); print(len(read_lines($f))) end"#;
+    let (code, out, err) = run(&["-c", source]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("incomplete input"), "{err}");
+    assert!(
+        err.contains("missing `end` for `for` opened on line 1"),
+        "{err}"
+    );
+    assert!(err.contains("the last `end` closed the `if`"), "{err}");
+    let (code, out, err) = run(&["-c", &format!("{source} end")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.lines().any(|line| line == "/etc/hosts"), "{out}");
+    for (source, keyword) in [
+        ("for f in a b; do echo $f; done", "for"),
+        ("if [ -f x ]; then echo y; fi", "if"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains(&format!("`{keyword}` is bash")), "{err}");
+    }
+}
+
+#[test]
+fn an_unclosed_loop_names_its_opening_line_and_a_final_if_end() {
+    let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f) end"#;
+    let (code, out, err) = run(&["-c", source]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("missing `end` for `for` opened on line 1"),
+        "{err}"
+    );
+    assert!(err.contains("the last `end` closed the `if`"), "{err}");
+    let (code, out, err) = run(&["-c", &format!("{source} end")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.lines().any(|line| line == "/etc/hosts"), "{out}");
+
+    for body in [
+        "if true then print($i) end\nprint($i)",
+        "for $j in [2] print($j) end",
+        "print(if true then 1 else 0 end)",
+    ] {
+        let source = format!("print(0)\nfor $i in [1]\n{body}");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert!(
+            err.contains("missing `end` for `for` opened on line 2"),
+            "{err}"
+        );
+        assert!(!err.contains("closed the"), "{err}");
+    }
+}
+
+#[test]
+fn every_unclosed_loop_names_itself_and_its_opening_line() {
+    for (head, name) in [
+        ("for $i = 1 to 2", "for"),
+        ("for each $i in [1]", "for"),
+        ("while false", "while"),
+        ("loop", "loop"),
+        ("on demo.ping", "on"),
+    ] {
+        let source = format!("print(0)\n{head}\nprint(1)");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source}: {err}");
+        assert!(
+            err.contains(&format!("missing `end` for `{name}` opened on line 2")),
+            "{source}: {err}"
+        );
+    }
+    let (code, out, err) = run(&["-c", "print(0)\ntry\nprint(1)"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("`try` opened on line 2 needs `catch` or `finally`, then `end`"),
+        "{err}"
+    );
+}
+
+/// `on` at the head of a `-c` source ran as a program, and so did each line
+/// of its body.
+#[test]
+fn a_handler_may_open_a_command_line_source() {
+    for source in [
+        "on timer.tick\nprint(\"fired\")\nexit()\nend\n$t = timer_once(0.01, \"go\")\nprint(\"armed\")",
+        "on timer.tick; print(\"fired\"); exit(); end; $t = timer_once(0.01, \"go\"); print(\"armed\")",
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str()),
+            (0, "armed\nfired\n"),
+            "{source}: {err}"
+        );
+    }
+}
+
+#[test]
+fn an_assignment_followed_by_for_needs_a_separator() {
+    let (code, out, err) = run(&["-c", "$x = [1,2] for $i in $x print($i) end"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("put `;` or a newline before `for`"), "{err}");
+    for separator in [";", "\n"] {
+        let source = format!("$x = [1,2]{separator}for $i in $x print($i) end");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (0, "1\n2\n"), "{err}");
+    }
+}
+
+#[test]
+fn two_print_statements_need_a_separator() {
+    let (code, out, err) = run(&["-c", r#"for $i in [1,2] print($i) print("b") end"#]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("put `;` or a newline before `print`"), "{err}");
+    for separator in [";", "\n"] {
+        let source = format!("for $i in [1,2] print($i){separator}print(\"b\") end");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (0, "1\nb\n2\nb\n"), "{err}");
+    }
+    let (code, out, err) = run(&["-c", r#"print "a" "b""#]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("or `print 1, 2` for several"), "{err}");
+    for (source, expected) in [("print(1)", "1\n"), ("print 1, 2", "1 2\n")] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, expected), "{err}");
+    }
+}
+
+#[test]
+fn bash_last_status_points_to_the_process_status_and_run_argv() {
+    let (code, out, err) = run(&["-c", r#"git --version; echo "rc=$?""#]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.contains("`$rc` is empty in this shell list"), "{err}");
+    assert!(
+        err.contains("`mix -c` exits with the status of its last command"),
+        "{err}"
+    );
+    assert!(
+        err.contains(r#"`$r = run_argv(["git", "--version"])`"#),
+        "{err}"
+    );
+    assert!(err.contains("`$r.exit_code`"), "{err}");
+    let (code, _, err) = run(&["-c", "git --version; false"]);
+    assert_eq!(code, 1, "{err}");
+    let (code, out, err) = run(&[
+        "-c",
+        r#"$r = run_argv(["git", "--version"]); print($r.exit_code)"#,
+    ]);
+    assert_eq!((code, out.as_str()), (0, "0\n"), "{err}");
+}
+
+#[test]
+fn index_suggests_index_of_in_subject_first_order() {
+    let (code, out, err) = run(&["-c", r#"print(index("abc", "b"))"#]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("did you mean 'index_of'? (haystack, needle)"),
+        "{err}"
+    );
+    let (code, out, err) = run(&["-c", r#"print(index_of("abc", "b"))"#]);
+    assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
+}
+
+#[test]
+fn run_argv_must_field_access_explains_the_return_value() {
+    let (code, out, err) = run(&["-c", r#"print(run_argv_must(["echo","a"]).stdout)"#]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains(
+            "`run_argv_must` returns stdout directly. For a map with `stdout` and `exit_code`, \
+             use `run_argv`."
+        ),
+        "{err}"
+    );
+    let (code, out, err) = run(&["-c", r#"print(trim(run_argv_must(["echo","a"])))"#]);
+    assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
+    let (code, out, err) = run(&[
+        "-c",
+        r#"$r = run_argv(["echo","a"]); print trim($r.stdout), $r.exit_code"#,
+    ]);
+    assert_eq!((code, out.as_str()), (0, "a 0\n"), "{err}");
+}
+
+#[test]
+fn bash_tests_and_process_substitution_point_to_runnable_forms() {
+    let (code, out, err) = run(&["-c", "[[ -f /etc/hosts ]] && echo yes"]);
+    let (sub_code, sub_out, sub_err) = run(&["-c", "sort -u <(echo a)"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("`[[ … ]]` is bash")
+            && err.contains(r#"`if is_file("/etc/hosts") then print("yes") end`"#)
+            && err.contains("`test -f /etc/hosts && echo yes`")
+            && sub_code == 2
+            && sub_out.is_empty()
+            && sub_err.contains("`<(…)` is bash process substitution")
+            && sub_err.contains("`echo a | sort -u`")
+            && sub_err.contains("or use a file"),
+        "[[ … ]]: {err}\n<(…): ({sub_code}, {sub_out:?}) {sub_err}"
+    );
+    for (source, expected) in [
+        (r#"if is_file("/etc/hosts") then print("yes") end"#, "yes\n"),
+        ("test -f /etc/hosts && echo yes", "yes\n"),
+        ("echo a | sort -u", "a\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, expected), "{source}: {err}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input");
+    std::fs::write(&path, "a\na\n").unwrap();
+    let (code, out, err) = run(&["-c", &format!("sort -u '{}'", path.display())]);
+    assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
+    let (code, out, err) = run(&["-c", "echo START; sort -u <(echo a)"]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    for (source, expected) in [
+        (r#"echo '<(echo a)'"#, "<(echo a)\n"),
+        (r#"echo "a <(b)""#, "a <(b)\n"),
+        (r#"echo "a\" <(b)""#, "a\" <(b)\n"),
+        (r"echo \<\(b\)", "<(b)\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, expected), "{source}: {err}");
     }
 }

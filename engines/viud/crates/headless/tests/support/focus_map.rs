@@ -269,6 +269,445 @@ map_test!(placement_focus_26_other_workspace, {
     f.reply(true);
 });
 
+use ::bus::native_client::NodedClient;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
+struct LaunchReporter {
+    runtime: tokio::runtime::Runtime,
+    client: NodedClient,
+    name: String,
+}
+
+impl LaunchReporter {
+    fn new(f: &Fixture, name: &str) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(NodedClient::connect(name, &f.bus.url))
+            .unwrap();
+        Self {
+            runtime,
+            client,
+            name: name.into(),
+        }
+    }
+
+    fn call(&self, verb: &str, edge: &str, extra: Value, expected: u8) -> Value {
+        let mut args = json!({"output":"headless-0","edge":edge,"surface":format!("viu-panel-{edge}"),"generation":1});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (rc, body, _) = self
+            .runtime
+            .block_on(self.client.call_with_headers_raw(
+                COMP,
+                verb,
+                &Default::default(),
+                &args.to_string(),
+            ))
+            .unwrap();
+        assert_eq!(rc, expected, "{} {verb} {args}: {body}", self.name);
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn report(&self, edge: &str) {
+        self.call("comp.panel.mode", edge, json!({"mode":"docked"}), 0);
+    }
+
+    fn mint(&self) -> String {
+        self.call("comp.launch.token", "bottom", json!({}), 0)["token"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    fn refused(&self, code: &str) {
+        let reply = self.call("comp.launch.token", "bottom", json!({}), 10);
+        assert_eq!(reply["error"], code, "{reply}");
+        assert!(
+            reply["token"].is_null() && reply["hint"].is_string(),
+            "{reply}"
+        );
+    }
+}
+
+impl Fixture {
+    fn launch_panel(
+        &mut self,
+        mode: KeyboardInteractivity,
+    ) -> (LaunchReporter, WlSurface, ZwlrLayerSurfaceV1) {
+        let (surface, role) = self.a.layer("viu-panel-bottom", Layer::Overlay, 0xff222222);
+        role.set_keyboard_interactivity(mode);
+        surface.commit();
+        self.a.roundtrip();
+        self.pump_for(70);
+        let reporter = LaunchReporter::new(self, "launch-reporter");
+        reporter.report("bottom");
+        (reporter, surface, role)
+    }
+
+    fn panel_motion(&self, seat: &str, x: i32, y: i32) {
+        self.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":seat,"output":"headless-0","x":x,"y":y}),
+        );
+    }
+
+    fn title_bar_press(&mut self, name: &str) {
+        let id = self.row(name)["id"].clone();
+        let truth = self.bus.call(COMP, "viud.truth", json!({}));
+        let bar = &truth["chrome"]["windows"][id.to_string()]["titlebar"];
+        let centre = |origin: usize, extent: usize| {
+            bar[origin].as_f64().unwrap() + bar[extent].as_f64().unwrap() / 2.0
+        };
+        self.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":centre(0, 2),"y":centre(1, 3)}),
+        );
+        self.click("human");
+        self.pump_for(50);
+        assert_eq!(self.keyboard("human")["id"], id);
+    }
+
+    fn launch_map(&mut self, name: &str, token: String, grant: bool) {
+        let child = self.b.window_with_token(name, token);
+        self.check_map(child, name, grant);
+    }
+
+    fn wait_launch_focus(&mut self, child: &mut Pattern, name: &str) {
+        let wanted = target(&self.app_row(name).unwrap());
+        let until = Instant::now() + Duration::from_secs(3);
+        while self.keyboard("human") != wanted {
+            assert!(
+                Instant::now() < until,
+                "deferred launch did not focus {name}"
+            );
+            self.pump_for(20);
+        }
+        child.roundtrip();
+        assert_eq!(child.state.keyboard_focus.as_ref(), Some(&child.surface));
+        assert_eq!(self.app_row(name).unwrap()["activated"], true);
+        assert_eq!(self.row("a")["activated"], false);
+        let prior = child.state.keys;
+        self.type_key();
+        child.roundtrip();
+        assert!(child.state.keys > prior);
+    }
+}
+
+map_test!(placement_focus_32_launch_token, {
+    let mut f = Fixture::new("launch-token", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    f.bottom_press();
+    let token = reporter.mint();
+    // Keep an incumbent to distinguish a grant from the empty-keyboard fallback.
+    f.focus("a", true);
+    let control = f.b.another_window("launch.control");
+    f.check_map(control, "launch.control", false);
+    f.assert_focus("a");
+    f.pump_for(3100); // A slow launch can outlive the three-second mint window.
+    f.launch_map("launch.granted", token, true);
+});
+
+map_test!(placement_focus_33_mint_refusals, {
+    let mut f = Fixture::new("launch-refusals", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    reporter.refused("no_launch_press");
+    f.panel_motion("agent", 900, 700);
+    f.click("agent");
+    reporter.refused("no_launch_press");
+    f.bottom_press();
+    f.pump_for(3100);
+    reporter.refused("no_launch_press");
+    f.focus("b", true);
+    f.type_key();
+    reporter.refused("no_launch_press");
+    f.bottom_press();
+    let other = LaunchReporter::new(&f, "other-reporter");
+    other.refused("panel_reporter_mismatch");
+    other.report("bottom"); // Another name reporting the edge does not take it over.
+    other.refused("panel_reporter_mismatch");
+    reporter.mint();
+    reporter.refused("no_launch_press");
+    let lock = f.b.lock_session();
+    reporter.refused("locked");
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+
+    // Reuse the service name from a new connection without a fresh mode report.
+    reporter
+        .runtime
+        .block_on(reporter.client.register_as("retired-reporter"))
+        .unwrap();
+    let replacement = LaunchReporter::new(&f, "launch-reporter");
+    f.bottom_press();
+    let reply = replacement.call("comp.launch.token", "bottom", json!({}), 10);
+    assert!(reply["token"].is_null() && reply["hint"].is_string());
+    replacement.report("bottom");
+    replacement.mint();
+});
+
+map_test!(placement_focus_34_cancelled, {
+    let mut f = Fixture::new("launch-cancelled", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    f.bottom_press();
+    let token = reporter.mint();
+    f.focus("b", true);
+    f.type_key();
+    f.focus("a", true);
+    f.launch_map("launch.foreign", token, false);
+
+    let (other_layer, _other_role) = f.b.layer("viu-panel-left", Layer::Overlay, 0xff222222);
+    f.b.roundtrip();
+    reporter.report("left");
+    f.bottom_press();
+    let token = reporter.mint();
+    f.panel_motion("human", 20, 200);
+    f.click("human");
+    f.b.roundtrip();
+    assert_eq!(f.b.state.pointer_focus.as_ref(), Some(&other_layer));
+    f.focus("a", true);
+    f.launch_map("launch.other-edge", token, false);
+
+    f.bottom_press();
+    let token = reporter.mint();
+    let lock = f.b.lock_session();
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+    f.pump_for(70);
+    f.focus("a", true);
+    f.bottom_press(); // Even a fresh press to the owner cannot undo the lock.
+    f.focus("a", true);
+    f.launch_map("launch.locked", token, false);
+
+    let token = reporter.mint();
+    f.bottom_press(); // A newer press went to the same Wayland client.
+    f.focus("a", true);
+    let mut first = f.b.window_with_token("launch.first", token.clone());
+    f.pump_for(80);
+    f.wait_launch_focus(&mut first, "launch.first");
+    // Keep the first window (and its token log) alive, but use a separate
+    // connection for the second window so related-map focus cannot mask reuse.
+    f.bottom_press();
+    f.focus("b", true);
+    let second = f.a.window_with_token("launch.reused", token);
+    f.check_map(second, "launch.reused", false);
+    first.destroy_window();
+});
+
+// The compositor draws this title bar, so the press on it reaches no client.
+map_test!(placement_focus_39_title_bar_press, {
+    let mut f = Fixture::new("launch-title-bar", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
+    f.pump_for(100);
+    let mut decorated = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusc",
+        (300, 220),
+        true,
+    );
+    decorated.pump();
+    f.pump_for(100);
+    f.place("c", 250, 100);
+    f.pump_for(100);
+
+    f.bottom_press();
+    f.title_bar_press("c");
+    decorated.roundtrip();
+    assert_eq!(
+        decorated.state.pointer_buttons, 0,
+        "the press reached the window, so this proves nothing"
+    );
+    reporter.refused("no_launch_press");
+
+    f.pump_for(600); // The next press must not count as a double click.
+    f.bottom_press();
+    let token = reporter.mint();
+    f.title_bar_press("c");
+    f.launch_map("launch.title-bar", token, false);
+
+    f.bottom_press();
+    let token = reporter.mint();
+    f.launch_map("launch.after", token, true);
+});
+
+map_test!(placement_focus_35_deferred, {
+    let mut f = Fixture::new("launch-deferred", true, 30, "titlebar");
+    let (reporter, layer, role) = f.launch_panel(KeyboardInteractivity::OnDemand);
+    f.bottom_press();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    let mut child = f.b.window_with_token("launch.ondemand", reporter.mint());
+    f.pump_for(80);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    assert_eq!(f.app_row("launch.ondemand").unwrap()["activated"], false);
+    reporter.call("comp.panel.focus", "bottom", json!({"acquire":false}), 0);
+    f.wait_launch_focus(&mut child, "launch.ondemand");
+    assert_ne!(f.keyboard("human")["id"], f.row("a")["id"]);
+    child.destroy_window();
+
+    f.focus("a", true);
+    role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.commit();
+    f.pump_for(80);
+    f.bottom_press();
+    let mut child = f.b.window_with_token("launch.exclusive", reporter.mint());
+    f.pump_for(80);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    assert_eq!(f.app_row("launch.exclusive").unwrap()["activated"], false);
+    // Give the latch a different fallback so that only the queued grant can focus the launch.
+    f.bus.call(COMP, "comp.window.raise", target(&f.row("a")));
+    role.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+    f.a.roundtrip();
+    f.wait_launch_focus(&mut child, "launch.exclusive");
+    child.destroy_window();
+
+    f.focus("a", true);
+    f.panel_motion("human", 900, 700);
+    f.button("human", "press");
+    f.a.roundtrip();
+    f.focus("a", true);
+    let mut child = f.b.window_with_token("launch.pointer", reporter.mint());
+    f.pump_for(80);
+    f.assert_focus("a");
+    assert_eq!(f.app_row("launch.pointer").unwrap()["activated"], false);
+    let buttons = f.a.state.pointer_buttons;
+    f.button("human", "release");
+    f.a.roundtrip();
+    assert_eq!(
+        f.a.state.pointer_buttons,
+        buttons + 1,
+        "pointer release reached the layer"
+    );
+    f.wait_launch_focus(&mut child, "launch.pointer");
+    child.destroy_window();
+
+    f.focus("a", true);
+    f.bottom_press();
+    let token = reporter.mint();
+    // The layer and the old toplevel share the reporter's Wayland client in this fixture.
+    f.motion("human", "a", 50, 80);
+    f.button("human", "press");
+    f.a.roundtrip();
+    let (popup_surface, popup) = f.a.popup(true);
+    f.button("human", "release");
+    f.pump_for(80);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&popup_surface));
+    let mut child = f.b.window_with_token("launch.popup", token);
+    f.pump_for(80);
+    assert_eq!(f.app_row("launch.popup").unwrap()["activated"], false);
+    popup.destroy();
+    popup_surface.destroy();
+    f.a.roundtrip();
+    f.motion("human", "a", 51, 80);
+    f.wait_launch_focus(&mut child, "launch.popup");
+});
+
+// The top bar: a click gives it the keyboard, and the mint gives that back,
+// long before the app has a window.
+map_test!(placement_focus_40_bar_gives_back, {
+    let mut f = Fixture::new("launch-bar", true, 30, "titlebar");
+    let (reporter, layer, _) = f.launch_panel(KeyboardInteractivity::OnDemand);
+    for (name, typed) in [("launch.bar", false), ("launch.typed", true)] {
+        f.focus("a", true);
+        f.bottom_press();
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+        let serial = f.a.state.last_press.as_ref().expect("the bar's press").0;
+        // A newer press on the bar keeps the keyboard from an older launch.
+        f.bottom_press();
+        let old = json!({"release_serial":serial});
+        reporter.call("comp.launch.token", "bottom", old, 0);
+        f.pump_for(50);
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+        f.bottom_press();
+        let serial = f.a.state.last_press.as_ref().expect("the bar's press").0;
+        let own = json!({"release_serial":serial});
+        let reply = reporter.call("comp.launch.token", "bottom", own, 0);
+        let token = reply["token"].as_str().unwrap().to_owned();
+        f.pump_for(50);
+        f.assert_focus("a");
+        if typed {
+            // `a` shares the panel client, so type into `b`. That is the
+            // client of the launched window, which a press there would let
+            // in, so `a` has the keyboard again at the map.
+            f.focus("b", true);
+            f.type_key();
+            f.focus("a", true);
+        }
+        f.launch_map(name, token, !typed);
+    }
+});
+
+map_test!(placement_focus_36_not_visible, {
+    let mut f = Fixture::new("launch-hidden", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"launch.away","workspace":2,"placement":"floating"}),
+    );
+    f.bottom_press();
+    f.focus("a", true);
+    let child = f.b.window_with_token("launch.away", reporter.mint());
+    f.pump_for(80);
+    assert_eq!(f.app_row("launch.away").unwrap()["workspace"], 2);
+    f.check_map(child, "launch.away", false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_37_agent_and_follow_off, {
+    let mut f = Fixture::new("launch-seats", true, 30, "titlebar");
+    let (reporter, layer, role) = f.launch_panel(KeyboardInteractivity::None);
+    f.motion("agent", "a", 50, 80);
+    f.click("agent");
+    let agent = f.keyboard("agent");
+    assert_eq!(agent["id"], f.row("a")["id"]);
+    f.bottom_press();
+    f.focus("a", true);
+    f.launch_map("launch.human", reporter.mint(), true);
+    assert_eq!(f.keyboard("agent"), agent);
+
+    Fixture::write(&f.bus, false, 30, "titlebar");
+    f.wait_policy(false, 30, "titlebar");
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    layer.commit();
+    f.a.roundtrip();
+    f.bottom_press();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    let control = f.b.another_window("launch.off-control");
+    f.check_map(control, "launch.off-control", true);
+    f.focus("a", true);
+    f.bottom_press();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    f.launch_map("launch.off", reporter.mint(), true);
+    assert_eq!(f.keyboard("agent"), agent);
+});
+
+map_test!(placement_focus_38_other_tokens, {
+    let mut f = Fixture::new("launch-other-tokens", true, 30, "titlebar");
+    f.launch_map("launch.unknown", "unknown".into(), false);
+    f.motion("human", "a", 50, 80);
+    f.click("human");
+    f.a.roundtrip();
+    let token = f.a.launch_token();
+    f.launch_map("launch.client-token", token, false);
+    f.assert_focus("a");
+});
+
 map_test!(placement_focus_29_refusal, {
     let mut f = Fixture::new("map-refused", true, 30, "titlebar");
     let mut stale = target(&f.row("a"));

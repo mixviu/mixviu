@@ -4,6 +4,7 @@
 $ced_mail=require("mail.mix")
 $ced_session=require("session.mix")
 $ced_light=require("light.mix")
+$chooser=require("chooser.mix")
 $action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 $fc=require("../../libraries/viu/mix/file-chooser.mix")
@@ -63,7 +64,7 @@ on job.run
     reply($answer.rc,json_encode($answer.body));return
   elif contains(["choose","choose-result"],$job.kind) then
     $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
-    $body=if $job.kind=="choose" then $a else {request:$a.request} end
+    $body=if $job.kind=="choose" then $fc.request_body($a,viu_window_handle()) else {request:$a.request} end
     $out=$fc.probe($command,$body,2)
     reply($out.rc,json_encode($out.body));return
   elif $job.kind=="notify" then
