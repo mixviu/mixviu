@@ -1,13 +1,14 @@
 $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $probe = require("tests/probe.mix")
 -- An icon that the catalogue lacks is drawn as a missing picture, with no error anywhere.
+$catalogue = map(filter(lines(read_file($root .. "/libraries/icons/src/lib.rs")), fn($l) = re_match($l, "^    [A-Z][A-Za-z0-9]* => \".*\",$")), fn($l) = split($l, "\"")[1])
 $named = 0
 for $file in glob($root .. "/share/scenes/*/scene.mix")
-  for $part in slice(split(read_file($file), "icon:"), 1)
-    $name = re_split($part, "[^a-z0-9-]")[0]
+  for $part in slice(re_split(read_file($file), "[\"']icon:"), 1)
+    $name = re_split($part, "[\"'\\\\]")[0]
     if $name != "" then
       $named = $named + 1
-      if not is_file($root .. "/libraries/icons/assets/" .. $name .. ".svg") then raise("APPLICATIONS_TEST", $file .. " names an unknown icon: " .. $name) end
+      if not contains($catalogue, $name) then raise("APPLICATIONS_TEST", $file .. " names an unknown icon: " .. $name) end
     end
   end
 end
@@ -64,7 +65,7 @@ check(deep_eq(slice($nodes.app_row.children,4),["app_open","app_badge","app_remo
 check($nodes.app_open.on_click=="primary" and $nodes.app_badge.on_click=="row_action" and $nodes.app_remove.on_click=="remove","row icons route to the existing actions")
 check(not has_key($nodes,"views") and not has_key($header,"view"),"one list without view state")
 check($nodes.app_badge_i.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
-check($nodes.app_running_i.background=="panel.accent" and $nodes.app_running_i.radius=="design.radius_pill" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
+check($nodes.app_running_i.widget=="row" and $nodes.app_running_i.background=="panel.accent" and $nodes.app_running_i.radius=="design.radius_pill" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
 $got = collect()
 check($got.ok, "fixture registry and releases reply collected")
 $state.entries = $got.value.entries
