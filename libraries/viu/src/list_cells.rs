@@ -109,6 +109,15 @@ pub struct Cell {
 }
 
 impl Cell {
+    /// Keep pointer and context hits without a dead keyboard stop.
+    pub fn sense(owner: &Node) -> Sense {
+        if owner.ports.contains_key("on_click") {
+            Sense::click()
+        } else {
+            Sense::click() - Sense::focusable_noninteractive()
+        }
+    }
+
     pub fn id(ui: &Ui, scene: &str, list: &str, item: &str) -> Id {
         ui.make_persistent_id(("scene-cell", ui.ctx().viewport_id(), scene, list, item))
     }
@@ -129,13 +138,13 @@ impl Cell {
         )
     }
 
-    pub fn interact(self, ui: &mut Ui, id: Id, reserved: Option<Ui>) -> Response {
+    pub fn interact(self, ui: &mut Ui, id: Id, reserved: Option<Ui>, sense: Sense) -> Response {
         if let Some(mut row) = reserved {
             row.expand_to_include_rect(self.rect);
             drop(row);
             ui.ctx().read_response(id).expect("list row hit area")
         } else {
-            ui.interact(self.visible(), id, Sense::click())
+            ui.interact(self.visible(), id, sense)
         }
     }
 }

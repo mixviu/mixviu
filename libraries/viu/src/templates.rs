@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 /// node), in the list's `rows` order by id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListData {
+    pub shield: bool,
     pub node: String,
     pub parent: Option<ParentRow>,
     pub instances: BTreeMap<String, BTreeMap<String, Node>>,
@@ -106,7 +107,11 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
     let templates = template_ids(tree);
     // Check the graph even when no rows are loaded. Scene resolution has
     // already rejected cycles through either children or row links.
+    let mut clickable = BTreeSet::new();
     for (id, node) in &tree.nodes {
+        if matches!(node.family.as_str(), "row" | "column") && node.ports.contains_key("on_click") {
+            visit(tree, id, &mut clickable);
+        }
         if node.family == "list" && templates.contains(id) {
             let mut descendants = BTreeSet::new();
             visit(tree, text(node, "row"), &mut descendants);
@@ -122,7 +127,8 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
         if node.family != "list" || templates.contains(id) {
             continue;
         }
-        let data = instantiate(tree, id, node, &set, &mut evaluation)?;
+        let mut data = instantiate(tree, id, node, &set, &mut evaluation)?;
+        data.shield = clickable.contains(id);
         for (item, nodes) in &data.instances {
             for (inner, list) in nodes.iter().filter(|(_, n)| n.family == "list") {
                 let mut nested = instantiate(tree, inner, list, &set, &mut evaluation)?;

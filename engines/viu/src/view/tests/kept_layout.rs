@@ -488,18 +488,33 @@ fn static_row_list_gap_in_app_preserves_child_priority() {
     let mut view = viu::view::SceneView::new(STATIC_GAP).unwrap();
     let mut pass = |events| {
         let mut commands = Vec::new();
-        ctx.run_ui(egui::RawInput {events,..Default::default()}, |ui| {
-            commands.extend(view.show(ui).into_iter().map(|event|event.command));
-        }).drop_without_applying_deltas();
-        (view.geometry["a#tile"],commands)
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                commands.extend(view.show(ui).into_iter().map(|event| event.command));
+            },
+        )
+        .drop_without_applying_deltas();
+        (view.geometry["a#tile"], commands)
     };
     pass(vec![]);
     let first = pass(vec![]).0;
-    for (pos, expected) in [(first.center(),vec!["inner"]), (first.center_bottom()+egui::vec2(0.,8.),vec![])] {
-        let press = |pressed| egui::Event::PointerButton {pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};
+    for (pos, expected) in [
+        (first.center(), vec!["inner"]),
+        (first.center_bottom() + egui::vec2(0., 8.), vec![]),
+    ] {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
         pass(vec![egui::Event::PointerMoved(pos)]);
         pass(vec![press(true)]);
-        assert_eq!(pass(vec![press(false)]).1,expected);
+        assert_eq!(pass(vec![press(false)]).1, expected);
     }
 }
 
