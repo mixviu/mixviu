@@ -268,6 +268,8 @@ $escaped = $a.ask_card("c", {title: "note: " .. json_encode({key: "a\"b\\c"})}, 
 check("a secret leaves JSON text too", ends_with($escaped.body, "note: {\"key\":\"[redacted]\"}"))
 $escaped = $a.permission_topic("s1", "1", {toolCall: {title: json_encode({key: "a\"b"})}}, ["a\"b"])
 check("and the Bus event", $escaped.title == "{\"key\":\"[redacted]\"}")
+$named = [{optionId: "a", name: "Allow a\\\"b", kind: "allow_once"}]
+check("a secret leaves an option's name in JSON form too", $a.permission_buttons($named, ["a\"b"])[0].label == "Allow [redacted]" and $a.permission_topic("s1", "1", {options: $named}, ["a\"b"]).options[0].name == "Allow [redacted]")
 $odd = $a.permission_buttons([{optionId: "a", name: "Allow\u{202e}x", kind: "allow_once"}, {optionId: "b", name: repeat("red", 30), kind: "reject_once"}, {optionId: "c", name: " ", kind: "reject_once"}], ["red"])
 check("a button shows what can't be seen, and no secret", $odd[0].label == "Allow[U+202E]x" and not contains(replace($odd[1].label, "[redacted]", ""), "red"))
 check("a button's label fits notifyd", all($odd, fn($b) = len($b.label) >= 1 and len($b.label) <= 32) and $odd[2].label == "c")
