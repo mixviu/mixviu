@@ -46,19 +46,20 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
 }
 
 fn manifest_for_screencast(screencast: bool) -> Vec<bus::CommandDescriptor> {
-    bus::CommandDescriptor::discovery().into_iter()
-    .chain(COMMANDS.iter().map(|command_name| {
-        bus::CommandDescriptor::new(command_name, &[], "Settings portal status", true)
-    }))
-    .chain(
-        crate::screencast::consent::COMMANDS
-            .iter()
-            .filter(|_| screencast)
-            .map(|(command_name, description, read_only)| {
-                bus::CommandDescriptor::new(command_name, &[], description, *read_only)
-            }),
-    )
-    .collect()
+    bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(COMMANDS.iter().map(|command_name| {
+            bus::CommandDescriptor::new(command_name, &[], "Settings portal status", true)
+        }))
+        .chain(
+            crate::screencast::consent::COMMANDS
+                .iter()
+                .filter(|_| screencast)
+                .map(|(command_name, description, read_only)| {
+                    bus::CommandDescriptor::new(command_name, &[], description, *read_only)
+                }),
+        )
+        .collect()
 }
 
 /// The hint topics of `profile`.

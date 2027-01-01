@@ -121,7 +121,10 @@ async fn discovery_returns_the_descriptor_list() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path()).await;
     for name in ["HELP", "app.describe"] {
-        assert_eq!(ok(&engine, name, json!({})).await, json!(monitord::service::manifest()));
+        assert_eq!(
+            ok(&engine, name, json!({})).await,
+            json!(monitord::service::manifest())
+        );
     }
 }
 

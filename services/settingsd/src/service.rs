@@ -71,7 +71,9 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
 }
 
 fn remote_manifest() -> Vec<CommandManifestEntry> {
-    ["HELP", "app.describe"].into_iter().map(|name| (name, RemoteKind::Query))
+    ["HELP", "app.describe"]
+        .into_iter()
+        .map(|name| (name, RemoteKind::Query))
         .chain(COMMANDS.iter().map(|name| {
             let kind = match *name {
                 "settings.apply" | "settings.import" | "settings.reset" | MIRROR_ATTACH
@@ -1395,6 +1397,8 @@ async fn handle(
         Role::Authority(_) => None,
     };
     let reply = match name {
+        // Discovery has no settings work, including pending publication retries.
+        "HELP" | "app.describe" => Ok(json!(manifest())),
         MIRROR_ATTACH => {
             attach(
                 &authority,

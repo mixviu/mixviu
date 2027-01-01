@@ -112,13 +112,14 @@ pub fn command_name(name: &str) -> Option<&'static Command> {
 }
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    bus::CommandDescriptor::discovery().into_iter()
-    .chain(
-        COMMANDS
-            .iter()
-            .map(|v| bus::CommandDescriptor::new(v.name, &[], v.summary, v.tier == Tier::Read)),
-    )
-    .collect()
+    bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(
+            COMMANDS
+                .iter()
+                .map(|v| bus::CommandDescriptor::new(v.name, &[], v.summary, v.tier == Tier::Read)),
+        )
+        .collect()
 }
 
 /// Where hostd reads the host and keeps its state: the real system in
@@ -658,8 +659,8 @@ mod tests {
         assert_eq!(
             read_only,
             [
-                true, true, true, true, true, true, false, false, false, false, false, false, false,
-                false, false, false
+                true, true, true, true, true, true, false, false, false, false, false, false,
+                false, false, false, false
             ]
         );
     }

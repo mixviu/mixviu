@@ -981,7 +981,10 @@ mod tests {
         let node = empty_node();
         for name in ["HELP", "app.describe"] {
             let result = dispatch(&cmd(name), &node);
-            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
+            assert_eq!(
+                result,
+                (0, serde_json::to_string(&command_manifest()).unwrap())
+            );
         }
     }
 

@@ -79,6 +79,10 @@ async fn serve_client(host: Host, client: Arc<SupervisedClient>) -> anyhow::Resu
                 Some(BoundedDeliveryEvent::Command(delivery)) => {
                     let command = delivery.command();
                     if command.is_topic_delivery() { continue; }
+                    if let Some((rc, body)) = bus::discovery_reply(&command.command, service::manifest) {
+                        let _ = tokio::time::timeout(REPLY, client.respond(command, rc, &body)).await;
+                        continue;
+                    }
                     // One task per request, at most WORKERS at once, so a slow
                     // source never holds up the requests behind it.
                     let Ok(permit) = workers.clone().try_acquire_owned() else {
@@ -164,9 +168,20 @@ mod tests {
             else {
                 panic!("verified")
             };
-            let help = caller.client().call("hostd", "HELP", json!({})).await.unwrap();
+            let help = caller
+                .client()
+                .call("hostd", "HELP", json!({}))
+                .await
+                .unwrap();
             assert_eq!(help, json!(service::manifest()));
-            assert_eq!(caller.client().call("hostd", "app.describe", json!({})).await.unwrap(), help);
+            assert_eq!(
+                caller
+                    .client()
+                    .call("hostd", "app.describe", json!({}))
+                    .await
+                    .unwrap(),
+                help
+            );
             let status = caller
                 .client()
                 .call("hostd", "hostd.status", json!({}))

@@ -61,7 +61,9 @@ pub struct Facilities {
 fn list_contracts_answer_describe_even_when_registered_as_host_commands() {
     let ctx = egui::Context::default();
     for app in ["backdrop", "osd", "calc"] {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps").join(app);
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps")
+            .join(app);
         let bundle = crate::bundle::Bundle::load(&root, &[]).unwrap();
         let mut facilities = Facilities::new(&bundle.manifest, Arc::new(|| {}));
         let expected = facilities.surface.as_ref().unwrap()["commands"].clone();
@@ -82,7 +84,10 @@ fn list_contracts_answer_describe_even_when_registered_as_host_commands() {
                 delivery: Default::default(),
                 deferred: Default::default(),
             };
-            assert!(facilities.request(request, &ctx).is_none(), "{app} {command}");
+            assert!(
+                facilities.request(request, &ctx).is_none(),
+                "{app} {command}"
+            );
             assert_eq!(result.try_recv().unwrap(), (0, expected.clone()));
         }
     }

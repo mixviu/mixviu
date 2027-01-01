@@ -345,7 +345,10 @@ mod tests {
         let stats = Arc::new(DnsStats::new());
         for name in ["HELP", "app.describe"] {
             let result = dispatch(&cmd(name), &store, &stats);
-            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
+            assert_eq!(
+                result,
+                (0, serde_json::to_string(&command_manifest()).unwrap())
+            );
         }
     }
 

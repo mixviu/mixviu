@@ -552,7 +552,8 @@ fn drain_stale(incoming: &mut BoundedIncomingReceiver) -> Vec<IncomingCommand> {
     let mut requests = Vec::new();
     while let Some(event) = incoming.try_recv() {
         if let BoundedIncomingEvent::Command(command) = event
-            && !command.is_topic_delivery() && command.id.is_some()
+            && !command.is_topic_delivery()
+            && command.id.is_some()
         {
             requests.push(command);
         }
@@ -563,7 +564,10 @@ fn drain_stale(incoming: &mut BoundedIncomingReceiver) -> Vec<IncomingCommand> {
 async fn answer(client: &SupervisedClient, command: &IncomingCommand) {
     let (rc, body) = match command.command.as_str() {
         "HELP" | "app.describe" => (0, json!(bus::CommandDescriptor::discovery())),
-        _ => (10, json!({"error_code":"UNKNOWN_COMMAND","command":command.command})),
+        _ => (
+            10,
+            json!({"error_code":"UNKNOWN_COMMAND","command":command.command}),
+        ),
     };
     let _ = client.respond(command, rc, &body.to_string()).await;
 }
@@ -914,9 +918,15 @@ mod tests {
             let reply = comp.call("follower-9", name, json!({})).await.unwrap();
             assert_eq!(reply, json!(bus::CommandDescriptor::discovery()));
         }
-        let (rc, body, _) = comp.call_with_headers_raw("follower-9", "example.unknown", &BTreeMap::new(), "{}").await.unwrap();
+        let (rc, body, _) = comp
+            .call_with_headers_raw("follower-9", "example.unknown", &BTreeMap::new(), "{}")
+            .await
+            .unwrap();
         assert_eq!(rc, 10);
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error_code"], "UNKNOWN_COMMAND");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error_code"],
+            "UNKNOWN_COMMAND"
+        );
         assert_eq!(reads.load(Ordering::Relaxed), baseline);
         for (path, new) in [
             ("windows.s1.title_bar", json!("hidden")),

@@ -653,8 +653,16 @@ mod tests {
     fn discovery_returns_the_manifest() {
         for name in ["HELP", "app.describe"] {
             let cmd = command(name, json!({}), None);
-            let result = dispatch(&resolver(), &Store::default(), &mut Injector::default(), &cmd);
-            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
+            let result = dispatch(
+                &resolver(),
+                &Store::default(),
+                &mut Injector::default(),
+                &cmd,
+            );
+            assert_eq!(
+                result,
+                (0, serde_json::to_string(&command_manifest()).unwrap())
+            );
         }
     }
 

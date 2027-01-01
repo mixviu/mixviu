@@ -63,13 +63,14 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    bus::CommandDescriptor::discovery().into_iter()
-    .chain(
-        COMMANDS
-            .iter()
-            .map(|v| bus::CommandDescriptor::new(v.name, v.args, v.summary, true)),
-    )
-    .collect()
+    bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(
+            COMMANDS
+                .iter()
+                .map(|v| bus::CommandDescriptor::new(v.name, v.args, v.summary, true)),
+        )
+        .collect()
 }
 
 fn bad(error: impl std::fmt::Display) -> Value {

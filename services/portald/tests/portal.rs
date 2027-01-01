@@ -217,7 +217,10 @@ fn startup_help_matches_screencast_dispatch() {
                     .call("portald", "HELP", serde_json::json!({}))
                     .await
                     .unwrap();
-                let describe = caller.call("portald", "app.describe", serde_json::json!({})).await.unwrap();
+                let describe = caller
+                    .call("portald", "app.describe", serde_json::json!({}))
+                    .await
+                    .unwrap();
                 assert_eq!(describe, help);
                 let commands: Vec<bus::CommandDescriptor> = serde_json::from_value(help).unwrap();
                 assert_eq!(commands.len(), if enabled { 7 } else { 3 });

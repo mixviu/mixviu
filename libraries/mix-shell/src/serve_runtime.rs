@@ -830,10 +830,12 @@ mod tests {
                 .iter()
                 .filter(|entry| {
                     let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
-                    !runtime.is_reserved(name)
+                    name != "app.describe" && !runtime.is_reserved(name)
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            assert_eq!(manifest[0], "HELP");
+            assert_eq!(manifest[1], "app.describe");
             assert_eq!(actual.len(), declared.len());
             for entry in declared {
                 assert!(actual.contains(&entry), "{actual:?}");
@@ -1278,7 +1280,10 @@ end"#;
         assert_eq!(help.as_array().unwrap().len(), 8);
         assert_eq!(help[1]["name"], "app.describe");
         assert_eq!(help[1]["description"], "Custom description");
-        assert_eq!(discovery_for("example", custom, "app.describe").await, json!({"custom":true}));
+        assert_eq!(
+            discovery_for("example", custom, "app.describe").await,
+            json!({"custom":true})
+        );
     }
 
     /// `read_only` of the HELP descriptor named `name`; `Null` when the

@@ -7252,23 +7252,24 @@ impl Evaluator {
                 if event.command == "app.describe" && g.handlers.contains_key("app.describe") {
                     return None;
                 }
-                let handler_commands: Vec<HelpCommand> = if matches!(event.command.as_str(), "HELP" | "app.describe") {
-                    g.handlers
-                        .iter()
-                        .filter(|(cmd, _)| {
-                            cmd.as_str() != TOPIC_FALLBACK
-                                && !is_local_event(cmd, runtime.supports_native_workers())
-                        })
-                        .map(|(cmd, entries)| HelpCommand {
-                            name: cmd,
-                            doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
-                            read_only: HandlerEntry::declared_kind(entries)
-                                == Some(crate::ast::HandlerKind::Query),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let handler_commands: Vec<HelpCommand> =
+                    if matches!(event.command.as_str(), "HELP" | "app.describe") {
+                        g.handlers
+                            .iter()
+                            .filter(|(cmd, _)| {
+                                cmd.as_str() != TOPIC_FALLBACK
+                                    && !is_local_event(cmd, runtime.supports_native_workers())
+                            })
+                            .map(|(cmd, entries)| HelpCommand {
+                                name: cmd,
+                                doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
+                                read_only: HandlerEntry::declared_kind(entries)
+                                    == Some(crate::ast::HandlerKind::Query),
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 runtime.handle_reserved(
                     &event.command,
                     event.headers.get("args").map(String::as_str),

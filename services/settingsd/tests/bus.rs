@@ -1618,7 +1618,10 @@ fn remote_requests_without_a_principal_are_refused_on_every_protected_command() 
         )
         .await;
         let help = ready(&remote, "settingsd.alpha.bus", "HELP", json!({})).await;
-        assert_eq!(ready(&remote, "settingsd.alpha.bus", "app.describe", json!({})).await, help);
+        assert_eq!(
+            ready(&remote, "settingsd.alpha.bus", "app.describe", json!({})).await,
+            help
+        );
         for command in settingsd::service::COMMANDS {
             let (rc, body) = raw(&remote, "settingsd.alpha.bus", command, &json!({})).await;
             assert_eq!(

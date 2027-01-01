@@ -1156,36 +1156,133 @@ impl eframe::App for Shell {
 fn commands() -> Vec<bus::CommandDescriptor> {
     let mut commands = Vec::from(bus::CommandDescriptor::discovery());
     for (name, description, read_only) in [
-        ("files.quit", "Close all viewers, cancel outstanding requests and exit.", false),
-        ("files.choose", "Open a file requester and return its request ID.", false),
-        ("files.view", "Open a file in a viewer and return its viewport ID.", false),
-        ("files.view.state", "Read the viewer state for a viewport.", true),
-        ("files.view.actions", "List the actions available in the viewer.", true),
+        (
+            "files.quit",
+            "Close all viewers, cancel outstanding requests and exit.",
+            false,
+        ),
+        (
+            "files.choose",
+            "Open a file requester and return its request ID.",
+            false,
+        ),
+        (
+            "files.view",
+            "Open a file in a viewer and return its viewport ID.",
+            false,
+        ),
+        (
+            "files.view.state",
+            "Read the viewer state for a viewport.",
+            true,
+        ),
+        (
+            "files.view.actions",
+            "List the actions available in the viewer.",
+            true,
+        ),
         ("files.view.execute", "Run a viewer action by ID.", false),
         ("files.view.close", "Close the selected viewer.", false),
-        ("files.view.capture", "Capture the viewer as a PNG and return its path.", true),
-        ("files.view.ui.key", "Send a keystroke to the viewer.", false),
-        ("files.view.ui.scroll", "Scroll the viewer by the supplied distance.", false),
-        ("files.view.ui.drag", "Drag between two points in the viewer.", false),
-        ("files.view.ui.click", "Click a target in the viewer.", false),
-        ("files.choose.result", "Read the outcome of a file request by ID.", true),
-        ("files.choose.cancel", "Cancel a pending file request.", false),
+        (
+            "files.view.capture",
+            "Capture the viewer as a PNG and return its path.",
+            true,
+        ),
+        (
+            "files.view.ui.key",
+            "Send a keystroke to the viewer.",
+            false,
+        ),
+        (
+            "files.view.ui.scroll",
+            "Scroll the viewer by the supplied distance.",
+            false,
+        ),
+        (
+            "files.view.ui.drag",
+            "Drag between two points in the viewer.",
+            false,
+        ),
+        (
+            "files.view.ui.click",
+            "Click a target in the viewer.",
+            false,
+        ),
+        (
+            "files.choose.result",
+            "Read the outcome of a file request by ID.",
+            true,
+        ),
+        (
+            "files.choose.cancel",
+            "Cancel a pending file request.",
+            false,
+        ),
         ("files.choose.list", "List open file requests.", true),
-        ("files.choose.accept", "Confirm the selection for a pending file request.", false),
-        ("files.ui.tree", "Read the file requester's widget tree.", true),
-        ("files.ui.focus", "Focus a widget in the file requester.", false),
-        ("files.ui.click", "Click a target in the file requester.", false),
-        ("files.ui.pointer", "Send a pointer event to the file requester.", false),
-        ("files.ui.scroll", "Scroll the file requester by the supplied distance.", false),
-        ("files.ui.key", "Send a keystroke to the file requester.", false),
+        (
+            "files.choose.accept",
+            "Confirm the selection for a pending file request.",
+            false,
+        ),
+        (
+            "files.ui.tree",
+            "Read the file requester's widget tree.",
+            true,
+        ),
+        (
+            "files.ui.focus",
+            "Focus a widget in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.click",
+            "Click a target in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.pointer",
+            "Send a pointer event to the file requester.",
+            false,
+        ),
+        (
+            "files.ui.scroll",
+            "Scroll the file requester by the supplied distance.",
+            false,
+        ),
+        (
+            "files.ui.key",
+            "Send a keystroke to the file requester.",
+            false,
+        ),
         ("files.ui.type", "Type text into the focused field.", false),
-        ("files.ui.hover", "Move the pointer over a target in the file requester.", false),
-        ("files.ui.drag", "Drag between two points in the file requester.", false),
-        ("files.ui.capture", "Capture the file requester as a PNG and return its path.", true),
+        (
+            "files.ui.hover",
+            "Move the pointer over a target in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.drag",
+            "Drag between two points in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.capture",
+            "Capture the file requester as a PNG and return its path.",
+            true,
+        ),
         ("files.window", "Resize the file requester window.", false),
-        ("files.window.state", "Read the file requester window state.", true),
+        (
+            "files.window.state",
+            "Read the file requester window state.",
+            true,
+        ),
     ] {
-        commands.push(bus::CommandDescriptor::new(name, &[], description, read_only));
+        commands.push(bus::CommandDescriptor::new(
+            name,
+            &[],
+            description,
+            read_only,
+        ));
     }
     commands
 }
@@ -1410,10 +1507,24 @@ mod tests {
         for row in &rows {
             assert!(names.insert(&row.name));
             assert!(!row.description.trim().is_empty());
-            assert_eq!(row.read_only, matches!(row.name.as_str(),
-                "HELP" | "app.describe" | "files.view.state" | "files.view.actions"
-                | "files.view.capture" | "files.choose.result" | "files.choose.list"
-                | "files.ui.tree" | "files.ui.capture" | "files.window.state"), "{}", row.name);
+            assert_eq!(
+                row.read_only,
+                matches!(
+                    row.name.as_str(),
+                    "HELP"
+                        | "app.describe"
+                        | "files.view.state"
+                        | "files.view.actions"
+                        | "files.view.capture"
+                        | "files.choose.result"
+                        | "files.choose.list"
+                        | "files.ui.tree"
+                        | "files.ui.capture"
+                        | "files.window.state"
+                ),
+                "{}",
+                row.name
+            );
         }
         assert_eq!(names.len(), 30);
     }

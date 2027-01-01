@@ -947,7 +947,8 @@ async fn dispatch_loop(
             discovery: client,
             max_message_size,
         };
-        let (rc, body) = if let Some(reply) = ::bus::discovery_reply(&cmd.command, command_manifest) {
+        let (rc, body) = if let Some(reply) = ::bus::discovery_reply(&cmd.command, command_manifest)
+        {
             reply
         } else if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(cmd, &db).await

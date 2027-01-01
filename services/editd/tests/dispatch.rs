@@ -615,7 +615,10 @@ async fn every_protected_command_refuses_an_unverified_caller() {
     let b = h.scratch().await;
     let help = h.call_as(Who::Unstamped, "HELP", json!({})).await;
     assert_eq!(help.0, 0);
-    assert_eq!(h.call_as(Who::Unstamped, "app.describe", json!({})).await, help);
+    assert_eq!(
+        h.call_as(Who::Unstamped, "app.describe", json!({})).await,
+        help
+    );
     // Of the editor commands only ping is public.
     for &(name, _) in edit::wire::COMMANDS {
         // Supply valid shapes so a parse error cannot stand in for caller refusal.

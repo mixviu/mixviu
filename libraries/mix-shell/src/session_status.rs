@@ -31,20 +31,24 @@ fn stamped(command: &::bus::native_client::IncomingCommand) -> bool {
 /// Discovery is static public metadata: never serialise session state here.
 fn manifest() -> Vec<::bus::CommandDescriptor> {
     use crate::session_execute::*;
-    ::bus::CommandDescriptor::discovery().into_iter().chain([
-        (COMMAND, "Read shell status", true),
-        (SUBMIT, "Submit shell evaluation", false),
-        (RESULT, "Read evaluation result", true),
-        (CANCEL, "Cancel shell evaluation", false),
-        (TASK_SUBMIT, "Submit isolated task", false),
-        (TASK_RESULT, "Read isolated task result", true),
-        (TASK_CANCEL, "Cancel isolated task", false),
-    ]
-    .into_iter()
-    .map(|(name, description, read_only)| {
-        ::bus::CommandDescriptor::new(name, &[], description, read_only)
-    }))
-    .collect()
+    ::bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(
+            [
+                (COMMAND, "Read shell status", true),
+                (SUBMIT, "Submit shell evaluation", false),
+                (RESULT, "Read evaluation result", true),
+                (CANCEL, "Cancel shell evaluation", false),
+                (TASK_SUBMIT, "Submit isolated task", false),
+                (TASK_RESULT, "Read isolated task result", true),
+                (TASK_CANCEL, "Cancel isolated task", false),
+            ]
+            .into_iter()
+            .map(|(name, description, read_only)| {
+                ::bus::CommandDescriptor::new(name, &[], description, read_only)
+            }),
+        )
+        .collect()
 }
 /// Concurrent status dispatches, bounded equally for every caller.
 pub(crate) const DISPATCH_SLOTS: usize = 4;

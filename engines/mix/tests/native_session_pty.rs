@@ -993,8 +993,13 @@ fn status_pump_scenarios(editor: &str) {
         assert_eq!(descriptors[1].name, "app.describe");
         let describe = tokio::time::timeout(
             Duration::from_secs(3),
-            owner.client().call(&bound.name, "app.describe", serde_json::json!({})),
-        ).await.unwrap().unwrap();
+            owner
+                .client()
+                .call(&bound.name, "app.describe", serde_json::json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(describe, help);
         let help_body = help.to_string();
         for private in [
