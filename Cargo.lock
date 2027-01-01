@@ -3074,7 +3074,7 @@ dependencies = [
  "bytemuck",
  "ecolor",
  "emath",
- "epaint_default_fonts",
+ "epaint_default_fonts 0.37.0",
  "font-types 0.12.7",
  "harfrust 0.12.0",
  "log",
@@ -3095,6 +3095,12 @@ name = "epaint_default_fonts"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfc1cc505827f4c23eedc297975a0fd038268d41293f389dd8ff3b574aefab19"
+
+[[package]]
+name = "epaint_default_fonts"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce0a6abdf4287d0cf22a9f1e0e7397e1a8cf7ac7210c5161e82db904e7fdafe4"
 
 [[package]]
 name = "equator"
@@ -3433,7 +3439,7 @@ name = "fonts"
 version = "0.1.2"
 dependencies = [
  "cosmic-text",
- "epaint_default_fonts",
+ "epaint_default_fonts 0.38.1",
  "fontdb",
  "log",
  "ttf-parser",
