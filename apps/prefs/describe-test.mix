@@ -121,6 +121,13 @@ $view=$pages.browser($opened)
 if $view.focus_row!="enabled" or $view.search_serial!=2 then raise("FOCUS","An opened row and the search request must reach the widget") end
 $opened.nav.page="dock"
 if $pages.browser($opened).focus_row!=nil then raise("FOCUS","A row must not ask for the keyboard on another page") end
+-- Both requests before one frame: the last one wins, whichever it is.
+$first=$pages.browser($pages.start_search($pages.open_page($state,"panel","enabled")))
+if $first.focus_row!=nil or not $first.searching or not $first.search_focus then raise("FOCUS","A search after an opened row must get the keyboard") end
+$again=$pages.browser($pages.start_search($pages.start_search($state)))
+if $first.search_serial!=1 or $again.search_serial!=2 then raise("FOCUS","Each search must be a new request") end
+$back=$pages.browser($pages.open_page($pages.start_search($state),"panel","enabled"))
+if $back.focus_row!="enabled" or $back.searching then raise("FOCUS","A row opened after a search must get the keyboard") end
 for $p in $n.pages
   for $sec in $n.row_sections($look.page($state,$p))
     for $r in $sec.rows

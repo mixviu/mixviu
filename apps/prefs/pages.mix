@@ -204,6 +204,12 @@ fn open_page($s,$name,$row)
   $s.nav.query="";$s.nav.searching=false;$s.nav.sidebar=false
   return $s
 end
+-- The last request gets the keyboard: a row opened just before, and not drawn yet, gives it up.
+fn start_search($s)
+  $s.nav.searching=true;$s.nav.focus=nil
+  $s.ui.search_focus=true;$s.ui.search_serial=($s.ui.search_serial ?? 0)+1
+  return $s
+end
 fn row_for($p,$id)
   for $sec in $n.row_sections($p)
     for $r in $sec.rows if $r.id==$id then return $r end end

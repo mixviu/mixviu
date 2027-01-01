@@ -176,7 +176,7 @@ fn execute_origin($s,$id,$params,$origin)
   if not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
   if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
   if $id=="file.quit" then $s.quitting=true
-  elif $id=="view.search" then $s.nav.searching=true;$s.ui.search_focus=true;$s.ui.search_serial=($s.ui.search_serial ?? 0)+1
+  elif $id=="view.search" then $s=$pages.start_search($s)
   elif $id=="sidebar.toggle" then $s.nav.sidebar=not $s.nav.sidebar
   elif $id=="page.back" then $s=$pages.open_page($s,$nav.page($s.nav.page).parent,nil)
   elif $id=="page.open" then
