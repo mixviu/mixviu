@@ -38,6 +38,9 @@ pub struct LockPolicy {
     seen: Phase,
     /// The keyboard focus at lock entry, restored at unlock.
     prior_focus: Option<WlSurface>,
+    /// A grabbed popup is dismissed on entry. Keep its window and role generation.
+    popup_owner: Option<(u64, u64)>,
+    prior_latched: bool,
 }
 
 thread_local! {
@@ -121,6 +124,16 @@ fn enter(lp: &mut Loop) {
     // The seats were released when the lock was accepted (the dispatcher kept
     // the keyboard's focus from then); release them again in case.
     lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
+    let comp = &lp.inner.comp;
+    lp.inner.comp.lock.popup_owner = comp.lock.prior_focus.as_ref().and_then(|surface| {
+        let id = comp.id_for_surface(surface)?;
+        if comp.registry.get(id)?.role() != surfaces::SurfaceRole::Popup {
+            return None;
+        }
+        comp.window_of(id)
+    });
+    lp.inner.comp.lock.prior_latched = lp.state.exclusive_latch.is_some()
+        && lp.state.exclusive_latch == lp.inner.comp.lock.prior_focus;
     lp.state.release_seats(time);
     // The lock tears down what the unlocked session had open.
     dismiss_popups(lp);
@@ -149,19 +162,41 @@ pub(super) fn dismiss_popups(lp: &mut Loop) {
     }
 }
 
-/// The keyboard goes back where it
-/// was, if that surface is still there and is not a lock surface.
+/// The keyboard goes back where it was. If that window was closed, unmapped
+/// or hidden under the lock, use the same receiver as an unlocked close: keys never go
+/// to a window that nobody sees. Without a focus before the lock there is none
+/// after it.
 fn leave(lp: &mut Loop) {
     let prior = lp.inner.comp.lock.prior_focus.take();
+    let owner = lp.inner.comp.lock.popup_owner.take();
+    if super::latch::blocks_window_focus(lp) {
+        return;
+    }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
-    let focus = prior.filter(|surface| {
-        use smithay::reexports::wayland_server::Resource;
-        surface.is_alive()
-    });
+    let prior = owner
+        .and_then(|(id, generation)| {
+            let comp = &lp.inner.comp;
+            let record = comp
+                .registry
+                .resolve_window_target(id, Some(generation))
+                .ok()?;
+            let spaces = lp.inner.all_world_spaces();
+            let window = super::window_for_handle(comp, spaces, record.handle())?;
+            protocols::window::ident::surface(&window)
+        })
+        .or(prior);
+    // A prior latch that did not win above has relinquished the keyboard,
+    // even if the layer now accepts on-demand focus.
+    if let Some(surface) = &prior
+        && (lp.inner.comp.lock.prior_latched || !super::focus_return::can_restore(lp, surface))
+    {
+        super::focus_return::give_back(lp, prior);
+        return;
+    }
     lp.state
-        .focus_keyboard_guarded(&keyboard, focus, SERIAL_COUNTER.next_serial());
+        .focus_keyboard_guarded(&keyboard, prior, SERIAL_COUNTER.next_serial());
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
