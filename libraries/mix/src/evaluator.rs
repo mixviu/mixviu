@@ -2509,6 +2509,11 @@ pub trait ServeRuntime {
         correlated: bool,
     ) -> Option<ReservedOutcome>;
 
+    /// Whether the host is stopping and interrupting active handlers.
+    fn is_stopping(&self) -> bool {
+        false
+    }
+
     /// Record an isolated handler fault (error or panic) so the citizen's
     /// health surface can report it (`lifecycle.health` → `degraded`,
     /// fault count + last-fault summary). Fault isolation keeps the

@@ -306,11 +306,17 @@ print($escaped(nil))
 }
 
 /// Test double capturing the health hook.
+#[derive(Default)]
 struct RecordingRuntime {
+    stopping: bool,
     faults: RefCell<Vec<String>>,
 }
 
 impl ServeRuntime for RecordingRuntime {
+    fn is_stopping(&self) -> bool {
+        self.stopping
+    }
+
     fn handle_reserved(
         &self,
         _command: &str,
@@ -324,6 +330,52 @@ impl ServeRuntime for RecordingRuntime {
     fn record_handler_fault(&self, summary: &str) {
         self.faults.borrow_mut().push(summary.to_string());
     }
+}
+
+#[tokio::test]
+async fn handler_interrupt_only_spares_a_stopping_host() {
+    for stopping in [false, true] {
+        let records = ErrorRecords::default();
+        let _guard = records.subscribe();
+        let mut s = setup("on refresh\n print(1)\nend\n").await;
+        let runtime = Rc::new(RecordingRuntime {
+            stopping,
+            ..Default::default()
+        });
+        s.eval.set_serve_runtime(runtime.clone());
+        let flag = s.eval.interrupt_flag();
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        s.eval
+            .dispatch_event(mk_event("refresh", "", &[]))
+            .await
+            .unwrap();
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+        assert!(s.stdout.to_string_lossy().is_empty());
+        let expected = usize::from(!stopping);
+        assert_eq!(runtime.faults.borrow().len(), expected);
+        assert_eq!(records.0.load(std::sync::atomic::Ordering::Relaxed), expected);
+        if stopping {
+            assert!(s.stderr.to_string_lossy().is_empty());
+        } else {
+            assert!(s.stderr.to_string_lossy().contains("interrupted"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn handler_interrupt_text_raised_while_stopping_is_a_fault() {
+    let mut s = setup("on refresh\n raise(\"RUNTIME_ERROR\", \"interrupted\")\nend\n").await;
+    let runtime = Rc::new(RecordingRuntime {
+        stopping: true,
+        ..Default::default()
+    });
+    s.eval.set_serve_runtime(runtime.clone());
+    s.eval
+        .dispatch_event(mk_event("refresh", "", &[]))
+        .await
+        .unwrap();
+    assert_eq!(runtime.faults.borrow().len(), 1);
+    assert!(s.stderr.to_string_lossy().contains("interrupted"));
 }
 
 #[tokio::test]
@@ -341,9 +393,7 @@ on play.note
 end
 "#;
     let mut s = setup(source).await;
-    let runtime = Rc::new(RecordingRuntime {
-        faults: RefCell::new(Vec::new()),
-    });
+    let runtime = Rc::new(RecordingRuntime::default());
     s.eval.set_serve_runtime(runtime.clone());
 
     s.eval
@@ -385,9 +435,7 @@ end
 async fn healthy_dispatch_records_nothing() {
     let source = "on ok.msg\n  $x = 1\nend\n";
     let mut s = setup(source).await;
-    let runtime = Rc::new(RecordingRuntime {
-        faults: RefCell::new(Vec::new()),
-    });
+    let runtime = Rc::new(RecordingRuntime::default());
     s.eval.set_serve_runtime(runtime.clone());
     s.eval
         .dispatch_event(mk_event("ok.msg", "x", &[]))
@@ -574,9 +622,7 @@ async fn shutdown_refusal_stays_drain_visible_without_a_handler_fault() {
                 let records = ErrorRecords::default();
                 let _guard = records.subscribe();
                 let mut s = setup(source).await;
-                let runtime = Rc::new(RecordingRuntime {
-                    faults: RefCell::new(Vec::new()),
-                });
+                let runtime = Rc::new(RecordingRuntime::default());
                 let bus = Rc::new(RefusedReply {
                     shutdown: true,
                     terminal: RefCell::new(Vec::new()),
@@ -628,9 +674,7 @@ async fn a_real_fault_after_a_caught_shutdown_refusal_is_still_a_fault() {
                 "on refresh async\n try\n reply(0, \"ok\")\n catch $err\n end\n raise(\"OTHER\", \"real bug\")\nend\n",
             )
             .await;
-            let runtime = Rc::new(RecordingRuntime {
-                faults: RefCell::new(Vec::new()),
-            });
+            let runtime = Rc::new(RecordingRuntime::default());
             let bus = Rc::new(RefusedReply {
                 shutdown: true,
                 terminal: RefCell::new(Vec::new()),
@@ -666,9 +710,7 @@ async fn other_reply_failure_remains_an_observable_handler_fault() {
     let records = ErrorRecords::default();
     let _guard = records.subscribe();
     let mut s = setup("on refresh\n reply(0, \"ok\")\nend\n").await;
-    let runtime = Rc::new(RecordingRuntime {
-        faults: RefCell::new(Vec::new()),
-    });
+    let runtime = Rc::new(RecordingRuntime::default());
     s.eval.set_serve_runtime(runtime.clone());
     s.eval.set_bus_handler(Rc::new(RefusedReply {
         shutdown: false,
@@ -704,9 +746,7 @@ async fn shutdown_code_raised_by_script_still_records_a_fault() {
     let _guard = records.subscribe();
     let source = "on refresh\n raise(\"BUS_REPLY_SHUTTING_DOWN\", \"script fault\")\nend\n";
     let mut s = setup(source).await;
-    let runtime = Rc::new(RecordingRuntime {
-        faults: RefCell::new(Vec::new()),
-    });
+    let runtime = Rc::new(RecordingRuntime::default());
     s.eval.set_serve_runtime(runtime.clone());
     s.eval
         .dispatch_event(mk_event("refresh", "", &[]))
