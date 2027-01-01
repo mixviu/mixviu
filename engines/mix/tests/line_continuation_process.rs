@@ -98,6 +98,79 @@ fn dash_c_reports_eof_after_concat_as_incomplete() {
     assert!(stderr.contains("expression"), "stderr: {stderr}");
 }
 
+/// Mix output piped into nothing was lost, with exit 0: the parser kept an
+/// empty command, and `sh -c ''` read nothing.
+#[test]
+fn a_pipe_from_mix_goes_on_after_a_line_end() {
+    let dir = TempDir::new();
+    for (source, expected) in [
+        ("print(\"x\") |\ncat", "x\n"),
+        ("print(\"x\") | -- note\n\n  cat\nprint(\"y\")", "x\ny\n"),
+        ("print(\"x\") |\n  tr x z |\n  cat", "z\n"),
+        (
+            "print(\"x\") | tr x z | # note\n\ncat; print(\"y\")",
+            "z\ny\n",
+        ),
+        ("print(\"x\") | tr x z |\n  # note\ncat", "z\n"),
+        ("\"text\" |\ncat", "text"),
+        ("print(\"x\") | cat\nprint(\"y\")", "x\ny\n"),
+        ("print(\"x\") | sed 's/x/|/'\nprint(\"y\")", "|\ny\n"),
+    ] {
+        let script = dir.write("pipe.mix", &format!("{source}\n"));
+        for args in [["-c", source].as_slice(), &[script.to_str().unwrap()]] {
+            let output = mix(args);
+            assert_success(&output);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{args:?}"
+            );
+            assert!(output.stderr.is_empty(), "{args:?}");
+        }
+    }
+
+    for source in [
+        "print(\"x\") |",
+        "print(\"x\") |\n\n",
+        "print(\"x\") | -- note",
+        "print(\"x\") | ; print(\"y\")",
+        "print(\"x\") |\n| cat",
+        "if true then\n  print(1) |\nelse\n  print(2)\nend",
+        "if true then\n  print(1) |\nend",
+        "try\n  print(1) |\ncatch $e\n  print(2)\nend",
+    ] {
+        let script = dir.write("nothing.mix", &format!("{source}\n"));
+        for args in [["-c", source].as_slice(), &[script.to_str().unwrap()]] {
+            let output = mix(args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?} {stderr}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert!(!stderr.is_empty(), "{args:?}");
+        }
+        let output = mix(&[script.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("nothing to pipe into after `|`"),
+            "{stderr}"
+        );
+    }
+
+    // The external command takes neither the end of the block with it, nor a
+    // `--` line: it gets the raw text, and its shell knows no such comment.
+    for source in [
+        "if true then\n  print(1) | cat |\nend\nprint(2)",
+        "print(1) | cat |\n-- note\nprint(2)",
+    ] {
+        let output = mix(&["-c", source]);
+        assert_success(&output);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n", "{source:?}");
+    }
+
+    let output = repl(dir.path(), "print(\"x\") |\ncat\n");
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("x\n"));
+}
+
 #[test]
 fn script_check_and_lint_accept_trailing_concat_continuation() {
     let dir = TempDir::new();

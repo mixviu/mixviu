@@ -56,6 +56,19 @@ pub enum StatsTarget {
     },
 }
 
+/// The shell host's Bus name. The broker gives a name to one connection only.
+pub const SHELL_SERVICE: &str = "shell";
+
+/// Who asked for an app action. The person's own click in the shell's menu has
+/// a `sender` and no `driver`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActionSender {
+    /// The program that drove the shell's menu, as the shell names it.
+    pub driver: Option<String>,
+    /// The caller's Bus name, from the broker's stamp.
+    pub sender: String,
+}
+
 /// A window-addressed command. `{id, generation}` is always required when a
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +165,7 @@ pub enum WindowOp {
         generation: u64,
         command: String,
         menu_serial: Option<u64>,
+        asked_by: ActionSender,
     },
     /// The polite close (xdg `close` / X11 `WM_DELETE_WINDOW`).
     Close {
@@ -1358,10 +1372,26 @@ pub fn parse_window_command(
             let object = args_object(
                 args,
                 &empty,
-                &["id", "generation", "command", "menu_serial"],
+                &["id", "generation", "command", "menu_serial", "driver"],
             )?;
             let (id, generation) = required_target(object)?;
             let menu_serial = window_arg(object, "menu_serial")?;
+            let driver = match object.get("driver") {
+                None | Some(Value::Null) => None,
+                Some(driver) => Some(
+                    driver
+                        .as_str()
+                        .filter(|name| app_menu_action_id(name))
+                        .ok_or_else(|| {
+                            invalid_argument(
+                                "driver",
+                                "caller name",
+                                "up to 256 bytes without control characters",
+                            )
+                        })?
+                        .to_owned(),
+                ),
+            };
             let command = object
                 .get("command")
                 .and_then(Value::as_str)
@@ -1395,6 +1425,10 @@ pub fn parse_window_command(
                 generation,
                 command,
                 menu_serial,
+                asked_by: ActionSender {
+                    driver,
+                    ..ActionSender::default()
+                },
             }))
         }
         "comp.window.close" => {

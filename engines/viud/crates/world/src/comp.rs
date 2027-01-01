@@ -632,10 +632,11 @@ impl CompState {
             }
             SurfaceEvent::CurrentDesktop(desktop) => self.desktop_requests.push(desktop),
             SurfaceEvent::TransientFor { handle, owner } => {
-                // Not projected (the surfaces rows carry no owner), so no
-                // content bump: only the next move reads it.
-                if let Some(id) = self.registry.id_for_handle(&handle) {
-                    let _ = self.registry.set_transient_for(id, owner);
+                if let Some(id) = self.registry.id_for_handle(&handle)
+                    && self.registry.set_transient_for(id, owner) == Ok(true)
+                {
+                    self.revision = self.revision.wrapping_add(1);
+                    self.mark_input_geometry_dirty();
                 }
             }
             SurfaceEvent::LayerAck { handle, serial } => {

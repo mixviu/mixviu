@@ -115,7 +115,7 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif contains(["file.save","file.save_as","file.reload","file.close","edit.undo","edit.redo","edit.undo_any","edit.undo_other"],$id) then
     if not $has then raise("NOT_FOUND","No tab is open") end
     if $id=="file.close" and not ($a.save ?? false) then
-      $a.prompt=$who==nil and not ($a.force ?? false)
+      $a.prompt=($who==nil or ($a.prompt ?? false)) and not ($a.force ?? false)
       if $a.prompt then $ced_dialogs.require_available($s) end
       $s=$ced_core.operation($s,"close",$a);$kind="close"
     elif $id=="file.save_as" and $a.path==nil then $s=$chooser.request($s,"save",$t,$a,$who,$call);$kind="chooser"

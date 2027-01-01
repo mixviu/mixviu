@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$scene=require("one-list-scene.mix")
+$wire_sessions.one=one_list_offer($session)
+$first=one_list_fixture("server","known-mail",$group)
+$mail=$first.past.rows[0]
+$todo={kind:"todo",id:"todo"}
+$note={kind:"note",id:"note"}
+$first.ahead.rows=[$todo,$first.ahead.rows[0]]
+$first.ahead.total=20
+$first.past.rows=[$note]
+$first.past.total=50
+
+fn receive_page($job,$body)
+  $page=$one.check($body,"server",$job.args._item_query)
+  finish_job($job,$one.project($page,[]))
+end
+
+equal(wire_start("email.list",{mailbox:"in"},nil,"list").rc,0)
+$job=last_job()
+receive_page($job,$first)
+equal(map($wire_data.one.items,fn($item)=$item.kind),["mail"])
+equal([$total,$wire_data.one.one_list.ahead.total,$wire_data.one.one_list.past.total],[1,1,0])
+$public=require("item-list.mix").public_one_list("one",$one.project($wire_data.one.one_list,[]))
+equal([$public.total,map($public.rows,fn($row)=$row.kind)],[1,["mail"]])
+
+$page=last_job()
+equal([$page.purpose,$page.args.cursor],["item-page","maild-past-cursor"])
+$next={accountId:"server",now:$first.now,states:$first.states,past:{rows:[$note,$todo],cursor:"still-more"}}
+receive_page($page,$next)
+equal([$total,$wire_data.one.one_list.past.cursor,last_job().args.cursor],[1,"still-more","still-more"])
+$next.past={rows:[$mail]}
+receive_page(last_job(),$next)
+equal([$total,$wire_data.one.one_list.past.total,$wire_data.one.one_list.past.cursor],[2,1,nil])
+equal(map($wire_data.one.items,fn($item)=$item.kind),["mail","mail"])
+
+$hidden={one_list:{ahead:{rows:[],total:0,cursor:"ahead-next",filtered:true}},ahead_expanded:true}
+equal($scene.display_rows([],$hidden),[{key:"ahead-more",action:"ahead-more",label:"Load more ahead"}])
+
+for $row in [merge($mail,{id:42}),{kind:"event"},{kind:"chat"},{}]
+  $bad=merge($first,{past:{rows:[$note,$row],total:2}})
+  $reason=nil
+  try
+    $one.check($bad,"server",$job.args._item_query)
+  catch $error
+    $reason=$error
+  end
+  equal($reason,"Invalid Item/query page.")
+end

@@ -481,6 +481,7 @@ pub struct EmailEnvelope {
 /// and looked up at JMAP serialise time, not here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailRecord {
+    pub verified_from: Option<VerifiedFrom>,
     pub id: ItemId,
     pub blob_hash: BlobHash,
     pub size_bytes: u64,
@@ -500,4 +501,18 @@ pub struct EmailRecord {
     /// the item exists in `item` but no membership rows survive — a
     /// transient state the JMAP layer treats as "not yet visible".
     pub mailbox_ids: Vec<ContainerId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VerifiedFrom {
+    pub address: String,
+    pub how: VerificationMethod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerificationMethod {
+    Local,
+    Dkim,
+    Spf,
 }

@@ -2,6 +2,7 @@
 //! Keep native resolution planes per device. Placement, range and opacity
 //! belong to the draw, so outputs with different fits share every upload.
 use super::{Arc, Fit, Frame, Mutex, Source, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(super) struct Cache(Mutex<Vec<Planes>>);
@@ -23,9 +24,20 @@ struct Binding {
     group: wgpu::BindGroup,
 }
 
+enum Target {
+    Loop {
+        source: Weak<Source>,
+        ctx: egui::Context,
+    },
+    Control {
+        textures: Weak<Cache>,
+        visible: Arc<AtomicBool>,
+        on_missing_format: Arc<dyn Fn() + Send + Sync>,
+    },
+}
+
 struct Draw {
-    source: Weak<Source>,
-    ctx: egui::Context,
+    target: Target,
     frame: Arc<Frame>,
     params: [f32; 8],
     tile: bool,
@@ -89,8 +101,10 @@ impl Source {
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             dest,
             Draw {
-                source: Arc::downgrade(self),
-                ctx: ui.ctx().clone(),
+                target: Target::Loop {
+                    source: Arc::downgrade(self),
+                    ctx: ui.ctx().clone(),
+                },
                 frame,
                 params: [
                     p.uv.min[0],
@@ -107,6 +121,57 @@ impl Source {
             },
         ));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_control(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    fit: Fit,
+    alpha: f32,
+    frame: Arc<Frame>,
+    (kr, kb): (f32, f32),
+    textures: Arc<Cache>,
+    visible: Arc<AtomicBool>,
+    on_missing_format: Arc<dyn Fn() + Send + Sync>,
+) {
+    let p = crate::raster_fit::placement(
+        [frame.width as u32, frame.height as u32],
+        [rect.width(), rect.height()],
+        ui.ctx().pixels_per_point(),
+        fit,
+    );
+    let dest = egui::Rect::from_min_max(
+        rect.min + egui::Vec2::from(p.min),
+        rect.min + egui::Vec2::from(p.max),
+    );
+    if dest.width() <= 0.0 || dest.height() <= 0.0 {
+        return;
+    }
+    let limited = if frame.full_range { 0. } else { 1. };
+    ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+        dest,
+        Draw {
+            target: Target::Control {
+                textures: Arc::downgrade(&textures),
+                visible,
+                on_missing_format,
+            },
+            frame,
+            params: [
+                p.uv.min[0],
+                p.uv.min[1],
+                p.uv.max[0],
+                p.uv.max[1],
+                kr,
+                kb,
+                limited,
+                alpha,
+            ],
+            tile: fit == Fit::Tile,
+            prepared: Mutex::default(),
+        },
+    ));
 }
 
 impl Planes {
@@ -253,6 +318,20 @@ impl Planes {
     }
 }
 
+enum EitherCache {
+    Source(Arc<Source>),
+    Control(Arc<Cache>),
+}
+
+impl EitherCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Planes>> {
+        match self {
+            Self::Source(source) => source.textures.0.lock().unwrap(),
+            Self::Control(cache) => cache.0.lock().unwrap(),
+        }
+    }
+}
+
 impl egui_wgpu::CallbackTrait for Draw {
     fn prepare(
         &self,
@@ -262,22 +341,45 @@ impl egui_wgpu::CallbackTrait for Draw {
         _: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(source) = self.source.upgrade() else {
-            return vec![];
-        };
-        let Some(format) = source.surface_format(resources) else {
-            return vec![];
+        let (format, cache_arc, visible) = match &self.target {
+            Target::Loop { source, ctx } => {
+                let Some(source) = source.upgrade() else {
+                    return vec![];
+                };
+                let Some(format) = source.surface_format(resources) else {
+                    return vec![];
+                };
+                let s = source.stream.state.lock().unwrap();
+                let visible = s.outputs.iter().any(|(c, v)| c == ctx && *v);
+                drop(s);
+                (format, EitherCache::Source(source), visible)
+            }
+            Target::Control {
+                textures,
+                visible,
+                on_missing_format,
+            } => {
+                let Some(textures) = textures.upgrade() else {
+                    return vec![];
+                };
+                let Some(format) = resources.get::<wgpu::TextureFormat>().copied() else {
+                    on_missing_format();
+                    return vec![];
+                };
+                (
+                    format,
+                    EitherCache::Control(textures),
+                    visible.load(Ordering::Acquire),
+                )
+            }
         };
         // Layer renderers share the device Arc. A standalone renderer owns
         // its own callback resources, so give it a stable identity here.
         let device = resources
             .entry::<Arc<wgpu::Device>>()
             .or_insert_with(|| Arc::new(device.clone()));
-        let s = source.stream.state.lock().unwrap();
-        let visible = s.outputs.iter().any(|(ctx, v)| ctx == &self.ctx && *v);
-        drop(s);
         let size = [self.frame.width as u32, self.frame.height as u32];
-        let mut cache = source.textures.0.lock().unwrap();
+        let mut cache = cache_arc.lock();
         let entry = cache
             .iter_mut()
             .find(|p| Arc::ptr_eq(&p.device, device) && p.format == format);
@@ -339,8 +441,10 @@ fn hidden_devices_never_upload_and_formats_reuse_their_own_planes() {
     type Target = (Arc<wgpu::Device>, wgpu::Queue);
     let prepare = |(device, queue): &Target, format: wgpu::TextureFormat| {
         let draw = Draw {
-            source: Arc::downgrade(&source),
-            ctx: ctx.clone(),
+            target: super::gpu::Target::Loop {
+                source: Arc::downgrade(&source),
+                ctx: ctx.clone(),
+            },
             frame: frame.clone(),
             params: [0.; 8],
             tile: false,

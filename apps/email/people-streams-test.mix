@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "push.mix"
+include "people-streams.mix"
+include "items-fixture.mix"
+$closed=[]
+fn push_entry()=wire_entry($push.account)
+fn push_session()=$wire_sessions[$push.account]
+-- lint: ignore MIX-W2313
+fn viu_http_stream($request)="second-stream"
+-- lint: ignore MIX-W2313
+fn viu_http_stream_close($id)
+  global $closed
+  push($closed,$id)
+end
+$entries[1].url="https://example.com"
+$wire_sessions.two.raw.eventSourceUrl="https://example.com/events?types={types}"
+$wire_sessions.two.token="sample"
+$push.account="one"
+$push.id="first-stream"
+$before=$push
+people_streams_sync(true)
+equal($people_streams.two.id,"second-stream")
+people_stream_dispatch("stream",{kind:"open",id:"second-stream",status:200,content_type:"text/event-stream"})
+equal($wire_waiting,[])
+people_stream_dispatch("stream",{kind:"event",event:"state",id:"second-stream",data:json_encode({changed:{second:{Email:"v2"}}})})
+equal([last_job().account,last_job().args.request.op],["two","people"])
+finish_job(last_job(),{people:[$person],more:false})
+equal($push,$before)
+equal($people_seen.two,nil)
+equal($wire_data.two.people[0].unread,3)
+$tree_open=["two","two/contacts"]
+equal(filter(navigation_rows(),fn($r)=$r.key=="two/person/a@example.com")[0].count,3)
+people_stream_dispatch("stream",{kind:"event",event:"chat",id:"second-stream",data:json_encode({accountId:"second",chatId:"g",what:"line",seq:3})})
+equal(len(filter($timers,fn($a)=$a.kind=="people")),1)
+tree_click("two/contacts","expand")
+people_streams_sync(true)
+equal($closed,["second-stream"])
+equal($push,$before)
+print("The other account updates its own contacts on mail and chat events")
+$wire_sessions.two=one_list_offer($wire_sessions.two)
+$offer=require("one-list-wire.mix")
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$offer.capability()].maxItemQueryPeople=1
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$contact_cache.capability()]={}
+$wire_data.two.contact_cards=[{id:"ann",kind:"individual",name:{full:"Ann"},emails:{
+  a:{address:$ann.email},b:{address:"alias@example.com"}
+}}]
+contacts_rebuild()
+$before=[$active,$rows,$wire_list_targets,$revision]
+equal(person_show("two",$ann.email).body.error_code,"DISABLED")
+equal([$active,$rows,$wire_list_targets,$revision],$before)
