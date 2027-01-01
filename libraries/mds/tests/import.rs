@@ -553,7 +553,7 @@ fn import_accepts_legacy_v1_tarball_and_upgrades_to_latest() {
     let v: u32 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 11, "legacy v1 import must auto-upgrade to DATA_LATEST");
+    assert_eq!(v, 12, "legacy v1 import must auto-upgrade to DATA_LATEST");
     // v1.1 / v1.2 tables landed.
     for tbl in [
         "set_state",
@@ -615,7 +615,7 @@ fn import_accepts_v1_1_tarball_and_upgrades_to_latest() {
     let v: u32 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 11, "v1.1 import must auto-upgrade to DATA_LATEST");
+    assert_eq!(v, 12, "v1.1 import must auto-upgrade to DATA_LATEST");
     // mail_envelopes (only v1.2 table) must be present after the
     // 2 → 3 step ran.
     let n: i64 = conn

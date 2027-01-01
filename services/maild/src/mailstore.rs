@@ -2167,10 +2167,9 @@ impl SqliteMailStore {
         let bare = bare_message_id(message_id);
         let bracketed = format!("<{bare}>");
         let set = account_id_to_setid(account);
-        let found = self.mds.with_set_tx(&set, |tx| {
-            let mut stmt = tx
-                .tx()
-                .prepare(
+        let found = self.mds.with_set_read(&set, |db| {
+            let mut stmt = db
+                .prepare_cached(
                     "SELECT item_id FROM mail_envelopes \
                      WHERE message_id IN (?1, ?2) ORDER BY item_id",
                 )
@@ -2208,13 +2207,16 @@ impl SqliteMailStore {
         match self.mds.with_set_read(&set, |db| {
             let read = || -> rusqlite::Result<_> {
                 let mut stmt = db.prepare_cached(
-                    "WITH ranked AS (
-                       SELECT trim(e.message_id,'<>') AS mid,i.id,
-                         row_number() OVER(PARTITION BY trim(e.message_id,'<>')
+                    "WITH wanted AS MATERIALIZED (
+                       SELECT value AS mid,value AS spelling FROM json_each(?1)
+                       UNION ALL SELECT value,'<' || value || '>' FROM json_each(?1)
+                     ), ranked AS (
+                       SELECT w.mid,i.id,
+                         row_number() OVER(PARTITION BY w.mid
                              ORDER BY i.received_at DESC,i.id DESC) AS ordinal
-                       FROM mail_envelopes e JOIN item i ON i.id=e.item_id
-                       WHERE trim(e.message_id,'<>') IN (SELECT value FROM json_each(?1))
-                         AND EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                       FROM wanted w CROSS JOIN mail_envelopes e ON e.message_id=w.spelling
+                       JOIN item i ON i.id=e.item_id
+                       WHERE EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
                                     WHERE m.item_id=i.id AND c.name<>?2)
                          AND NOT EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
                                     WHERE m.item_id=i.id AND json_extract(c.attrs,'$.special_use')=?3)

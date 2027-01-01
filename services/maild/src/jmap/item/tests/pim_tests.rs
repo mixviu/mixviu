@@ -311,6 +311,9 @@ async fn contacts_and_links_survive_a_note_edit_and_follow_mail() {
     let (older, _) = mail(&[other], "shared@example.org", 1);
     let (visible, _) = mail(&[inbox, other], "<shared@example.org>", 2);
     mail(&[trash], "shared@example.org", 3);
+    let matching = store.find_items_by_message_id(1, "<shared@example.org>").unwrap();
+    assert_eq!(matching.len(), 3);
+    assert!(matching.contains(&older) && matching.contains(&visible));
     let (gone, _) = mail(&[other], "gone@example.org", 4);
     store.delete_email(1, gone).unwrap();
     let person = json!({"person":["guest@example.org"]});
