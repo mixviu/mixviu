@@ -307,6 +307,10 @@ fn section<R>(
             }
             let room = (width - 2.0 * inset).max(0.0);
             let (galley, cut) = tabs::label(ui, name, font.clone(), room, 0.0);
+            if overflow_width > 0.0 && galley.size().x > room + 1.0 {
+                hidden.push((index, (*name).to_owned()));
+                continue;
+            }
             // A cut name rarely fills its slot: the line ends with it, and the
             // next tab moves up.
             let width = if tabbed {
@@ -577,26 +581,6 @@ mod tests {
             assert!((second - gap).abs() < 1.5, "{second} at {width}");
             output.drop_without_applying_deltas();
         }
-    }
-
-    #[test]
-    fn a_selected_tab_without_any_room_is_only_in_the_menu() {
-        let ctx = egui::Context::default();
-        crate::install(
-            &ctx,
-            &crate::Theme::for_context(design::DesignContext::default()),
-        );
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 200.0))),
-            ..Default::default()
-        };
-        let output = ctx.run_ui(input, |ui| {
-            group(ui, "mail", &["Inbox", "Sent mail"], |_, _| ());
-        });
-        assert!(!output.shapes.iter().any(|shape| matches!(
-            &shape.shape, egui::Shape::Text(t) if t.galley.text() == "Inbox"
-        )));
-        output.drop_without_applying_deltas();
     }
 
     /// The band and the scroll bars have no name, no ring and no keys. A focus

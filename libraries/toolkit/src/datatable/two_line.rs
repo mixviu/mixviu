@@ -32,20 +32,15 @@ impl TwoLine {
         selected: bool,
         texts: &mut Vec<String>,
     ) -> bool {
-        let metrics = collection::metrics(ui);
+        let mut metrics = collection::metrics(ui);
         let style = rows.style(index);
         let rect = ui.max_rect();
         // The two lines belong together: they keep the distance of two lines
         // of text, and the rest of the row is the space to its neighbours.
         let body = collection::body_font(ui);
-        let pitch = ui
-            .fonts_mut(|fonts| fonts.row_height(&body))
-            .max(metrics.icon);
-        let band = (rect.height() - pitch).max(rect.height() / 2.0);
-        let mut upper = rect;
-        upper.max.y = rect.top() + band;
-        let mut lower = rect;
-        lower.min.y = rect.bottom() - band;
+        let pitch = ui.fonts_mut(|fonts| fonts.row_height(&body));
+        metrics.icon = metrics.icon.min(rect.height() / 2.0);
+        let (mut upper, lower) = lines(rect, pitch.max(metrics.icon));
         let right = rows.cell(index, self.right);
         let weak = style.weak || right.weak;
         // One size for each place in every row; weight and ink tell them apart.
@@ -108,10 +103,40 @@ impl TwoLine {
     }
 }
 
+/// The bands of the two lines, their centres `pitch` apart. Each has at least
+/// half the row.
+fn lines(row: Rect, pitch: f32) -> (Rect, Rect) {
+    let band = (row.height() - pitch).max(row.height() / 2.0);
+    let (mut upper, mut lower) = (row, row);
+    upper.max.y = row.top() + band;
+    lower.min.y = row.bottom() - band;
+    (upper, lower)
+}
+
 pub(super) fn height(ui: &Ui) -> f32 {
     let metrics = collection::metrics(ui);
     let font = collection::body_font(ui);
     let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
     let double = Chrome::of(ui.ctx()).style.row_double as f32;
     design::geometry::even_min(double.max(2.0 * (line + metrics.inset)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markers_of_the_two_lines_never_overlap_or_get_cut() {
+        for height in [20.0, 24.0, 32.0, 44.0, 60.0] {
+            for text in [7.0, 9.0, 18.0, 28.0] {
+                let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, height));
+                let icon = 16.0_f32.min(height / 2.0);
+                let (upper, lower) = lines(row, text.max(icon));
+                assert!(row.contains_rect(upper) && row.contains_rect(lower));
+                assert!(upper.height() >= icon && lower.height() >= icon);
+                let apart = lower.center().y - upper.center().y;
+                assert!(apart >= icon - 0.01, "{height} {text}: {apart}");
+            }
+        }
+    }
 }

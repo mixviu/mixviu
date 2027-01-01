@@ -102,10 +102,11 @@ fn row(
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         ui.painter().layout_job(job)
     });
-    let elided = galley.as_ref().is_some_and(|g| g.elided);
-    // Not even the ellipsis fits: the label is left to the tooltip.
-    let galley = galley.filter(|g| !g.elided || g.size().x <= room);
-    let width = control.x + galley.as_ref().map_or(0.0, |g| gap + g.size().x);
+    // Without room for even one letter the label is left to the tooltip. A
+    // layout may exceed its limit by a fraction of a point.
+    let galley = galley.filter(|g| g.size().x <= room + 1.0);
+    let elided = !label.is_empty() && galley.as_ref().is_none_or(|g| g.elided);
+    let width = control.x + galley.as_ref().map_or(0.0, |g| gap + g.size().x.min(room));
     let height = (chrome.style.control_small as f32)
         .max(control.y)
         .max(galley.as_ref().map_or(0.0, |g| g.size().y));
@@ -556,10 +557,13 @@ mod tests {
             egui::Layout::top_down(egui::Align::Min),
         ] {
             // Down to a row with no room for anything but the control.
-            for (taken, switch) in (120..=224)
+            for (taken, switch) in (120..=244)
                 .step_by(4)
                 .flat_map(|taken| [(taken, true), (taken, false)])
             {
+                if switch && taken > 224 {
+                    continue;
+                }
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let builder = egui::UiBuilder::new().max_rect(area).layout(layout);
                     ui.scope_builder(builder, |ui| {
@@ -577,12 +581,17 @@ mod tests {
                         }
                     });
                 });
+                let mut drawn = false;
                 for shape in &output.shapes {
                     if let egui::Shape::Text(text) = &shape.shape {
+                        drawn = true;
                         let right = text.pos.x + text.galley.size().x;
                         assert!(right <= area.right() + 1.0, "{layout:?} {taken} {right}");
                     }
                 }
+                // Only a row that can't wrap runs out of room.
+                let tight = layout.is_horizontal() && !layout.main_wrap && taken > 190;
+                assert!(drawn || tight, "{layout:?} {taken} {switch}");
                 output.drop_without_applying_deltas();
             }
         }
