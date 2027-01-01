@@ -603,12 +603,13 @@ fn an_empty_table_omits_the_tail() {
         columns: vec!["from", "subject", "date"],
         rows: Vec::new(),
     };
-    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         DataTable::new("empty-tail", &columns, &state)
             .empty_text("Empty table message")
             .empty_tail("Empty tail message")
             .show(ui, &rows);
     });
+    output.textures_delta.clear();
     let painted: Vec<_> = output
         .shapes
         .iter()
