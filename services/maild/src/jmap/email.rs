@@ -3695,7 +3695,11 @@ mod tests {
             assert_eq!(plain, marked);
             for half in ["<a@example.com", "a@example.com>", "<<a@example.com>>"] {
                 let refusal = classify_create_error(&sent(serde_json::json!([half])).unwrap_err());
-                assert_eq!(refusal["properties"], serde_json::json!([property]), "{half}");
+                assert_eq!(
+                    refusal["properties"],
+                    serde_json::json!([property]),
+                    "{half}"
+                );
             }
         }
     }
@@ -3712,7 +3716,10 @@ mod tests {
                     "a".repeat(MAX_MESSAGE_ID_BYTES)
                 )],
                 vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
-                vec![format!("{}@example.com", "a".repeat(MAX_MESSAGE_ID_BYTES - 13))],
+                vec![format!(
+                    "{}@example.com",
+                    "a".repeat(MAX_MESSAGE_ID_BYTES - 13)
+                )],
             ] {
                 entry[property] = serde_json::json!(ids);
                 let refusal = classify_create_error(&compose_body_values(&entry).unwrap_err());
