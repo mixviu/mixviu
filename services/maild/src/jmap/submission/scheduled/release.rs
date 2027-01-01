@@ -477,8 +477,9 @@ async fn next_work(db: &Db) -> Result<(Option<i64>, Option<i64>)> {
 pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>> {
     let timer = RealtimeTimer::new()?;
     Ok(tokio::spawn(async move {
+        let mut alarms = alarms::Pass::default();
         loop {
-            if let Err(error) = run_step(&state, &timer).await {
+            if let Err(error) = run_step(&state, &timer, &mut alarms).await {
                 tracing::error!(%error,"Scheduled submission work will retry");
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -486,7 +487,7 @@ pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>>
     }))
 }
 
-async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
+async fn send_step(state: &AppState) -> Result<Option<i64>> {
     let (next, filing) = next_work(&state.db).await?;
     let now = Utc::now().timestamp_millis();
     let filing_due = filing.is_some_and(|due| due <= now);
@@ -496,12 +497,26 @@ async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
         if filing_due {
             finish_filing(state).await?;
         }
-        return released;
+        return released.map(|()| Some(now));
     }
     if filing_due {
-        return finish_filing(state).await;
+        finish_filing(state).await?;
+        return Ok(Some(now));
     }
-    let next = next.into_iter().chain(filing).min();
+    Ok(next.into_iter().chain(filing).min())
+}
+
+async fn run_step(
+    state: &AppState,
+    timer: &RealtimeTimer,
+    alarms: &mut alarms::Pass,
+) -> Result<()> {
+    let now = Utc::now().timestamp_millis();
+    let (mail, alarm) = tokio::join!(send_step(state), alarms.step(state, now));
+    let next = mail?.into_iter().chain(alarm).min();
+    if next.is_some_and(|due| due <= Utc::now().timestamp_millis()) {
+        return Ok(());
+    }
     timer.arm(next)?;
     match next {
         Some(due) => tokio::select! {
@@ -811,7 +826,8 @@ async fn idle_scheduler_waits_only_for_a_change() {
     let state = built.app_state.clone();
     // The explicit step owns the wake below, so stop the runtime's task first.
     drop(built);
-    let step = run_step(&state, &timer);
+    let mut alarms = alarms::Pass::default();
+    let step = run_step(&state, &timer, &mut alarms);
     tokio::pin!(step);
     assert!(
         tokio::time::timeout(Duration::from_secs(61), &mut step)
@@ -838,7 +854,7 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
         .arm(Some(Utc::now().timestamp_millis() + 60_000))
         .unwrap();
     state.db.scheduled_wake.notify_one();
-    run_step(&state, &timer).await.unwrap();
+    run_step(&state, &timer, &mut alarms::Pass::default()).await.unwrap();
 
     let mut spec = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
     // SAFETY: the descriptor is owned by timer and spec is writable.

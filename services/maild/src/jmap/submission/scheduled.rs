@@ -16,6 +16,7 @@ use crate::mailstore::{MailStore, SqliteMailStore};
 use crate::smtp::{envelope::valid_address, queue};
 use crate::submission_guard::{self, Refusal};
 
+mod alarms;
 mod release;
 pub(crate) use release::spawn;
 #[cfg(test)]
