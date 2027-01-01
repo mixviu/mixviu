@@ -76,7 +76,7 @@ fn withdraw($key)
     return "gone"
   end
   if $r.rc == 15 then settled($key) end
-  if $S.open[$key] == nil then return "answered" end
+  if $S.open[$key] == nil or $S.open[$key].closed == true then return "answered" end
   $S.open[$key].unsure = true
   return "stuck"
 end
@@ -242,7 +242,7 @@ on alarms.request
       $S.live[$id].shown[$j.pair] = "failed"
     end
   elif $r.page != nil then
-    $next = {}
+    $next = {delay: if $j.followup then 900 else 60 end}
     try
       $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
       $S.live[$id] = $next
@@ -331,7 +331,10 @@ fn settled($key)
   $same = $r.rc == 0 and $r.value.request_id == $v.request
   if $same and $r.value.status == "open" then return end
   $S.open = delete($S.open, $key)
-  if $key == "rest" and $same then
+  -- Gone, and nobody knows what was answered: rather once too often.
+  if not $same then return end
+  $seen = $cards.seen($r.value.outcome)
+  if $key == "rest" then
     -- Its alarms have not been on a card. Only another count shows it again.
     $S.open.rest = {closed: true, post: $v.post, members: $v.members}
     return
@@ -339,7 +342,6 @@ fn settled($key)
   for $member in $v.members
     $id = split($member, "/")[0]
     $pair = substr($member, len($id) + 1)
-    $seen = $same and $cards.seen($r.value.outcome)
     if ($S.saved[$id] ?? {})[$pair] != nil then
       -- The account is off: a mark that could not be sent is told when it is on.
       $S.saved[$id][$pair] = if $seen then "failed" else "quiet" end
@@ -418,12 +420,17 @@ subscribe("settingsd.desktop.keys.default.email")
 on settingsd.desktop.keys.default.email
   settings()
 end
+-- A fast restart leaves both lists alike; noded names it in `reregistered`.
+fn arrived($e, $name)
+  return contains($e.reregistered ?? [], $name) or (contains($e.new ?? [], $name) and not contains($e.old ?? [], $name))
+end
 subscribe("noded.props.changed")
-on noded.props.changed
+-- The topic is noded.props.changed, the command in it props.changed.
+on props.changed
   $e = $event.args
-  if $e.path != "services.registered" then return end
-  if contains($e.new ?? [], "settingsd") and not contains($e.old ?? [], "settingsd") then settings() end
-  if contains($e.new ?? [], "notify") and not contains($e.old ?? [], "notify") then changed() end
+  if ($event.headers ?? {}).topic != "noded.props.changed" or $e.path != "services.registered" then return end
+  if arrived($e, "settingsd") then settings() end
+  if arrived($e, "notify") then changed() end
 end
 on bus.connected
   settings()

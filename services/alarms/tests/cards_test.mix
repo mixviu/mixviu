@@ -51,6 +51,8 @@ assert(len(keys($plan.want)) == 2 and $plan.want.old.post.summary == "2 overdue 
 assert($one.summary == "Meeting" and $one.body == date_format($now + 1800, "%a %-d %b %Y, %H:%M") .. " · Office")
 assert($c.card(merge($r, {at: nil, start: {date: "2027-01-05"}}), false, false).body == "Tue 5 Jan 2027 · Office")
 assert(deep_eq($one.actions, [{id: "seen", label: "Seen"}]))
+$odd = $c.snapshot($c.fresh(), {list: [merge($r, {id: "o", due: "soon"}), merge($r, {id: "p", at: "late"}), $r]}, $now)
+assert(len(keys($odd.rows)) == 1)
 $restart = $c.snapshot($c.fresh($a.shown), $p, $now + 1)
 $overdue = $c.plan({a: $restart}, $plan.want)
 assert($overdue.want.old.post.summary == "3 overdue alarms" and contains($overdue.close, $key))

@@ -4,6 +4,17 @@ fn fresh($shown = {})
   return {rows: {}, shown: $shown, first: true, more: false, delay: nil}
 end
 
+-- One alarm with a date nobody can read must not keep the others away.
+fn readable($r)
+  try
+    $unused = date_parse($r.due)
+    $unused = start_text($r)
+    return type($r.id) == "string"
+  catch $ignored
+    return false
+  end
+end
+
 fn snapshot($a, $page, $now, $followup = false)
   $partial = $page.pending == true
   $a.delay = nil
@@ -11,7 +22,7 @@ fn snapshot($a, $page, $now, $followup = false)
   if $partial and not $followup then $a.delay = 60 end
   $rows = if $partial then $a.rows else {} end
   $shown = if $partial then $a.shown else {} end
-  for $r in $page.list
+  for $r in filter($page.list, fn($r) = readable($r))
     $key = json_encode([$r.id, $r.due])
     $rows[$key] = $r
     $mode = $a.shown[$key] ?? "ready"

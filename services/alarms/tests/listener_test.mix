@@ -74,7 +74,7 @@ end
 try
   mkdir(dirname($secret), {parents: true})
   launch("", $here .. "/fixtures/server.mix")
-  launch("notify", $here .. "/../../notifyd/scripts/notifyd.mix")
+  $notifyd = launch("notify", $here .. "/../../notifyd/scripts/notifyd.mix")
   launch("settingsd", $here .. "/fixtures/settings.mix")
   $listener = $here .. "/../scripts/alarms.mix"
   $pid = launch("alarms", $listener)
@@ -216,6 +216,15 @@ try
   sleep(0.3)
   check(control().opens == $opens, "a lost child waits before the next")
   until_ok(fn() = control().opens == $opens + 1 and status().state == "open", "a lost child comes back")
+  -- notifyd loses everything: what nobody answered is shown again.
+  control({list: concat($four, [merge($row, {id: "e", title: "e"})])})
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "1 more alarm"), "a count again")
+  $stopped = kill($notifyd, 9)
+  until_ok(fn() = not process_alive($notifyd), "notifyd gone")
+  remove($home .. "/mix/notifyd/state.json")
+  $notifyd = launch("notify", $here .. "/../../notifyd/scripts/notifyd.mix")
+  until_ok(fn() = len(notes()) == 4 and any(notes(), fn($n) = $n.summary == "1 more alarm"), "all cards and the count come back")
+  check(not any(notes(), fn($n) = $n.summary == "a"), "but not what was dismissed")
   set_accounts([])
   until_ok(fn() = status().id == nil and control({check: true}).closed, "removed")
   $file = $home .. "/mix/alarms/state.json"
