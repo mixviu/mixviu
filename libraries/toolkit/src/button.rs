@@ -896,8 +896,9 @@ impl PushButton {
         self
     }
 
-    pub(crate) fn max_width(mut self, width: f32) -> Self {
-        self.max_width = width;
+    /// At most `width` wide, eliding the label when it needs more room.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = width.max(0.0);
         self
     }
 
@@ -930,7 +931,7 @@ impl PushButton {
             );
         }
 
-        let galley = (!self.label.is_empty()).then(|| {
+        let mut galley = (!self.label.is_empty()).then(|| {
             ui.painter().layout_no_wrap(
                 self.label.clone(),
                 label_font(ui.ctx()),
@@ -953,6 +954,15 @@ impl PushButton {
                 .min(self.max_width),
             design::geometry::even_min(height.max(text.y)),
         );
+        let text_room = (size.x - icon_width - padding).max(0.0);
+        if text.x > text_room && text.x + icon_width + padding > self.max_width {
+            let mut job = egui::text::LayoutJob::single_section(
+                self.label.clone(),
+                egui::TextFormat::simple(label_font(ui.ctx()), Color32::PLACEHOLDER),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_room);
+            galley = Some(ui.painter().layout_job(job));
+        }
         (galley, size)
     }
 }
@@ -980,6 +990,7 @@ impl Widget for PushButton {
         if !ui.is_rect_visible(rect) {
             return response;
         }
+        let elided = galley.as_ref().is_some_and(|galley| galley.elided);
         let pressed = response.is_pointer_button_down_on();
         let hovered = response.hovered();
         // The fill marks the button; high contrast adds the outline.
@@ -1063,7 +1074,11 @@ impl Widget for PushButton {
                 )
             }),
         );
-        response
+        if elided {
+            response.with_tooltip(&self.label)
+        } else {
+            response
+        }
     }
 }
 

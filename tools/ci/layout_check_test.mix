@@ -52,6 +52,16 @@ catches([$lone],"label-width",7)
 $tall=$lone
 $tall.parts[0].text_rect=merge($tall.rect,{h:31})
 catches([$tall],"label-height",7)
+for $kind in ["list","tree-table"]
+  $row={x:0,y:12,w:80,h:24}
+  $viewport={x:0,y:0,w:80,h:25}
+  $table={id:"scrolled",kind:$kind,window:$window,rect:$viewport,parts:[
+    {part:"last",rect:$row},{part:"label",row:"last",rect:$row,text_rect:{x:4,y:15,w:50,h:18},text_clip:$viewport,text_size:13}]}
+  expect_layout(not any($rules.findings([$table],$sizes),fn($f)=$f.rule=="label-height"),"the viewport can cut a correctly sized row")
+  $table.parts[1].text_rect.y=10
+  $table.parts[1].text_rect.h=28
+  catches([$table],"label-height",4)
+end
 $list_label=$clean[4]
 $list_label.parts[1].text_size=11
 catches([$list_label],"list-text-size",2)
