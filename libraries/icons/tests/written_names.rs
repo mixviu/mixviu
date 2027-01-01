@@ -4,7 +4,7 @@
 //!
 //! A name that the catalogue lacks is drawn as a missing picture or left out, and
 //! nothing reports it: the launcher's running mark was broken that way for weeks.
-//! Names put together at run time are not seen here.
+//! Not seen here: a name put together at run time, and one on the line after its key.
 
 use icons::Icon;
 use std::path::Path;
