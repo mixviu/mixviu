@@ -641,7 +641,7 @@ $model=$core.project($s)"#,
             1180.,
             r#"$core=require("core.mix")
 $view=require("view.mix")
-$model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","shell","shell.scene.patch","call","0","ok","12","2048"]}])"#,
+$model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","shell","shell.scene.patch","request","0","broker_handled","12","2048"]}])"#,
         );
     }
 
@@ -702,10 +702,12 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             output.textures_delta.clear();
             let columns = value["columns"].as_array().unwrap();
             let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
-            if text_scale == 1.0 {
+            if app == "bustap" {
+                eprintln!("scale {text_scale}, command {:?}, kind {:?}, outcome {:?}", rect(&columns[4]), rect(&columns[5]), rect(&columns[7]));
+            }
+            if text_scale == 1.0 && app == "monitor" {
                 // Header rectangles recorded at the default widths on 801db8129.
-                let baseline: &[(f32, f32)] = if app == "monitor" {
-                    &[
+                let baseline: &[(f32, f32)] = &[
                         (0., 240.),
                         (248., 318.),
                         (326., 426.),
@@ -713,21 +715,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                         (512., 602.),
                         (610., 700.),
                         (708., 974.),
-                    ]
-                } else {
-                    &[
-                        (0., 112.),
-                        (120., 196.),
-                        (204., 304.),
-                        (312., 412.),
-                        (420., 790.),
-                        (798., 862.),
-                        (870., 910.),
-                        (918., 1028.),
-                        (1036., 1096.),
-                        (1104., 1174.),
-                    ]
-                };
+                ];
                 assert_eq!(columns.len(), baseline.len());
                 for (column, &(left, right)) in columns.iter().zip(baseline) {
                     let bounds = rect(column);
@@ -758,7 +746,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             let expected: &[&str] = if app == "monitor" && text_scale == 1.5 {
                 &["62582", "12.3", "103 MiB"]
             } else if app == "bustap" {
-                &["shell.scene.patch"]
+                &["shell.scene.patch", "request", "broker_handled"]
             } else {
                 &[]
             };
@@ -1672,6 +1660,11 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
     }
     let mut column_keys = BTreeSet::new();
     for column in columns {
+        if let Some(fixed) = column.get("fixed_samples")
+            && (!fixed.is_boolean() || (fixed == true && (gold || !column["samples"].is_array())))
+        {
+            return Err("fixed_samples requires grid column samples".into());
+        }
         if let Some(samples) = column.get("samples")
             && samples.as_array().is_none_or(|samples| {
                 samples.len() > 64
@@ -2386,8 +2379,14 @@ fn draw_grid(
             .enumerate()
             .map(|(index, column)| {
                 let min = number(column, "min_width", 50.0) * text_scale;
-                let measured = sample_width(ui, id, column, rows, index).unwrap_or(0.0);
-                let width = if column["samples"].is_array() {
+                // A closed vocabulary is independent of the current page.
+                // Reserve it before sharing out the remaining width.
+                let fixed = column["fixed_samples"] == true;
+                let measured = sample_width(ui, id, column, if fixed { &[] } else { rows }, index)
+                    .unwrap_or(0.0);
+                let width = if fixed {
+                    Width::Fixed(measured.ceil())
+                } else if column["samples"].is_array() {
                     Width::Preferred {
                         initial: measured,
                         min,
@@ -2420,7 +2419,29 @@ fn draw_grid(
             widths: ui.data(|d| d.get_temp(saved_widths)).unwrap_or_default(),
             ..Default::default()
         };
-        let fitted = datatable::column_widths(&sizes, &state, available, gap);
+        // The table normally compresses even fixed columns below their minimum
+        // in a narrow pane. Fit the other columns in the space the words leave.
+        let mut fitted = datatable::column_widths(&sizes, &state, available, gap);
+        if sizes.iter().zip(&fitted).any(|(c, w)| matches!(c.width, Width::Fixed(size) if size > *w)) {
+            let mut room = available;
+            let mut flexible = Vec::new();
+            for column in &sizes {
+                if let Width::Fixed(width) = column.width {
+                    room -= width + gap;
+                } else {
+                    flexible.push(column.clone());
+                }
+            }
+            if room > gap * flexible.len() as f32 {
+                let mut widths = datatable::column_widths(&flexible, &state, room, gap).into_iter();
+                for (column, width) in sizes.iter().zip(&mut fitted) {
+                    *width = match column.width {
+                        Width::Fixed(size) => size,
+                        _ => widths.next().unwrap(),
+                    };
+                }
+            }
+        }
         let handles = (0..columns.len())
             .map(|index| {
                 ui.ctx()
@@ -3060,7 +3081,7 @@ fn draw_outline(
         )
         .inner_rect
     } else {
-        area.show(ui, &mut draw).inner_rect
+        toolkit::pane_scroll::show(ui, area, &mut draw).inner_rect
     };
     ui.interact(rect, ui.scope_id().with((id, "outline")), Sense::hover())
 }

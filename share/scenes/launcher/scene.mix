@@ -27,9 +27,9 @@ app_badge: {"align":"center","children":["app_badge_i"],"height":"design.control
 app_remove: {"height":"design.control","hidden":"= not $item.remove","icon":"trash","label":"Remove app","on_click":"remove","widget":"button","width":"design.control"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other","tabs_fill","update_all"],"gap":"design.space_snug","widget":"row","wrap":false}
-tab_mixviu: {"button_style":"pill","label":"MixViu","on_click":"tab","selected":"= $model.tab == \"mixviu\"","widget":"button"}
-tab_craft: {"button_style":"pill","label":"Craft","on_click":"tab","selected":"= $model.tab == \"craft\"","widget":"button"}
-tab_other: {"button_style":"pill","label":"Other","on_click":"tab","selected":"= $model.tab == \"other\"","widget":"button"}
+tab_mixviu: {"button_style":"pill","exclusive":true,"label":"MixViu","on_click":"tab","selected":"= $model.tab == \"mixviu\"","widget":"button"}
+tab_craft: {"button_style":"pill","exclusive":true,"label":"Craft","on_click":"tab","selected":"= $model.tab == \"craft\"","widget":"button"}
+tab_other: {"button_style":"pill","exclusive":true,"label":"Other","on_click":"tab","selected":"= $model.tab == \"other\"","widget":"button"}
 tabs_fill: {"widget":"spacer"}
 update_all: {"button_style":"panel","height":"design.control","hidden":"= $model.update_all == \"\"","icon":"arrow-up","icon_with_label":true,"label":"= $model.update_all","on_click":"update_all","tooltip":{"title":"Update every app in this tab that has a newer release"},"widget":"button"}
 app_running: {"align":"center","children":["app_running_i"],"hidden":"= $item.cells[9] != \"yes\"","tooltip":{"title":"Running"},"widget":"row"}
