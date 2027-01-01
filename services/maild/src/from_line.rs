@@ -51,6 +51,13 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The A-label in small letters. A domain that is no DNS name, such as an
+/// address literal, compares as its text in small letters.
+fn fold(domain: &str) -> String {
+    let domain = domain.trim();
+    spf_domain(domain).unwrap_or_else(|| domain.to_ascii_lowercase())
+}
+
 struct Domains {
     exact: BTreeSet<String>,
     signer: Arc<Option<Arc<MailAuthSigner>>>,
@@ -59,10 +66,8 @@ struct Domains {
 impl Domains {
     async fn read(db: &Db, aliases: &Arc<Runtime>) -> Result<Self> {
         let mut exact = BTreeSet::new();
-        // A stored domain that does not fold can never equal a folded From
-        // domain. Skip it: one odd row must not stop every foreign From.
         for domain in db.distinct_account_domains().await? {
-            exact.extend(spf_domain(&domain));
+            exact.insert(fold(&domain));
         }
         let rows = aliases.store().list(&aliases::namespace_name()).await?;
         for row in rows.value {
@@ -70,7 +75,7 @@ impl Domains {
             if aliases::is_enabled(&row.value).unwrap_or(true)
                 && let Some((_, domain)) = row.key.key.rsplit_once('@')
             {
-                exact.extend(spf_domain(domain));
+                exact.insert(fold(domain));
             }
         }
         Ok(Self {
@@ -114,15 +119,22 @@ pub(crate) async fn check(
     let message = mail_parser::MessageParser::default().parse_headers(bytes);
     let mut seen = BTreeSet::new();
     let mut domains = None;
+    // A line that gives no address says nothing here, even beside a good one.
+    let mut unreadable = message.as_ref().is_none_or(|m| {
+        m.header_values("From").any(|field| field.as_address().is_none())
+    });
     for mailbox in message.as_ref().into_iter().flat_map(from_mailboxes) {
         let Some((local, domain)) = mailbox.address().and_then(|a| a.rsplit_once('@')) else {
+            unreadable = true;
             continue;
         };
-        let Some(domain) = spf_domain(domain.trim()) else {
-            continue;
-        };
+        let domain = fold(domain);
         let address = format!("{}@{domain}", local.to_ascii_lowercase());
-        if local.is_empty() || !seen.insert(address.clone()) {
+        if local.is_empty() || domain.is_empty() {
+            unreadable = true;
+            continue;
+        }
+        if !seen.insert(address.clone()) {
             continue;
         }
         // The common case needs no domain scan. An authorised sender is
@@ -151,7 +163,7 @@ pub(crate) async fn check(
             return Ok(());
         }
     }
-    if seen.is_empty() {
+    if unreadable || seen.is_empty() {
         warn("", "unreadable");
     }
     Ok(())

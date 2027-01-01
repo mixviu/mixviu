@@ -1257,7 +1257,7 @@ mod identity_get_tests {
     }
 
     #[tokio::test]
-    async fn from_line_skips_account_domains_that_do_not_fold() {
+    async fn from_line_compares_domains_that_are_no_dns_names() {
         let aliases = Arc::new(Runtime::new(
             "maild",
             crate::props::aliases::spec(Hooks::noop()),
@@ -1270,11 +1270,21 @@ mod identity_get_tests {
         let check = |data: &'static [u8]| {
             crate::from_line::check(&fx.db, &aliases, "user@example.com", "jmap", data)
         };
-        check(b"From: user@other.example\r\n\r\n").await.unwrap();
-        assert!(matches!(
-            check(b"From: boss@example.com\r\n\r\n").await,
-            Err(crate::from_line::Error::Forbidden(_))
-        ));
+        for foreign in [
+            &b"From: user@other.example\r\n\r\n"[..],
+            b"From: user@[192.0.2.2]\r\n\r\n",
+        ] {
+            check(foreign).await.unwrap();
+        }
+        for ours in [
+            &b"From: boss@example.com\r\n\r\n"[..],
+            b"From: root@[192.0.2.1]\r\n\r\n",
+        ] {
+            assert!(matches!(
+                check(ours).await,
+                Err(crate::from_line::Error::Forbidden(_))
+            ));
+        }
     }
 
     #[tokio::test]

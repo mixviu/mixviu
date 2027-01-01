@@ -144,6 +144,7 @@ async fn immediate_from_and_envelope() -> Result<()> {
             ("bob@example.com, off@example.com", Some(BOB)),
             ("", Some("")),
             ("Empty:;", Some("")),
+            ("alice@example.com\r\nFrom: nobody", Some("")),
         ] {
             let header = if value.is_empty() {
                 String::new()
