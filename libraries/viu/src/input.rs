@@ -751,6 +751,10 @@ mod tests {
         assert_eq!(held[0].0, "viu.key");
         assert_eq!(held[0].1["key"], "Period");
         assert_eq!(held[0].1["repeat"], true);
+        // The way every key goes gives the first press alone.
+        let once = owner_events(&events, egui::Modifiers::NONE, true, false, false);
+        assert_eq!(once.len(), 1);
+        assert_eq!(once[0].1["key"], "Period");
         assert!(held_events(&events, &names, true).is_empty());
         assert!(held_events(&events, &Value::Null, false).is_empty());
     }
@@ -775,7 +779,8 @@ mod tests {
             };
             ctx.run_ui(input, |ui| {
                 if capture {
-                    capture_scene_events(ui.ctx(), true, false, false);
+                    let taken = capture_scene_events(ui.ctx(), true, false, false);
+                    assert!(taken.is_empty(), "{taken:?}");
                 }
                 let held = ui.input(|i| held_events(&i.events, &names, false));
                 assert_eq!(held.len(), want, "capture {capture}");

@@ -327,6 +327,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         }
         let back = frames.unsigned_abs() as usize;
+        if let Some(held) = self.held.as_ref() {
+            self.kept.keep_before(held.pts);
+        }
         if back <= self.kept.len() {
             return self.step_back_kept(now, back);
         }
@@ -573,10 +576,11 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         if let Some(picture) = self.video.take() {
             self.forward -= 1;
             let pts = picture.pts;
-            if let Some(passed) = self.held.take() {
+            let passed = self.held.clone();
+            self.show(picture)?;
+            if let Some(passed) = passed {
                 self.kept.push(passed);
             }
-            self.show(picture)?;
             self.clock.place(now, pts, false);
             self.publish_position(now);
         } else if self.video.eof.is_some() {
