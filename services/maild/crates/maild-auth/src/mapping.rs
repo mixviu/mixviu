@@ -256,10 +256,10 @@ pub(crate) fn map_arc(out: &ArcOutput<'_>, max_instances: u32) -> ArcResult {
     let chain_validation = match out.result() {
         DkimResult::Pass => ArcChainValidation::Pass,
         DkimResult::None => ArcChainValidation::None,
-        DkimResult::Fail(_)
-        | DkimResult::Neutral(_)
-        | DkimResult::TempError(_)
-        | DkimResult::PermError(_) => ArcChainValidation::Fail,
+        DkimResult::TempError(_) => ArcChainValidation::TempError,
+        DkimResult::Fail(_) | DkimResult::Neutral(_) | DkimResult::PermError(_) => {
+            ArcChainValidation::Fail
+        }
     };
     // mail-auth itself caps at 50 internally; we surface our own cap
     // for symmetry with DKIM. If the mail-auth library cap is lower,

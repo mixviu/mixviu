@@ -63,6 +63,7 @@ pub struct Routing<'a> {
     pub state: &'a crate::smtp::SmtpState,
     pub ingress: &'a crate::smtp::inbound::IngressAuth,
     pub verify: &'a maild_auth::VerifyResult,
+    pub mx_verified_from: Option<&'a crate::mailstore::VerifiedFrom>,
     pub raw_data: &'a [u8],
     pub remote_ip: std::net::IpAddr,
 }
