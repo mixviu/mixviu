@@ -206,8 +206,10 @@ counts in the account's share, also when it has been deleted.
 
 Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`
 property by default or by name. It is null unless maild verified the single
-From address at delivery. Otherwise it contains the lower-case `address`
-and `how`. For `local`, the submitting account may send as that address.
+From address at delivery. An empty envelope sender (`MAIL FROM:<>`) marks
+automatic mail and always gives null, even if DKIM passes or a local
+account may send as that address. A verified result contains the lower-case
+`address` and `how`. For `local`, the submitting account may send as that address.
 For outside mail, **verification proves the domain, not the person**.
 The exact From domain must pass DKIM with From, To and Cc named in the
 signature (even when Cc is absent), or pass MAIL FROM SPF. DKIM takes

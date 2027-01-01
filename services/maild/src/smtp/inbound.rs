@@ -1153,34 +1153,48 @@ pub(crate) struct LocalSubmitter<'a> {
     pub aliases: &'a Arc<::props::Runtime>,
 }
 
+enum FromEvidence<'a> {
+    Mx(&'a VerifyResult),
+    Local(LocalSubmitter<'a>),
+}
+
 /// Only the authenticated submitter or the original MX verification can
 /// establish provenance. Re-evaluate it on each local Sieve redirect.
 pub(crate) async fn verified_from(
-    data: &[u8],
-    routing: Option<&crate::sieve::delivery::Routing<'_>>,
+    delivery: &crate::sieve::delivery::Delivery<'_>,
     submitter: Option<LocalSubmitter<'_>>,
 ) -> Option<VerifiedFrom> {
-    let message = MessageParser::default().parse_headers(data)?;
-    let address = canonical_single_from(&message)?;
-    let local = match routing {
+    let evidence = match delivery.routing {
         Some(route) => match route.ingress {
-            IngressAuth::ExternalUnverified => {
-                let how = external_method(route.verify, &address, &message)?;
-                return Some(VerifiedFrom { address, how });
-            }
-            IngressAuth::LocalAuth { email, .. } => LocalSubmitter {
+            IngressAuth::ExternalUnverified => FromEvidence::Mx(route.verify),
+            IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
                 email,
                 aliases: &route.state.aliases_runtime,
-            },
+            }),
         },
-        None => submitter?,
+        None => FromEvidence::Local(submitter?),
     };
-    crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
-        .await
-        .then_some(VerifiedFrom {
-            address,
-            how: VerificationMethod::Local,
-        })
+    evidence.verify(delivery.from, delivery.data).await
+}
+
+impl FromEvidence<'_> {
+    async fn verify(&self, mail_from: &str, data: &[u8]) -> Option<VerifiedFrom> {
+        // A null reverse-path marks automatic mail, even with valid DKIM.
+        if mail_from.is_empty() {
+            return None;
+        }
+        let message = MessageParser::default().parse_headers(data)?;
+        let address = canonical_single_from(&message)?;
+        let how = match self {
+            Self::Mx(verify) => external_method(verify, &address, &message)?,
+            Self::Local(local) => {
+                crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
+                    .await
+                    .then_some(VerificationMethod::Local)?
+            }
+        };
+        Some(VerifiedFrom { address, how })
+    }
 }
 
 fn external_method(
@@ -1377,6 +1391,34 @@ pub(crate) async fn local_filter_target(
 #[cfg(test)]
 mod doorway_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn empty_envelope_sender_excludes_verified_from_even_with_passing_dkim() {
+        let data = b"From: alice@example.com\r\nTo: bob@example.org\r\n\r\nBody";
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.org",
+            "192.0.2.1".parse().unwrap(),
+            "",
+            "example.com",
+        );
+        verify.dkim.overall = DkimOutcome::Pass;
+        verify.dkim.signatures.push(maild_auth::DkimSignatureResult {
+            d: "example.com".into(),
+            s: "test".into(),
+            result: maild_auth::DkimSignatureOutcome::Pass,
+            signed_headers: vec!["From".into(), "To".into(), "Cc".into()],
+        });
+        let mx = FromEvidence::Mx(&verify);
+        assert_eq!(
+            mx.verify("alice@example.com", data).await,
+            Some(VerifiedFrom {
+                address: "alice@example.com".into(),
+                how: VerificationMethod::Dkim,
+            })
+        );
+        assert_eq!(mx.verify("", data).await, None);
+    }
+
     #[test]
     fn verified_from_requires_exact_domain_and_one_covering_signature() {
         use VerificationMethod::{Dkim, Spf};

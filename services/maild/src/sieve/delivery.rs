@@ -442,8 +442,7 @@ async fn deliver_inner(
             vec![(delivery.default_mailbox, Flags(0), Tags::new())]
         }
     };
-    let verified_from =
-        crate::smtp::inbound::verified_from(delivery.data, delivery.routing, submitter).await;
+    let verified_from = crate::smtp::inbound::verified_from(&delivery, submitter).await;
     let mut first = None;
     for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global

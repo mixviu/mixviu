@@ -316,6 +316,43 @@ async fn failed_release_rolls_back_and_stop_races_for_one_result() {
 }
 
 #[tokio::test]
+async fn empty_envelope_sender_excludes_verified_from_for_authorised_local_account() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let bob = crate::db::account::get_by_id(&state.db.conn, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    let alice = crate::smtp::inbound::LocalSubmitter {
+        email: "alice@example.com",
+        aliases: &state.aliases_runtime,
+    };
+    for from in [alice.email, ""] {
+        queue::deliver_local_bytes(
+            &state.db,
+            &state.mailstore,
+            &bob,
+            MESSAGE,
+            from,
+            &bob.email,
+            None,
+            Some(alice),
+        )
+        .await
+        .unwrap();
+        let copies = items(state, 2, MailboxRole::Inbox);
+        assert_eq!(copies.len(), 1);
+        let record = state.mailstore.get_email(2, copies[0]).unwrap();
+        if from.is_empty() {
+            assert_eq!(record.verified_from, None);
+        } else {
+            assert_eq!(record.verified_from.unwrap().address, alice.email);
+        }
+        state.mailstore.delete_email(2, copies[0]).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn local_retry_after_filing_is_idempotent_even_after_recipient_deletes_copy() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
