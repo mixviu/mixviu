@@ -2,7 +2,7 @@
 -- Spawn with a fixed TZ: libc's local-time zone is cached per process.
 if len(args())==0 then
   for $case in [{zone:"Australia/Brisbane",expected:"00:23:45.678"},{zone:"UTC",expected:"14:23:45.678"}]
-    $r=run_argv([realpath("/proc/self/exe"),script_path(),$case.expected],{env:{TZ:$case.zone},timeout:2})
+    $r=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),$case.expected],{env:{TZ:$case.zone},timeout:2})
     if not $r.ok then raise("TEST",$r.stdout..$r.stderr) end
   end
   print("bustap fixed-TZ local time: passed")
