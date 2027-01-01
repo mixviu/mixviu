@@ -18,8 +18,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use toolkit::Icon;
 use toolkit::datatable::{
-    Align, Cell, Column, DataTable, Order, RowStyle, RowsDrag, SelectionMode, Sort, TableEvent,
-    TableState, TextRow, TextRows, Total, Width, compare_text, page_of, sort_rows,
+    Align, Cell, Column, DataTable, Order, RowForm, RowStyle, Rows, RowsDrag, SelectionMode, Sort,
+    TableEvent, TableState, TextRow, TextRows, Total, Width, compare_text, page_of, sort_rows,
 };
 
 /// One sample message.
@@ -448,6 +448,84 @@ fn multi_selection_takes_ctrl_a_shift_clicks_and_escape() {
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
     h.run();
     assert_eq!(h.state().state.selection.len(), 2);
+}
+
+struct DividerRows {
+    rows: TextRows,
+    divider: bool,
+}
+
+impl Rows for DividerRows {
+    fn len(&self) -> usize {
+        self.rows.len() + usize::from(self.divider)
+    }
+
+    fn key(&self, row: usize) -> String {
+        if row == self.rows.len() {
+            "divider".into()
+        } else {
+            self.rows.key(row)
+        }
+    }
+
+    fn form(&self, row: usize) -> RowForm<'_> {
+        if row == self.rows.len() {
+            RowForm::Divider("Now")
+        } else {
+            RowForm::Item
+        }
+    }
+
+    fn cell(&self, row: usize, column: &str) -> Cell {
+        self.rows.cell(row, column)
+    }
+}
+
+#[test]
+fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
+    let mut h = Harness::builder()
+        .with_size(vec2(720.0, 360.0))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, (sample, divider): &mut (Sample, bool)| {
+                let rows = DividerRows {
+                    rows: sample.rows(),
+                    divider: *divider,
+                };
+                for event in DataTable::new("messages", &sample.columns, &sample.state)
+                    .selection(SelectionMode::Multi)
+                    .viewport("inbox", None, false)
+                    .show(ui, &rows)
+                {
+                    sample.state.apply(&event, SelectionMode::Multi);
+                }
+            },
+            (Sample::new(10), true),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h.get_by_label_contains("Lunch on Friday").click();
+    h.run();
+    h.get_by_label_contains("Minutes")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+
+    h.state_mut().1 = false;
+    h.run();
+    h.get_by_label_contains("Quarterly report").click();
+    h.run();
+    h.get_by_label_contains("Re: build cluster")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4"]);
+
+    h.state_mut().1 = true;
+    h.run();
+    h.get_by_label_contains("Photos")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
 }
 
 fn snapshot_sample() -> Sample {

@@ -508,6 +508,9 @@ impl<'a> DataTable<'a> {
                     data.remove::<String>(viewport_id.with("range"));
                 });
             }
+            if !inline {
+                ui.data_mut(|data| data.remove::<String>(viewport_id.with("range")));
+            }
             let focused = ui.memory(|m| m.has_focus(focus));
             // The table takes the keyboard from under its rows (registered
             // first, so a row's click wins and hands the focus here).
@@ -892,18 +895,18 @@ impl<'a> DataTable<'a> {
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
                             let mut state = self.state.clone();
-                            state.anchor = header_ui
-                                .ctx()
-                                .data(|data| data.get_temp(viewport_id.with("range")))
-                                .or(state.anchor);
-                            if forms.iter().any(|form| *form != RowForm::Item)
-                                && state.anchor.is_none()
-                            {
-                                state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
-                                if let Some(anchor) = &state.anchor {
-                                    header_ui.ctx().data_mut(|data| {
-                                        data.insert_temp(viewport_id.with("range"), anchor.clone())
-                                    });
+                            if forms.iter().any(|form| *form != RowForm::Item) {
+                                state.anchor = header_ui
+                                    .ctx()
+                                    .data(|data| data.get_temp(viewport_id.with("range")))
+                                    .or(state.anchor);
+                                if state.anchor.is_none() {
+                                    state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
+                                    if let Some(anchor) = &state.anchor {
+                                        header_ui.ctx().data_mut(|data| {
+                                            data.insert_temp(viewport_id.with("range"), anchor.clone())
+                                        });
+                                    }
                                 }
                             }
                             events.extend(state.range_to(index, keys));

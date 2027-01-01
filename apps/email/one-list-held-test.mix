@@ -14,6 +14,11 @@ $key=$surface_key.make("one","mail","waiting")
 equal([$rows[0].cells[2],$rows[0].markers[0],$rows[0].strong],["Waiting to go out",["clock"],false])
 equal(wire_start("email.open",{key:$key}).body.key,$key)
 equal(item_reader(),"held")
+$before_mismatch=len($wire_waiting)
+for $command in ["held.stop","held.change-time"]
+  $bad=held_request($command,{key:$key,account:"two",send_at:"2027-01-03T05:00:00Z"})
+  equal([$bad.body.error_code,len($wire_waiting)],["INVALID_ARGUMENT",$before_mismatch])
+end
 $invalid=held_request("held.change-time",{key:$key,send_at:"Tuesday"})
 equal([$invalid.body.error_code,$invalid.body.message],
   ["INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset."])
