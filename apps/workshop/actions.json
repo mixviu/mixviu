@@ -465,6 +465,17 @@
     "checked": null,
     "class": "intent",
     "enabled": true,
+    "id": "mesh.replay",
+    "label": "Replay traffic",
+    "menu": "Bus",
+    "reason": null,
+    "schema": null,
+    "shortcut": null
+  },
+  {
+    "checked": null,
+    "class": "intent",
+    "enabled": true,
     "id": "bus.observe",
     "label": "Observe traffic",
     "menu": "Bus",
