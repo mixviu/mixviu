@@ -184,16 +184,22 @@ impl Fixture {
         let entry = root.join("remoted.mix");
         let script = fs::read_to_string(&entry).unwrap();
         let fixture = r#"
+$fixture_store = require("queue_store.mix")
 on remote.fixture
   $cmd = $event.args.cmd
   $arg = $event.args.arg
   if $cmd == "receipt_limit" then $state.receipt_limit = $arg end
+  if $cmd == "record_interrupt" then
+    $saved = $fixture_store.get($state.db, $arg.id)
+    $fixture_store.save($state.db, $saved, {state: $arg.state}, [])
+  end
   if $cmd == "age_receipt" and $state.receipts[$arg].until != nil then
     $state.receipts[$arg].until = monotonic() - 1
   end
   $body = if $cmd == "receipt" then $state.receipts[$arg]
     elif $cmd == "connection" then $event.headers.broker_connection
     elif $cmd == "run" then $state.run
+    elif $cmd == "record_interrupt" then {}
     elif $cmd == "receipt_limit" or $cmd == "age_receipt" then {}
     else remote_fixture($cmd, $arg) end
   reply(0, json_encode($body))
@@ -1879,9 +1885,7 @@ fn crash_points(root: &Path) {
     fs::write(script, text).unwrap();
 }
 
-async fn start_replacement(
-    fault: &'static str,
-) -> (Fixture, VerifiedConnection, Value, Value) {
+async fn start_replacement(fault: &'static str) -> (Fixture, VerifiedConnection, Value, Value) {
     let mut fixture = Fixture::new();
     fixture.persistent = true;
     fixture.plain = true;
@@ -2017,6 +2021,28 @@ async fn offline_replacement(decision: &str) {
         assert_eq!(calls, fs::read(fake.join("calls")).unwrap());
     }
     assert!(fixture.dir.path().join("source").is_file());
+}
+
+#[tokio::test]
+async fn queue_replacement_interruption_allows_a_fresh_recheck() {
+    for state in ["cancelling", "pausing"] {
+        let (mut fixture, desktop, _, id) = start_replacement("replacement_deleted").await;
+        let client = desktop.client();
+        let fake = fixture.dir.path().join("fake");
+        let part = server_file(&fake);
+        // Model a persisted control at restart while the worker reply is held.
+        control(client, "record_interrupt", json!({"id":id,"state":state})).await;
+        fixture.fault = None;
+        fixture.reopen(client, false).await;
+        let row = wait_queue(client, &id, "needs_review").await;
+        assert_eq!(row["review"]["temporary"]["present"], true);
+        assert_eq!(row["review"]["final"]["present"], false);
+        assert_eq!(server_file(&fake), part);
+        let op = resolve_replacement(client, &id, "recheck").await;
+        assert_eq!(op["state"], "done", "{op}");
+        assert_eq!(queue_row(client, &id).await["state"], "done");
+        assert_eq!(server_file(&fake).0["utf8"], "/video/target");
+    }
 }
 
 #[tokio::test]
