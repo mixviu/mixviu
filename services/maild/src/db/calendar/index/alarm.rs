@@ -16,10 +16,11 @@ use crate::db::{Db, changelog};
 use crate::jmap::StateChange;
 
 pub(crate) const RETRY: i64 = 60_000;
-/// An item that runs out of time this often in a row is tried once an hour,
-/// and `Alarm/get` no longer waits for it.
+/// An item that runs out of time this often in a row is tried less often, but
+/// several times within the hour an alarm rings. `Alarm/get` no longer waits
+/// for it.
 const TRIES: i64 = 3;
-const LATER: i64 = 60 * RETRY;
+const LATER: i64 = 15 * RETRY;
 /// How long one batch may keep the database from everybody else.
 pub(crate) const LOCK_TIME: Duration = if cfg!(test) {
     Duration::from_secs(10)
@@ -336,7 +337,7 @@ pub(crate) async fn batch_with_budget(
                         row.get(0)
                     })?;
                 if tries == TRIES {
-                    tracing::warn!(item = %doc.id, "calendar alarms take too long, now hourly");
+                    tracing::warn!(item = %doc.id, "calendar alarms take too long, tried less");
                 }
                 continue;
             }
