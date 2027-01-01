@@ -189,3 +189,62 @@ fn scrolling_moves_open_list_cells_without_solving_again() {
     assert!((painted(&after, "Device 3").0.y - (y - offset)).abs() < 1.);
     after.drop_without_applying_deltas();
 }
+
+#[test]
+fn held_thumb_tracks_changed_rows_and_settles_across_scale_changes() {
+    let (mut scene, ctx) = settle(&volume_list_source(20, true));
+    edge_pass(&mut scene, &ctx, 600., vec![]).drop_without_applying_deltas();
+    let area = &scene.layout.lists["v_outs"];
+    let start = super::super::paint::scroll_bar(
+        area.rect, area.content_height, 0., &scene.panel.scroll, (true, false)
+    ).thumb.center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+    };
+    let pass = |scene: &mut SceneUi, events| {
+        edge_pass(scene, &ctx, 600., events).drop_without_applying_deltas();
+    };
+    pass(&mut scene, vec![egui::Event::PointerMoved(start)]);
+    pass(&mut scene, vec![button(start, true)]);
+    let at = start + egui::vec2(0., 25.);
+    pass(&mut scene, vec![egui::Event::PointerMoved(at)]);
+    assert!(scene.scrolled("v_outs") > 0.);
+    for count in [500, 12] {
+        scene.update(SceneMessage::Replace(content(&volume_list_source(count, true), None, false)));
+        pass(&mut scene, vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(scene.layout.instances["v_outs"].len(), count);
+        let area = &scene.layout.lists["v_outs"];
+        assert!(scene.scrolled("v_outs") > 0.);
+        assert!(scene.scrolled("v_outs") <= area.max_scroll());
+    }
+    pass(&mut scene, vec![button(at, false)]);
+    let mut desktop = settings::Desktop::default();
+    desktop.ui.text_scale = 1.5;
+    desktop.ui.density = 1.2;
+    let look = crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap();
+    scene.apply_appearance(Arc::new(look));
+    for _ in 0..4 {
+        pass(&mut scene, vec![]);
+    }
+    assert!(scene.scrolled("v_outs") > 0.);
+    work::take();
+    pass(&mut scene, vec![]);
+    let [_, _, text, layouts] = work::take();
+    assert_eq!((text, layouts), (0, 0));
+}
+
+#[test]
+fn taller_than_view_cell_has_one_visible_hit_and_scrollable_remainder() {
+    let source = volume_list_source(1, true)
+        .replace("row_height: 36", "row_height: 720, max_height: 120");
+    let (mut scene, ctx) = settle(&source);
+    edge_pass(&mut scene, &ctx, 240., vec![]).drop_without_applying_deltas();
+    let area = scene.layout.lists["v_outs"].clone();
+    assert!(area.max_scroll() >= 600.);
+    edge_pass(&mut scene, &ctx, 240., wheel_at(area.viewport.center(), 64.))
+        .drop_without_applying_deltas();
+    assert!(scene.scrolled("v_outs") > 0.);
+    let row = scene.layout.placed.iter().find(|p| p.cell).unwrap();
+    let (rect, clip) = row.scrolled(&scene.layout, &scene.scroll, area.viewport);
+    assert_eq!((viu::list_cells::Cell {rect, clip}).visible(), area.viewport);
+}

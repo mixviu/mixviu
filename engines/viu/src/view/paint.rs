@@ -246,32 +246,9 @@ pub(crate) fn paint(
     // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
-    let lists = &scene.layout.lists;
-    scene.scroll.retain(|id, _| lists.contains_key(id));
-    for (id, list) in lists {
-        let most = list.max_scroll();
-        if let Some(offset) = scene.scroll.get_mut(id) {
-            *offset = offset.clamp(0.0, most);
-        }
-    }
+    viu::list_cells::scroll(&scene.layout, &mut scene.scroll, full, pointer, wheel);
     let layout = scene.layout.clone();
     let placed = &layout.placed;
-    if wheel != 0.0 {
-        // Children follow parents in paint order. Only the innermost
-        // overflowing area under the pointer takes this wheel delta.
-        if let Some(item) = placed.iter().rev().find(|item| {
-            lists.get(item.scroll_id()).is_some_and(|area| {
-                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-                area.max_scroll() > 0.0
-                    && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
-            })
-        }) {
-            let id = item.scroll_id();
-            let area = &lists[id];
-            let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-            *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
-        }
-    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -315,7 +292,8 @@ pub(crate) fn paint(
             }
         }
         let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-        let visible = rect.intersect(clip);
+        let cell = viu::list_cells::Cell { rect, clip };
+        let visible = cell.visible();
         if !visible.is_positive() && !(rect.width() == 0.0 || rect.height() == 0.0) {
             motion.keep_unpainted(&item.key);
             continue;
@@ -400,7 +378,14 @@ pub(crate) fn paint(
         let id = Id::unique(("scene-node", &item.key));
         if item.cell {
             // The whole row is the list's click target (Quoin's ClickRow).
-            let response = ui.interact(visible, id, Sense::click());
+            let response = cell.interact(ui, id, None);
+            if node.ports.contains_key("on_click")
+                && let Source::Row { list, item } = &item.source
+                && let Some(nodes) = scene.content.lists.get(list).and_then(|l| l.instances.get(item))
+                && let Some(root) = nodes.get(crate::templates::text(&node, "row"))
+            {
+                viu::list_cells::label(&response, root, nodes);
+            }
             if response.clicked() {
                 emit.push(SceneMessage::Click(route_of(scene, item, &node)));
             }

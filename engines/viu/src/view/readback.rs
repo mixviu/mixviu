@@ -41,7 +41,7 @@ impl Readback {
     }
 
     pub(super) fn record(&mut self, item: &Placed, rect: Rect, clip: Rect, transform: TSTransform) {
-        let rect = transform.mul_rect(rect.intersect(clip));
+        let rect = transform.mul_rect(viu::list_cells::Cell { rect, clip }.visible());
         match &item.source {
             Source::Tree => self.geometry.node(&item.id, rect),
             Source::Row { list, item: key } => {

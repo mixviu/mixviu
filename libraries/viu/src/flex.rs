@@ -95,13 +95,7 @@ pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
         + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
 }
 
-/// Lists scroll by default; an explicit false expands them into their parent.
-fn list_scrolls(node: &Node) -> bool {
-    node.ports
-        .get("scroll")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
+use crate::list_cells::{Cells, Flow, Viewport, scrolls as list_scrolls};
 
 /// Where a node's ports are read from: the document, or one list row's
 /// instantiated template.
@@ -1011,28 +1005,26 @@ impl<'a> Builder<'a> {
             return None;
         }
         let data = self.lists.get(id)?;
-        let wrap = port_text(node, "flow") == "wrap";
-        let horizontal = wrap || port_text(node, "flow") == "horizontal";
-        let row_fit = flag(node, "row_fit") && !horizontal && !list_scrolls(node);
-        let template = port_text(node, "row").to_owned();
+        let plan = Cells::new(node, data, Viewport::Panel);
+        let wrap = plan.flow == Flow::Wrap;
+        let horizontal = plan.flow != Flow::Vertical;
+        let scrolling = matches!(plan.viewport, Viewport::Panel);
+        let row_fit = flag(node, "row_fit") && !horizontal && !scrolling;
+        let template = plan.template;
         let row_height = number(node, "row_height");
         let fixed_height = row_height.unwrap_or_else(|| {
             toolkit::chrome::Chrome::of(self.measure.0)
                 .style
                 .control_small as f32
         });
-        let gap = number(node, "gap").unwrap_or(0.0);
+        let gap = plan.gap;
         let mut cells = Vec::with_capacity(items.len());
         // The sum of the cells' floors (see below): the list's own minimum.
         let mut floors = 0.0;
-        for item in items {
-            let item_id = item["id"].as_str().unwrap_or_default().to_owned();
-            let Some(instance) = data.instances.get(&item_id) else {
-                continue;
-            };
+        for (item_id, _, instance) in plan.iter() {
             let source = Source::Row {
                 list: id.to_owned(),
-                item: item_id.clone(),
+                item: item_id.to_owned(),
             };
             let inner = Parent {
                 main: if horizontal {
@@ -1044,7 +1036,7 @@ impl<'a> Builder<'a> {
             let row_key = format!("{key}#{item_id}");
             let Some(content) = self.element(
                 Nodes::Row(instance),
-                &template,
+                template,
                 inner,
                 Origin {
                     source: &source,
@@ -1073,7 +1065,7 @@ impl<'a> Builder<'a> {
                 // instance's floor (an explicit minimum or a fixed width):
                 // an `elide` text inside gives up its width, a fixed cell
                 // keeps it.
-                let floor = instance.get(&template).map_or(0.0, width_floor);
+                let floor = instance.get(template).map_or(0.0, width_floor);
                 floors += floor;
                 cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
                 cell_style.min_size.width = lpa(floor);
@@ -1146,7 +1138,7 @@ impl<'a> Builder<'a> {
                 height: length(gap),
             };
             style.align_items = AlignItems::STRETCH;
-            if list_scrolls(node) {
+            if scrolling {
                 style.overflow.y = Overflow::Scroll;
                 style.scrollbar_width = self.scroll_gutter;
             } else {

@@ -4,7 +4,8 @@
 pub mod label;
 mod preparation;
 pub mod row;
-use crate::templates::{PreparedLists, children, rows, text};
+use crate::templates::{PreparedLists, children, text};
+use crate::list_cells::{Cell, Cells, Flow, Viewport};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
@@ -1727,10 +1728,11 @@ impl SceneView {
                         ui.add_space(num(node,"size").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32));
                     }
                     "list" => {
-                        let horizontal = text(node, "flow") == "horizontal";
-                        let wrapping = text(node, "flow") == "wrap";
                         let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
-                        let list_rows = rows(node);
+                        let plan = Cells::new(node, data, Viewport::Inline {
+                            fill: node.ports.get("viewport") == Some(&Value::Bool(true)),
+                            stick: node.ports.get("stick_to_bottom") == Some(&Value::Bool(true)),
+                        });
                         let scroll_request = node.ports.get("scroll_to").cloned().unwrap_or(Value::Null);
                         let request_key = ui.scope_id().with((&key, "scroll-request"));
                         let scroll_target = if ui.ctx().data(|d| d.get_temp::<Value>(request_key)).as_ref() != Some(&scroll_request) {
@@ -1738,12 +1740,9 @@ impl SceneView {
                             scroll_request["id"].as_str().map(str::to_owned)
                         } else { None };
                         let mut draw = |ui: &mut egui::Ui| {
-                            for item in list_rows {
-                                if let Some(instance) =
-                                    item["id"].as_str().and_then(|id| data.instances.get(id))
-                                {
-                                    if wrapping {
-                                        let template = text(node, "row");
+                            for (item_id, item, instance) in plan.iter() {
+                                    let template = plan.template;
+                                    if plan.flow == Flow::Wrap {
                                         let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
@@ -1754,46 +1753,44 @@ impl SceneView {
                                         let top = ui.cursor().min;
                                         self.node(
                                             ui,
-                                            text(node, "row"),
+                                            template,
                                             instance,
                                             Some((id, node, item)),
                                             depth + 1,
                                             events,
                                         );
-                                        if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
+                                        if Some(item_id) == scroll_target.as_deref() {
                                             ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
                                         }
                                     }
                                     if let Some(c)=&mut capture {
-                                        let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
+                                        let row_key=format!("{item_id}#{template}");
                                         if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
-                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),Some(item["selected"]==true));
+                                            c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true));
                                         }
                                     }
-                                }
                             }
                         };
-                        if wrapping {
-                            let gap = num(node, "gap").unwrap_or(0.);
+                        if plan.flow == Flow::Wrap {
+                            let gap = plan.gap;
                             ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
                                 ui.horizontal_wrapped(|ui| draw(ui));
                             });
-                        } else if horizontal {
+                        } else if plan.flow == Flow::Horizontal {
                             ui.horizontal(|ui| draw(ui));
-                        } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
-                            draw(ui);
-                        } else {
-                            let viewport=node.ports.get("viewport")==Some(&Value::Bool(true));
+                        } else if let Viewport::Inline { fill, stick } = plan.viewport {
                             let shown=egui::ScrollArea::vertical()
-                                .max_height(if viewport {ui.available_height()} else {280.0})
-                                .auto_shrink(if viewport {[false, false]} else {[true, true]})
-                                .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
+                                .max_height(if fill {ui.available_height()} else {280.0})
+                                .auto_shrink([!fill; 2])
+                                .stick_to_bottom(stick)
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                             let _=shown;
+                        } else {
+                            draw(ui);
                         }
                     }
                     "row" | "column" => {
@@ -1836,16 +1833,7 @@ impl SceneView {
                         }
                         let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
                         let has_row_button = is_list_row && has_button(node, nodes, 0);
-                        let list_row_hit = has_row_button
-                            .then(|| {
-                                // Register before the children so their hits take priority.
-                                // Set the final extent on the same Ui without adding a tab stop.
-                                let origin = ui.available_rect_before_wrap().min;
-                                ui.new_child(egui::UiBuilder::new()
-                                    .id_salt("list-row-click")
-                                    .max_rect(egui::Rect::from_min_max(origin, origin))
-                                    .sense(Sense::click()))
-                            });
+                        let list_row_hit = has_row_button.then(|| Cell::reserve(ui));
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
@@ -2220,11 +2208,10 @@ impl SceneView {
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = if let Some(mut row) = list_row_hit {
-                                row.expand_to_include_rect(response.rect);
-                                let hit = row.unique_id();
-                                drop(row);
-                                ui.ctx().read_response(hit).expect("list row hit area")
+                            let hit = if is_list_row {
+                                let cell = Cell { rect: response.rect, clip: ui.clip_rect() };
+                                let target = ui.make_persistent_id(("list-cell", &self.tree.name, &key));
+                                cell.interact(ui, target, list_row_hit)
                             } else {
                                 ui.interact(response.rect, response.id.with("click"), Sense::click())
                             };
@@ -2234,7 +2221,9 @@ impl SceneView {
                                 Some((_, list, _)) => list.ports.contains_key("on_click") && text(list, "row") == id,
                                 None => node.ports.contains_key("on_click"),
                             };
-                            if button {
+                            if button && is_list_row {
+                                crate::list_cells::label(&hit, node, nodes);
+                            } else if button {
                                 hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes, route.is_some())));
                             }
                             if hit.has_focus() && hit.enabled() {
@@ -2391,7 +2380,7 @@ impl SceneView {
                 .ctx()
                 .layer_transform_to_global(ui.layer_id())
                 .unwrap_or_default()
-                .mul_rect(bounds.intersect(ui.clip_rect()));
+                .mul_rect(Cell {rect: bounds, clip: ui.clip_rect()}.visible());
             if let Some((list_id, list, item)) = route {
                 if let Some(item) = item["id"].as_str() {
                     // Include the template root in the row node map and use
@@ -4742,7 +4731,7 @@ fn column_children<'a>(
 /// title of its hover tip, as when it shows only an icon. A row inside it with a
 /// click of its own is left out, except in a list, where the whole row is one
 /// button.
-fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
+pub(crate) fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
     fn collect(
         node: &Node,
         nodes: &BTreeMap<String, Node>,

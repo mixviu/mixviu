@@ -2,6 +2,59 @@
 use super::*;
 
 #[test]
+fn focus_and_accessible_name_follow_the_item_and_release_never_selects_a_replacement() {
+    let source = r#"---
+scene: 1
+name: moving
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:"= $model.rows", on_click:pick, scroll:false}
+tile: {widget:row, children:[label], height:32, motion:false}
+label: {widget:text, text:"= $item.name"}
+```
+"#;
+    let model = |ids: &[&str]| {
+        json!({"rows": ids.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()})
+    };
+    let mut view = SceneView::with_model(source, model(&["Alpha", "Beta"])).unwrap();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let draw = |view: &mut SceneView, events| {
+        let mut emitted = Vec::new();
+        let raw = egui::RawInput {events, ..Default::default()};
+        let mut out = ctx.run_ui(raw, |ui| emitted.extend(view.show(ui)));
+        let tree = out.platform_output.accesskit_update.take().unwrap();
+        out.drop_without_applying_deltas();
+        (tree, emitted)
+    };
+    let key = |key| egui::Event::Key {
+        key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
+    };
+    draw(&mut view, vec![]);
+    draw(&mut view, vec![key(egui::Key::Tab)]);
+    draw(&mut view, vec![]);
+    let focus = ctx.memory(|m| m.focused()).unwrap();
+    view.apply_model(model(&["Gamma", "Beta", "Alpha"])).unwrap();
+    let (tree, _) = draw(&mut view, vec![]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(focus));
+    assert!(tree.nodes.iter().any(|(id, n)| *id == tree.focus && n.label() == Some("Alpha")));
+    let (_, events) = draw(&mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].body["item"]["id"], "Alpha");
+    let pos = view.geometry["Alpha#tile"].center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+    };
+    draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
+    draw(&mut view, vec![button(true)]);
+    view.apply_model(model(&["Gamma", "Beta", "Delta"])).unwrap();
+    draw(&mut view, vec![]);
+    assert!(draw(&mut view, vec![button(false)]).1.is_empty());
+    assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
+}
+
+#[test]
 fn scene_key_survives_layout_change_and_drives_the_scene_button() {
     let source = "---\nscene: 1\nname: scene-keys\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"pick\"]},pick:{widget:\"button\",label:\"Choose\",on_click:\"pick\"}}\n```\n";
     let ctx = egui::Context::default();
