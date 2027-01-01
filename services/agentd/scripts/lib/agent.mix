@@ -711,20 +711,33 @@ fn permission_result($option_id)
   return {outcome: {outcome: "selected", optionId: $option_id}}
 end
 
--- Text that a person approves is shown as it is. A character that can't be
--- seen, or that turns the text around, shows as its code, for example
--- [U+202E]; a tab is a space. Lines stay lines. Returns the text, at most
--- $max characters, and how many characters of $s are not in it.
+-- Text that a person approves is shown as it is. What can't be seen, or turns
+-- the text around, shows as its code, for example [U+202E]; a tab and a run of
+-- spaces, which a card would show as one space, show as [tab] and [2 spaces].
+-- Lines stay lines. Returns the text, at most $max characters, and how many
+-- characters of $s are not in it.
 fn literal_text($s, $max)
   $out = []
   $size = 0
-  for $c in chars(slice($s, 0, $max))
-    $part = if $c == "\t" then " " elif $c == " " or $c == "\n" or not re_match($c, "[\\p{C}\\p{Z}]") then $c else sprintf("[U+%04X]", ord($c)) end
+  $used = 0
+  for $m in re_find(slice($s, 0, $max), "(?s) {2,}|.")
+    $c = $m.match
+    $part = if len($c) > 1 then "[" .. to_string(len($c)) .. " spaces]"
+      elif $c == "\t" then "[tab]"
+      elif $c == " " or $c == "\n" or not re_match($c, "[\\p{C}\\p{Z}]") then $c
+      else sprintf("[U+%04X]", ord($c)) end
     if $size + len($part) > $max then break end
     push($out, $part)
     $size = $size + len($part)
+    $used = $used + len($c)
   end
-  return {text: join($out, ""), missing: len($s) - len($out)}
+  return {text: join($out, ""), missing: len($s) - $used}
+end
+
+-- A title can hold arguments as JSON, where a secret has its escapes.
+fn _with_escaped($secrets)
+  $more = filter(map($secrets, fn($s) = slice(json_encode($s), 1, len(json_encode($s)) - 1)), fn($s) = not contains($secrets, $s))
+  return concat($secrets, $more)
 end
 
 -- The notification for a permission request: {summary, body}. The title is the
@@ -733,18 +746,18 @@ end
 fn ask_card($agent, $call, $session, $cwd, $secrets = [])
   $c = if type($call) == "map" then $call else {} end
   $wants = if $c.kind == "execute" then "run a command" elif $c.kind == "edit" then "change files" else "use a tool" end
-  $shown = literal_text(if type($c.title) == "string" then redact($c.title, $secrets) else "(the agent didn't say what)" end, $ASK_TEXT_MAX)
+  $shown = literal_text(if type($c.title) == "string" and trim($c.title) != "" then redact($c.title, _with_escaped($secrets)) else "(the agent didn't say what)" end, $ASK_TEXT_MAX)
   $where = literal_text(replace(redact($cwd, $secrets), "\n", " "), 200)
   $head = "In " .. $where.text .. (if $where.missing > 0 then "…" else "" end) .. ", session " .. $session
   if $shown.missing > 0 then $head = $head .. "\n" .. to_string($shown.missing) .. " more characters don't fit here" end
-  return {summary: literal_text(redact($agent, $secrets), 60).text .. " wants to " .. $wants, body: $head .. "\n" .. $shown.text .. (if $shown.missing > 0 then "…" else "" end)}
+  return {summary: literal_text(redact($agent, $secrets), 80).text .. " wants to " .. $wants, body: $head .. "\n" .. $shown.text .. (if $shown.missing > 0 then "…" else "" end)}
 end
 
 -- The agent.permission.requested body: the agent's text is bounded, so a
 -- hostile request cannot push a huge payload to every subscriber. Secrets leave
 -- each text while it is whole: after a cut, half of one could stay.
 fn permission_topic($session, $key, $params, $secrets = [])
-  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then redact($params.toolCall.title, $secrets) else nil end
+  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then redact($params.toolCall.title, _with_escaped($secrets)) else nil end
   if $title != nil and len($title) > $TITLE_MAX then $title = slice($title, 0, $TITLE_MAX - 1) .. "…" end
   $options = []
   for each $o in $params.options ?? []
@@ -757,13 +770,14 @@ end
 
 -- Buttons for the notifyd question: one per offered option, at most four
 -- (notifyd's limit), allow_always never offered.
-fn permission_buttons($options)
+fn permission_buttons($options, $secrets = [])
   $out = []
   for each $o in $options ?? []
     if len($out) < 4 and type($o) == "map" and type($o.optionId) == "string" and $o.kind != "allow_always" then
       $id = lower(re_replace($o.optionId, "[^a-zA-Z0-9_-]", "-"))
       if len($id) > 32 then $id = slice($id, 0, 32) end
-      push($out, {id: $id, label: slice($o.name ?? $o.optionId, 0, 32), option: $o.optionId})
+      $name = if trim(to_string($o.name ?? "")) == "" then $o.optionId else to_string($o.name) end
+      push($out, {id: $id, label: literal_text(redact($name, $secrets), 32).text, option: $o.optionId})
     end
   end
   return $out

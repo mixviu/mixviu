@@ -1033,12 +1033,12 @@ end
 
 fn ask_human($id, $key, $params)
   $c = $CONF.agents[$S.sessions[$id].agent]
-  $buttons = $a.permission_buttons($params.options)
   $secrets = $S.sessions[$id].secrets ?? []
+  $buttons = $a.permission_buttons($params.options, $secrets)
   $card = $a.ask_card($S.sessions[$id].agent, $params.toolCall, $id, $S.sessions[$id].cwd, $secrets)
   $req = {summary: $card.summary, body: $card.body, literal: true,
     app: "agentd", source: "agent." .. $id, human_only: true,
-    actions: map($buttons, fn($b) = {id: $b.id, label: $a.redact($b.label, $secrets)}),
+    actions: map($buttons, fn($b) = {id: $b.id, label: $b.label}),
     timeout_ms: $c.permission_timeout_s * 1000, request_id: $id .. "-" .. $key}
   send notify notify.send body=json_encode($req) timeout=5
   if $rc == 0 and type($result) == "map" and type($result.id) == "number" then

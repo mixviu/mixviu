@@ -10,6 +10,7 @@
 -- Native request ids are the driver's own; replies are mapped back to the
 -- ACP ids agentd used.
 
+$exact = require("exact.mix")
 $PERMISSION_OPTIONS = [
   {optionId: "accept", name: "Allow", kind: "allow_once"},
   {optionId: "acceptForSession", name: "Allow for this session", kind: "allow_always"},
@@ -234,17 +235,6 @@ fn _card_name($s)
   return url_encode(to_string($s))
 end
 
--- The first whole number in a JSON line that a Mix number can't hold exactly,
--- or nil. Digits inside strings don't count. Codex writes a fraction as the
--- double it is, so that one is the same here.
-fn _inexact_number($line)
-  $bare = re_replace($line, "\"(?:[^\"\\\\]|\\\\.)*\"", " ")
-  for $n in re_split($bare, "[^0-9.eE+-]+")
-    if len($n) > 15 and re_match($n, "^-?[0-9]+$") and json_encode(json_parse($n)) != $n then return $n end
-  end
-  return nil
-end
-
 fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = {id: $m.id, tool: $tool}
@@ -342,10 +332,10 @@ fn ingress($st, $line)
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
-      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end) .. "\nThis card doesn't show the change itself.")
     elif $m.method == "mcpServer/elicitation/request" then
       -- Rounded numbers must not match either: two calls can differ in one only.
-      $odd = _inexact_number($line)
+      $odd = $exact.inexact_number($line)
       $call = if $odd == nil then _asked_call($st, $p) else nil end
       if $call != nil then return _tool_approval($st, $m, $call) end
       return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: _tool_refusal($st, $p, $odd)}})], msgs: []}
