@@ -253,7 +253,8 @@ on alarms.request
       eprint("alarms: an answer of the server could not be read; the cards stay")
     end
     cancel_read($id)
-    if $next.delay != nil then
+    -- While the stream is being opened, its opening brings the next read.
+    if $next.delay != nil and $S.accounts[$id].state != "connecting" then
       $timer = timer_once($next.delay, "alarms")
       $S.timers[$timer] = $id
       $S.accounts[$id].timer = $timer
@@ -330,13 +331,14 @@ fn settled($key)
     $S.open[$key].unsure = true
     return
   end
-  $S.open[$key] = delete(delete($S.open[$key], "unsure"), "asked")
+  $S.open[$key] = delete(delete(delete($S.open[$key], "unsure"), "asked"), "told")
   $same = $r.rc == 0 and $r.value.request_id == $v.request
   if $same and $r.value.status == "open" then return end
   $S.open = delete($S.open, $key)
-  -- Gone, and nobody knows what was answered: rather once too often.
-  if not $same then return end
-  $seen = $cards.seen($r.value.outcome)
+  -- "Clear all" closes a card and forgets it at once, but says that it closed.
+  -- Gone without a word, nobody knows what was answered: rather once too often.
+  if not $same and $v.told != true then return end
+  $seen = if $same then $cards.seen($r.value.outcome) else false end
   if $key == "rest" then
     -- Its alarms have not been on a card. Only another count shows it again.
     $S.open.rest = {closed: true, post: $v.post, members: $v.members}
@@ -358,12 +360,14 @@ fn settled($key)
     end
   end
 end
-fn changed($number = nil)
+fn changed($number = nil, $closed = nil)
   if not $S.ready then return end
   for $key in keys($S.open)
     if $S.open[$key].closed != true and ($number == nil or $S.open[$key].id == $number) then
       $S.open[$key].unsure = true
       $S.open[$key].asked = false
+      -- After a loss notifyd counts from 1 again: the request tells whose card it was.
+      if $closed != nil and $closed == $S.open[$key].request then $S.open[$key].told = true end
     end
   end
   render()
@@ -373,7 +377,7 @@ on notification.answered
   changed($event.args.id)
 end
 on notification.closed
-  changed($event.args.id)
+  changed($event.args.id, $event.args.request_id)
 end
 
 fn settings()

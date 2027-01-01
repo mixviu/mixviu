@@ -225,6 +225,11 @@ try
   $notifyd = launch("notify", $here .. "/../../notifyd/scripts/notifyd.mix")
   until_ok(fn() = len(notes()) == 4 and any(notes(), fn($n) = $n.summary == "1 more alarm"), "all cards and the count come back")
   check(not any(notes(), fn($n) = $n.summary == "a"), "but not what was dismissed")
+  -- "Clear all" in the panel closes a card without buttons and forgets it at once.
+  ask("notify", "notify.close_all", {forget: true})
+  sleep(0.3)
+  check(not any(notes(), fn($n) = $n.summary == "1 more alarm"), "Clear all clears the count")
+  check(len(notes()) == 3, "and leaves the cards with a button")
   set_accounts([])
   until_ok(fn() = status().id == nil and control({check: true}).closed, "removed")
   $file = $home .. "/mix/alarms/state.json"
