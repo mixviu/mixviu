@@ -3,6 +3,7 @@
 $protocol=require("protocol.mix")
 $arg=require("arguments.mix")
 $shape=require("chat-shape.mix")
+$kinds=["mail","chat","event"]
 
 fn capability()
   return "https://mixviu.ai/jmap/pim"
@@ -36,7 +37,7 @@ fn question($args,$offer,$people,$choice,$budget)
   if $person!=nil and (len($person)>$offer.people or any($person,fn($p)=trim($p)=="" or byte_length($p)>320 or re_match($p,"[[:cntrl:]]"))) then
     raise("INVALID_ARGUMENT","Supply up to "..to_string($offer.people).." email addresses in person.")
   end
-  if $show!=nil and (len($show)==0 or not all($show,fn($kind)=contains(["mail","chat","event"],$kind))) then
+  if $show!=nil and (len($show)==0 or not all($show,fn($kind)=contains($kinds,$kind))) then
     raise("INVALID_ARGUMENT","Choose mail, chat or event in show.")
   end
   if $sides!=nil and (len($sides)==0 or len($sides)>2 or not all($sides,fn($side)=contains(["ahead","past"],$side))) then
@@ -46,7 +47,7 @@ fn question($args,$offer,$people,$choice,$budget)
   $out={limit:$limit}
   if $cursor!=nil then $out.cursor=$cursor else $out.sides=$sides ?? ["ahead","past"] end
   if $person!=nil then $out.person=$person end
-  if $show!=nil then $out.show=$show end
+  if $show!=nil or $cursor==nil then $out.show=$show ?? $kinds end
   if $text!=nil then $out.text=$text end
   return $out
 end
@@ -62,11 +63,14 @@ fn utc_text($value)
   end
 end
 fn row_ok($row)
-  return (type($row)=="map" and contains(["mail","chat","event"],$row.kind) and
+  return (type($row)=="map" and contains($kinds,$row.kind) and
     $shape.id_ok($row.id) and millis($row.at) and
     type($row.title)=="string" and ($row.occurrence==nil or (type($row.occurrence)=="string" and $row.occurrence!="")) and
     ($row.held==nil or ($row.kind=="mail" and type($row.held)=="map" and type($row.held.id)=="string" and utc_text($row.held.sendAt))) and
     ($row.kind!="event" or type($row.start)=="map"))
+end
+fn unknown_kind($row)
+  return type($row)=="map" and type($row.kind)=="string" and $row.kind!="" and not contains($kinds,$row.kind)
 end
 fn check($body,$account,$query)
   if type($body)!="map" or $body.accountId!=$account or not millis($body.now) or type($body.states)!="map" then
@@ -78,9 +82,14 @@ fn check($body,$account,$query)
   if $body.nextChange!=nil and not millis($body.nextChange) then raise("SERVER","Invalid Item/query next change.") end
   for $side in $sides
     $page=$body[$side]
-    if (type($page)!="map" or type($page.rows)!="list" or len($page.rows)>$query.limit or not all($page.rows,fn($row)=row_ok($row)) or
+    if (type($page)!="map" or type($page.rows)!="list" or len($page.rows)>$query.limit or
         ($page.cursor!=nil and (type($page.cursor)!="string" or $page.cursor=="" or byte_length($page.cursor)>65536))) then raise("SERVER","Invalid Item/query page.") end
     if $query.cursor==nil and (not millis($page.total) or $page.total<0) then raise("SERVER","Missing Item/query total.") end
+    $rows=filter($page.rows,fn($row)=not unknown_kind($row))
+    if not all($rows,fn($row)=row_ok($row)) then raise("SERVER","Invalid Item/query page.") end
+    -- The server's total includes kinds this client cannot display.
+    $body[$side]=if len($rows)==len($page.rows) then delete($page,"filtered")
+      else merge($page,{rows:$rows,total:len($rows),filtered:true}) end
   end
   return $body
 end
