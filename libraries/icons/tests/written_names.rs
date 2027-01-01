@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! Every icon name written in the desktop's Mix and JSON files is in the catalogue.
+//!
+//! A name that the catalogue lacks is drawn as a missing picture or left out, and
+//! nothing reports it: the launcher's running mark was broken that way for weeks.
+//! Names put together at run time are not seen here.
+
+use icons::Icon;
+use std::path::Path;
+
+/// The quoted text that starts `source`, and what follows its closing quote.
+fn quoted(source: &str) -> Option<(&str, &str)> {
+    let quote = source.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    source[1..].split_once(quote)
+}
+
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The names in both written forms: `"icon:bell"`, and `icon: "bell"`, which may
+/// have its key in quotes or be an assignment.
+fn names(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for (at, word) in line.match_indices("icon") {
+        let before = line[..at].chars().next_back();
+        let after = &line[at + word.len()..];
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        if matches!(before, Some('"' | '\''))
+            && let Some(rest) = after.strip_prefix(':')
+        {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .unwrap_or(rest.len());
+            // `"icon:" .. $name` has none, and `"icon:panel-" .. $side` half of one.
+            if end > 0 && !rest[..end].ends_with('-') {
+                found.push(&rest[..end]);
+            }
+            continue;
+        }
+        let value = after
+            .trim_start_matches(['"', '\''])
+            .trim_start()
+            .strip_prefix([':', '='])
+            .and_then(|rest| quoted(rest.trim_start()));
+        // Other values are a path, or the name of a program's own icon.
+        if let Some((name, rest)) = value
+            && is_name(name)
+            && !rest.trim_start().starts_with("..")
+        {
+            found.push(name);
+        }
+    }
+    found
+}
+
+fn unknown(directory: &Path, seen: &mut usize, missing: &mut Vec<String>) {
+    let entries = std::fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()));
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let kind = entry.file_type().unwrap();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if kind.is_dir() {
+            if file != "tests" {
+                unknown(&path, seen, missing);
+            }
+        } else if kind.is_file()
+            && path.extension().is_some_and(|e| e == "mix" || e == "json")
+            // Tests name icons that are meant to be missing.
+            && !file.ends_with("-test.mix")
+            && !file.ends_with("_test.mix")
+        {
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            for (number, line) in source.lines().enumerate() {
+                for name in names(line) {
+                    *seen += 1;
+                    if Icon::from_name(name).is_none() {
+                        missing.push(format!("{}:{}: {name}", path.display(), number + 1));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_written_icon_name_is_in_the_catalogue() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (mut seen, mut missing) = (0, Vec::new());
+    for directory in ["apps", "share", "libraries/viu/mix"] {
+        unknown(&root.join(directory), &mut seen, &mut missing);
+    }
+    assert!(seen > 80, "only {seen} names found: the forms have changed");
+    assert!(
+        missing.is_empty(),
+        "libraries/icons/src/lib.rs lacks these icons:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn both_written_forms_are_read_and_computed_names_are_not() {
+    for (line, expected) in [
+        (r#"i: {"src":"icon:bell","widget":"image"}"#, vec!["bell"]),
+        (
+            r#"src:"= if $a then 'icon:x' else 'icon:y' end""#,
+            vec!["x", "y"],
+        ),
+        (
+            r#"{icon: "trash"} {"icon":"copy"} $p.icon = 'eye'"#,
+            vec!["trash", "copy", "eye"],
+        ),
+        (r#""icon:" .. $name"#, vec![]),
+        (r#"$p.icon="panel-"..$side "icon:panel-" .. $side"#, vec![]),
+        (
+            r#"icon:"" icon:"/a/b.svg" icon:"hicolor:photo" big_icon:"z""#,
+            vec![],
+        ),
+        (r#"$p.icon == "bell" icon: $name icons: "z""#, vec![]),
+    ] {
+        assert_eq!(names(line), expected, "{line}");
+    }
+}
