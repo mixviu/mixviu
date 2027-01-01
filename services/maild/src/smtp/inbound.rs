@@ -1256,11 +1256,13 @@ fn warn_uncounted_dkim(domain: &str, rejection: DkimRejection) {
         DkimRejection::UnsignedHeader(name) => format!("a shown line not signed ({name})"),
         DkimRejection::NoSingleFrom => "no single From address".into(),
     };
-    tracing::warn!(
-        domain,
-        reason,
-        "passing DKIM signature did not establish verifiedFrom"
-    );
+    const MESSAGE: &str = "passing DKIM signature did not establish verifiedFrom";
+    // Many ordinary senders do not sign every shown line.
+    if matches!(rejection, DkimRejection::UnsignedHeader(_)) {
+        tracing::info!(domain, reason, "{MESSAGE}");
+    } else {
+        tracing::warn!(domain, reason, "{MESSAGE}");
+    }
 }
 
 fn required_dkim_headers(

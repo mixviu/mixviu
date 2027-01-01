@@ -260,7 +260,7 @@ struct Warnings(Arc<std::sync::Mutex<Vec<WarningFields>>>);
 
 impl tracing::Subscriber for Warnings {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event() && *metadata.level() == tracing::Level::WARN
+        metadata.is_event() && *metadata.level() <= tracing::Level::INFO
     }
 
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -282,6 +282,8 @@ impl tracing::Subscriber for Warnings {
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
+        let level = event.metadata().level().to_string();
+        fields.0.push(("level".into(), level));
         self.0.lock().unwrap().push(fields.0);
     }
 }
@@ -353,7 +355,16 @@ fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
             let [event] = events.as_slice() else {
                 panic!("{reason}: {events:?}")
             };
-            assert_eq!(event.len(), 3, "{event:?}");
+            assert_eq!(event.len(), 4, "{event:?}");
+            let level = if reason.contains("not signed") {
+                "INFO"
+            } else {
+                "WARN"
+            };
+            assert!(
+                event.contains(&("level".into(), level.into())),
+                "{event:?}"
+            );
             assert!(
                 event.contains(&("domain".into(), "\"example.com\"".into())),
                 "{event:?}"
