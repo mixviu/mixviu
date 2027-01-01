@@ -600,7 +600,8 @@ map_test!(placement_focus_59_parent_drops_stickiness, {
         json!({"count":2,"persist":false}),
     );
     let parent = json!({"id":f.row("a")["id"]});
-    f.bus.call(COMP, "comp.window.all_workspaces", parent.clone());
+    f.bus
+        .call(COMP, "comp.window.all_workspaces", parent.clone());
     f.focus("b", true);
     f.focus("a", false);
     f.type_key();
@@ -628,7 +629,8 @@ map_test!(placement_focus_60_sticky_send_between_other_workspaces, {
         json!({"id":f.row("a")["id"]}),
     );
     f.send_away(&f.row("b"), 2);
-    f.bus.call(COMP, "comp.workspace.switch", json!({"index":2}));
+    f.bus
+        .call(COMP, "comp.workspace.switch", json!({"index":2}));
     f.pump_for(70);
     f.focus("a", true);
     f.assert_focus("a");
