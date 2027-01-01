@@ -35,22 +35,37 @@ impl TwoLine {
         let metrics = collection::metrics(ui);
         let style = rows.style(index);
         let rect = ui.max_rect();
+        // The two lines belong together: they keep the distance of two lines
+        // of text, and the rest of the row is the space to its neighbours.
+        let body = collection::body_font(ui);
+        let pitch = ui.fonts_mut(|fonts| fonts.row_height(&body));
+        let band = (rect.height() - pitch).max(rect.height() / 2.0);
         let mut upper = rect;
-        upper.max.y = rect.center().y;
+        upper.max.y = rect.top() + band;
         let mut lower = rect;
-        lower.min.y = rect.center().y;
+        lower.min.y = rect.bottom() - band;
         let right = rows.cell(index, self.right);
         let weak = style.weak || right.weak;
-        let font = cell_font(ui, metrics, weak, style.strong);
+        // One size for each place in every row; weight and ink tell them apart.
+        let font = cell_font(ui, metrics, true, style.strong);
         let ink = collection::row_ink(ui, selected, weak);
         let natural = line(ui, &right.text, font, ink, 0.0, false);
         let width = natural.size().x.ceil() + cell_insets(metrics, right.icons.len());
         let mut trailing = upper;
         trailing.min.x = (upper.right() - width).max(upper.left());
         upper.max.x = trailing.left();
+        let main = rows.cell(index, self.left);
+        let name = line(
+            ui,
+            &main.text,
+            cell_font(ui, metrics, false, style.strong),
+            collection::row_ink(ui, selected, style.weak || main.weak),
+            upper.width() - cell_insets(metrics, main.icons.len()),
+            true,
+        );
         let mut elided = false;
         for (id, rect, cell, galley) in [
-            (self.left, upper, rows.cell(index, self.left), None),
+            (self.left, upper, main, Some(name)),
             (self.right, trailing, right, Some(natural)),
             (self.below, lower, rows.cell(index, self.below), None),
         ] {
