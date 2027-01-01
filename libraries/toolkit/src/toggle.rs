@@ -87,7 +87,11 @@ fn row(
 ) -> (Rect, Response, Option<std::sync::Arc<egui::Galley>>) {
     let chrome = Chrome::of(ui.ctx());
     let gap = chrome.style.space_sm as f32;
-    let width = ui.max_rect().width();
+    let width = if ui.layout().main_wrap {
+        ui.max_rect().width()
+    } else {
+        ui.available_width()
+    };
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
         let mut job = egui::text::LayoutJob::single_section(
@@ -516,6 +520,37 @@ mod tests {
         );
         assert_eq!(knob_x(track, 0.0), 18.0);
         assert_eq!(knob_x(track, 1.0), 34.0);
+    }
+
+    #[test]
+    fn a_long_label_ends_where_its_row_ends() {
+        let ctx = egui::Context::default();
+        chrome::install(&ctx, &Chrome::for_theme(&crate::Theme::embedded()));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let label = "Show the traffic of every service on this desk";
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0));
+            for layout in [
+                egui::Layout::left_to_right(egui::Align::Center),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                egui::Layout::top_down(egui::Align::Min),
+            ] {
+                let builder = egui::UiBuilder::new().max_rect(area).layout(layout);
+                ui.scope_builder(builder, |ui| {
+                    ui.allocate_exact_size(vec2(120.0, 20.0), Sense::hover());
+                    let (mut on, mut checked) = (true, true);
+                    let switch = ui.add(Switch::new(&mut on, label)).rect;
+                    assert!(switch.right() <= area.right() + 0.5, "{layout:?} {switch}");
+                    if layout.main_wrap {
+                        assert!(switch.top() >= 20.0 && switch.width() > 200.0);
+                    }
+                    if !layout.is_horizontal() || layout.main_wrap {
+                        let checkbox = ui.add(Checkbox::new(&mut checked, label)).rect;
+                        assert!(checkbox.right() <= area.right() + 0.5, "{layout:?} {checkbox}");
+                    }
+                });
+            }
+        });
+        output.drop_without_applying_deltas();
     }
 
     #[test]
