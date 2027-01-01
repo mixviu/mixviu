@@ -26,6 +26,15 @@ end
 subscribe("scout.triggered")
 subscribe("scout.completed")
 
+$title = nil
+on settingsd.desktop.keys.default.scouts
+  $title = $event.args.values["scouts.mail.title"]
+end
+subscribe("settingsd.desktop.keys.default.scouts")
+on fixture.title kind "query"
+  reply(0, json_encode({title: $title}))
+end
+
 on fixture.traffic kind "query"
   reply(0, json_encode({sent: $sent, lost: $lost, subscription: $subscription}))
 end
