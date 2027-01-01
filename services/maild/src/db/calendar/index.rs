@@ -493,18 +493,18 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
             let retry_before = datetime::Utc::now().timestamp_millis();
             loop {
                 let (range, source) = {
-                    let conn = conn
+                    let db = conn
                         .lock()
                         .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
                     let deadline = Instant::now() + BATCH_TIME;
-                    let range = window(&conn, account)?;
+                    let range = window(&db, account)?;
                     if range.ready && !range.retry_due {
                         // Release the claim before another writer can invalidate this window.
                         refresh.finish();
                         schedule_retry(&conn, account, range.retry_at);
                         return Ok(());
                     }
-                    let source = rebuild::read(&conn, account, &range, retry_before, || Instant::now() >= deadline)?;
+                    let source = rebuild::read(&db, account, &range, retry_before, || Instant::now() >= deadline)?;
                     if range.ready && source.is_empty() {
                         refresh.finish();
                         schedule_retry(&conn, account, range.retry_at);
