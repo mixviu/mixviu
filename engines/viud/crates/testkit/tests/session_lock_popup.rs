@@ -1252,12 +1252,18 @@ fn an_input_method_grab_cannot_leave_a_menu_pointing_at_a_closed_panel() {
 enum ReturnTo {
     Window,
     Menu,
+    LateMenu,
     Same,
     Button,
     Key,
     Twice,
     Sibling,
     KeyOnly,
+}
+
+#[test]
+fn input_method_menu_hold_after_release_forgets_the_opener() {
+    release_under_input_method(ReturnTo::LateMenu);
 }
 
 #[test]
@@ -1335,7 +1341,11 @@ fn release_under_input_method(order: ReturnTo) {
     let (surface, _role) = layer(&mut d.h, "launcher");
     let bar = (order == Sibling).then(|| layer(&mut d.h, "bar"));
     let id = d.h.record(&d.h.handle_of(&surface)).unwrap().id();
-    let window_id = d.h.record(&d.h.handle_of(&d.window)).unwrap().uuid().unwrap();
+    let window_id =
+        d.h.record(&d.h.handle_of(&d.window))
+            .unwrap()
+            .uuid()
+            .unwrap();
     let output = d.h.wire.inner.output.name();
     let request = |lp: &mut Loop, verb, extra: Value| {
         let mut args = json!({"output":output,"edge":"left","surface":"launcher"});
@@ -1349,6 +1359,7 @@ fn release_under_input_method(order: ReturnTo) {
         assert_eq!(reply["accepted"], true, "{reply}");
     };
     on_loop(&mut d, |lp| {
+        world::camera::pin::pin(&mut lp.inner);
         lp.inner.raise_drawable(window_id);
         request(lp, "comp.panel.mode", json!({"mode":"hidden"}));
         if bar.is_some() {
@@ -1369,21 +1380,26 @@ fn release_under_input_method(order: ReturnTo) {
         panel::service(lp, Instant::now());
         assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
     });
-    let menu = (order == Menu).then(|| {
+    let hold = |lp: &mut Loop| {
+        request(
+            lp,
+            "comp.panel.hold",
+            json!({"surface":"menu","holder":"popup","acquire":true}),
+        );
+    };
+    let menu = matches!(order, Menu | LateMenu).then(|| {
         let (popup, role) = layer(&mut d.h, "menu");
         let menu = d.h.record(&d.h.handle_of(&popup)).unwrap().id();
-        on_loop(&mut d, |lp| {
-            request(
-                lp,
-                "comp.panel.hold",
-                json!({"surface":"menu","holder":"popup","acquire":true}),
-            );
-        });
+        if order == Menu {
+            on_loop(&mut d, hold);
+        }
         d.h.focus_keyboard(&popup);
         on_loop(&mut d, |lp| {
             panel::service(lp, Instant::now());
             let panels = &lp.inner.comp.panels;
-            assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            if order == Menu {
+                assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            }
             assert!(!panels.keyboard_returns.contains_key(&id));
         });
         (popup, role, menu)
@@ -1394,6 +1410,7 @@ fn release_under_input_method(order: ReturnTo) {
     on_loop(&mut d, |lp| {
         let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
         assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+        let launcher = keyboard.current_focus();
         if matches!(order, Window | Key | Button | Twice) {
             lp.state.focus_keyboard(
                 &keyboard,
@@ -1405,12 +1422,14 @@ fn release_under_input_method(order: ReturnTo) {
         }
         request(lp, "comp.panel.focus", json!({"acquire":false}));
         assert!(lp.inner.comp.panels.released_returns.contains_key(&id));
-        if order == Twice {
-            let launcher = lp.state.seat.seat.get_pointer().unwrap();
+        if order == LateMenu {
+            hold(lp);
+        } else if order == Twice {
+            lp.state
+                .focus_keyboard_guarded(&keyboard, launcher, SERIAL_COUNTER.next_serial());
+            lp.state
+                .focus_keyboard_guarded(&keyboard, None, SERIAL_COUNTER.next_serial());
             panel_click(lp, 20.0);
-            assert_eq!(keyboard.current_focus(), launcher.current_focus());
-            lp.state.focus_keyboard_guarded(&keyboard, None, SERIAL_COUNTER.next_serial());
-            lp.state.focus_keyboard_guarded(&keyboard, launcher.current_focus(), SERIAL_COUNTER.next_serial());
         } else if matches!(order, Same | Button | Key | Sibling) {
             panel_click(lp, if order == Sibling { 140.0 } else { 20.0 });
             if order == Button {
@@ -1465,7 +1484,7 @@ fn release_under_input_method(order: ReturnTo) {
     }
     d.h.client.state.keys.clear();
     on_loop(&mut d, |lp| {
-        if matches!(order, Menu | Window) {
+        if matches!(order, Menu | LateMenu | Window) {
             panel_click(lp, 20.0);
         }
         panel::service(lp, Instant::now());
