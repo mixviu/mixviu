@@ -347,7 +347,8 @@ mod adapter_tests {
                         bounds.max()[0] - bounds.min()[0],
                     )
                 });
-                shown = Some((page.state.offset.y, page.inner.0, page.inner.1));
+                let offset = page.state.clamped_offset().y;
+                shown = Some((offset, page.inner.0, page.inner.1));
             });
             out.textures_delta.clear();
             shown.unwrap()
