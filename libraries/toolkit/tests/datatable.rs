@@ -634,6 +634,68 @@ fn narrow_pages_and_ranges_cross_now_without_selecting_it() {
 }
 
 #[test]
+fn each_place_of_a_two_line_row_keeps_its_size_when_weak() {
+    struct Mail;
+    impl Rows for Mail {
+        fn len(&self) -> usize {
+            3
+        }
+        fn key(&self, row: usize) -> String {
+            row.to_string()
+        }
+        fn style(&self, row: usize) -> RowStyle {
+            RowStyle {
+                weak: row == 2,
+                ..Default::default()
+            }
+        }
+        fn cell(&self, row: usize, column: &str) -> Cell {
+            Cell::new(format!("{column} {row}")).weak(row == 1)
+        }
+    }
+    let mut h = Harness::builder()
+        .with_size(vec2(320., 220.))
+        .build_ui_state(
+            |ui, state: &mut TableState| {
+                let columns = columns();
+                DataTable::new("weak", &columns, state)
+                    .two_line(toolkit::datatable::TwoLine {
+                        left: "from",
+                        right: "date",
+                        below: "subject",
+                    })
+                    .pager(false)
+                    .show(ui, &Mail);
+            },
+            TableState::default(),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    let size = |text: String| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    for column in ["from", "date", "subject"] {
+        for row in [1, 2] {
+            assert_eq!(
+                size(format!("{column} {row}")),
+                size(format!("{column} 0")),
+                "{column} {row}"
+            );
+        }
+    }
+    assert_eq!(size("subject 0".into()), size("from 0".into()));
+}
+
+#[test]
 fn a_right_hand_text_wider_than_its_row_ends_in_an_ellipsis() {
     struct Wide(&'static str);
     impl Rows for Wide {

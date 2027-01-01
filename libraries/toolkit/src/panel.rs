@@ -126,20 +126,16 @@ fn name_width(ui: &Ui, name: &str, font: &FontId) -> f32 {
         .x
 }
 
-/// Lay out `tabs` (natural widths from `font` and `pad`) in `room`.
+/// Lay out tabs with names this wide, each with `pad`, in `room`.
 fn widths(
     ui: &Ui,
-    tabs: &[&str],
-    font: &FontId,
+    names: &[f32],
     pad: f32,
     minimum: f32,
     room: f32,
     selected: usize,
 ) -> tabs::Fit {
-    let naturals: Vec<f32> = tabs
-        .iter()
-        .map(|t| name_width(ui, t, font) + pad)
-        .collect();
+    let naturals: Vec<f32> = names.iter().map(|name| name + pad).collect();
     let fit = tabs::fit(&naturals, minimum, room, Some(selected));
     // The shared fitter reserves the default chevron on overflow. Account
     // for any extra width in the installed theme without taxing a row that fits.
@@ -195,10 +191,14 @@ fn heading_font(ui: &Ui) -> FontId {
 
 fn paint_title(ui: &Ui, rect: Rect, name: &str, font: FontId, ink: Color32) -> bool {
     let (galley, cut) = tabs::label(ui, name, font, rect.width(), 0.0);
+    paint_name(ui, rect, galley, ink);
+    cut
+}
+
+fn paint_name(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>, ink: Color32) {
     let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0)
         .round_to_pixels(ui.pixels_per_point());
     ui.painter().with_clip_rect(rect).galley(at, galley, ink);
-    cut
 }
 
 /// A static heading adds no Tab stop or collapse gesture to a side list.
@@ -266,11 +266,11 @@ fn section<R>(
         let room = (room - leading).max(0.0);
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+        let names: Vec<f32> = tabs.iter().map(|t| name_width(ui, t, &font)).collect();
         // In a tight row the margins give way before the names do.
         let inset = if tabbed {
             let wide = 2.0 * tokens.space_md as f32;
-            let names: f32 = tabs.iter().map(|t| name_width(ui, t, &font)).sum();
-            if names + (2 * tabs.len() - 1) as f32 * wide <= room {
+            if names.iter().sum::<f32>() + (2 * tabs.len() - 1) as f32 * wide <= room {
                 wide
             } else {
                 wide / 2.0
@@ -285,8 +285,7 @@ fn section<R>(
         };
         let fit = widths(
             ui,
-            tabs,
-            &font,
+            &names,
             pad,
             tokens.panel_pill_min as f32,
             room + inset,
@@ -308,13 +307,23 @@ fn section<R>(
                 continue;
             };
             // A very narrow header may have less room than even the selected tab's floor.
-            let end = (x + width).min(tab_end);
-            if end <= x {
+            let width = width.min(tab_end - x);
+            if x + width <= x.max(start) {
                 hidden.push((index, (*name).to_owned()));
                 continue;
             }
-            let rect = Rect::from_min_max(pos2(x, header.top()), pos2(end, header.bottom()));
-            x = end;
+            let room = (width - 2.0 * inset).max(0.0);
+            let (galley, cut) = tabs::label(ui, name, font.clone(), room, 0.0);
+            // A cut name rarely fills its slot: the line ends with it, and the
+            // next tab moves up.
+            let width = if tabbed {
+                width.min(galley.size().x + 2.0 * inset)
+            } else {
+                width
+            };
+            let rect =
+                Rect::from_min_size(pos2(x, header.top()), vec2(width, header.height()));
+            x += width;
             let hit = rect.with_min_x(rect.left().max(start));
             let response = ui.interact(hit, id.with(("pill", index)), Sense::click());
             let selected = index == state.selected;
@@ -332,7 +341,7 @@ fn section<R>(
             } else {
                 p.text_dim
             };
-            let cut = paint_title(ui, label_rect, name, font.clone(), ink);
+            paint_name(ui, label_rect, galley, ink);
             if tabbed && selected {
                 let thickness = tokens.tabs_progress as f32;
                 let underline = Rect::from_min_max(
@@ -350,6 +359,7 @@ fn section<R>(
             tab_input(&response, index, state);
         }
         if overflow_width > 0.0 {
+            let x = x.max(start);
             let rect = Rect::from_min_max(
                 pos2(x, header.top()),
                 pos2((x + overflow_width).min(header.right()), header.bottom()),
@@ -516,8 +526,16 @@ mod tests {
         );
         let names = ["Inbox", "Sent mail", "Drafts"];
         let accent = Chrome::of(&ctx).palette.accent;
-        // The second row has no room for the full margins, only for the names.
-        for (width, selected) in [(480.0, 0), (480.0, 1), (480.0, 2), (215.0, 0), (215.0, 1)] {
+        // Room for all; for the names but not the full margins; not for the names.
+        for (width, selected, gap, cut) in [
+            (480.0, 0, 32.0, false),
+            (480.0, 1, 32.0, false),
+            (480.0, 2, 32.0, false),
+            (215.0, 0, 16.0, false),
+            (215.0, 1, 16.0, false),
+            (150.0, 0, 16.0, true),
+            (150.0, 1, 16.0, true),
+        ] {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 200.0));
             let mut left = 0.0;
             let input = egui::RawInput {
@@ -539,7 +557,7 @@ mod tests {
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(t) if t.galley.text() == name => {
-                            assert!(!t.galley.elided, "{name} is cut at {width}");
+                            assert_eq!(t.galley.elided, cut, "{name} at {width}");
                             Some(Rect::from_min_size(t.pos, t.galley.size()))
                         }
                         _ => None,
@@ -563,9 +581,30 @@ mod tests {
             assert!((text("Inbox").left() - left).abs() < 1.5);
             let first = text("Sent mail").left() - text("Inbox").right();
             let second = text("Drafts").left() - text("Sent mail").right();
-            assert!((first - second).abs() < 1.5, "{first} {second}");
+            assert!((first - gap).abs() < 1.5, "{first} at {width}");
+            assert!((second - gap).abs() < 1.5, "{second} at {width}");
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn a_selected_tab_without_any_room_is_only_in_the_menu() {
+        let ctx = egui::Context::default();
+        crate::install(
+            &ctx,
+            &crate::Theme::for_context(design::DesignContext::default()),
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            group(ui, "mail", &["Inbox", "Sent mail"], |_, _| ());
+        });
+        assert!(!output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(t) if t.galley.text() == "Inbox"
+        )));
+        output.drop_without_applying_deltas();
     }
 
     /// The band and the scroll bars have no name, no ring and no keys. A focus
