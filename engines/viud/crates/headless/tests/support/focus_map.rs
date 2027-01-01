@@ -370,12 +370,13 @@ impl Fixture {
 
 map_test!(placement_focus_51_remap_after_return, {
     let mut f = Fixture::new("close-remap", false, 0, "titlebar");
-    assert!(f.a.state.activated);
+    f.assert_focus("a");
     let order = f.survivors("a");
     f.a.unmap();
     f.check_receiver("b", order);
     assert!(f.b.state.activated);
     f.a.map_again();
+    f.pump_for(70);
     f.check_receiver("b", f.without(&Value::Null));
     // Check the actual xdg configures as well as the published focus rows.
     assert!(!f.a.state.activated);
@@ -383,14 +384,18 @@ map_test!(placement_focus_51_remap_after_return, {
 });
 
 map_test!(placement_focus_52_layer_relinquishes_keyboard, {
-    for locked in [false, true] {
+    for (locked, mode) in [
+        (false, KeyboardInteractivity::None),
+        (true, KeyboardInteractivity::None),
+        (true, KeyboardInteractivity::OnDemand),
+    ] {
         let mut f = Fixture::new("close-layer", false, 0, "titlebar");
         let order = f.survivors("a");
         let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
         assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
         let lock = locked.then(|| f.b.lock_session());
         f.a.destroy_window();
-        role.set_keyboard_interactivity(KeyboardInteractivity::None);
+        role.set_keyboard_interactivity(mode);
         layer.commit();
         f.a.roundtrip();
         if let Some(lock) = lock {
@@ -403,11 +408,13 @@ map_test!(placement_focus_52_layer_relinquishes_keyboard, {
 
 map_test!(placement_focus_53_popup_outlasts_latch, {
     let mut f = Fixture::new("close-latch-popup", false, 0, "titlebar");
+    f.assert_focus("a");
     let order = f.survivors("a");
     let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
     f.bottom_press();
     let (surface, popup) = f.a.layer_popup_grabbed(&role, true);
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    assert!(!f.b.state.activated);
     f.a.destroy_window();
     role.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
