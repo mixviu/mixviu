@@ -162,9 +162,10 @@ fn shell_button_default_geometry() {
             // The toast and Notes cards share their inset and body font.
             "toast" => "0a8d984c8864442d72f57b30f519605bb6a8f0e93fc26b2d3a34c1d4f5ae10eb",
             "notes" => "56fff75a11dbbb89ee4ba70450c6fce1da0f4206f742c9549ade3e077d27366f",
-            "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
-            // Weekday text uses the calendar's wrapped line boxes.
-            "calendar" => "773486e8c3d2050791d008dcaca746199be01d508c6edea362b876db9055e9f8",
+            // Volume uses the shared card inset and shows the device name once.
+            "volume" => "8a7665fef20169b789d8fe5717b4242068e2351eaca3156de8cbff2ad98b0b12",
+            // Calendar reserves the popup scrollbar allowance at the trailing edge.
+            "calendar" => "159899d4897c04b423d6ef5f5df938a4cf9592ca7008f840f36c01fe65aadb68",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
