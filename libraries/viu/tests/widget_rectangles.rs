@@ -593,6 +593,20 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
 }
 
 #[test]
+fn compound_list_reports_captions_as_secondary() {
+    let source = "---\nscene: 1\nname: rows\ncitizen: test\n---\n```mix\nroot: {widget:list, row:entry, rows:[{id:one, cells:[]}], scroll:false}\nentry: {widget:row, children:[name,detail]}\nname: {widget:text, text:Primary}\ndetail: {widget:text, size:\"design.text_caption\", text:Details}\n```\n";
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    let parts = published_parts_at(&mut view, &ctx, 350., 160.);
+    let parts = parts.as_array().unwrap().iter().find(|w| w["id"] == "root")
+        .unwrap()["parts"].as_array().unwrap();
+    let cells: Vec<_> = parts.iter().filter(|p| p["text_size"].is_number()).collect();
+    assert_eq!(cells.len(), 2, "{parts:?}");
+    assert_ne!(cells[0]["secondary"], true);
+    assert_eq!(cells[1]["secondary"], true);
+}
+
+#[test]
 fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
     let source = "---\nscene: 1\nname: zoom\ncitizen: test\n---\n```mix\nroot:{widget:column,scroll:true,fill:true,children:[box]}\nbox:{widget:column,padding:8,children:[save]}\nsave:{widget:button,label:Save}\n```\n";
     for zoom in [0.5, 2.0] {

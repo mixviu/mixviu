@@ -57,6 +57,10 @@ $list_label.parts[1].text_size=11
 catches([$list_label],"list-text-size",2)
 $list_label.parts[1].secondary=true
 expect_layout(len($rules.findings([$list_label],$sizes))==0,"caption in a list")
+$key={id:"key-3",kind:"row",clickable:true,window:$window,rect:{x:0,y:0,w:40,h:24},parts:[{part:"row",rect:{x:0,y:0,w:40,h:24},text_size:24}]}
+$exceptions=json_parse(read_file(path_join(dirname(script_path()),"../layout_exceptions.json")))
+expect_layout(len($rules.report([$key],$sizes,$exceptions,"calc").findings)==0,"Calculator display-size key")
+catches([$key],"control-text-size",11)
 $side=$clean
 $side[0].parts[0].rect.y=38
 $side[0].parts[0].text_rect.y=43

@@ -1802,7 +1802,14 @@ impl SceneView {
                                     if let Some(c)=&mut capture {
                                         let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
                                         if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
-                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),Some(item["selected"]==true));
+                                            let item_id=item["id"].as_str().unwrap_or("row");
+                                            if c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true)) {
+                                                for (id, node) in instance.iter() {
+                                                    if node.ports.get("__design_caption")==Some(&Value::Bool(true)) && let Some(rect)=self.geometry.get(&format!("{item_id}#{id}")) {
+                                                        c.secondary_text(*rect);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -756,7 +756,11 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         name.to_owned(),
         egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER),
     );
-    let width = ui.max_rect().width();
+    let width = if ui.layout().main_wrap {
+        ui.max_rect().width()
+    } else {
+        ui.available_width()
+    };
     job.wrap = egui::text::TextWrapping::truncate_at_width((width - 2.0 * pad).max(0.0));
     let galley = ui.painter().layout_job(job);
     let size = egui::vec2(

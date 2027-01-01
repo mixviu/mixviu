@@ -24,7 +24,7 @@ use crate::icons::Icon;
 use crate::tooltip::TooltipResponse as _;
 use egui::emath::GuiRounding;
 use egui::{
-    EventFilter, FontFamily, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
+    EventFilter, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
     TextEdit, Ui, UiBuilder, Widget, WidgetInfo, pos2, vec2,
 };
 use std::ops::RangeInclusive;
@@ -295,10 +295,7 @@ impl Widget for ValueField<'_> {
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
         let number_font = FontId::monospace(crate::collection::body_font(ui).size);
-        let unit_font = FontId::new(
-            chrome.style.text_label as f32 * chrome.text_scale,
-            FontFamily::Monospace,
-        );
+        let unit_font = number_font.clone();
         let unit_galley = unit.map(|u| {
             ui.painter()
                 .layout_no_wrap(u.to_owned(), unit_font, p.text_faint)

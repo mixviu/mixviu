@@ -52,6 +52,7 @@ impl Lengths {
             ("options_height", style.pane_header),
             ("tools_width", toolkit::bars::scrolling_tools_width(style)),
             ("bar_inset", style.space_md),
+            ("workspace_label_width", 2.0 * style.row_double),
             ("topbar_button", topbar_button),
             (
                 "topbar_height",
@@ -217,6 +218,11 @@ impl Lengths {
     }
 
     pub fn node(&self, id: &str, node: &mut Node) -> Result<(), Diagnostic> {
+        if node.family == "text"
+            && node.ports.get("size").and_then(Value::as_str) == Some("design.text_caption")
+        {
+            node.ports.insert("__design_caption".into(), json!(true));
+        }
         if node.family == "text"
             && node
                 .ports

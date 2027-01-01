@@ -291,15 +291,20 @@ fn one_window($entries,$sizes)
         $available=intersection($p.rect,$p.text_clip)
         $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
         $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
+        $overflow_y=$p.text_rect.h-max(0,overlap_y($p.text_rect,$available))
+        $out=concat($out,compare("label-height",point($name,$overflow_y),point($name.."/clip",0)))
       end
-      $body=$p.secondary!=true and (contains(["button","tab"],$role) or interactive_control($w) or ($list and contains(["label","cell"],$role)) or $kind=="menubar")
+      $list_text=$list and contains(["label","cell"],$role)
+      $body=$p.secondary!=true and (contains(["button","tab"],$role) or interactive_control($w) or $list_text or $kind=="menubar")
       if $p.text_size!=nil and $body then
-        $out=concat($out,compare("control-text-size",point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
+        $rule=if $list_text then "list-text-size" else "control-text-size" end
+        $out=concat($out,compare($rule,point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
       end
       if $p.text_size!=nil and $role=="button" then
         push($button_labels,{owner:$w.id,rect:$p.rect,at:point($name,$p.text_size)})
       elif $p.text_size!=nil then
         $font=if $list or $kind=="status-line" then $kind.."/"..$role else $role end
+        if $list and $p.secondary==true then $font=$font.."/secondary" end
         $now=point($name,$p.text_size)
         if $fonts[$font]==nil then $fonts[$font]=$now
         else $out=concat($out,compare("text-size",$fonts[$font],$now)) end

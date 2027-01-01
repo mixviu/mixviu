@@ -16,8 +16,8 @@ head_n: {"color":"panel.muted","size":"design.text_caption","text":"= $model.cou
 search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","search":true,"widget":"field","fill":true,"align_self":"stretch"}
 status_box: {"children":["status"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
 status: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $model.status","widget":"text"}
-list: {"fill":true,"gap":"design.space_snug","on_click":"pick","on_context":"details","row":"app_row","row_height":"design.row_double","rows":"= $model.rows","scroll":false,"widget":"list"}
-app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.space_md","height":"design.row_double","hover":"panel.hover","padding":"design.space_md","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
+list: {"fill":true,"gap":"design.space_snug","on_click":"pick","on_context":"details","row":"app_row","row_fit":true,"row_height":"design.row_double","rows":"= $model.rows","scroll":false,"widget":"list"}
+app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.space_md","hover":"panel.hover","min_height":"design.row_double","padding":"design.space_md","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
 app_icon: {"h":"design.icon_large","src":"= $item.cells[2]","w":"design.icon_large","widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":"design.space_xs","widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"text":"= $item.cells[0]","widget":"text"}

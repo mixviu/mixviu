@@ -2282,6 +2282,8 @@ pub(crate) fn gold_rows(
     let authored = value["columns"].as_array().unwrap();
     let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let metrics = toolkit::datatable::metrics(ui, state.density);
+    let visible = |column: &Value| !state.hidden.iter().any(|key| key == text(column, "id"));
+    let visible_count = authored.iter().filter(|column| visible(column)).count();
     let preferred = authored
         .iter()
         .enumerate()
@@ -2295,38 +2297,61 @@ pub(crate) fn gold_rows(
                 state.density,
             );
             let minimum = number(column, "min_width", 40.0);
-            let flexible = column["fraction"].is_number() || column["remainder"] == true;
-            let header = if flexible && !state.widths.contains_key(text(column, "id")) {
+            let flexible = column["fraction"].is_number()
+                || column["remainder"] == true
+                || column["resizable"] == true;
+            let saved = flexible
+                .then(|| state.widths.get(text(column, "id")).copied())
+                .flatten();
+            let header = if (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.column == text(column, "id"));
-                collection::header_width(ui, text(column, "label"), metrics, sorted)
+                minimum.max(collection::header_width(ui, text(column, "label"), metrics, sorted))
             } else {
                 minimum
             };
-            let required = sampled.unwrap_or_else(|| {
-                if flexible {
-                    header
-                } else {
+            let floor = if visible(column) || visible_count == 0 && index == 0 {
+                if let Some(saved) = saved {
+                    saved.max(minimum)
+                } else if sampled.is_none() && !flexible {
                     number(column, "width", 90.0)
+                } else {
+                    header
                 }
-            });
-            (sampled, minimum, required.max(minimum))
+            } else {
+                0.0
+            };
+            (sampled, minimum, header, floor)
         })
         .collect::<Vec<_>>();
-    let required = preferred.iter().map(|(_, _, width)| width).sum::<f32>()
-        + ui.spacing().item_spacing.x * authored.len().saturating_sub(1) as f32
-        + ui.spacing().scroll.allocated_width();
-    let room_for_headers = required <= ui.available_width();
+    let budget = ui.available_width()
+        - ui.spacing().item_spacing.x * visible_count.saturating_sub(1) as f32
+        - ui.spacing().scroll.allocated_width();
+    let header_total = preferred.iter().map(|(_, _, _, floor)| floor).sum::<f32>();
+    let sample_total = preferred
+        .iter()
+        .filter(|(_, _, _, floor)| *floor > 0.0)
+        .map(|(sampled, _, _, floor)| sampled.unwrap_or(0.0).max(*floor))
+        .sum::<f32>();
+    let room_for_headers = header_total <= budget;
+    let sample_space = sample_total - header_total;
+    let sample_share = if room_for_headers && sample_space > 0.0 {
+        ((budget - header_total) / sample_space).min(1.0)
+    } else {
+        1.0
+    };
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let (sampled, minimum, preferred) = preferred[index];
-            let min = if room_for_headers { preferred } else { minimum };
+            let (sampled, minimum, header, _) = preferred[index];
+            let min = if room_for_headers { header } else { minimum };
             let width = if let Some(width) = sampled {
-                Width::Fixed(width.max(min))
+                // Keep room for headings before spending surplus width on
+                // longer cells, even when there are no rows on the page.
+                Width::Fixed(min + (width - min).max(0.0) * sample_share)
             } else if column["remainder"] == true {
                 Width::Remainder { min }
             } else if let Some(share) = column["fraction"].as_f64() {
