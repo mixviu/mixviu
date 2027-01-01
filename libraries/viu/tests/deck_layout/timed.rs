@@ -143,6 +143,7 @@ fn a_card_that_grows_past_its_cell_keeps_its_sides() {
     for cards in [
         r#"cards:{widget:"row",align:"stretch",fill:true,gap:28,children:["a","b"]}"#,
         r#"cards:{widget:"grid",columns:2,column_gap:28,equal_height:true,children:["a","b"]}"#,
+        r#"cards:{widget:"column",height:200,gap:28,children:["a","b"]}"#,
     ] {
         let source = format!(
             r##"---
@@ -210,9 +211,11 @@ b:{{widget:"column",basis:0,grow:1,background:"#00ff00",children:["tall"]}},tall
 
 #[test]
 fn a_scroll_area_or_a_pane_still_holds_a_growing_card() {
-    for (place, children) in [
-        (r#"widget:"column",scroll:true,fill:true"#, r#"["a","b"]"#),
-        (r#"widget:"dock",fill:true,placements:{a:{edge:"fill"}}"#, r#"["a"]"#),
+    for place in [
+        r#"list:{widget:"column",scroll:true,fill:true,children:["a","b"]},
+b:{widget:"column",children:["more"]},more:{widget:"spacer",size:400}"#,
+        r#"list:{widget:"column",fill:true,children:["pane"]},
+pane:{widget:"dock",children:["a"],placements:{a:{edge:"fill"}}}"#,
     ] {
         let source = format!(
             r##"---
@@ -223,9 +226,8 @@ citizen: test
 ```mix
 {{root:{{widget:"column",height:200,padding_left:40,padding_right:40,children:["head","list"]}},
 head:{{widget:"spacer",size:40}},
-list:{{{place},children:{children}}},
-a:{{widget:"column",fill:true,background:"#ff0000",paint_effect:"= $model.effect",children:["tall"]}},tall:{{widget:"spacer",size:100}},
-b:{{widget:"column",children:["more"]}},more:{{widget:"spacer",size:400}}}}
+{place},
+a:{{widget:"column",fill:true,background:"#ff0000",paint_effect:"= $model.effect",children:["tall"]}},tall:{{widget:"spacer",size:100}}}}
 ```
 "##
         );

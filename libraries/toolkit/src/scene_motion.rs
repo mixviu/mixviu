@@ -739,6 +739,10 @@ mod scaled_clip_tests {
         assert_eq!(grown, rect(90., 0., 310., 500.));
         let shrunk = scaled_clip(cell, window, about(egui::pos2(200., 250.), 0.5));
         assert_eq!(shrunk, rect(150., 0., 250., 500.));
+        // A column's cell: top and bottom are its own, the sides are the window's.
+        let cell = rect(0., 100., 1000., 300.);
+        let grown = scaled_clip(cell, window, about(egui::pos2(500., 200.), 1.5));
+        assert_eq!(grown, rect(0., 50., 1000., 350.));
         // It never gets past the clip around the cell.
         let last = rect(780., 0., 980., 500.);
         let grown = scaled_clip(last, window, about(egui::pos2(880., 250.), 1.5));
