@@ -592,6 +592,11 @@ fn a_grabbed_popup_returns_past_a_closed_window_to_the_remaining_window() {
         .call("comp.input.key", json!({"seat":"human","key":"a"}));
     f.bottom.roundtrip();
     assert!(f.bottom.state.key_codes.contains(&30));
+    // The bar is the same client: the key must have found the window.
+    assert_eq!(
+        f.bottom.state.keyboard_focus.as_ref(),
+        Some(&f.bottom.surface)
+    );
 }
 
 #[test]
