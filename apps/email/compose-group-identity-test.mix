@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "contact-group-fixture.mix"
+include "compose-identities.mix"
+new_group_message("email")
+equal(group_press(group_button("new_email")).rc,0)
+group_check_done()
+$key=$compose_focused
+$one=wire_entry("one")
+$two=wire_entry("two")
+$bcc=$composers[$key].bcc
+equal([$composers[$key].group.private,$composers[$key].to],[true,$me.email])
+composer_choose_sender($key,$two,$compose_sending.senders($two)[0])
+equal([$composers[$key].from,$composers[$key].to],[$two.user,$two.user])
+$composers[$key].to="extra@example.com"
+composer_choose_sender($key,$one,$compose_sending.senders($one)[0])
+equal([$composers[$key].from,$composers[$key].to,$composers[$key].bcc],[$me.email,"extra@example.com",$bcc])

@@ -839,6 +839,25 @@ pub(crate) fn installed_fonts() -> mix::evaluator::ExtFn {
     })
 }
 
+pub(crate) fn window_handle(
+    handle: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+) -> mix::evaluator::ExtFn {
+    mix::sync_ext(move |args| {
+        if !args.is_empty() {
+            return Err(MixError::RuntimeError {
+                msg: "viu_window_handle expects no arguments".into(),
+                span: None,
+            });
+        }
+        Ok(handle
+            .lock()
+            .unwrap()
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Nil))
+    })
+}
+
 pub(crate) fn token() -> mix::evaluator::ExtFn {
     mix::sync_ext(move |args| {
         use std::io::Read;

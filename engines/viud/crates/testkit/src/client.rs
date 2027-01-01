@@ -341,6 +341,11 @@ impl TestClient {
         }
     }
 
+    /// The existing display connection, for testing native window adapters.
+    pub fn connection(&self) -> Connection {
+        self.conn.clone()
+    }
+
     /// Read whatever the server has sent so far and run the handlers.
     pub fn read(&mut self) {
         if let Err(e) = self.try_read() {

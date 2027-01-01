@@ -13,6 +13,9 @@ fn held_request($command,$args,$event=nil,$purpose="held")
   $item=$held_key.read($key) ?? {}
   $summary=if $item.kind=="mail" then item_summary($item.account,$key) ?? {} else {} end
   if $summary.held==nil then return wire_refuse("STALE","Open an email that is still held or supply its key from email.list.") end
+  if $args.account!=nil and $args.account!=$item.account then
+    return wire_refuse("INVALID_ARGUMENT","Omit account or supply the account from the held email key.")
+  end
   $worker={account:$item.account,submission:$summary.held.id,email_id:$item.id}
   if $command=="held.change-time" then
     try

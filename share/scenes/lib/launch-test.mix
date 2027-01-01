@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$pb = require("../../../tests/lib/private_bus.mix")
+$r = require("runtime.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-launch-test.XXXXXXXX"]))
+
+fn check($ok, $message)
+  if not $ok then raise("SCENE_LAUNCH_TEST", $message) end
+end
+
+fn checks($bus)
+  $fixture = $tmp .. "/launch.mix"
+  write_file($fixture, '
+on ping
+  reply(0, "{}")
+end
+on test-shell.launch.token
+  reply(0, json_encode({token:"fixture-token"}))
+end
+on refuse-shell.launch.token
+  reply(10, json_encode({error_code:"NO_LAUNCH_EVENT",hint:"Ask after a physical edge event."}))
+end
+on apps.launch
+  reply(0, json_encode($event.args))
+end
+')
+  $children = []
+  try
+    for $name in ["test-shell", "refuse-shell", "test-apps"]
+      push($children, spawn([env("MIX_TEST_MIX_EXE", "mix"), "--serve", $fixture, "--name", $name],
+        {die_with_parent:true, env:$pb.client_env($bus)}))
+      for $attempt = 1 to 50
+        $ready = $r.call($name, "ping", {})
+        if $ready.ok then break end
+        sleep(0.05)
+      end
+      check($ready.ok, $name .. " did not register")
+    end
+    $out = $r.launch({host:"test-shell"}, "test-apps", "calculator")
+    check($out.ok and deep_eq($out.value, {id:"calculator",activation_token:"fixture-token"}), "launch forwards the host token")
+    $out = $r.launch({host:"refuse-shell"}, "test-apps", "calculator")
+    check($out.ok and deep_eq($out.value, {id:"calculator"}), "launch proceeds after a refusal")
+  finally
+    for $pid in $children kill($pid, 15) end
+  end
+end
+
+try
+  $pb.with_bus({dir:$tmp, name:"scene-launch-test"}, fn($bus) = checks($bus))
+finally
+  remove_dir($tmp)
+end
+print("launch-test: ok")

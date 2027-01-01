@@ -519,7 +519,7 @@ for each $name in ["launcher", "calendar", "notes", "network", "volume", "settin
   $source = read_file($directory .. "/scene.mix")
   $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
   check($nodes.root.widget == "column", "strict static document: " .. $name)
-  if $name == "notes" then check($nodes.root.scroll and $nodes.root.scroll_key == "= $model.place", "the notes scroll with their place") end
+  if $name == "notes" then check($nodes.root.scroll and $nodes.root.scroll_key == '= $model.place', "the notes scroll with their place") end
   if $name == "calendar" then
     $cells = 0
     for each $id in keys($nodes)
@@ -600,7 +600,16 @@ for each $case in $cases
     write_file($fixtures .. "/" .. $case.id .. ".model.json", json_encode($model) .. "\n")
   else
     check(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix") == $doc, "exact old document: " .. $case.id)
-    check(deep_eq(json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json")), $model), "model capture: " .. $case.id)
+    $expected = json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json"))
+    -- The legacy Notes captures predate open marks. All their notices are open.
+    if $case.name == "notes" and $expected.count != nil then
+      $expected = delete($expected, "count")
+      $expected.open = len($input.notes)
+      for $i = 0 to len($expected.rows) - 1
+        $expected.rows[$i].open = true
+      end
+    end
+    check(deep_eq($expected, $model), "model capture: " .. $case.id)
   end
   push($manifest, {id: $case.id, name: $case.name})
 end
@@ -782,6 +791,12 @@ fn window_row($id, $generation, $ws, $title, $app, $focused, $minimized)
   if $ws != nil then $w.workspace = $ws end
   return $w
 end
+-- Keep the original panel captures, updating only the bell subtitle.
+fn panel_capture($path, $n)
+  $old = $n == 0 ? "No new notifications" : to_string($n) .. " notifications"
+  $new = $n == 0 ? "No open notifications" : to_string($n) .. " open notifications"
+  return json_parse(replace(read_file($path), json_encode($old), json_encode($new)))
+end
 fn notes_of($n)
   $out = []
   for $i = 1 to $n
@@ -840,7 +855,7 @@ for each $case in $panel_cases
     write_file($fixtures .. "/" .. $case.id .. ".model.json", json_encode($model) .. "\n")
   else
     check(read_file($fixtures .. "/" .. replace($case.id, "-", "_") .. ".scene.mix") == $doc, "exact old document: " .. $case.id)
-    check(deep_eq(json_parse(read_file($fixtures .. "/" .. $case.id .. ".model.json")), $model), "model capture: " .. $case.id)
+    check(deep_eq(panel_capture($fixtures .. "/" .. $case.id .. ".model.json", $case.notes), $model), "model capture: " .. $case.id)
   end
   -- Same mount, same page, and the same visible tree by shape.
   check(header($panel_source, "window") != nil and deep_eq(json_parse(header($panel_source, "window")), json_parse(header($doc, "window"))), "panel mount unchanged: " .. $case.id)
@@ -856,7 +871,7 @@ for each $case in $panel_cases
     write_file($shape_file, json_encode($new_tree) .. "\n")
   else
     check(is_file($shape_file), "visible capture missing: " .. $case.id .. " (run with --record)")
-    $diff = first_difference(json_parse(read_file($shape_file)), $new_tree, "root")
+    $diff = first_difference(panel_capture($shape_file, $case.notes), $new_tree, "root")
     check($diff == nil, "visible panel tree differs (" .. $case.id .. "): " .. to_string($diff))
   end
   push($panel_manifest, {id: $case.id, name: "panel"})
@@ -919,7 +934,7 @@ check($models.topbar_power($pw).label == "Restarting…", "sent restart says so"
 $off = $models.topbar_power({label: "Shutdown", icon: "", desk: "desk32", vt: "3", left: 0, sent: false, notice: ""})
 check($off.show_label and $off.label == "Shutdown", "power button without an icon shows its label")
 $topbar_scene = read_file($root .. "/share/scenes/topbar/scene.mix")
-check(deep_eq(fence($topbar_scene).right.children, ["bus_light", "pw_restart", "pw_off"]), "top bar right row holds the Bus light, restart and shutdown")
+check(deep_eq(fence($topbar_scene).right.children, ["stop_recording", "bus_light", "pw_restart", "pw_off"]), "top bar right row holds Stop recording, the Bus light, restart and shutdown")
 $topbar_model = json_parse(header($topbar_scene, "model"))
 check(deep_eq($models.topbar_bus_activity({}), $topbar_model.bus_activity), "Bus light starts with the idle model")
 check(deep_eq($models.topbar_bus_activity({level: "future", rate: 12}),
@@ -1246,7 +1261,7 @@ $loose = [{id: 7, title: "Loose", app_id: "x", workspace: 0}, {id: 8, title: "Un
 check($models.workspace_tip([], 2, true, $loose).subtitle == "2 windows · current", "windows without a workspace count on the current one")
 check($models.workspace_tip([], 3, false, $loose).subtitle == "No windows", "and on no other")
 check($models.text("on_workspace", {n: 3}) == "On workspace 3" and $models.text("unknown_key") == "unknown_key", "the string table")
-check($models.counted(0, "notes_none", "notes_one", "notes_many") == "No new notifications" and $models.counted(5, "notes_none", "notes_one", "notes_many") == "5 notifications", "counted plurals")
+check($models.counted(0, "notes_none", "notes_one", "notes_many") == "No open notifications" and $models.counted(1, "notes_none", "notes_one", "notes_many") == "1 open notification" and $models.counted(6, "notes_none", "notes_one", "notes_many") == "6 open notifications", "counted plurals")
 check(deep_eq($models.workspace_tip([], 1, false, $many).lines, ["W1", "W2", "W3", "W4", "W5", "W6", "3 more", "Right-click to rename"]), "a busy workspace tip lists 6 and counts the rest")
 check(deep_eq($named.tasks[0].tip, {title: "Example Mail", subtitle: "Inbox - Mail"}), "a task tip: desktop name, then the window title")
 check(deep_eq($named.tasks[1].tip, {title: "example.term", lines: ["Minimised"]}), "no desktop name: the app id; an untitled window has no subtitle")
@@ -1267,7 +1282,7 @@ $flat.height = 900
 check($models.task_tip($flat, "Mail", 2).thumbnail == nil, "no thumbnail for a window with no size")
 check(deep_eq($named.tray[0].tip, {title: "Updates", subtitle: "3 pending"}), "a tray tip: title and the adapter's status")
 check(deep_eq($models.tray_tip({key: "i9"}), {title: "Status item"}), "an untitled tray item still has a tip")
-check($named.notes.tip.subtitle == "2 notifications" and $named.volume.tip.subtitle == "40%" and $named.network.tip.subtitle == "Connected (wireless)", "status tips")
+check($named.notes.tip.subtitle == "2 open notifications" and $named.volume.tip.subtitle == "40%" and $named.network.tip.subtitle == "Connected (wireless)", "status tips")
 check($named.launcher.tip.title == "Application Launcher", "launcher tip")
 check($named.clock.tip.title == "Thursday 1 January 1970" and $named.clock.tip.subtitle == "UTC+00:00", "the clock tip: the long date and the zone")
 -- Every tipped node in the template binds its tip, and the default model
@@ -1510,7 +1525,7 @@ check(contains(before(after($net_behaviour, "on net.scan async\n"), "\nend\n"), 
 check(contains(before(after($net_behaviour, "fn typed($event, $field)\n"), "\nend\n"), "$state.edit[$TYPED[$field]] = $v"), "typed text is stored from every caller")
 check($net_nodes.n_newwg.on_click == "net_wg_new" and $net_nodes.f_list.on_click == "net_wifi_pick" and $net_nodes.f_scan.on_click == "net_wifi_scan" and $net_nodes.w_hs.on_click == "net_wg_handshake", "tunnel and Wi-Fi controls are wired")
 check($net_nodes.n_cards.scroll and deep_eq($net_nodes.n_cards.children, ["n_edit", "n_empty", "n_list"]) and $net_nodes.f_list.scroll == false, "editor and Wi-Fi results use the card viewport")
-check($net_nodes.n_cards.scroll_key == "= $model.edit.title", "opening an editor shows it from its top")
+check($net_nodes.n_cards.scroll_key == '= $model.edit.title', "opening an editor shows it from its top")
 -- Review round 1 (sol): the fixes, pinned.
 check($hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3601"}).error == "net_bad_keepalive" and $hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3600"}).request != nil, "keepalive is 1 to 3600, as hostd takes it")
 $last = $models.wg_form({wg_addresses: "10.77.0.1/32", wg_port: "51820", peer_key: "P=", peer_endpoint: "127.0.0.1:51821", peer_allowed: "10.77.1.1/32", peer_keepalive: "", handshake: true})

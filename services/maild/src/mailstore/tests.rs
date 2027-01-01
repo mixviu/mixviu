@@ -204,6 +204,46 @@ fn open_mailstore() -> (TempDir, Arc<SqliteCasMds>, SqliteMailStore) {
 }
 
 #[test]
+fn invalid_stored_verified_from_keeps_the_email_readable() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let inbox = mk_container(&mds, &set, "Inbox", Some("\\Inbox"));
+    let raw = b"From: a@example.org\r\n\r\nBody\r\n";
+    let envelope = sample_envelope();
+    let (item, _) = store
+        .create_email(
+            TEST_ACCOUNT,
+            inbox,
+            mds.put_blob(raw).unwrap(),
+            envelope.clone(),
+            &[],
+            Flags(0),
+            Tags::new(),
+            0,
+        )
+        .unwrap();
+    for corrupt in [
+        rusqlite::types::Value::Text("{".into()),
+        rusqlite::types::Value::Blob(vec![255]),
+    ] {
+        mds.with_set_tx(&set, |tx| {
+            tx.tx()
+                .execute(
+                    "UPDATE mail_envelopes SET verified_from=?1 WHERE item_id=?2",
+                    params![corrupt, item.0.to_string()],
+                )
+                .map_err(|error| mds::Error::Other(error.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        let record = store.get_email(TEST_ACCOUNT, item).unwrap();
+        assert_eq!(record.verified_from, None);
+        assert_eq!(record.envelope.subject, envelope.subject);
+        assert_eq!(store.read_blob(record.blob_hash).unwrap(), raw);
+    }
+}
+
+#[test]
 fn every_message_insert_strips_untrusted_own_results() {
     let (_d, mds, store) = open_mailstore();
     let set = provision(&store);

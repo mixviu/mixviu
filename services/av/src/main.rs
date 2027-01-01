@@ -1,4 +1,7 @@
-use av::render::{self, Mp4Options};
+use av::{
+    hint,
+    render::{self, Mp4Options},
+};
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
@@ -7,7 +10,6 @@ use std::{
 };
 mod audio_file;
 mod decode;
-mod hint;
 #[cfg(feature = "image-png")]
 mod pictures;
 #[cfg(feature = "image-png")]
@@ -45,7 +47,7 @@ const USAGE: &str = concat!(
        av gif VIDEO OUT.gif [--from TIME --to TIME] [--fps 12] [--width 480] [--loop N]
        av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
        av redact IN OUT.png|OUT.jpg|OUT.avif|OUT.webp --regions FILE.json [--factor N]
-       av probe IMAGE [--json]
+       av probe IMAGE|TAKE.vfl [--json]
        av help | av --help
        av --version
 
@@ -123,7 +125,13 @@ fn encode_alternative(
 fn main() -> ExitCode {
     buildinfo::exit_on_version!();
     let mut args = std::env::args_os().skip(1);
-    let command = args.next();
+    let mut command = args.next();
+    if command.as_deref() == Some(OsStr::new("--private")) {
+        // This is the standalone CLI, before any codec or progress threads.
+        // The caller and other processes retain their own creation masks.
+        unsafe { libc::umask(0o077) };
+        command = args.next();
+    }
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
         return usage_error("expected a subcommand");
     };

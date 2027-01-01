@@ -126,7 +126,7 @@ fn evaluate_inner(program: &Program) -> Result<Choice, String> {
             .await
         })
         .map_err(|_| "startup deadline exceeded".to_owned())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::runtime::in_file(e, &program.source, &program.path).to_string())?;
     let value = crate::runtime::to_json(&value).map_err(|e| e.to_string())?;
     let choice: Choice =
         serde_json::from_value(value).map_err(|e| format!("invalid startup result: {e}"))?;
@@ -215,6 +215,7 @@ mod tests {
             "return {mode:\"window\",context:[]}",
             "return {mode:\"headless\",context:{},commands:[],extra:true}",
             "return viu_terminal(\"create\",\"\",{})",
+            "return viu_video(\"play\",\"film\")",
             "exit(0)",
             // Refused before a child can run, including a disabled argv deadline.
             "return run_argv([\"sleep\",\"30\"],{timeout:0})",
