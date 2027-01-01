@@ -1,5 +1,18 @@
 # Queue controls
 
+Set `from_line` in standalone maild settings or the node's `maild` section.
+The default `log` warns once and continues if an immediate JMAP, authenticated
+SMTP or Bus submission claims a local From address the account cannot use.
+Choose `refuse` to reject it before delivery or queueing. Other values fail
+at startup. Use the account address or an enabled sender alias.
+
+The check covers every mailbox in every From field. Account and enabled alias
+domains count exactly. Active DKIM keys also cover child domains. Foreign
+addresses pass. If the domain list is unavailable, `log` warns and continues
+and `refuse` returns a temporary failure. An unreadable or missing From warns
+in either mode and leaves submission unchanged. Filter warnings by
+`rule=from_line`. The envelope sender must still be authorised in both modes.
+
 `remote_delivery: false` holds remote queue entries without consuming retry
 attempts. Local submission, local retries and mailbox access continue. It applies
 to every outbound SMTP destination, including address literals. The default is
@@ -45,8 +58,12 @@ row committed. The audit actor comes from the broker: `connection:ID` for the
 command line on this node, `account@node` for an admitted remote caller. It does
 not accept a caller-supplied audit actor.
 
-Cancellation waits for an active delivery attempt to finish. It cannot recall
-mail already handed to a recipient. A slow or hanging SMTP attempt can delay
+Cancellation waits for an active delivery attempt of the worker to finish. A
+row whose first local delivery is under way is refused at once: try again. So
+is a row whose mail is already in the recipient's mailbox or was redirected
+while its receipt was lost; the worker finishes that row. A copy that Sieve
+redirected to another local mailbox is not looked up there. Cancellation
+cannot recall mail already handed to a recipient. A slow or hanging SMTP attempt can delay
 the cancel response until that attempt finishes or times out. Bus dispatch is
 serial: while cancel waits, other maild Bus requests, including submit and Sieve
 operations, also wait. Pending recipient receipts become terminal `bounced`

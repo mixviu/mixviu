@@ -10,6 +10,7 @@
 //! draining across the upgrade.
 
 use std::{
+    collections::BTreeSet,
     os::unix::fs::MetadataExt,
     sync::{Arc, Mutex},
     time::Duration,
@@ -38,6 +39,7 @@ pub struct QueueEntry {
     pub last_error: Option<String>,
     pub local_account_id: Option<i32>,
     pub(crate) submitter: Option<String>,
+    pub(crate) submission_id: Option<String>,
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
@@ -65,6 +67,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
         last_error: row.get(7)?,
         local_account_id: row.get(8)?,
         submitter: row.get(9)?,
+        submission_id: row.get(10)?,
     })
 }
 
@@ -76,10 +79,14 @@ const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts
         JOIN accounts a ON a.id=s.account_id
         WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') AND s.authenticated=1
         LIMIT 1
+    ) END,
+    CASE WHEN local_account_id IS NOT NULL THEN (
+        SELECT d.submission_id FROM smtp_delivery d
+        WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred')
+        LIMIT 1
     ) END";
 
-// Serialise cancellation with one complete delivery attempt. Cancellation waits
-// for an active attempt; a successful cancellation guarantees no later send.
+// Serialise cancellation with worker attempts. Inline attempts never take this lock.
 pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // Empty string marks a valid remote literal; NULL means invalid, requiring a
@@ -153,11 +160,52 @@ pub async fn cancel(
         id > 0 && !actor.is_empty(),
         "positive id and actor required"
     );
+    let inline = db.inline_ids.clone();
+    let busy = move || {
+        anyhow::ensure!(
+            !first_attempts(&inline).contains(&id),
+            "queue entry {id} is being delivered now, try again"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    busy()?;
     let _delivery = DELIVERY_LOCK.lock().await;
     let conn = db.conn.clone();
     let root = store.mds().blobs_root();
     let actor = actor.to_string();
+    let mailboxes = store.clone();
     let cancelled = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let row: Option<(Option<i32>, i64, bool)> = {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            // Enqueue may have committed while we waited for the connection.
+            // A row that is here and not busy has its first attempt behind it,
+            // and the delivery lock keeps the worker away from it.
+            busy()?;
+            conn.query_row(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM smtp_delivery WHERE queue_id=?1
+                            AND target<>'' AND status IN ('queued','deferred'))
+                        THEN local_account_id END,
+                        COALESCE(unixepoch(created_at),0),
+                        EXISTS(SELECT 1 FROM scheduled_queue_payloads WHERE source_queue_id=?1)
+                 FROM smtp_queue WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        };
+        let Some((local, created, redirected)) = row else { return Ok(false); };
+        // A receipt can be lost after its copy was filed. Such a mail has
+        // arrived; the worker recognises the copy and settles the row. With
+        // the local receipt settled, what is left of the row can be cancelled.
+        // Neither database lock spans access to the other store.
+        let arrived = match local {
+            Some(account) => redirected || mailboxes.filed_from_queue(account, id, created)?,
+            None => false,
+        };
+        anyhow::ensure!(
+            !arrived,
+            "queue entry {id} has already been delivered, at least in part; the delivery worker finishes it"
+        );
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
         let payload: Option<(Option<String>,Option<String>)> = tx.query_row(
@@ -279,25 +327,90 @@ pub async fn enqueue_submission(
     enqueue_message(db, from_addr, to_addrs, blob_hash, Some(submission)).await
 }
 
-pub(crate) fn enqueue_local(
-    tx: &rusqlite::Transaction<'_>,
-    from_addr: &str,
-    recipient: &str,
-    target: &str,
-    account_id: i32,
-    blob_hash: BlobHash,
-    submission: Uuid,
-    error: &str,
-) -> Result<i64> {
-    enqueue_entry(
-        tx,
-        from_addr,
-        &[recipient.to_string()],
-        blob_hash,
-        Some(submission),
-        Some((account_id, target)),
-        Some(error),
-    )
+/// Taken after a panic too: every change is one insert or remove, and a guard
+/// that is dropped while unwinding must not stop the process.
+fn first_attempts(ids: &Mutex<BTreeSet<i64>>) -> std::sync::MutexGuard<'_, BTreeSet<i64>> {
+    ids.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Created inside the enqueue transaction and carried with the work across
+/// commit. Dropping an unfinished attempt hands its row back to the worker.
+pub(crate) struct FirstAttempt {
+    pub id: i64,
+    inline: Arc<Mutex<BTreeSet<i64>>>,
+    wake: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl FirstAttempt {
+    pub fn begin(db: &Db, id: i64) -> Self {
+        first_attempts(&db.inline_ids).insert(id);
+        Self {
+            id,
+            inline: db.inline_ids.clone(),
+            wake: Some(db.queue_wake.clone()),
+        }
+    }
+
+    pub fn delivered(&mut self) {
+        self.wake = None;
+    }
+}
+
+impl Drop for FirstAttempt {
+    fn drop(&mut self) {
+        first_attempts(&self.inline).remove(&self.id);
+        if let Some(wake) = &self.wake {
+            wake.notify_one();
+        }
+    }
+}
+
+pub(crate) async fn ready_after_inline(db: &Db, entry: &QueueEntry) -> Result<bool> {
+    if entry.local_account_id.is_none() || entry.attempts != 0 {
+        return Ok(true);
+    }
+    let id = entry.id;
+    let conn = db.conn.clone();
+    let inline = db.inline_ids.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if first_attempts(&inline).contains(&id) {
+            return Ok(false);
+        }
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM smtp_queue
+             WHERE id=?1 AND attempts=0 AND next_retry<=datetime('now'))",
+            [id],
+            |row| row.get(0),
+        )?)
+    })
+    .await?
+}
+
+pub(crate) async fn finish_inline(db: &Db, id: i64, reply: Option<&'static str>) -> Result<()> {
+    enqueue_transaction(db, move |tx| {
+        let (status, reply) = match reply {
+            Some(reply) => ("delivered", reply),
+            None => ("deferred", LOCAL_DEFERRED_REPLY),
+        };
+        tx.execute(
+            "UPDATE smtp_delivery SET status=?2,last_reply=?3,updated_at=datetime('now')
+             WHERE queue_id=?1 AND status='queued'",
+            params![id, status, reply],
+        )?;
+        if status == "delivered" {
+            tx.execute("DELETE FROM smtp_queue WHERE id=?1", [id])?;
+        } else {
+            tx.execute(
+                "UPDATE smtp_queue SET attempts=1,next_retry=datetime('now'),last_error=?2
+                 WHERE id=?1",
+                params![id, reply],
+            )?;
+        }
+        Ok(((), false))
+    })
+    .await
 }
 
 async fn enqueue_message(
@@ -310,7 +423,7 @@ async fn enqueue_message(
     let from_addr = from_addr.to_string();
     let to_addrs = to_addrs.to_vec();
     let (id, from_addr) = enqueue_transaction(db, move |tx| {
-        let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None, None)?;
+        let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None)?;
         Ok(((id, from_addr), true))
     })
     .await?;
@@ -355,7 +468,6 @@ pub(crate) fn enqueue_entry(
     blob_hash: BlobHash,
     submission: Option<Uuid>,
     local: Option<(i32, &str)>,
-    error: Option<&str>,
 ) -> Result<i64> {
     let blob_hash_hex = mds::blob::hex(&blob_hash);
     let retired_path: Option<String> = tx.query_row(
@@ -372,7 +484,6 @@ pub(crate) fn enqueue_entry(
         Some(&blob_hash_hex),
         submission,
         local,
-        error,
     )
 }
 
@@ -383,7 +494,7 @@ pub(crate) fn enqueue_scheduled(
     submission: Uuid,
     local: Option<(i32, &str)>,
 ) -> Result<i64> {
-    let id = insert_entry(tx, from, recipients, None, Some(submission), local, None)?;
+    let id = insert_entry(tx, from, recipients, None, Some(submission), local)?;
     tx.execute(
         "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
         params![id, submission.to_string()],
@@ -447,7 +558,7 @@ pub(crate) async fn enqueue_scheduled_redirect(
         {
             return Ok(((), false));
         }
-        let id = insert_entry(tx, &from, &to, None, None, None, None)?;
+        let id = insert_entry(tx, &from, &to, None, None, None)?;
         tx.execute(
             "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
             params![id, key.to_string()],
@@ -464,23 +575,25 @@ fn insert_entry(
     blob_hash_hex: Option<&str>,
     submission: Option<Uuid>,
     local: Option<(i32, &str)>,
-    error: Option<&str>,
 ) -> Result<i64> {
     let to_addrs_json = serde_json::to_string(to_addrs)?;
     tx.execute(
-            "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
-            params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
-        )?;
+        "INSERT INTO smtp_queue(from_addr,to_addrs,blob_hash,local_account_id)
+         VALUES(?1,?2,?3,?4)",
+        params![from_addr, to_addrs_json, blob_hash_hex, local.map(|l| l.0)],
+    )?;
     let id = tx.last_insert_rowid();
     for recipient in to_addrs {
         tx.execute(
-                "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
-                params![id,submission.map(|s| s.to_string()),recipient,local.map(|l| l.1).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
-            )?;
-        let domain = recipient_domain(recipient);
-        tx.execute(
-            "UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2",
-            params![id, recipient, domain],
+            "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,recipient_domain)
+             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
+            params![
+                id,
+                submission.map(|s| s.to_string()),
+                recipient,
+                local.map(|l| l.1).unwrap_or(""),
+                recipient_domain(recipient)
+            ],
         )?;
     }
     Ok(id)
@@ -560,6 +673,15 @@ pub async fn fetch_ready_for_delivery(
     limit: i64,
     local_domains: Option<Vec<String>>,
 ) -> Result<Vec<QueueEntry>> {
+    fetch_batch(conn, limit, local_domains, None).await
+}
+
+pub(crate) async fn fetch_batch(
+    conn: &Arc<Mutex<Connection>>,
+    limit: i64,
+    local_domains: Option<Vec<String>>,
+    inline: Option<Arc<Mutex<BTreeSet<i64>>>>,
+) -> Result<Vec<QueueEntry>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn
@@ -568,14 +690,19 @@ pub async fn fetch_ready_for_delivery(
         let sql = format!(
             "SELECT {SELECT_COLS} FROM smtp_queue \
              WHERE next_retry <= datetime('now') AND {DELIVERY_ELIGIBLE} \
-             ORDER BY next_retry LIMIT ?2"
+             ORDER BY next_retry LIMIT ?3"
         );
         let mut stmt = conn.prepare(&sql)?;
         let domains = local_domains
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let rows = stmt.query_map(params![domains, limit], row_to_entry)?;
+        // Snapshot under the connection lock so a new row cannot appear
+        // between reading the set and applying the exclusion before LIMIT.
+        let busy = inline
+            .map(|ids| serde_json::to_string(&*first_attempts(&ids)))
+            .transpose()?;
+        let rows = stmt.query_map(params![domains, busy, limit], row_to_entry)?;
         let entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     })
@@ -584,6 +711,7 @@ pub async fn fetch_ready_for_delivery(
 
 // Both scans must agree on which rows are actionable while remote mail is held.
 const DELIVERY_ELIGIBLE: &str = "attempts < 10 \
+    AND id NOT IN (SELECT value FROM json_each(?2)) \
     AND (?1 IS NULL OR EXISTS (SELECT 1 FROM smtp_delivery d \
         WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') \
         AND ((smtp_queue.local_account_id IS NOT NULL AND d.target<>'') \
@@ -591,10 +719,11 @@ const DELIVERY_ELIGIBLE: &str = "attempts < 10 \
              OR d.recipient_domain IN (SELECT value FROM json_each(?1)))))";
 
 pub(crate) async fn next_retry_delay(
-    conn: &Arc<Mutex<Connection>>,
+    db: &Db,
     local_domains: Option<Vec<String>>,
 ) -> Result<Option<Duration>> {
-    let conn = conn.clone();
+    let conn = db.conn.clone();
+    let inline = db.inline_ids.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
@@ -607,7 +736,9 @@ pub(crate) async fn next_retry_delay(
             "SELECT unixepoch(MIN(next_retry)) - unixepoch('now','subsec') \
              FROM smtp_queue WHERE next_retry IS NOT NULL AND {DELIVERY_ELIGIBLE}"
         );
-        let seconds: Option<f64> = conn.query_row(&sql, [domains], |row| row.get(0))?;
+        let busy = serde_json::to_string(&*first_attempts(&inline))?;
+        let seconds: Option<f64> =
+            conn.query_row(&sql, params![domains, busy], |row| row.get(0))?;
         Ok(seconds.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))))
     })
     .await?
@@ -775,6 +906,7 @@ pub(crate) const IO_REPLY: &str = "451 4.3.0 The message could not be read from 
 pub(crate) const IO_FAILED_REPLY: &str = "554 5.3.0 The message could not be read from the store";
 
 /// The same local delivery operation serves initial submission and queue retries.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn deliver_local(
     db: &crate::db::Db,
     store: &Arc<crate::mailstore::SqliteMailStore>,
@@ -782,6 +914,7 @@ pub(crate) async fn deliver_local(
     blob_hash: BlobHash,
     from: &str,
     to: &str,
+    attempt: crate::sieve::delivery::ScheduledAttempt,
     submitter: Option<super::inbound::LocalSubmitter<'_>>,
 ) -> Result<&'static str> {
     use mds::Mds;
@@ -790,7 +923,17 @@ pub(crate) async fn deliver_local(
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    deliver_local_bytes(db, store, &account, &data, from, to, None, submitter).await
+    deliver_local_bytes(
+        db,
+        store,
+        &account,
+        &data,
+        from,
+        to,
+        Some(attempt),
+        submitter,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1132,7 +1275,20 @@ mod cleanup_regressions {
             vec![fresh],
             "terminal local recipients must not starve fresh local work"
         );
-        deliver_local(&db, &store, 1, fresh_hash, "", "fresh@example.org", None).await?;
+        deliver_local(
+            &db,
+            &store,
+            1,
+            fresh_hash,
+            "",
+            "fresh@example.org",
+            crate::sieve::delivery::ScheduledAttempt::of_submission(
+                fresh,
+                ready[0].submission_id.as_deref().unwrap(),
+            ),
+            None,
+        )
+        .await?;
         recipient_result(
             &db.conn,
             fresh,

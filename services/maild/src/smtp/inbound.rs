@@ -1004,7 +1004,9 @@ pub async fn deliver(
 
 /// All From claims, including every member of every group and repeated field.
 /// Empty groups and display names are not mailbox claims.
-fn from_mailboxes<'a, 'x>(message: &'a mail_parser::Message<'x>) -> Vec<&'a mail_parser::Addr<'x>> {
+pub(crate) fn from_mailboxes<'a, 'x>(
+    message: &'a mail_parser::Message<'x>,
+) -> Vec<&'a mail_parser::Addr<'x>> {
     let mut mailboxes = Vec::new();
     for addresses in message.header_values("From").filter_map(|h| h.as_address()) {
         match addresses {
@@ -2595,7 +2597,7 @@ fn filter_auth(
 }
 
 /// Configured domains and explicitly opted-in subdomains. No DNS here.
-fn spf_domain(domain: &str) -> Option<String> {
+pub(crate) fn spf_domain(domain: &str) -> Option<String> {
     // A single trailing root dot spells the same DNS identity. Do not relax
     // SMTP address syntax or accept multiple trailing dots.
     super::envelope::dns_domain(domain.strip_suffix('.').unwrap_or(domain))
