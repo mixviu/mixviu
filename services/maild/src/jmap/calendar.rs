@@ -539,6 +539,11 @@ pub async fn event_set(
                 continue;
             }
             let Ok(id) = id_str.parse::<Uuid>() else {
+                #[cfg(test)]
+                {
+                    use super::state_write::{Point, pause};
+                    pause(Point::InvalidEventId).await;
+                }
                 continue;
             };
             let patch = patch.clone();

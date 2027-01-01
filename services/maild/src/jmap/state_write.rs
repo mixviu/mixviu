@@ -1,8 +1,60 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::*;
-use crate::jmap::{calendar, submission::scheduled::tests::fixture};
+use super::submission::scheduled::tests::{draft, fixture};
+use super::{AppState, calendar, mutation::call, types::JmapMethodError};
+use crate::mailstore::MailStore;
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Notify;
 
 const METHOD: &str = "CalendarEvent/set";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Point {
+    BeforeWrite,
+    InvalidEventId,
+    BeforeEmailDestroy,
+}
+
+// Scope the pause to the request under test. The intervening client's
+// request and other tests can run the same code without pausing.
+tokio::task_local! {
+    static PAUSE: (Point, Arc<Notify>, Arc<Notify>);
+}
+
+pub(super) async fn pause(point: Point) {
+    if let Ok((at, reached, resume)) = PAUSE.try_with(Clone::clone)
+        && point == at
+    {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
+pub(super) async fn call_with_write(
+    state: &AppState,
+    method: &str,
+    args: Value,
+    point: Point,
+    write: impl Future<Output = ()>,
+) -> Result<(Value, Option<(String, Value)>)> {
+    let reached = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let mut ids = HashMap::new();
+    let request = PAUSE.scope(
+        (point, reached.clone(), resume.clone()),
+        call(state, 1, method, args, &mut ids),
+    );
+    tokio::pin!(request);
+    tokio::select! {
+        result = &mut request => panic!("request finished before {point:?}: {result:?}"),
+        _ = reached.notified() => {}
+    }
+    write.await;
+    resume.notify_one();
+    request.await
+}
 
 async fn events(state: &AppState) -> (String, String, Value) {
     let db = &state.db;
@@ -24,14 +76,14 @@ async fn read(state: &AppState, id: &str) -> Value {
         .unwrap()
 }
 
-async fn intervening_edit(work: impl FnOnce(&str) -> Value) {
+async fn intervening_edit(point: Point, work: impl FnOnce(&str) -> Value) {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let (id, _, old) = events(state).await;
     let mut args = work(&id);
     args["ifInState"] = old.clone();
     let mut latest = Value::Null;
-    let result = call_inner(state, 1, METHOD, args, &mut HashMap::new(), async {
+    let result = call_with_write(state, METHOD, args, point, async {
         let edit = json!({"update":{&id:{"title":"Other"}}});
         let reply = calendar::event_set(&state.db, 1, edit).await.unwrap();
         assert_eq!(reply["updated"], json!({&id:null}));
@@ -51,17 +103,67 @@ async fn intervening_edit(work: impl FnOnce(&str) -> Value) {
 
 #[tokio::test]
 async fn single_create_rejects_intervening_write() {
-    intervening_edit(|_| json!({"create":{"a":{"item":{"kind":"todo","title":"Ours"}}}})).await;
+    intervening_edit(Point::BeforeWrite, |_| {
+        json!({"create":{"a":{"item":{"kind":"todo","title":"Ours"}}}})
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn update_rejects_intervening_write() {
-    intervening_edit(|id| json!({"update":{id:{"title":"Ours"}}})).await;
+    intervening_edit(Point::BeforeWrite, |id| {
+        json!({"update":{id:{"title":"Ours"}}})
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn refused_first_update_keeps_state_check_for_second() {
+    // The malformed key comes first in both insertion and lexical order.
+    intervening_edit(Point::InvalidEventId, |id| {
+        json!({"update":{"!bad":{},id:{"title":"Ours"}}})
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn destroy_rejects_intervening_write() {
-    intervening_edit(|id| json!({"destroy":[id]})).await;
+    intervening_edit(Point::BeforeWrite, |id| json!({"destroy":[id]})).await;
+}
+
+#[tokio::test]
+async fn draft_destroy_checks_state_after_handler_read() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let store = &state.mailstore;
+    let id = draft(state);
+    let old = store.email_state(1).unwrap();
+    let args = json!({"ifInState":old.to_string(),"destroy":[id.0]});
+    let seen = mds::Flags(mds::Flags::SEEN);
+    let mut latest = old;
+    let result = call_with_write(state, "Email/set", args, Point::BeforeEmailDestroy, async {
+        store.set_keywords(1, id, seen, mds::Tags::new()).unwrap();
+        latest = store.email_state(1).unwrap();
+    })
+    .await;
+    assert_ne!(old, latest);
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+        "stateMismatch"
+    );
+    assert_eq!(store.email_state(1).unwrap(), latest);
+    assert_eq!(store.get_email(1, id).unwrap().keywords, seen);
+
+    let other = draft(state);
+    let old = store.email_state(1).unwrap().to_string();
+    let args = json!({"ifInState":old,"destroy":[id.0,other.0]});
+    let (reply, _) = call(state, 1, "Email/set", args, &mut HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(reply["oldState"], old);
+    assert_eq!(reply["newState"], store.email_state(1).unwrap().to_string());
+    assert_eq!(reply["destroyed"], json!([id.0, other.0]));
 }
 
 async fn matching(state: &AppState, old: Value, mut args: Value) -> Value {

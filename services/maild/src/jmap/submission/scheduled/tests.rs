@@ -53,7 +53,7 @@ pub(in crate::jmap) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
     (dir, built)
 }
 
-pub(super) fn draft(state: &AppState) -> ItemId {
+pub(in crate::jmap) fn draft(state: &AppState) -> ItemId {
     let store = &state.mailstore;
     let drafts = store
         .mailbox_by_role(1, MailboxRole::Drafts)
@@ -123,6 +123,8 @@ fn execute(state: &AppState, sql: &str) {
 
 #[tokio::test]
 async fn cancel_rejects_intervening_write() {
+    use crate::jmap::state_write::{Point, call_with_write};
+
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let new_hold = || request(draft(state), "600", &["bob@example.com"]);
@@ -132,12 +134,11 @@ async fn cancel_rejects_intervening_write() {
         .unwrap();
     let mut other = String::new();
     let mut latest = String::new();
-    let result = crate::jmap::mutation::call_inner(
+    let result = call_with_write(
         state,
-        1,
         "EmailSubmission/set",
         json!({"ifInState":old,"update":{&id:{"undoStatus":"canceled"}}}),
-        &mut HashMap::new(),
+        Point::BeforeWrite,
         async {
             other = hold(state, new_hold()).await.0;
             latest = changelog::current_state(&state.db.conn, 1, KIND)

@@ -2434,6 +2434,11 @@ pub async fn set(
 
     // ---- destroy ----
     if let Some(destroy) = args.get("destroy").and_then(|v| v.as_array()) {
+        #[cfg(test)]
+        {
+            use super::state_write::{Point, pause};
+            pause(Point::BeforeEmailDestroy).await;
+        }
         for id_val in destroy {
             let Some(id_str) = id_val.as_str() else {
                 continue;

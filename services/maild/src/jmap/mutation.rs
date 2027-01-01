@@ -5,35 +5,12 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-#[cfg(test)]
-mod state_write;
-
 pub(super) async fn call(
-    state: &AppState,
-    account: i32,
-    method: &str,
-    args: Value,
-    ids: &mut HashMap<String, String>,
-) -> Result<(Value, Option<(String, Value)>)> {
-    call_inner(
-        state,
-        account,
-        method,
-        args,
-        ids,
-        #[cfg(test)]
-        std::future::ready(()),
-    )
-    .await
-}
-
-pub(super) async fn call_inner(
     state: &AppState,
     account: i32,
     method: &str,
     mut args: Value,
     ids: &mut HashMap<String, String>,
-    #[cfg(test)] after_check: impl Future<Output = ()>,
 ) -> Result<(Value, Option<(String, Value)>)> {
     // These methods validate the signed-in account themselves. Item/query
     // includes a recovery hint and Account/set edits a scalar account setting.
@@ -158,12 +135,6 @@ pub(super) async fn call_inner(
         }
         .into());
     }
-    #[cfg(test)]
-    after_check.await;
-    // Count the original work before scheduled submissions consume any of it.
-    // Each create runs separately, updates and destroys each run as a batch.
-    let stages =
-        creates.len() + usize::from(!updates.is_empty()) + usize::from(!destroys.is_empty());
     if method == "EmailSubmission/set" && !updates.is_empty() {
         let scheduled_keys: Vec<_> = creates
             .iter()
@@ -214,10 +185,18 @@ pub(super) async fn call_inner(
             merge(&mut response, result);
         }
     }
-    // A sole write stage gets the original precondition. Only handlers that
-    // compare inside the write transaction close the race with another client.
-    // Multiple stages rely on the initial check because our own first write
-    // can advance the state. Keep the initial oldState and merge each newState.
+    #[cfg(test)]
+    {
+        use super::state_write::{Point, pause};
+        pause(Point::BeforeWrite).await;
+    }
+    // Count the original work, including entries consumed by scheduled holds.
+    // Each create runs separately. Only a sole stage can recheck ifInState
+    // without rejecting our own earlier writes. Atomicity depends on the
+    // handler checking inside its transaction. Mixed calls can interleave.
+    let stages = args["create"].as_object().map_or(0, Map::len)
+        + usize::from(args["update"].as_object().is_some_and(|m| !m.is_empty()))
+        + usize::from(!destroys.is_empty());
     if stages > 1 {
         base.as_object_mut().unwrap().remove("ifInState");
     }
