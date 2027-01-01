@@ -363,7 +363,10 @@ end
 fn changed($number = nil, $closed = nil)
   if not $S.ready then return end
   for $key in keys($S.open)
-    if $S.open[$key].closed != true and ($number == nil or $S.open[$key].id == $number) then
+    -- The answer to a sending can get lost; then only the request is known.
+    $mine = $S.open[$key].id == $number or ($S.open[$key].id == nil and $closed != nil and $S.open[$key].request == $closed)
+    if $S.open[$key].closed != true and ($number == nil or $mine) then
+      if $mine then $S.open[$key].id = $number end
       $S.open[$key].unsure = true
       $S.open[$key].asked = false
       -- After a loss notifyd counts from 1 again: the request tells whose card it was.

@@ -83,4 +83,10 @@ $many.a.shown[keys($two.shown)[0]] = "quiet"
 $next = $c.plan($many, delete($full.want, $key))
 assert($next.want.rest.post.summary == "2 more alarms" and $next.close[0] == "rest")
 assert($next.want[$full.want.rest.members[0]].post.actions[0].id == "seen")
+$closed = {rest: {closed: true, post: $full.want.rest.post, members: $full.want.rest.members}}
+$hidden = $c.plan({a: $two, b: $two, c: $two}, merge(delete($full.want, "rest"), $closed))
+assert($hidden.want.rest.post == nil and not contains($hidden.close, "rest"))
+$closed.rest.members[0] = "a/another"
+$back = $c.plan({a: $two, b: $two, c: $two}, merge(delete($full.want, "rest"), $closed))
+assert($back.want.rest.post.summary == "3 more alarms" and contains($back.close, "rest"))
 print("PASS alarm snapshots, local text, pending reads and desk slots")

@@ -14,7 +14,8 @@ closed. The listener uses the same session environment and the same private
 ringing counts. `alarms.list` gives the last known ringing rows to the local
 owner. Dismissing a card only silences it here. Seen marks it on the server.
 Dismissing the card that counts further alarms silences none of them: they
-get a card of their own when there is room, and another count shows again.
+get a card of their own when there is room, and the count shows again when
+it changes or another alarm is behind it.
 notifyd settles a button immediately, so a failed mark gets a replacement
 card with the error and a fresh Seen button.
 

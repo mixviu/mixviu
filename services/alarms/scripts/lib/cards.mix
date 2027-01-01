@@ -122,7 +122,9 @@ fn plan($accounts, $open, $slots = 3)
   if len($rest) > 0 then $want.rest = {members: $rest, post: total(len($rest), " more alarm", $more)} end
   $close = []
   for $key in keys($open)
-    if $want[$key] == nil or (contains(["old", "rest"], $key) and not deep_eq($open[$key].post, $want[$key].post)) then
+    -- A count that was closed stays away only for the alarms it stood for.
+    $new = $open[$key].closed == true and any(($want[$key] ?? {}).members ?? [], fn($m) = not contains($open[$key].members, $m))
+    if $want[$key] == nil or (contains(["old", "rest"], $key) and ($new or not deep_eq($open[$key].post, $want[$key].post))) then
       push($close, $key)
     else
       $want[$key].post = nil

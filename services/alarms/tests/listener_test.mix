@@ -230,6 +230,9 @@ try
   sleep(0.3)
   check(not any(notes(), fn($n) = $n.summary == "1 more alarm"), "Clear all clears the count")
   check(len(notes()) == 3, "and leaves the cards with a button")
+  $carded = map(notes(), fn($n) = $n.summary)
+  control({list: concat(filter($four, fn($r) = contains($carded, $r.title)), [merge($row, {id: "f", title: "f"})])})
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "1 more alarm"), "another alarm behind the same count shows it again")
   set_accounts([])
   until_ok(fn() = status().id == nil and control({check: true}).closed, "removed")
   $file = $home .. "/mix/alarms/state.json"
