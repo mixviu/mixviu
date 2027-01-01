@@ -684,7 +684,11 @@ caption: {widget:text, text:Details}
             check(over, "over", "inner");
             let (_, context) = click(inner, egui::PointerButton::Secondary);
             check(context, menu, owner);
-            check(pass(vec![egui::Event::PointerMoved(outer)]), "away", "inner");
+            check(
+                pass(vec![egui::Event::PointerMoved(outer)]),
+                "away",
+                "inner",
+            );
         }
     }
 }
