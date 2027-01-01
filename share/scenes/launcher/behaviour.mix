@@ -10,7 +10,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", asked: 0, asks: 0, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
-  listed: false, open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
+  listed: false, shown: false, unread: "reading", open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
@@ -36,9 +36,13 @@ fn new_series()
   $state.retry = {series: $state.retry.series + 1, tries: 0, waiting: false}
 end
 
+-- However an opening is found, the panel may still show an older text.
 fn set_open($open)
-  if $open != $state.open then new_series() end
+  if $open == $state.open then return end
+  new_series()
   $state.open = $open
+  $state.unread = "reading"
+  if $open and not $state.shown then publish_view() end
 end
 
 -- What was lost before a gap can be a new icon theme, a program or the opening
@@ -146,10 +150,11 @@ fn listed_entries()
 end
 
 -- Until a list has arrived, no app in it is no news of what is installed.
+-- `unread` is what came of the last read, so it holds while the next one runs.
 fn unread_text()
-  if $state.retry.tries == 0 then return "Reading the list of apps…" end
-  if $state.retry.waiting or $state.retry.tries < 4 then return "Could not read the list of apps. Trying again…" end
-  return "Could not read the list of apps. Close this panel and open it to try again."
+  if $state.unread == "again" then return "Could not read the list of apps. Trying again…" end
+  if $state.unread == "over" then return "Could not read the list of apps. Close this panel and open it to try again." end
+  return "Reading the list of apps…"
 end
 
 fn model()
@@ -247,7 +252,11 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   read_again(not $got.ok or $got.value.missed)
   if not $got.ok then
-    if not $state.listed then publish_view() end
+    -- A closed panel gets its text when it opens.
+    if $state.open then
+      $state.unread = if $state.retry.waiting then "again" else "over" end
+      if not $state.shown then publish_view() end
+    end
     return $got
   end
   $state.entries = $got.value.entries
@@ -258,7 +267,9 @@ fn refresh()
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
-  return publish_view()
+  $out = publish_view()
+  if $out.ok then $state.shown = true end
+  return $out
 end
 
 fn checkable()
@@ -622,10 +633,7 @@ on scenes.changed
     $state.query = ""
     publish_view()
   end
-  if $opened then
-    if not $state.listed then publish_view() end
-    schedule()
-  end
+  if $opened then schedule() end
 end
 on releases.changed
   heard($event)
