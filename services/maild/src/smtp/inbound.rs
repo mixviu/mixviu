@@ -1192,7 +1192,11 @@ fn external_method(
         // Each h= occurrence covers one field, from the bottom up. Require
         // absent fields too, so an unsigned recipient cannot be added later.
         ["From", "To", "Cc"].into_iter().all(|name| {
-            signature.signed_headers.iter().filter(|h| h.eq_ignore_ascii_case(name)).count()
+            signature
+                .signed_headers
+                .iter()
+                .filter(|h| h.eq_ignore_ascii_case(name))
+                .count()
                 >= message.header_values(name).count().max(1)
         })
     })

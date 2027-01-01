@@ -1062,7 +1062,8 @@ mod tests {
              PRAGMA user_version = 10;
              INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
              INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.com');",
-        ).unwrap();
+        )
+        .unwrap();
         apply_data_migrations(&mut conn).unwrap();
         let proof: Option<String> = conn.query_row(
             "SELECT verified_from FROM mail_envelopes WHERE item_id='i1' AND from_addr='old@example.com'",

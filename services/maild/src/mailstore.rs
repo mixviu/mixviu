@@ -4441,87 +4441,90 @@ impl MailStore for SqliteMailStore {
             mailbox_ids.push(cid);
         }
 
-        let (envelope, verified_from) =
-            self.mds
-                .with_set_tx(&set, |tx| {
-                    let row = tx
-                        .tx()
-                        .query_row(
-                            "SELECT from_addr, to_addrs, cc_addrs, bcc_addrs, \
+        let (envelope, verified_from) = self
+            .mds
+            .with_set_tx(&set, |tx| {
+                let row = tx
+                    .tx()
+                    .query_row(
+                        "SELECT from_addr, to_addrs, cc_addrs, bcc_addrs, \
                                 reply_to_addrs, subject, date_ts, message_id, verified_from \
                          FROM mail_envelopes WHERE item_id = ?1",
-                            params![id.0.to_string()],
-                            |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, String>(2)?,
-                                    r.get::<_, String>(3)?,
-                                    r.get::<_, String>(4)?,
-                                    r.get::<_, String>(5)?,
-                                    r.get::<_, i64>(6)?,
-                                    r.get::<_, Option<String>>(7)?,
-                                    r.get::<_, Option<String>>(8)?,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(|e| mds::Error::Other(format!("read mail_envelopes: {e}")))?;
-                    let (
-                        from,
-                        to_json,
-                        cc_json,
-                        bcc_json,
-                        reply_to_json,
-                        subject,
-                        date_ts,
-                        message_id,
-                        verified_from,
-                    ) = match row {
-                        Some(t) => t,
-                        None => {
-                            // Pre-shaped sentinel — the trait-level mapper
-                            // below recognises this prefix and forwards it
-                            // to the JMAP layer untouched.
-                            return Err(mds::Error::Other(format!(
-                                "email envelope missing: {id}",
-                                id = id.0
-                            )));
-                        }
-                    };
-                    let parse_addr_array =
-                        |label: &str, json: &str| -> Result<Vec<String>, mds::Error> {
-                            serde_json::from_str(json).map_err(|e| {
-                                mds::Error::Other(format!(
-                                    "mail_envelopes.{label} is not a JSON array: {e}"
-                                ))
-                            })
-                        };
-                    let to = parse_addr_array("to_addrs", &to_json)?;
-                    let cc = parse_addr_array("cc_addrs", &cc_json)?;
-                    let bcc = parse_addr_array("bcc_addrs", &bcc_json)?;
-                    let reply_to = parse_addr_array("reply_to_addrs", &reply_to_json)?;
-                    let envelope = EmailEnvelope {
-                        from,
-                        to,
-                        cc,
-                        bcc,
-                        reply_to,
-                        subject,
-                        date: date_ts,
-                        message_id,
-                    };
-                    Ok((envelope, verified_from))
-                })
-                .map_err(|e| match e {
-                    mds::Error::Other(s) if s.starts_with("email envelope missing") => {
-                        anyhow!(s)
+                        params![id.0.to_string()],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, String>(5)?,
+                                r.get::<_, i64>(6)?,
+                                r.get::<_, Option<String>>(7)?,
+                                r.get::<_, Option<String>>(8)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| mds::Error::Other(format!("read mail_envelopes: {e}")))?;
+                let (
+                    from,
+                    to_json,
+                    cc_json,
+                    bcc_json,
+                    reply_to_json,
+                    subject,
+                    date_ts,
+                    message_id,
+                    verified_from,
+                ) = match row {
+                    Some(t) => t,
+                    None => {
+                        // Pre-shaped sentinel — the trait-level mapper
+                        // below recognises this prefix and forwards it
+                        // to the JMAP layer untouched.
+                        return Err(mds::Error::Other(format!(
+                            "email envelope missing: {id}",
+                            id = id.0
+                        )));
                     }
-                    other => anyhow!(other),
-                })?;
+                };
+                let parse_addr_array =
+                    |label: &str, json: &str| -> Result<Vec<String>, mds::Error> {
+                        serde_json::from_str(json).map_err(|e| {
+                            mds::Error::Other(format!(
+                                "mail_envelopes.{label} is not a JSON array: {e}"
+                            ))
+                        })
+                    };
+                let to = parse_addr_array("to_addrs", &to_json)?;
+                let cc = parse_addr_array("cc_addrs", &cc_json)?;
+                let bcc = parse_addr_array("bcc_addrs", &bcc_json)?;
+                let reply_to = parse_addr_array("reply_to_addrs", &reply_to_json)?;
+                let envelope = EmailEnvelope {
+                    from,
+                    to,
+                    cc,
+                    bcc,
+                    reply_to,
+                    subject,
+                    date: date_ts,
+                    message_id,
+                };
+                Ok((envelope, verified_from))
+            })
+            .map_err(|e| match e {
+                mds::Error::Other(s) if s.starts_with("email envelope missing") => {
+                    anyhow!(s)
+                }
+                other => anyhow!(other),
+            })?;
 
         Ok(EmailRecord {
-            verified_from: verified_from.as_deref().map(serde_json::from_str).transpose()?,
+            verified_from: verified_from
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
             id,
             blob_hash: meta.blob_hash,
             size_bytes: meta.size_bytes,

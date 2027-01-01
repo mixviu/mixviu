@@ -442,7 +442,8 @@ async fn deliver_inner(
             vec![(delivery.default_mailbox, Flags(0), Tags::new())]
         }
     };
-    let verified_from = crate::smtp::inbound::verified_from(delivery.data, delivery.routing, submitter).await;
+    let verified_from =
+        crate::smtp::inbound::verified_from(delivery.data, delivery.routing, submitter).await;
     let mut first = None;
     for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global
@@ -473,7 +474,9 @@ async fn deliver_inner(
                 key: uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes()),
                 owner: crate::mailstore::FilingOwner::Queue(attempt.source),
             });
-            Ok(ms.append_delivery(id, target, message, filing, verified_from.as_ref())?.0)
+            Ok(ms
+                .append_delivery(id, target, message, filing, verified_from.as_ref())?
+                .0)
         })
         .await?;
         match item {

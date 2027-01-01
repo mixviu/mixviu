@@ -569,10 +569,14 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             None
         };
         if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
-            let submitter = entry.submitter.as_deref().map(|email| super::inbound::LocalSubmitter {
-                email,
-                aliases: &state.aliases_runtime,
-            });
+            let submitter =
+                entry
+                    .submitter
+                    .as_deref()
+                    .map(|email| super::inbound::LocalSubmitter {
+                        email,
+                        aliases: &state.aliases_runtime,
+                    });
             let result = if let Some(data) = &scheduled {
                 match db::account::get_by_id(&state.db.conn, account_id).await? {
                     Some(account) => {

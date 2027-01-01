@@ -320,7 +320,10 @@ mod tests {
         assert_eq!(aggregate.signatures.len(), 1);
         assert_eq!(aggregate.signatures[0].result, DkimSignatureOutcome::Pass);
         assert_eq!(
-            aggregate.signatures[0].signed_headers.join(":").to_ascii_lowercase(),
+            aggregate.signatures[0]
+                .signed_headers
+                .join(":")
+                .to_ascii_lowercase(),
             "date:subject:to:from:from"
         );
     }

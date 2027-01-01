@@ -1761,7 +1761,10 @@ pub async fn set(
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
             if entry.get(VERIFIED_FROM).is_some() {
-                not_created.insert(client_id.clone(), classify_create_error(&invalid_property(VERIFIED_FROM)));
+                not_created.insert(
+                    client_id.clone(),
+                    classify_create_error(&invalid_property(VERIFIED_FROM)),
+                );
                 continue;
             }
             if entry.get(super::chat::PROPERTY).is_some() {
@@ -1798,14 +1801,20 @@ pub async fn set(
     // ---- update ----
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            if patch.as_object().is_some_and(|obj| obj.keys().any(|key| {
-                let path = key.replace("~1", "/");
-                path.strip_prefix(VERIFIED_FROM).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })) {
-                not_updated.insert(id_str.clone(), SetError {
-                    error_type: "invalidProperties".into(),
-                    description: Some(format!("{VERIFIED_FROM} is set by the server")),
-                });
+            if patch.as_object().is_some_and(|obj| {
+                obj.keys().any(|key| {
+                    let path = key.replace("~1", "/");
+                    path.strip_prefix(VERIFIED_FROM)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            }) {
+                not_updated.insert(
+                    id_str.clone(),
+                    SetError {
+                        error_type: "invalidProperties".into(),
+                        description: Some(format!("{VERIFIED_FROM} is set by the server")),
+                    },
+                );
                 continue;
             }
             let Ok(item_uuid) = id_str.parse::<Uuid>() else {
@@ -3186,7 +3195,10 @@ pub async fn import(
     let mut not_created = serde_json::Map::new();
     for (creation_id, entry) in emails {
         if entry.get(VERIFIED_FROM).is_some() {
-            not_created.insert(creation_id.clone(), classify_create_error(&invalid_property(VERIFIED_FROM)));
+            not_created.insert(
+                creation_id.clone(),
+                classify_create_error(&invalid_property(VERIFIED_FROM)),
+            );
             continue;
         }
         let result = create_from_blob(db, mailstore, account_id, entry, true).await;

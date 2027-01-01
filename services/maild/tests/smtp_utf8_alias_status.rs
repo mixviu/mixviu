@@ -290,17 +290,39 @@ async fn verified_from_checks_smtp_author_and_survives_redirect_copy_and_move() 
     account(&built, "alice@example.com").await?;
     let bob = account(&built, "bob@example.com").await?;
     let carol = account(&built, "carol@example.com").await?;
-    alias(&built, "team@example.com", &["alice@example.com"], Version::zero()).await?;
+    alias(
+        &built,
+        "team@example.com",
+        &["alice@example.com"],
+        Version::zero(),
+    )
+    .await?;
     let state = &built.app_state;
     let ms = &state.mailstore;
-    maild::sieve::store::put(&state.db, bob, "forward", r#"keep; redirect "carol@example.com";"#, None).await?;
+    maild::sieve::store::put(
+        &state.db,
+        bob,
+        "forward",
+        r#"keep; redirect "carol@example.com";"#,
+        None,
+    )
+    .await?;
     maild::sieve::store::activate(&state.db, bob, "forward").await?;
     let mut io = authenticated(&built, &tls, "alice@example.com").await?;
-    for author in ["TEAM@EXAMPLE.COM", "carol@example.com", "alice@example.com, team@example.com"] {
+    for author in [
+        "TEAM@EXAMPLE.COM",
+        "carol@example.com",
+        "alice@example.com, team@example.com",
+    ] {
         command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
         command(&mut io, "RCPT TO:<bob@example.com>", "250").await?;
         command(&mut io, "DATA", "354").await?;
-        command(&mut io, &format!("From: {author}\r\nTo: bob@example.com\r\nSubject: test\r\n\r\nBody\r\n."), "250").await?;
+        command(
+            &mut io,
+            &format!("From: {author}\r\nTo: bob@example.com\r\nSubject: test\r\n\r\nBody\r\n."),
+            "250",
+        )
+        .await?;
     }
     for account in [bob, carol] {
         let inbox = ms.mailbox_by_role(account, MailboxRole::Inbox)?.unwrap();
@@ -320,7 +342,10 @@ async fn verified_from_checks_smtp_author_and_survives_redirect_copy_and_move() 
         let archive = ms.mailbox_by_role(account, MailboxRole::Archive)?.unwrap();
         let trash = ms.mailbox_by_role(account, MailboxRole::Trash)?.unwrap();
         ms.copy_message(account, id, inbox, archive, "copy", false)?;
-        assert_eq!(ms.get_email(account, id)?.verified_from.as_ref(), Some(&proof));
+        assert_eq!(
+            ms.get_email(account, id)?.verified_from.as_ref(),
+            Some(&proof)
+        );
         ms.move_message(account, id, archive, trash, mds::Flags(0), "move")?;
         assert_eq!(ms.get_email(account, id)?.verified_from, Some(proof));
     }
@@ -352,7 +377,15 @@ async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()>
     );
     let bus = status(&built, id).await?;
     assert_eq!(bus["recipients"][0]["last_smtp_reply"], reply);
-    ms.update_mailbox(bob, inbox, None, None, Some(Some(MailboxRole::Inbox)), None, None)?;
+    ms.update_mailbox(
+        bob,
+        inbox,
+        None,
+        None,
+        Some(Some(MailboxRole::Inbox)),
+        None,
+        None,
+    )?;
     maild::smtp::queue::flush(&built.app_state.db).await?;
     wait_delivered(&built, id).await?;
     let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;

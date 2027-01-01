@@ -313,8 +313,15 @@ async fn create_submission(
                     aliases: aliases_runtime,
                 };
                 let result = queue::deliver_local(
-                    db, mailstore, account.id, blob_hash, &from_addr, &addr, Some(submitter),
-                ).await;
+                    db,
+                    mailstore,
+                    account.id,
+                    blob_hash,
+                    &from_addr,
+                    &addr,
+                    Some(submitter),
+                )
+                .await;
                 entry.insert((result, None));
             }
             local_receipts.push((addr.clone(), account));
