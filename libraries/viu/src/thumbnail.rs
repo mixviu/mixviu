@@ -7,7 +7,7 @@
 //! thumbnail path.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 /// The decoder's ceiling on memory (pixels, ICC and other chunks together):
@@ -82,18 +82,18 @@ impl<T> DecodeReply for Result<T, String> {
 }
 
 /// One request: its identity (unique per decoder), the caller's key, the
-/// cache entry, and the context to repaint.
-type Request<K> = (u64, K, PathBuf, egui::Context);
+/// decode operation, and the context to repaint.
+type Request<K, T> = (u64, K, Box<dyn FnOnce() -> T + Send>, egui::Context);
 
 /// What the decoder thread waits on: the requests it will take next, in
 /// order, and whether its owner is gone.
-struct Inbox<K> {
-    requests: VecDeque<Request<K>>,
+struct Inbox<K, T> {
+    requests: VecDeque<Request<K, T>>,
     closed: bool,
 }
 
-struct Shared<K> {
-    inbox: Mutex<Inbox<K>>,
+struct Shared<K, T> {
+    inbox: Mutex<Inbox<K, T>>,
     ready: Condvar,
 }
 
@@ -103,7 +103,7 @@ struct Shared<K> {
 /// shows many asks with [`Decoder::ask`]. Each finished decode repaints the
 /// context it was asked with.
 pub struct Decoder<K, T = Option<egui::ColorImage>> {
-    shared: Arc<Shared<K>>,
+    shared: Arc<Shared<K, T>>,
     tx: mpsc::Sender<(u64, Decoded<K, T>)>,
     rx: mpsc::Receiver<(u64, Decoded<K, T>)>,
     /// The thread's name.
@@ -165,6 +165,18 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
     /// requests. Already outstanding (asked, or decoded and not yet taken):
     /// nothing. `false` when the thread cannot be started.
     pub fn ask(&mut self, key: &K, path: &Path, ctx: &egui::Context) -> bool {
+        let decode = self.decode;
+        let path = path.to_owned();
+        self.ask_with(key, ctx, move || decode(&path))
+    }
+
+    /// Retained sources can supply the decode directly, without reopening a file.
+    pub(crate) fn ask_with(
+        &mut self,
+        key: &K,
+        ctx: &egui::Context,
+        decode: impl FnOnce() -> T + Send + 'static,
+    ) -> bool {
         self.collect();
         if self.outstanding(key) {
             return true;
@@ -181,7 +193,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
         let mut inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
         inbox
             .requests
-            .push_back((id, key.clone(), path.to_owned(), ctx.clone()));
+            .push_back((id, key.clone(), Box::new(decode), ctx.clone()));
         drop(inbox);
         self.shared.ready.notify_one();
         true
@@ -190,11 +202,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
     /// Ask for `key` alone: every other key's request or unclaimed decode
     /// is withdrawn; `key`'s own, asked or done, is kept.
     pub fn replace(&mut self, key: &K, path: &Path, ctx: &egui::Context) -> bool {
-        self.asked.retain(|(k, _)| k == key);
-        self.done.retain(|(k, _)| k == key);
-        let mut inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
-        inbox.requests.retain(|(_, k, _, _)| k == key);
-        drop(inbox);
+        self.retain_if(|k| k == key);
         self.ask(key, path, ctx)
     }
 
@@ -208,10 +216,18 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
         inbox.requests.clear();
     }
     pub fn retain(&mut self, keys: &[K]) {
-        self.asked.retain(|(key, _)| keys.contains(key));
-        self.done.retain(|(key, _)| keys.contains(key));
+        self.retain_if(|key| keys.contains(key));
+    }
+
+    pub(crate) fn withdraw(&mut self, key: &K) {
+        self.retain_if(|k| k != key);
+    }
+
+    fn retain_if(&mut self, keep: impl Fn(&K) -> bool) {
+        self.asked.retain(|(key, _)| keep(key));
+        self.done.retain(|(key, _)| keep(key));
         let mut inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
-        inbox.requests.retain(|(_, key, _, _)| keys.contains(key));
+        inbox.requests.retain(|(_, key, _, _)| keep(key));
     }
 
     /// The decode of `key`, once it is done.
@@ -234,17 +250,30 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
 
     /// Move arrived decodes into `done`: only answers to a request still
     /// asked, which is then answered (no longer asked).
-    fn collect(&mut self) {
+    pub(crate) fn collect(&mut self) {
         while let Ok((id, decoded)) = self.rx.try_recv() {
-            if let Some(at) = self
-                .asked
-                .iter()
-                .position(|(k, asked)| *asked == id && *k == decoded.0)
-            {
-                self.asked.swap_remove(at);
-                self.done.push(decoded);
-            }
+            self.accept(id, decoded);
         }
+    }
+
+    fn accept(&mut self, id: u64, decoded: Decoded<K, T>) {
+        if let Some(at) = self
+            .asked
+            .iter()
+            .position(|(k, asked)| *asked == id && *k == decoded.0)
+        {
+            self.asked.swap_remove(at);
+            self.done.push(decoded);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_reply(&mut self) {
+        let (id, decoded) = self
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
+        self.accept(id, decoded);
     }
 
     fn start(&mut self) -> bool {
@@ -253,10 +282,9 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
         }
         let shared = self.shared.clone();
         let tx = self.tx.clone();
-        let decode = self.decode;
         let spawned = std::thread::Builder::new()
             .name(self.name.clone())
-            .spawn(move || decode_requests(&shared, &tx, decode));
+            .spawn(move || decode_requests(&shared, &tx));
         self.thread = spawned.ok();
         self.started = self.thread.is_some();
         self.started
@@ -279,12 +307,11 @@ impl<K, T> Drop for Decoder<K, T> {
 /// The decoder thread: take the next request, decode it, reply, repaint;
 /// stop when the owner is gone.
 fn decode_requests<K, T: DecodeReply>(
-    shared: &Shared<K>,
+    shared: &Shared<K, T>,
     tx: &mpsc::Sender<(u64, Decoded<K, T>)>,
-    decode: fn(&Path) -> T,
 ) {
     loop {
-        let (id, key, path, ctx) = {
+        let (id, key, decode, ctx) = {
             let mut inbox = shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if inbox.closed {
@@ -296,7 +323,7 @@ fn decode_requests<K, T: DecodeReply>(
                 inbox = shared.ready.wait(inbox).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let image = crate::raster_decode::guard_decode(|| Ok::<_, String>(decode(&path)))
+        let image = crate::raster_decode::guard_decode(|| Ok::<_, String>(decode()))
             .unwrap_or_else(T::failed);
         if tx.send((id, (key, image))).is_err() {
             return;
