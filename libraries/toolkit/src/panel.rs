@@ -546,7 +546,10 @@ mod tests {
                 .unwrap();
             let chosen = text(names[selected]);
             assert!((line.left() - chosen.left()).abs() < 1.5, "{line} {chosen}");
-            assert!((line.right() - chosen.right()).abs() < 1.5, "{line} {chosen}");
+            assert!(
+                (line.right() - chosen.right()).abs() < 1.5,
+                "{line} {chosen}"
+            );
             assert!((text("Inbox").left() - left).abs() < 1.5);
             let first = text("Sent mail").left() - text("Inbox").right();
             let second = text("Drafts").left() - text("Sent mail").right();
