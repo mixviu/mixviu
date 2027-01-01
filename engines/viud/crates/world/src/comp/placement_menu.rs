@@ -9,7 +9,7 @@ use smithay::{
     desktop::{Window, WindowSurfaceType, layer_map_for_output},
     input::keyboard::{GrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode, ModifiersState},
     reexports::calloop::timer::{TimeoutAction, Timer},
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::input_method::InputMethodSeat as _,
 };
@@ -209,10 +209,9 @@ pub(super) fn close(lp: &mut Loop) {
     let target = menu
         .focus
         .filter(|surface| {
-            surface.is_alive()
-                && !lp.inner.comp.hidden_id(menu.id)
+            super::focus_return::can_restore(lp, surface)
                 && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
-                    record.mapped() && record.generation() == menu.state.generation
+                    record.generation() == menu.state.generation
                 })
         })
         .or_else(|| super::latch::fallback(lp));

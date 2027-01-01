@@ -150,34 +150,26 @@ pub(super) fn dismiss_popups(lp: &mut Loop) {
 }
 
 /// The keyboard goes back where it was. If that window was closed, unmapped
-/// or hidden under the lock, the highest visible window gets it: keys never go
+/// or hidden under the lock, use the same receiver as an unlocked close: keys never go
 /// to a window that nobody sees. Without a focus before the lock there is none
 /// after it.
 fn leave(lp: &mut Loop) {
     let prior = lp.inner.comp.lock.prior_focus.take();
+    if super::latch::blocks_window_focus(lp) {
+        return;
+    }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
     let focus = prior.and_then(|surface| {
-        if shown(lp, &surface) {
+        if super::focus_return::can_restore(lp, &surface) {
             Some(surface)
         } else {
-            super::latch::fallback(lp)
+            super::focus_return::pick(lp)
         }
     });
     lp.state
         .focus_keyboard_guarded(&keyboard, focus, SERIAL_COUNTER.next_serial());
-}
-
-/// Whether `surface` can still take keys that somebody sees arrive. One
-/// without a record of its own (a subsurface) only has to be alive.
-fn shown(lp: &Loop, surface: &WlSurface) -> bool {
-    use smithay::reexports::wayland_server::Resource;
-    let comp = &lp.inner.comp;
-    surface.is_alive()
-        && comp.id_for_surface(surface).is_none_or(|id| {
-            !comp.hidden_id(id) && comp.registry.get(id).is_some_and(|record| record.mapped())
-        })
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
