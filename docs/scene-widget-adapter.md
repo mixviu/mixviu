@@ -61,8 +61,8 @@ An owner opting into both channels must avoid processing the key and text
 halves of the same printable input twice. Characters without a native logical
 key variant, such as numpad `*`, arrive only through text.
 
-An app that wants the repeats of a held key names the keys in
-`keyboard_repeat`, for example `["Comma","Period"]`. Each repeat is a
+An app with `keyboard_events` that wants the repeats of a held key names the
+keys in `keyboard_repeat`, for example `["Comma","Period"]`. Each repeat is a
 `viu.key` with `repeat:true`; the first press has no such field. Repeats stop
 while a text input is active and with `keyboard_capture`. The app sets the
 pace: the rate is that of the person's keyboard.

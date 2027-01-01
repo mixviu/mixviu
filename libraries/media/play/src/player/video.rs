@@ -24,10 +24,20 @@ pub(super) struct Picture {
 pub(super) struct Kept(VecDeque<Picture>);
 
 impl Kept {
+    /// Of pictures with one time the last is the one a seek lands on, so a
+    /// step takes them as one.
     pub fn push(&mut self, picture: Picture) {
+        self.keep_before(picture.pts);
         self.0.push_back(picture);
         while self.0.len() > KEPT_PICTURES || self.bytes() > KEPT_BYTES {
             self.0.pop_front();
+        }
+    }
+
+    /// Leave only pictures of an earlier time than `pts`.
+    pub fn keep_before(&mut self, pts: u64) {
+        while self.0.back().is_some_and(|last| last.pts >= pts) {
+            self.0.pop_back();
         }
     }
 

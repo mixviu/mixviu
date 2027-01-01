@@ -1888,20 +1888,7 @@ impl Videos {
                     }
 
                     let shown_ms = scrub_state.unwrap_or(position_ms);
-                    // One picture further is a few hundredths of a second, so a
-                    // film that stands shows them. While it plays the same room
-                    // stays free, or the bar would jump at every pause.
-                    let still = phase != Phase::Playing;
-                    let shown = if still {
-                        format_time_exact(shown_ms)
-                    } else {
-                        format_time(shown_ms)
-                    };
-                    let room = if still { "" } else { "   " };
-                    let time_text = match duration_ms {
-                        Some(total) => format!("{shown} / {}{room}", format_time(total)),
-                        None => format!("{shown}{room}"),
-                    };
+                    let time_text = clock_text(shown_ms, duration_ms, phase);
                     ui.label(egui::RichText::new(time_text).monospace());
 
                     let mute_side = toolkit::button::icon_button_of(ui.ctx());
@@ -2469,6 +2456,21 @@ fn format_time(ms: u64) -> String {
     }
 }
 
+/// One picture further is a few hundredths of a second, so a film that stands
+/// shows them. While it plays the same room stays free, or the bar would jump
+/// at every pause.
+fn clock_text(shown_ms: u64, duration_ms: Option<u64>, phase: Phase) -> String {
+    let (shown, room) = if phase == Phase::Playing {
+        (format_time(shown_ms), "   ")
+    } else {
+        (format_time_exact(shown_ms), "")
+    };
+    match duration_ms {
+        Some(total) => format!("{shown} / {}{room}", format_time(total)),
+        None => format!("{shown}{room}"),
+    }
+}
+
 fn format_time_exact(ms: u64) -> String {
     format!("{}.{:02}", format_time(ms), ms % 1000 / 10)
 }
@@ -3016,6 +3018,15 @@ mod line_tests {
         assert_eq!(format_time_exact(57_766), "0:57.76");
         assert_eq!(format_time_exact(57_800), "0:57.80");
         assert_eq!(format_time_exact(3_600_009), "1:00:00.00");
+        for total in [Some(169_000), None] {
+            let playing = clock_text(57_766, total, Phase::Playing);
+            assert!(!playing.contains('.'), "{playing}");
+            for phase in [Phase::Ready, Phase::Paused, Phase::Seeking, Phase::Ended] {
+                let still = clock_text(57_766, total, phase);
+                assert!(still.starts_with("0:57.76"), "{still}");
+                assert_eq!(still.len(), playing.len());
+            }
+        }
     }
 
     #[test]

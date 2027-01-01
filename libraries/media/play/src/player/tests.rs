@@ -409,6 +409,15 @@ fn the_kept_pictures_stay_within_their_limits() {
     let left: Vec<_> = std::iter::from_fn(|| kept.pop()).map(|p| p.pts).collect();
     assert_eq!(left, [5, 4, 3, 2]);
 
+    // Two of one time are one step.
+    for (pts, want) in [(7, 1), (8, 2), (8, 2)] {
+        kept.push(picture(pts, 1));
+        assert_eq!(kept.len(), want);
+    }
+    kept.keep_before(8);
+    assert_eq!(kept.pop().unwrap().pts, 7);
+    assert_eq!(kept.len(), 0);
+
     // A still shares its pixels and counts once, up to the count of pictures.
     let still = picture(0, KEPT_BYTES / 2);
     for pts in 0..KEPT_PICTURES as u64 + 5 {
