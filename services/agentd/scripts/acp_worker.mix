@@ -163,6 +163,7 @@ end
 
 fn resume($sid, $ref)
   if $S.sessions[$sid].setup == nil then raise("ACP_SESSION", "resume requires a pending load") end
+  fail_settings($sid, "the agent that had this setting has ended")
   $r = native("agent.session.resume", {session: $sid, mcp_ref: $ref, id: effect_id($S.sessions[$sid].setup)})
   $S.sessions[$sid].replay = false
   $v = catch_up($sid)
@@ -175,7 +176,6 @@ fn load_session($m)
   $ref = $m.params.mcp_ref
   $changed = not deep_eq($a.read_mcp($v.mcp_ref), $a.read_mcp($ref))
   if contains(["ended", "waiting"], $v.status) then
-    fail_settings($sid, "native session is " .. $v.status)
     resume($sid, $ref)
   elif $changed then
     if $v.status != "ready" then raise("ACP_BUSY", "cannot replace MCP attachments during a native turn") end

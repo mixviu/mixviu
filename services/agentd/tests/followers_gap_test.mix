@@ -241,6 +241,7 @@ try
     check(wait_file($tmp .. "/gap-acp.out", '"id":' .. to_string($id)), "ACP did not answer request " .. to_string($id))
     return filter(split(read_file($tmp .. "/gap-acp.out"), "\n"), fn($l) = contains($l, '"id":' .. to_string($id)))[0]
   end
+  -- The stand-in refuses the resume, so the load ends with an error.
   fn settle_load($id)
     global $tmp
     check(publish("agent.session.ended", json_encode({session: "acp"}), {command: "agent.session.ended"}) == 0, "ended publish failed")
@@ -264,8 +265,13 @@ try
   call("gap-acp", "acp.input", {operation: "mode", request: 13, args: {session: "acp", mode: "plan"}})
   load_with(14, [{type: "http", name: "sixth", url: "http://127.0.0.1:9/", headers: []}])
   check(contains(answer_of(13), '"result"'), "a setting that was done is answered as an error: " .. answer_of(13))
-  settle_load(14)
-  print("PASS ACP keeps a setting over a refused close, and takes its result over a close")
+  -- A setting made between the close and the ended event goes with the old agent,
+  -- and the new one has none to answer.
+  call("gap-acp", "acp.input", {operation: "mode", request: 15, args: {session: "acp", mode: "plan"}})
+  write_file($tmp .. "/resumable", "")
+  check(publish("agent.session.ended", json_encode({session: "acp"}), {command: "agent.session.ended"}) == 0, "ended publish failed")
+  check(contains(answer_of(15), "the agent that had this setting has ended"), "the setting does not say why it ended: " .. answer_of(15))
+  print("PASS ACP keeps a setting over a refused close, takes its result over a close, and ends it at a resume")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   for $err in [nil, "/dev/full"]
     remove($tmp .. "/full.prompt")
