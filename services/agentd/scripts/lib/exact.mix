@@ -2,14 +2,14 @@
 -- version: 0.1.0
 -- exact: numbers that decoding a JSON line would change. Pure.
 
--- The digits that make a number, without sign, point, exponent and outer zeros.
+-- The sign and the digits that make a number, without point, exponent and outer zeros.
 fn _digits($n)
-  return trim(re_replace(re_replace($n, "[eE].*$", ""), "[^0-9]", ""), "0")
+  return slice($n, 0, if starts_with($n, "-") then 1 else 0 end) .. trim(re_replace(re_replace($n, "[eE].*$", ""), "[^0-9]", ""), "0")
 end
 
 -- The first number in a JSON line that comes out of decoding and encoding with
 -- other digits, or nil: 9007199254740993 becomes 9007199254740992, in any
--- notation, and 1e-400 becomes 0. Digits inside strings don't count.
+-- notation, 1e-400 becomes 0, and -0 loses its sign. Digits inside strings don't count.
 fn inexact_number($line)
   $bare = re_replace($line, "\"(?:[^\"\\\\]|\\\\.)*\"", " ")
   for $n in re_split($bare, "[^0-9.eE+-]+")

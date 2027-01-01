@@ -144,6 +144,7 @@ for each $input in ["{\"id\":9007199254740993}", "{\"a\":[{\"id\":-9007199254740
 end
 $tiny = claude_ask("{\"n\":1e-400}")
 check("claude: a number too small to keep is denied too", len($tiny.msgs) == 0 and len($tiny.lines) == 1 and contains($tiny.lines[0], "\"behavior\":\"deny\"") and contains($tiny.lines[0], "1e-400"))
+check("claude: a number that would lose its sign is denied too", all(["-0", "-0.0"], fn($n) = len(claude_ask("{\"n\":" .. $n .. "}").msgs) == 0))
 $edit_ask = $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, json_encode({type: "control_request", request_id: "p2", request: {subtype: "can_use_tool", tool_name: "Edit", input: {file_path: "/w/a", old_string: "x", new_string: "y"}}}))
 check("claude: a request to edit a file shows the change", $edit_ask.msgs[0].params.toolCall.title == "Edit: /w/a\nAlso: {\"new_string\":\"y\",\"old_string\":\"x\"}")
 $bash_ask = $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, json_encode({type: "control_request", request_id: "p3", request: {subtype: "can_use_tool", tool_name: "Bash", input: {command: "ls", run_in_background: true}}}))
