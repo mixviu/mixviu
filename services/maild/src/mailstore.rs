@@ -4461,7 +4461,13 @@ impl MailStore for SqliteMailStore {
                                 r.get::<_, String>(5)?,
                                 r.get::<_, i64>(6)?,
                                 r.get::<_, Option<String>>(7)?,
-                                r.get::<_, Option<String>>(8)?,
+                                match r.get_ref(8)? {
+                                    rusqlite::types::ValueRef::Null => Ok(None),
+                                    rusqlite::types::ValueRef::Text(bytes) => {
+                                        serde_json::from_slice(bytes).map(Some).map_err(|_| "invalid JSON or structure")
+                                    }
+                                    _ => Err("invalid column type"),
+                                },
                             ))
                         },
                     )
@@ -4521,10 +4527,10 @@ impl MailStore for SqliteMailStore {
             })?;
 
         Ok(EmailRecord {
-            verified_from: verified_from
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?,
+            verified_from: verified_from.unwrap_or_else(|reason| {
+                tracing::warn!(account, item = %id.0, reason, "Invalid stored verifiedFrom");
+                None
+            }),
             id,
             blob_hash: meta.blob_hash,
             size_bytes: meta.size_bytes,

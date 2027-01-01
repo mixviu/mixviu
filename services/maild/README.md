@@ -211,9 +211,11 @@ automatic mail and always gives null, even if DKIM passes or a local
 account may send as that address. A verified result contains the lower-case
 `address` and `how`. For `local`, the submitting account may send as that address.
 For outside mail, **verification proves the domain, not the person**.
-The exact From domain must pass DKIM with From, To and Cc named in the
-signature (even when Cc is absent), or pass MAIL FROM SPF. DKIM takes
-precedence. Copies and moves within the account retain the result.
+The exact From domain must pass DKIM with From, To, Cc and Subject named
+in the signature, even when a field is absent, or pass MAIL FROM SPF.
+DKIM takes precedence when the header block has unambiguous field names
+and boundaries. Addresses use lower-case DNS A-labels for the domain.
+Copies and moves within the account retain the result.
 Uploads, imports, APPEND and older messages have no result.
 
 SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
@@ -255,3 +257,9 @@ exact matching. Token ingress applies opted-in sender checks before 250 and
 emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
 message bytes and verifier_call_succeeded), including failed verifier calls. It never keys
 this work or the measurement on token validity.
+
+### `maild.submit`
+
+Mail sent with the Bus command `maild.submit` has `verifiedFrom` set to
+null on local delivery, including queue retries. The command names an
+account without signing in to it.

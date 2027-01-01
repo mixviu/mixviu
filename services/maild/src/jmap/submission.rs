@@ -66,6 +66,7 @@ pub async fn set(
                 account_id,
                 obj,
                 legacy_sent_move,
+                true,
             )
             .await;
             match result {
@@ -132,15 +133,15 @@ pub async fn set(
     Ok(serde_json::to_value(resp)?)
 }
 
-/// Create a single email submission — load the email blob and queue it.
-pub(crate) async fn create_submission_strict(
+/// Deliver a Bus submission without attributing it to a signed-in account.
+pub(crate) async fn create_bus_submission(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
     aliases_runtime: &Arc<::props::Runtime>,
     account_id: i32,
     obj: &serde_json::Value,
 ) -> Result<Uuid> {
-    create_submission(db, mailstore, aliases_runtime, account_id, obj, true).await
+    create_submission(db, mailstore, aliases_runtime, account_id, obj, true, false).await
 }
 
 #[derive(Debug)]
@@ -161,6 +162,7 @@ async fn create_submission(
     account_id: i32,
     obj: &serde_json::Value,
     legacy_sent_move: bool,
+    authenticated: bool,
 ) -> Result<Uuid> {
     #[derive(Deserialize)]
     struct SubmissionCreate {
@@ -308,10 +310,10 @@ async fn create_submission(
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 local_outcomes.entry(account.id)
             {
-                let submitter = crate::smtp::inbound::LocalSubmitter {
+                let submitter = authenticated.then_some(crate::smtp::inbound::LocalSubmitter {
                     email: &authed_email,
                     aliases: aliases_runtime,
-                };
+                });
                 let result = queue::deliver_local(
                     db,
                     mailstore,
@@ -319,7 +321,7 @@ async fn create_submission(
                     blob_hash,
                     &from_addr,
                     &addr,
-                    Some(submitter),
+                    submitter,
                 )
                 .await;
                 entry.insert((result, None));
@@ -332,9 +334,9 @@ async fn create_submission(
     // A worker can settle a recipient immediately after this commit.
     let (remote_id, from_addr, remote_addrs) = queue::enqueue_transaction(db, move |tx| {
         tx.execute(
-            "INSERT INTO email_submissions (id, account_id, email_id, envelope_from, envelope_to, undo_status) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'final')",
-            rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr, to_json],
+            "INSERT INTO email_submissions (id, account_id, email_id, envelope_from, envelope_to, undo_status, authenticated) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'final', ?6)",
+            rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr, to_json, authenticated],
         )?;
         db::changelog::record_tx(tx, account_id, "EmailSubmission", submission_id, "created")?;
         let mut queued = false;

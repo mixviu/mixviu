@@ -392,9 +392,40 @@ async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()>
     wait_delivered(&built, id).await?;
     let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;
     assert_eq!(copies.len(), 1);
-    let proof = ms.get_email(bob, copies[0].id)?.verified_from.unwrap();
-    assert_eq!(proof.address, "alice@example.com");
-    assert_eq!(proof.how, maild::mailstore::VerificationMethod::Local);
+    assert_eq!(ms.get_email(bob, copies[0].id)?.verified_from, None);
+    ms.delete_email(bob, copies[0].id)?;
+
+    // A JMAP submission of the same source message retains signed-in
+    // provenance after taking the same deferred delivery path.
+    let db = &built.app_state.db;
+    let email_id: String = db.conn.lock().unwrap().query_row(
+        "SELECT email_id FROM email_submissions WHERE id=?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    ms.update_mailbox(bob, inbox, None, None, Some(None), None, None)?;
+    let created = maild::jmap::submission::set(
+        db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        json!({"create":{"x":{"emailId":email_id,"envelope":{"mailFrom":{"email":"alice@example.com"},
+            "rcptTo":[{"email":"bob@example.com"}]}}}}),
+    )
+    .await?;
+    let id = created["created"]["x"]["id"].as_str()
+        .ok_or_else(|| anyhow::anyhow!("expected a JMAP submission: {created}"))?
+        .parse()?;
+    assert_eq!(status(&built, id).await?["recipients"][0]["status"], "deferred");
+    ms.update_mailbox(bob, inbox, None, None, Some(Some(MailboxRole::Inbox)), None, None)?;
+    maild::smtp::queue::flush(db).await?;
+    wait_delivered(&built, id).await?;
+    let copies = ms.list_emails_in_mailbox(bob, inbox, ListOpts::default())?;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(ms.get_email(bob, copies[0].id)?.verified_from, Some(maild::mailstore::VerifiedFrom {
+        address: "alice@example.com".into(),
+        how: maild::mailstore::VerificationMethod::Local,
+    }));
     Ok(())
 }
 

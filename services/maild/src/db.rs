@@ -173,6 +173,13 @@ impl Db {
             calendar::migrate_item_index(&mut conn)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            // Older rows do not carry reliable sign-in provenance.
+            if let Err(error) = conn.execute(
+                "ALTER TABLE email_submissions ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0",
+                [],
+            ) && !error.to_string().contains("duplicate column name") {
+                return Err(error.into());
+            }
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
             // ALTER TABLE ADD COLUMN with a duplicate-column tolerance
@@ -782,6 +789,7 @@ CREATE TABLE IF NOT EXISTS email_submissions (
     account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     email_id        TEXT NOT NULL,
     identity_id     TEXT,
+    authenticated   INTEGER NOT NULL DEFAULT 0,
     envelope_from   TEXT NOT NULL,
     envelope_to     TEXT NOT NULL DEFAULT '[]',
     send_at         TEXT NOT NULL DEFAULT (datetime('now')),

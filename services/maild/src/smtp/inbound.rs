@@ -1154,7 +1154,10 @@ pub(crate) struct LocalSubmitter<'a> {
 }
 
 enum FromEvidence<'a> {
-    Mx(&'a VerifyResult),
+    Mx {
+        verify: &'a VerifyResult,
+        raw_data: &'a [u8],
+    },
     Local(LocalSubmitter<'a>),
 }
 
@@ -1166,7 +1169,10 @@ pub(crate) async fn verified_from(
 ) -> Option<VerifiedFrom> {
     let evidence = match delivery.routing {
         Some(route) => match route.ingress {
-            IngressAuth::ExternalUnverified => FromEvidence::Mx(route.verify),
+            IngressAuth::ExternalUnverified => FromEvidence::Mx {
+                verify: route.verify,
+                raw_data: route.raw_data,
+            },
             IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
                 email,
                 aliases: &route.state.aliases_runtime,
@@ -1185,8 +1191,10 @@ impl FromEvidence<'_> {
         }
         let message = MessageParser::default().parse_headers(data)?;
         let address = canonical_single_from(&message)?;
+        let (local_part, domain) = address.rsplit_once('@')?;
+        let address = format!("{local_part}@{}", spf_domain(domain)?);
         let how = match self {
-            Self::Mx(verify) => external_method(verify, &address, &message)?,
+            Self::Mx { verify, raw_data } => external_method(verify, &address, &message, raw_data)?,
             Self::Local(local) => {
                 crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
                     .await
@@ -1201,11 +1209,13 @@ fn external_method(
     verify: &VerifyResult,
     address: &str,
     message: &mail_parser::Message<'_>,
+    raw_data: &[u8],
 ) -> Option<VerificationMethod> {
+    let unambiguous = super::headers::unambiguous_dkim_headers(raw_data);
     strict_verification(verify, address, |signature| {
         // Each h= occurrence covers one field, from the bottom up. Require
         // absent fields too, so an unsigned recipient cannot be added later.
-        ["From", "To", "Cc"].into_iter().all(|name| {
+        unambiguous && ["From", "To", "Cc", "Subject"].into_iter().all(|name| {
             signature
                 .signed_headers
                 .iter()
@@ -1409,9 +1419,12 @@ mod doorway_tests {
                 d: "example.com".into(),
                 s: "test".into(),
                 result: maild_auth::DkimSignatureOutcome::Pass,
-                signed_headers: vec!["From".into(), "To".into(), "Cc".into()],
+                signed_headers: vec!["From".into(), "To".into(), "Cc".into(), "Subject".into()],
             });
-        let mx = FromEvidence::Mx(&verify);
+        let mx = FromEvidence::Mx {
+            verify: &verify,
+            raw_data: data,
+        };
         assert_eq!(
             mx.verify("alice@example.com", data).await,
             Some(VerifiedFrom {
@@ -1431,12 +1444,11 @@ mod doorway_tests {
             "bounce@example.com",
             "example.com",
         );
-        let message = MessageParser::default()
-            .parse_headers(b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\n\r\n")
-            .unwrap();
+        let data = b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\n\r\nBody";
+        let message = MessageParser::default().parse_headers(data).unwrap();
         let from = canonical_single_from(&message).unwrap();
         assert_eq!(from, "user@news.example.com");
-        let method = |result: &VerifyResult| external_method(result, &from, &message);
+        let method = |result: &VerifyResult| external_method(result, &from, &message, data);
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.com".into(),
@@ -1451,11 +1463,12 @@ mod doorway_tests {
         };
         let domain = "news.example.com";
         verify.dkim.signatures = vec![
-            signature("example.com", "from:to:cc"),
-            signature("sub.news.example.com", "from:to:cc"),
-            signature(domain, "from:cc"),
-            signature(domain, "from:to"),
-            signature(domain, "to:cc"),
+            signature("example.com", "from:to:cc:subject"),
+            signature("sub.news.example.com", "from:to:cc:subject"),
+            signature(domain, "from:cc:subject"),
+            signature(domain, "from:to:subject"),
+            signature(domain, "to:cc:subject"),
+            signature(domain, "from:to:cc"),
         ];
         assert_eq!(method(&verify), None);
         verify.spf = SpfCheck::MailFrom {
@@ -1463,12 +1476,121 @@ mod doorway_tests {
             domain: domain.into(),
         };
         assert_eq!(method(&verify), Some(Spf));
-        verify.dkim.signatures.push(signature(domain, "FROM:to:Cc"));
+        verify.dkim.signatures.push(signature(domain, "FROM:to:Cc:SUBJECT"));
         assert_eq!(method(&verify), Some(Dkim));
-        let extra = MessageParser::default()
-            .parse_headers(b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\n")
-            .unwrap();
-        assert_eq!(external_method(&verify, &from, &extra), Some(Spf));
+        let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\nBody";
+        let message = MessageParser::default().parse_headers(extra).unwrap();
+        assert_eq!(external_method(&verify, &from, &message, extra), Some(Spf));
+    }
+
+    #[tokio::test]
+    async fn real_dkim_requires_unambiguous_headers_and_signed_subject() {
+        use maild_auth::{Canon, DkimAlgorithm, DkimSignerConfig, Domain, HeaderSpec, MailAuthSigner, Signer};
+
+        let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
+        let domain = Domain::new("example.org");
+        for sign_subject in [true, false] {
+            let mut headers = vec![
+                HeaderSpec::Single("From".into()),
+                HeaderSpec::Oversign("To".into()),
+                HeaderSpec::Single("Cc".into()),
+            ];
+            if sign_subject {
+                headers.push(HeaderSpec::Single("Subject".into()));
+            }
+            let signer = MailAuthSigner::new(vec![DkimSignerConfig {
+                domain: domain.clone(),
+                selector: "2026a".into(),
+                algorithm: DkimAlgorithm::RsaSha256,
+                private_key_pem: zeroize::Zeroizing::new(
+                    include_bytes!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt").to_vec()
+                ),
+                canonicalization: (Canon::Relaxed, Canon::Relaxed),
+                headers_to_sign: headers,
+                active_for_signing: true,
+                allow_body_length_tag: false,
+            }]);
+            let mut signed = raw.to_vec();
+            signer.sign_dkim(&mut signed, &domain).await.unwrap();
+            let end = signed.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
+            let variants: &[(&str, usize, &[u8])] = if sign_subject {
+                &[
+                    ("untouched", end, b""),
+                    ("Cc before-colon space", end, b"Cc : bob@example.org\r\n"),
+                    ("To before-colon tab", end, b"To\t: bob@example.org\r\n"),
+                    ("Subject before-colon space", end, b"Subject : Example\r\n"),
+                    ("other before-colon space", end, b"X-Note : example\r\n"),
+                    ("folded first line", 0, b"\tExample\r\n"),
+                    ("missing colon", end, b"Example\r\n"),
+                    ("bare CR", end, b"X-Note: one\rtwo\r\n"),
+                    ("bare LF", end, b"X-Note: one\n"),
+                    ("non-ASCII name", end, b"X-\xff: example\r\n"),
+                    ("non-ASCII value", end, b"X-Note: \xff\r\n"),
+                    ("empty name", end, b": Example\r\n"),
+                    ("mbox separator", 0, b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
+                    ("CR before line end", end, b"X-Note: example\r\r\n"),
+                    ("whitespace within name", end, b"X-No te: example\r\n"),
+                ]
+            } else {
+                &[("unsigned subject", end, b"")]
+            };
+            for &(label, offset, line) in variants {
+                let data = [&signed[..offset], line, &signed[offset..]].concat();
+                let envelope = "alice@example.org";
+                let mut verify = synthesize_temperror_verify(
+                    "mail.example.org",
+                    "192.0.2.1".parse().unwrap(),
+                    envelope,
+                    "example.org",
+                );
+                verify.dkim = maild_auth::verify_dkim_fixture(
+                    &data,
+                    "2026a._domainkey.example.org.",
+                    include_bytes!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt"),
+                )
+                .await
+                .unwrap();
+                if line.is_empty() || matches!(label, "Cc before-colon space" | "To before-colon tab" | "Subject before-colon space") {
+                    assert_eq!(verify.dkim.overall, DkimOutcome::Pass, "{label}");
+                }
+                let mx = FromEvidence::Mx {
+                    verify: &verify,
+                    raw_data: &data,
+                };
+                assert_eq!(
+                    mx.verify(envelope, &data).await.map(|proof| proof.how),
+                    (label == "untouched").then_some(VerificationMethod::Dkim),
+                    "{label}",
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_from_uses_an_a_label_for_an_idn_sender() {
+        let envelope = "alice@xn--bcher-kva.example";
+        let data = "From: ALICE@BÜCHER.example\r\nTo: bob@example.org\r\n\r\nBody".as_bytes();
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.org",
+            "192.0.2.1".parse().unwrap(),
+            envelope,
+            "example.org",
+        );
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "xn--bcher-kva.example".into(),
+        };
+        let mx = FromEvidence::Mx {
+            verify: &verify,
+            raw_data: data,
+        };
+        assert_eq!(
+            mx.verify(envelope, data).await,
+            Some(VerifiedFrom {
+                address: envelope.into(),
+                how: VerificationMethod::Spf,
+            })
+        );
     }
 
     #[test]

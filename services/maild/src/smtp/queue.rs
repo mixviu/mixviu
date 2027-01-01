@@ -68,14 +68,13 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
     })
 }
 
-// Deferred and scheduled local sends both have a server-owned submission.
-// Never substitute the envelope sender when that link is absent.
+// The queue can attribute a send only when its submission recorded a sign-in.
 const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts, next_retry, last_error, local_account_id,
     CASE WHEN local_account_id IS NOT NULL THEN (
         SELECT a.email FROM smtp_delivery d
         JOIN email_submissions s ON s.id=d.submission_id
         JOIN accounts a ON a.id=s.account_id
-        WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred')
+        WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') AND s.authenticated=1
         LIMIT 1
     ) END";
 

@@ -5,6 +5,38 @@
 
 use maild_auth::Domain;
 
+/// Restrict DKIM credit to header blocks whose field names and boundaries both
+/// mail-auth and mail-parser read the same way. Check the original SMTP bytes
+/// before local delivery strips or prepends fields.
+pub(crate) fn unambiguous_dkim_headers(raw: &[u8]) -> bool {
+    let mut have_field = false;
+    for line in raw.split_inclusive(|&byte| byte == b'\n') {
+        let Some(line) = line.strip_suffix(b"\r\n") else {
+            return false;
+        };
+        if line.is_empty() {
+            return have_field;
+        }
+        if !line.iter().all(|&byte| matches!(byte, b'\t' | b' '..=b'~')) {
+            return false;
+        }
+        if matches!(line[0], b' ' | b'\t') {
+            if !have_field {
+                return false;
+            }
+        } else {
+            let Some(colon) = line.iter().position(|&byte| byte == b':') else {
+                return false;
+            };
+            if colon == 0 || !line[..colon].iter().all(|&byte| byte.is_ascii_graphic()) {
+                return false;
+            }
+            have_field = true;
+        }
+    }
+    false
+}
+
 /// Extract the domain from the *first* `From:` address using the
 /// existing `mail_parser` dependency. Returns `None` if the message
 /// has no `From:` header, the header has no addr-spec, or the

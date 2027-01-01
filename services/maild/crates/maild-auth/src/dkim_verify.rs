@@ -49,6 +49,24 @@ pub(crate) async fn verify_dkim<'a>(
     outputs
 }
 
+/// Exercise the production DKIM policy and verifier using a fixture's TXT
+/// record. No network lookups are needed for the supplied key.
+#[cfg(feature = "test-support")]
+pub async fn verify_dkim_fixture(
+    message: &[u8],
+    key_name: &str,
+    txt: &[u8],
+) -> crate::Result<crate::DkimAggregate> {
+    let mut parsed = AuthenticatedMessage::parse(message)
+        .ok_or_else(|| crate::Error::Internal("DKIM fixture has no headers".into()))?;
+    let auth = MessageAuthenticator::new_cloudflare()
+        .map_err(|error| crate::Error::Internal(error.to_string()))?;
+    let keys = DkimKeys([(key_name.into(), DkimKey::from_answer(&[txt.to_vec()]))].into());
+    keys.apply_policy(&mut parsed);
+    let outputs = verify_dkim(&auth, &parsed, &keys).await;
+    Ok(crate::mapping::map_dkim(&outputs, 10))
+}
+
 struct DkimKey {
     record: TxtRecord,
     rsa_allowed: bool,

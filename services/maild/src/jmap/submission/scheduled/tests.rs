@@ -540,7 +540,7 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
         )
         .unwrap();
 
-    let error = crate::jmap::submission::create_submission_strict(
+    let error = crate::jmap::submission::create_bus_submission(
         &state.db,
         &state.mailstore,
         &state.aliases_runtime,

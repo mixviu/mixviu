@@ -301,7 +301,7 @@ async fn submit(
         Ok(id.0)
     })
     .await??;
-    let submission_id = crate::jmap::submission::create_submission_strict(db, store, aliases, account_id,
+    let submission_id = crate::jmap::submission::create_bus_submission(db, store, aliases, account_id,
         &json!({"emailId":email_id.to_string(),"envelope":{"mailFrom":{"email":from},
             "rcptTo":request.to.iter().map(|email| json!({"email":email})).collect::<Vec<Value>>()}})).await?;
     let receipt = json!({"operation_id":request.operation_id,"status":"accepted",
@@ -420,13 +420,11 @@ mod tests {
             .mailbox_by_role(local.id, MailboxRole::Inbox)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            store
-                .list_emails_in_mailbox(local.id, inbox, crate::mailstore::ListOpts::default())
-                .unwrap()
-                .len(),
-            1
-        );
+        let copies = store
+            .list_emails_in_mailbox(local.id, inbox, crate::mailstore::ListOpts::default())
+            .unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(store.get_email(local.id, copies[0].id).unwrap().verified_from, None);
         let mut changed: Value = serde_json::from_str(&cmd.body).unwrap();
         changed["text"] = json!("different");
         cmd.body = changed.to_string();
