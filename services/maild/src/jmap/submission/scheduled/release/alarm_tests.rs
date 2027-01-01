@@ -5,6 +5,36 @@ use super::*;
 use crate::db::{DavPrecondition, calendar};
 use crate::jmap::submission::scheduled::tests::{draft, fixture, hold, request};
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_realtime_timer_takes_the_earlier_deadline_in_either_order() {
+    use std::os::fd::AsRawFd;
+
+    for (mail, reminder) in [(600, 120), (120, 600)] {
+        let (_dir, built) = fixture().await;
+        let state = built.app_state.clone();
+        drop(built);
+        let args = request(draft(&state), &mail.to_string(), &["bob@example.com"]);
+        hold(&state, args).await;
+        add(&state, 1, (Utc::now().timestamp() + reminder) * 1000).await;
+        let timer = RealtimeTimer::new().unwrap();
+        // One outstanding write notification returns control after arming.
+        state.db.scheduled_wake.notify_one();
+        run_step(&state, &timer, &mut alarms::Pass::default())
+            .await
+            .unwrap();
+        let mut spec = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
+        // SAFETY: the timer owns the descriptor and the output is writable.
+        assert_eq!(
+            unsafe { libc::timerfd_gettime(timer.0.get_ref().as_raw_fd(), spec.as_mut_ptr()) },
+            0
+        );
+        // SAFETY: timerfd_gettime succeeded.
+        let left = unsafe { spec.assume_init() }.it_value.tv_sec;
+        assert!((90..=121).contains(&left), "timer armed for {left}s");
+    }
+}
+
 async fn add(state: &AppState, count: usize, at: i64) {
     let db = &state.db;
     let cal = calendar::create_calendar(&db.conn, 1, "Alarm test", None, None, None, &["todo"])
