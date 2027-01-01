@@ -179,7 +179,12 @@ $turn.mail_sent[$R.action_payload($different)] = true
 check("lost reply cannot repeat an already sent payload",$R.same_mail_sent($turn,$again))
 check("another subject can be sent",not $R.same_mail_sent($turn,merge($again,{subject:"New subject"})))
 check("another full body can be sent",not $R.same_mail_sent($turn,merge($again,{text:repeat("a",1000) .. "c"})))
-check("different mail in this turn avoids prior-answer warning",not $R.warn_action({sent:true,who:"old",payload:$R.action_payload($first_mail)},"new",$different))
+$was = {sent:true,who:"old",payload:$R.action_payload($first_mail)}
+check("different mail in this turn avoids prior-answer warning",not $R.warn_action($was,"old",$different))
+check("a retried turn is warned before a mail in other words",$R.warn_action($was,"new",$different))
+check("and may send it after the warning",not $R.warn_action(merge($was,{warned:"new",warned_line:"earlier"}),"new",$different))
+check("a mail confirmed late warns before another text",$R.warn_action(merge($was,{reconciled:true}),"old",$different))
+check("and only once",not $R.warn_action(merge($was,{reconciled:true,warned:"old",warned_line:"earlier"}),"old",$different))
 check("a read that limits says so",starts_with($R.say_limited({text:"t",limited:"no"},{stranger:true}).limited,"This read limited"))
 check("another read says nothing",deep_eq($R.say_limited({text:"t"},{stranger:false}),{text:"t"}))
 check("tool waits past the action budget",$R.tool_timeout("agentmail.do") == 40 and $R.tool_timeout("agentmail.read") == 15)

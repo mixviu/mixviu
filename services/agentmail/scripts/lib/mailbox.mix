@@ -102,10 +102,11 @@ end
 fn unread_tail_walk($box,$chat,$through,$walk)
   $before = $walk.before
   $theirs = $walk.lines ?? []
+  $unread = $walk.unread
   $pages = 0
   loop
     if $box.deadline != nil and $pages >= $MAX_PAGES then
-      return {before:$before,lines:$theirs,cut:true,issue:"Chat/lines: pageLimit"}
+      return {before:$before,lines:$theirs,unread:$unread,cut:true,issue:"Chat/lines: pageLimit"}
     end
     $pages = page_number($pages,"Chat/lines")
     $ask = {accountId:$box.account,chatId:$chat,limit:100}
@@ -114,14 +115,16 @@ fn unread_tail_walk($box,$chat,$through,$walk)
       $r = call($box,[["Chat/lines",$ask,"a"],["Chat/get",{accountId:$box.account,ids:[$chat]},"b"]])
     catch $msg, $err
       if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
-      return {before:$before,lines:$theirs,cut:true}
+      return {before:$before,lines:$theirs,unread:$unread,cut:true}
     end
     $page = $r[0].lines
     $theirs = concat(filter($page,fn($l) = $l.mine != true),$theirs)
     $row = $r[1].list[0]
     if $row == nil then return {lines:[]} end
     if $row.id != $chat then raise("MAILD","Chat/get: invalidResponse") end
-    $count = $row.unread ?? 0
+    -- Lines that came after the first page count as unread too, but are not in $theirs.
+    $count = min($unread ?? $row.unread ?? 0,$row.unread ?? 0)
+    $unread = $count
     if $r[0].more != true or len($page) == 0 or $page[0].seq <= $through or len($theirs) >= $count then
       return {lines:$R.unread_tail($theirs,$count),row:$row}
     end
@@ -550,7 +553,7 @@ fn body_plan($ids,$ready,$meta,$box,$book,$wake)
     if $mail != nil then push($candidates,$mail) end
   end
   $plan = $R.wake_order($wake.persons ?? [],$box.address,$candidates,$wake.left ?? {wakes:1,today:1},$book.addresses,$wake.recent ?? [])
-  return ($plan ?? {}).items ?? []
+  return $plan ?? {}
 end
 
 fn fresh_mail($box,$a,$book,$mail_changed,$ready = [],$meta = {},$wake = {})
@@ -584,6 +587,7 @@ fn fresh_mail($box,$a,$book,$mail_changed,$ready = [],$meta = {},$wake = {})
   $cut = $delta.cut == true
   $issue = $delta.issue
   $progress = $delta.progress == true
+  $hold = nil
   $own = nil
   $scan = filter($ids,fn($id) = $metadata[$id] == nil and $cached[$id] == nil)
   -- Reading from the Inbox during enumeration would shift later offsets.
@@ -619,7 +623,9 @@ fn fresh_mail($box,$a,$book,$mail_changed,$ready = [],$meta = {},$wake = {})
     if not $cut then
       $count = 0
       $size = 0
-      for $item in body_plan($candidates,$cached,$metadata,$box,$book,$wake)
+      $plan = body_plan($candidates,$cached,$metadata,$box,$book,$wake)
+      $hold = $plan.hold
+      for $item in $plan.items ?? []
         if $count >= $R.MAX_LINES or $size >= $R.MAX_BYTES then break end
         $id = $item.mail
         if $id != nil and $cached[$id] == nil then
@@ -654,7 +660,7 @@ fn fresh_mail($box,$a,$book,$mail_changed,$ready = [],$meta = {},$wake = {})
   $pending = filter($ids,fn($id) = $skip[$id] != true)
   $out = map(filter($pending,fn($id) = $cached[$id] != nil),fn($id) = $cached[$id])
   return {items:$out,state:$delta.state,contact_state:$book.state,pending:$pending,retry:filter_mail_retries($retry,$pending),
-    errors:$errors,meta:$metadata,sweep:$delta.sweep,catch_up:$delta.catch_up,cut:$cut,progress:$progress,issue:$issue}
+    errors:$errors,meta:$metadata,sweep:$delta.sweep,catch_up:$delta.catch_up,cut:$cut,progress:$progress,issue:$issue,hold:$hold}
 end
 
 fn filter_mail_retries($retry,$ids)

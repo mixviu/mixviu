@@ -248,7 +248,7 @@ fn outcome($address, $op, $deadline = nil)
         $left_pending = $left_pending - len($ready)
       end
     end
-    $w = $R.next_wake($CONF.persons,$address,$fresh,$limits,$contacts,$a.recent ?? [])
+    $w = $R.or_hold($R.next_wake($CONF.persons,$address,$fresh,$limits,$contacts,$a.recent ?? []),$mail)
     $cut = $walk.cut or $topics.cut or $mail_cut or ($mail ?? {}).cut
     $continue = $again or $cut or ($mail ?? {}).catch_up or ($mail ?? {}).sweep != nil
     -- Metadata can nominate a person whose fetched body turns out to be a

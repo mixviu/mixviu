@@ -115,6 +115,10 @@ fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = [])
   return {lines:$lines,left:len($plan.items)-len($lines),left_out:$omitted,person:$plan.person}
 end
 
+-- No text is fetched for mail that may not wake the agent now, so the wake is empty.
+-- The reason must not get lost with it.
+fn or_hold($wake, $mail) = if $wake == nil and ($mail ?? {}).hold != nil then {hold: $mail.hold} else $wake end
+
 -- A paused mailbox goes on when none of its turns is still running. A turn that ends well
 -- marks its chats read, and with them the lines that a failed turn left there or that
 -- the agent could not answer during the pause.
@@ -604,7 +608,9 @@ fn same_mail_sent($turn,$b)
 end
 
 fn warn_action($was,$who,$b)
-  if is_mail($b.act) and $was != nil and $was.sent == true and not $was.reoffered and $was.payload != nil and $was.payload != action_payload($b) then
+  -- Another text from the same process is another mail. After a retried turn, or when
+  -- maild confirmed the earlier mail late, it may be the same one in other words.
+  if is_mail($b.act) and $was != nil and $was.sent == true and not $was.reoffered and $was.reconciled != true and $was.who == $who and $was.payload != nil and $was.payload != action_payload($b) then
     return false
   end
   return answer_warning($was,$who,$b.line_id)
