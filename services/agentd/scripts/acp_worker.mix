@@ -175,12 +175,18 @@ fn load_session($m)
   $ref = $m.params.mcp_ref
   $changed = not deep_eq($a.read_mcp($v.mcp_ref), $a.read_mcp($ref))
   if contains(["ended", "waiting"], $v.status) then
-    fail_settings($sid, "native agent exited")
+    fail_settings($sid, "native session is " .. $v.status)
     resume($sid, $ref)
   elif $changed then
     if $v.status != "ready" then raise("ACP_BUSY", "cannot replace MCP attachments during a native turn") end
     $S.sessions[$sid].reopen = $ref
     $r = native("agent.session.close", {session: $sid, id: effect_id($m.id) .. ":close"})
+    -- The agent may have answered a setting while it closed. A failed read says no more.
+    try
+      $v = catch_up($sid)
+    catch $message
+      note($message)
+    end
     fail_settings($sid, "the agent closes to change its MCP servers")
   elif contains(["ready", "running"], $v.status) then
     if $ref != $v.mcp_ref then $a.remove_mcp($ref) end
@@ -316,6 +322,7 @@ fn accept_input($input)
     if $m.params.mcp_ref != nil and starts_with($m.params.mcp_ref, "acp-" .. $CONNECTION .. "-") then $a.remove_mcp($m.params.mcp_ref) end
     if $S.sessions[$m.params.sessionId] != nil and $S.sessions[$m.params.sessionId].setup == $m.id then
       $S.sessions[$m.params.sessionId].setup = nil
+      $S.sessions[$m.params.sessionId].reopen = nil
     end
   end
 end
