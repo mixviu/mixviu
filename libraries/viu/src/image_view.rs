@@ -65,6 +65,7 @@ enum ResizePhase {
     Waiting(f64),
     Rendering,
     Failed,
+    ImmediateError(String),
 }
 
 fn render_svg(svg: &crate::svg_image::Svg, size: [u32; 2]) -> Result<egui::ColorImage, String> {
@@ -104,8 +105,18 @@ impl Slot {
         let immediate = target[0] as f32 > old[0] as f32 * 1.25
             || target[1] as f32 > old[1] as f32 * 1.25
             || (target[0] as f32) < old[0] as f32 * 0.5;
-        let image = if immediate {
-            render_svg(svg, target)?
+        let bytes = u64::from(target[0]) * u64::from(target[1]) * 4;
+        let prepare = |image| rasters.texture(bytes).map(|lease| (image, lease));
+        let (image, lease) = if immediate && self.resize.is_none() {
+            // Keep displaying the error without rendering or leasing again.
+            render_svg(svg, target)
+                .and_then(prepare)
+                .inspect_err(|error| {
+                    self.resize = Some(SvgResize {
+                        target,
+                        phase: ResizePhase::ImmediateError(error.clone()),
+                    });
+                })?
         } else {
             let now = ctx.input(|i| i.time);
             let resize = self.resize.get_or_insert(SvgResize {
@@ -141,16 +152,14 @@ impl Slot {
                     let Ok(Some(image)) = reply else {
                         return Ok(());
                     };
-                    image
+                    let Ok(prepared) = prepare(image) else {
+                        return Ok(());
+                    };
+                    prepared
                 }
                 ResizePhase::Failed => return Ok(()),
+                ResizePhase::ImmediateError(ref error) => return Err(error.clone()),
             }
-        };
-        let bytes = u64::from(target[0]) * u64::from(target[1]) * 4;
-        let lease = match rasters.texture(bytes) {
-            Ok(lease) => lease,
-            Err(error) if immediate => return Err(error),
-            Err(_) => return Ok(()),
         };
         texture.set(image, egui::TextureOptions::LINEAR);
         self._lease = Some(lease);
@@ -743,7 +752,7 @@ impl Images {
             // Avoid asking for an extra pixel when rounding up.
             let size = svg
                 .size
-                .map(|n| (f64::from(n) * scale).next_down().ceil() as u32);
+                .map(|n| (f64::from(n) * scale).next_down().ceil().max(1.0) as u32);
             let target = crate::svg_image::fit_budget(size);
             if let Err(error) = slot.resize_svg(id, target, ui.ctx(), &mut self.decoder, rasters) {
                 ui.label(error);
