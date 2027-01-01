@@ -805,7 +805,10 @@ impl Home {
         } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
-            || !sender.as_ref().ok_or(Refusal::Recipient)?.allows(&*self.conn()?, &address)?
+            || !sender
+                .as_ref()
+                .ok_or(Refusal::Recipient)?
+                .allows(&*self.conn()?, &address)?
         {
             Some(("later", "notAllowed"))
         } else {

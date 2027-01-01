@@ -380,7 +380,8 @@ impl Home {
                 Some(("later", "locked"))
             } else if legacy {
                 Some(("later", "update"))
-            } else if !m.allows(&*self.conn()?, &address)? || n != local && !self.policy(&m.address, key)?
+            } else if !m.allows(&*self.conn()?, &address)?
+                || n != local && !self.policy(&m.address, key)?
             {
                 Some(("later", "notAllowed"))
             } else {

@@ -143,7 +143,10 @@ pub(super) async fn address_access(
     let (own_group, other_group) = tokio::join!(group(runtime, &own), group(runtime, &other));
     let (own_group, other_group) = (own_group?, other_group?);
     let access = {
-        let conn = db.conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let conn = db
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
         sender.check(&conn, &[to.to_owned()])?;
         pair_access(sender, peer, &own_group, &other_group)
     };

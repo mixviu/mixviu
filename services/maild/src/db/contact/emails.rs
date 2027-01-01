@@ -38,7 +38,11 @@ pub(crate) fn register_mailbox(c: &Connection) -> Result<()> {
                         addresses.insert(key);
                     }
                 }
-            } else if let Some(key) = ctx.get::<Option<String>>(1)?.as_deref().and_then(mailbox_key) {
+            } else if let Some(key) = ctx
+                .get::<Option<String>>(1)?
+                .as_deref()
+                .and_then(mailbox_key)
+            {
                 // Legacy Contact/set also accepts a flat email property.
                 addresses.insert(key);
             }
@@ -49,7 +53,11 @@ pub(crate) fn register_mailbox(c: &Connection) -> Result<()> {
 }
 
 pub(crate) fn index_emails(c: &Connection) -> Result<()> {
-    if c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='contact_emails')", [], |row| row.get::<_, bool>(0))? {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='contact_emails')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
         return Ok(());
     }
     c.execute_batch(

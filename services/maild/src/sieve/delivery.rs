@@ -690,7 +690,9 @@ async fn validate(
         .map(|(target, local)| (target.clone(), local.is_some()))
         .collect();
     if !targets.is_empty()
-        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets).await.map_err(|error| error.context(RedirectUnavailable))?
+        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets)
+            .await
+            .map_err(|error| error.context(RedirectUnavailable))?
     {
         anyhow::bail!("account submission guard refused redirects");
     }

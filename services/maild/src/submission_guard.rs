@@ -10,7 +10,11 @@ pub(crate) struct MissingContacts(pub String);
 
 impl std::fmt::Display for MissingContacts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "recipientNotAllowed. Ask a person to add {} in Contacts.", self.0)
+        write!(
+            f,
+            "recipientNotAllowed. Ask a person to add {} in Contacts.",
+            self.0
+        )
     }
 }
 
@@ -150,12 +154,16 @@ pub(crate) fn check_recipients(
         let missing = missing_contacts(conn, account, recipients)
             .context("Contact lookup temporarily unavailable")?;
         if !missing.is_empty() {
-            return Err(anyhow::Error::new(Refusal::Recipient)
-                .context(MissingContacts(missing.join(", "))));
+            return Err(
+                anyhow::Error::new(Refusal::Recipient).context(MissingContacts(missing.join(", ")))
+            );
         }
     } else {
         let patterns: Vec<String> = serde_json::from_str(allowed)?;
-        if !recipients.iter().all(|address| patterns.iter().any(|pattern| matches(pattern, address))) {
+        if !recipients
+            .iter()
+            .all(|address| patterns.iter().any(|pattern| matches(pattern, address)))
+        {
             return Err(Refusal::Recipient.into());
         }
     }
@@ -168,7 +176,10 @@ fn missing_contacts(
     recipients: &[String],
 ) -> Result<Vec<String>> {
     use crate::db::contact::mailbox_key;
-    let owner: String = conn.query_row("SELECT email FROM accounts WHERE id=?1", [account], |r| r.get(0))?;
+    let owner: String =
+        conn.query_row("SELECT email FROM accounts WHERE id=?1", [account], |r| {
+            r.get(0)
+        })?;
     let own = mailbox_key(&owner);
     let mut lookup = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM contact_emails e
@@ -176,12 +187,14 @@ fn missing_contacts(
          JOIN addressbooks b ON b.id=c.addressbook_id AND b.account_id=c.account_id
          WHERE e.account_id=?1 AND e.address=?2)",
     )?;
-    let mut contains = |key: &str| lookup.query_row(rusqlite::params![account, key], |r| r.get::<_, bool>(0));
+    let mut contains =
+        |key: &str| lookup.query_row(rusqlite::params![account, key], |r| r.get::<_, bool>(0));
     anyhow::ensure!(!contains("")?, "Unreadable contact card");
     let mut missing = Vec::new();
     for address in recipients {
         if let Some(key) = mailbox_key(address)
-            && (Some(&key) == own.as_ref() || contains(&key)?
+            && (Some(&key) == own.as_ref()
+                || contains(&key)?
                 || crate::props::aliases::own_alias(conn, address, &owner)?)
         {
             continue;
@@ -231,7 +244,11 @@ pub(crate) async fn is_guarded(db: &Db, account: i32) -> Result<bool> {
     .await?
 }
 
-pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(String, bool)>) -> Result<bool> {
+pub(crate) async fn redirects_allowed(
+    db: &Db,
+    account: i32,
+    targets: Vec<(String, bool)>,
+) -> Result<bool> {
     let conn = db.conn.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         let mut conn = conn
@@ -287,6 +304,36 @@ async fn admit_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn contacts_only_ten_thousand_cards() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Db::connect(root.path().join("mail.db").to_str().unwrap(), root.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'me@example.com','x');
+             INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+             INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+             SELECT n,1,'a',n,json_object('emails',json_object('a',json_object('address',n||'@example.com'))) FROM seq;",
+        )?;
+        let recipients = ["10000@example.com".to_owned()];
+        let mut times = Vec::new();
+        for mode in [None, Some(CONTACTS)] {
+            conn.execute("UPDATE accounts SET allowed_recipients=?1", [mode])?;
+            check_on(&conn, 1, &recipients, 0, 1)?;
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                check_on(&conn, 1, &recipients, 0, 1)?;
+            }
+            times.push(start.elapsed() / 200);
+        }
+        let added = times[1].saturating_sub(times[0]);
+        eprintln!("10k cards: unrestricted {:?}, contacts {:?}, added {added:?}", times[0], times[1]);
+        assert!(added <= std::time::Duration::from_millis(5));
+        Ok(())
+    }
+
     #[test]
     fn whole_envelope_and_durable_window() {
         let tmp = tempfile::NamedTempFile::new().unwrap();

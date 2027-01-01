@@ -259,7 +259,10 @@ async fn get(
         }
     }
 
-    let conn = db.conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
     // State covers the account's peer projections even for an IDs subset.
     let mut digest = DefaultHasher::new();
     let mut available = HashMap::new();
@@ -301,20 +304,21 @@ async fn get(
             let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
             let own_group = &groups[&own];
             let group_of = |address| &groups[&group_domain(domain(address))];
-            can_chat = admitted_for_groups(&conn, &viewer, to, Some(peer), own_group, group_of(to))?
-                && group_of(&peer.address) == own_group
-                && addresses
-                    .mine
-                    .as_deref()
-                    .is_none_or(|from| group_of(from) == own_group)
-                && addresses
-                    .mine
-                    .as_ref()
-                    .is_none_or(|from| alias_owners.get(from) == Some(&viewer.key))
-                && addresses
-                    .theirs
-                    .as_ref()
-                    .is_none_or(|to| alias_owners.get(to) == Some(&peer.key));
+            can_chat =
+                admitted_for_groups(&conn, &viewer, to, Some(peer), own_group, group_of(to))?
+                    && group_of(&peer.address) == own_group
+                    && addresses
+                        .mine
+                        .as_deref()
+                        .is_none_or(|from| group_of(from) == own_group)
+                    && addresses
+                        .mine
+                        .as_ref()
+                        .is_none_or(|from| alias_owners.get(from) == Some(&viewer.key))
+                    && addresses
+                        .theirs
+                        .as_ref()
+                        .is_none_or(|to| alias_owners.get(to) == Some(&peer.key));
         }
         key.hash(&mut digest);
         addresses.hash(&mut digest);

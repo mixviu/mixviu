@@ -412,7 +412,10 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
             zone.map_or(PropValue::Null, PropValue::String),
         );
         if allowed.as_deref() == Some(crate::submission_guard::CONTACTS) {
-            obj.insert("allowed_recipients".into(), PropValue::String("contacts".into()));
+            obj.insert(
+                "allowed_recipients".into(),
+                PropValue::String("contacts".into()),
+            );
         } else if let Some(allowed) = allowed {
             let patterns: Vec<String> = serde_json::from_str(&allowed)
                 .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
@@ -642,7 +645,9 @@ impl HookHandler for AccountsHooks {
                 && let Some(PropValue::String(mode)) = m.get("allowed_recipients")
                 && mode != "contacts"
             {
-                return Err(HookError::validation(format!("allowed_recipients {RECIPIENT_FORMS}")));
+                return Err(HookError::validation(format!(
+                    "allowed_recipients {RECIPIENT_FORMS}"
+                )));
             }
             // If the body carries `email`, double-check it too —
             // catches the case where the runtime accepted a Patch

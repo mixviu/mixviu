@@ -246,7 +246,10 @@ impl Home {
         {
             return Err(Refusal::Recipient.into());
         }
-        sender.check(&*self.conn()?, &people.iter().map(|p| p.email.clone()).collect::<Vec<_>>())?;
+        sender.check(
+            &*self.conn()?,
+            &people.iter().map(|p| p.email.clone()).collect::<Vec<_>>(),
+        )?;
         let chat = Chat {
             id: id.clone(),
             peer_key: String::new(),

@@ -435,7 +435,6 @@ pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) ->
     Ok(false)
 }
 
-
 /// Every mailbox behind an alias is gone. Unlike a store error, this lasts.
 #[derive(Debug)]
 pub(crate) struct NoLocalTargets(String);
