@@ -153,12 +153,15 @@ fn tool_title($name, $input)
   return slice($title, 0, 200)
 end
 
--- The title of a question to the person is whole. Where one field says what the
--- tool does it is that field, else all of them.
+-- The title of a question to the person is whole: the command, a file's path and
+-- then everything else that the tool gets, or all of its arguments.
 fn ask_title($name, $input)
   $i = if type($input) == "map" then $input else {} end
-  $field = if $name == "Bash" then $i.command elif contains(["Read", "Edit", "MultiEdit", "Write"], $name) then $i.file_path else nil end
-  if type($field) == "string" and $field != "" then return $name .. ": " .. $field end
+  if $name == "Bash" and type($i.command) == "string" and $i.command != "" then return "Bash: " .. $i.command end
+  if contains(["Read", "Edit", "MultiEdit", "Write"], $name) and type($i.file_path) == "string" and $i.file_path != "" then
+    $rest = delete($i, "file_path")
+    return $name .. ": " .. $i.file_path .. (if len(keys($rest)) > 0 then "\n" .. json_encode($rest) else "" end)
+  end
   return if len(keys($i)) > 0 then $name .. ": " .. json_encode($i) else to_string($name) end
 end
 
