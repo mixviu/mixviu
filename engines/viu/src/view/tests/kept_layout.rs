@@ -22,7 +22,8 @@ caption: {widget:text, text:"= $item.name"}
         let mut target = egui::Pos2::ZERO;
         for frame in 0..5 {
             let mut raw = egui::RawInput {
-                time: Some(10. + frame as f64),
+                // Release on the next frame, within egui's click interval.
+                time: Some(10. + frame as f64 / 60.),
                 ..Default::default()
             };
             if frame >= 2 {
@@ -50,7 +51,12 @@ caption: {widget:text, text:"= $item.name"}
             target = pos + galley.size() / 2.;
             assert!(target.y > painted(&out, "Alpha").0.y);
             out.drop_without_applying_deltas();
-            assert_eq!(events.len(), usize::from(frame == 4), "app={app}");
+            assert_eq!(
+                events.len(),
+                usize::from(frame == 4),
+                "app={app} frame={frame} pos={target:?} cells={:?} events={events:?}",
+                panel.layout.instances
+            );
             if frame == 4 {
                 assert_eq!(events[0]["node"], "actions");
                 assert_eq!(events[0]["item"]["id"], "open");
