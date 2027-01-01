@@ -332,7 +332,7 @@ fn ingress($st, $line)
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
-      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end) .. "\nThis card doesn't show the change itself.")
+      return _approval($st, $m, "edit", "Edit files (this card doesn't show the change)" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
     elif $m.method == "mcpServer/elicitation/request" then
       -- Rounded numbers must not match either: two calls can differ in one only.
       $odd = $exact.inexact_number($line)
