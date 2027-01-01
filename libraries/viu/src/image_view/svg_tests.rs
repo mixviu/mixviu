@@ -27,11 +27,18 @@ impl Viewer {
 
     // Drive the settle clock explicitly. The real worker runs independently.
     fn frame(&mut self, ms: u32, widths: &[u32]) -> Duration {
+        let out = self.draw(ms, widths);
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        out.drop_without_applying_deltas();
+        delay
+    }
+
+    fn draw(&mut self, ms: u32, widths: &[u32]) -> egui::FullOutput {
         let input = egui::RawInput {
             time: Some(f64::from(ms) / 1000.0),
             ..Default::default()
         };
-        let out = self.ctx.run_ui(input, |ui| {
+        self.ctx.run_ui(input, |ui| {
             self.images.begin();
             for (id, width) in ["a", "b"].into_iter().zip(widths) {
                 let value = serde_json::json!({
@@ -41,7 +48,45 @@ impl Viewer {
                 self.images.draw_fill(ui, id, &value);
             }
             self.images.finish();
+        })
+    }
+
+    fn fit_frame(&mut self, ms: u32, window: egui::Vec2, ppp: f32, zoom: f64) -> Duration {
+        let mut input = egui::RawInput {
+            time: Some(f64::from(ms) / 1000.0),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window / ppp)),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(ppp);
+        let value = serde_json::json!({
+            "phase":"ready", "handle":self.handle, "actual":false,
+            "zoom":zoom, "fit":"fit", "colour":[0,0,0]
         });
+        let out = self.ctx.run_ui(input, |ui| {
+            self.images.begin();
+            self.images.draw_fill(ui, "a", &value);
+            self.images.finish();
+        });
+        assert_eq!(self.ctx.pixels_per_point(), ppp);
+        let slot = &self.images.slots["a"];
+        let texture = slot.texture.as_ref().unwrap().id();
+        let painted = out
+            .shapes
+            .iter()
+            .find(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == texture))
+            .unwrap()
+            .shape
+            .visual_bounding_rect();
+        let svg = slot.pixels.as_ref().unwrap().svg.as_ref().unwrap();
+        let source = egui::vec2(svg.size[0] as f32, svg.size[1] as f32);
+        let fit = (window.x / source.x).min(window.y / source.y);
+        let origin = (window - source * fit) * 0.5;
+        assert!((painted.min.to_vec2() * ppp - origin).length() <= 1.0);
+        assert!((painted.max.to_vec2() * ppp - (window - origin)).length() <= 1.0);
         let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         out.drop_without_applying_deltas();
         delay
@@ -49,6 +94,15 @@ impl Viewer {
 
     fn size(&self, id: &str) -> [usize; 2] {
         self.images.slots[id].texture.as_ref().unwrap().size()
+    }
+
+    fn record_renders(&self) -> mpsc::Receiver<[u32; 2]> {
+        let pixels = self.store.get(&self.handle).unwrap();
+        let svg = pixels.svg.as_ref().unwrap();
+        let (tx, rx) = mpsc::channel();
+        svg.before_render
+            .get_or_init(|| Box::new(move |size| tx.send(size).unwrap()));
+        rx
     }
 
     // Hold each render inside Svg::render until the test releases it.
@@ -77,17 +131,140 @@ impl Viewer {
 }
 
 fn load(store: &Rasters, height: u32) -> String {
+    load_size(store, 100, height)
+}
+
+fn load_size(store: &Rasters, width: u32, height: u32) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image.svg");
     let body = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='{height}'>
-         <rect width='100' height='{height}' fill='red'/></svg>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'>
+         <rect width='{width}' height='{height}' fill='red'/></svg>"
     );
     std::fs::write(&path, body).unwrap();
     store.load(&path).unwrap()["handle"]
         .as_str()
         .unwrap()
         .into()
+}
+
+#[test]
+fn immediate_lease_refusal_shows_error_without_retrying() {
+    let mut v = Viewer::new();
+    v.frame(0, &[100]);
+    let renders = v.record_renders();
+    let full = v.store.texture(RESIDENT_BYTES - 40000).unwrap();
+    for ms in [10, 20, 200] {
+        let out = v.draw(ms, &[200]);
+        assert!(out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "raster texture budget exceeded")
+        }));
+        out.drop_without_applying_deltas();
+        assert_eq!(v.size("a"), [100; 2]);
+    }
+    assert_eq!(renders.try_iter().collect::<Vec<_>>(), [[200; 2]]);
+    drop(full);
+    v.frame(300, &[200]);
+    assert_eq!(v.store.texture_bytes(), 40000);
+    assert!(renders.try_recv().is_err());
+    v.frame(400, &[201]);
+    assert_eq!(v.size("a"), [201; 2]);
+    assert_eq!(v.store.texture_bytes(), 201 * 201 * 4);
+}
+
+#[test]
+fn immediate_render_error_is_cached_until_target_changes() {
+    let mut v = Viewer::new();
+    v.frame(0, &[100]);
+    let renders = v.record_renders();
+    // Bypass fit_budget to make the real renderer return an error.
+    let target = [crate::svg_image::MAX_SIDE + 1, 1];
+    let slot = v.images.slots.get_mut("a").unwrap();
+    let mut draw = || slot.resize_svg("a", target, &v.ctx, &mut v.images.decoder, &v.store);
+    let error = draw().unwrap_err();
+    assert_eq!(draw().unwrap_err(), error);
+    assert_eq!(renders.try_iter().collect::<Vec<_>>(), [target]);
+    assert_eq!(v.size("a"), [100; 2]);
+    assert_eq!(v.store.texture_bytes(), 40000);
+    v.frame(10, &[40]);
+    assert_eq!(v.size("a"), [40; 2]);
+}
+
+#[test]
+fn completed_reply_is_withdrawn_before_the_same_slot_returns() {
+    let mut v = Viewer::new();
+    v.start();
+    v.images.decoder.wait_for_reply();
+    assert!(v.images.decoder.pending());
+    // Reuse both ID and handle before finish() can prune the old answer.
+    v.images.remove_slot("a");
+    assert!(!v.images.decoder.pending());
+    v.frame(180, &[110]);
+    v.frame(340, &[110]);
+    assert_eq!(v.size("a"), [100; 2]);
+    assert_eq!(v.store.texture_bytes(), 40000);
+    assert!(v.images.decoder.pending());
+    v.images.decoder.wait_for_reply();
+    v.frame(350, &[110]);
+    assert_eq!(v.size("a"), [110; 2]);
+    assert_eq!(v.store.texture_bytes(), 110 * 110 * 4);
+}
+
+#[test]
+fn zero_scale_still_draws_one_pixel() {
+    let mut v = Viewer::new();
+    v.frame(0, &[0]);
+    assert_eq!(v.size("a"), [1; 2]);
+    assert_eq!(v.store.texture_bytes(), 4);
+}
+
+#[test]
+fn fit_settles_after_each_single_pixel_step() {
+    for (w, h) in [(400, 300), (1000, 333)] {
+        for ppp in [1.0, 1.25, 1.5, 2.5] {
+            let mut v = Viewer::new();
+            v.handle = load_size(&v.store, w, h);
+            let renders = v.record_renders();
+            for step in 1..=6 {
+                let ms = step * 1000;
+                let window = egui::vec2((w + step) as f32, (h + 30) as f32);
+                v.fit_frame(ms, window, ppp, 1.125);
+                v.fit_frame(ms + 160, window, ppp, 1.125);
+                assert!(v.images.decoder.pending(), "{window:?} at {ppp}");
+                v.images.decoder.wait_for_reply();
+                v.fit_frame(ms + 170, window, ppp, 1.125);
+                let target = v.size("a");
+                assert_eq!(renders.try_recv().unwrap().map(|n| n as usize), target);
+                v.fit_frame(ms + 180, window, ppp, 1.125);
+                assert_eq!(v.fit_frame(ms + 500, window, ppp, 1.125), Duration::MAX);
+                assert_eq!(v.size("a"), target);
+                assert!(!v.images.decoder.pending());
+                assert!(renders.try_recv().is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn fit_stays_at_the_pixel_limit_after_rounding() {
+    let mut v = Viewer::new();
+    v.handle = load(&v.store, 1);
+    v.fit_frame(0, egui::vec2(8000.0, 100.0), 1.0, 1.0);
+    let renders = v.record_renders();
+    let window = egui::vec2(8200.0, 100.0);
+    v.fit_frame(10, window, 1.0, 1.0);
+    v.fit_frame(170, window, 1.0, 1.0);
+    assert!(v.images.decoder.pending());
+    v.images.decoder.wait_for_reply();
+    for ms in [180, 190, 350, 550, 750] {
+        let delay = v.fit_frame(ms, window, 1.0, 1.0);
+        assert_eq!(v.size("a"), [8192, 81]);
+        if ms >= 350 {
+            assert_eq!(delay, Duration::MAX);
+            assert!(!v.images.decoder.pending());
+        }
+    }
+    assert_eq!(renders.try_iter().collect::<Vec<_>>(), [[8192, 81]]);
 }
 
 #[test]
