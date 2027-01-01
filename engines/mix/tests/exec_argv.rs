@@ -332,9 +332,10 @@ die("RETURNED")"#,
     }
 }
 
-// A signal mask belongs to a thread. `/proc/self/status` shows the first one,
-// where libc blocks every signal for a moment while it starts another; a script
-// runs on a thread of its own, so it reads `/proc/thread-self/status`.
+// The mask of blocked signals (`SigBlk`) belongs to a thread. `/proc/self/status`
+// shows the first one, where libc blocks all that it can for a moment while it
+// starts another. A script runs on a thread of its own, so it reads
+// `/proc/thread-self/status`.
 fn sigfield(status: &str, name: &str) -> u64 {
     u64::from_str_radix(
         status
@@ -553,6 +554,8 @@ write_file({after:?}, read_file("/proc/thread-self/status"))"#
     for field in ["SigIgn:", "SigBlk:", "SigCgt:"] {
         assert_eq!(sigfield(&before, field), sigfield(&after, field), "{field}");
     }
+    let inherited = 1 << (libc::SIGUSR1 - 1) | 1 << (libc::SIGTERM - 1);
+    assert_eq!(sigfield(&before, "SigBlk:") & inherited, inherited);
     // The fixture raised the signal on the thread that is mix's first now.
     let first = std::fs::read_to_string(first).unwrap();
     let pending = sigfield(&first, "SigPnd:") | sigfield(&first, "ShdPnd:");
