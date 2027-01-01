@@ -208,10 +208,26 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ("readonly x=1", "Mix has no read-only variables"),
         ("command -v ls", "`print(which(\"NAME\"))`"),
         ("type ls", "`print(which(\"NAME\"))`"),
+        (r#"eval "print(1)""#, "write `mix -c TEXT`"),
+        ("trap cleanup EXIT", "`try … finally … end`"),
+        (
+            "shopt -s nullglob",
+            "gives an empty list when nothing matches",
+        ),
+        ("cd /; alias ll=ls", "put it in `~/.mixrc`"),
     ] {
         let (code, out, err) = run_with_path(&["-c", line], empty.path());
         assert_eq!((code, out.as_str()), (127, ""), "{line}: {err}");
         assert!(err.contains(hint), "{line}: {err}");
+    }
+    // The forms the hints name do run.
+    for (line, wanted) in [
+        (r#"mix -c "print(1)""#, "1\n"),
+        ("try print(1) finally print(2) end", "1\n2\n"),
+        (r#"print(len(glob("/nonexistent/*.txt")))"#, "0\n"),
+    ] {
+        let (code, out, err) = run(&["-c", line]);
+        assert_eq!((code, out.as_str()), (0, wanted), "{line}: {err}");
     }
     let (code, out, err) = run(&["-c", "set -e; echo next"]);
     assert_eq!((code, out.as_str()), (0, "next\n"), "{err}");
@@ -412,10 +428,11 @@ fn the_text_of_a_bash_heredoc_never_runs() {
 }
 
 #[test]
-fn an_unclosed_mix_loop_with_a_semicolon_keeps_its_parse_error() {
+fn an_unclosed_mix_loop_with_a_semicolon_is_unfinished_input() {
     let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f); print(len(read_lines($f))) end"#;
     let (code, out, err) = run(&["-c", source]);
-    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("incomplete input"), "{err}");
     assert!(
         err.contains("missing `end` for `for` opened on line 1"),
         "{err}"
@@ -462,6 +479,31 @@ fn an_unclosed_loop_names_its_opening_line_and_a_final_if_end() {
         );
         assert!(!err.contains("closed the"), "{err}");
     }
+}
+
+#[test]
+fn every_unclosed_loop_names_itself_and_its_opening_line() {
+    for (head, name) in [
+        ("for $i = 1 to 2", "for"),
+        ("for each $i in [1]", "for"),
+        ("while false", "while"),
+        ("loop", "loop"),
+        ("on demo.ping", "on"),
+    ] {
+        let source = format!("print(0)\n{head}\nprint(1)");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source}: {err}");
+        assert!(
+            err.contains(&format!("missing `end` for `{name}` opened on line 2")),
+            "{source}: {err}"
+        );
+    }
+    let (code, out, err) = run(&["-c", "print(0)\ntry\nprint(1)"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("`try` opened on line 2 needs `catch` or `finally`, then `end`"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -581,6 +623,13 @@ fn bash_tests_and_process_substitution_point_to_runnable_forms() {
     assert_eq!((code, out.as_str()), (0, "a\n"), "{err}");
     let (code, out, err) = run(&["-c", "echo START; sort -u <(echo a)"]);
     assert_eq!((code, out.as_str()), (2, ""), "{err}");
-    let (code, out, err) = run(&["-c", r#"echo '<(echo a)'"#]);
-    assert_eq!((code, out.as_str()), (0, "<(echo a)\n"), "{err}");
+    for (source, expected) in [
+        (r#"echo '<(echo a)'"#, "<(echo a)\n"),
+        (r#"echo "a <(b)""#, "a <(b)\n"),
+        (r#"echo "a\" <(b)""#, "a\" <(b)\n"),
+        (r"echo \<\(b\)", "<(b)\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, expected), "{source}: {err}");
+    }
 }
