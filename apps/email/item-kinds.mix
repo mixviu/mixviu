@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$key=require("item-key.mix")
+$kinds={mail:require("kind-mail.mix"),chat:require("kind-chat.mix"),event:require("kind-event.mix")}
+
+fn supported($kind)
+  return type($kind)=="string" and $kinds[$kind]!=nil
+end
+
+fn row($account,$kind,$summary)
+  $item=$key.make($account,$kind,$summary.id,$summary.occurrence)
+  $adapter=$kinds[$kind]
+  return merge($adapter.row(merge($summary,{key:$item})),{kind:$kind})
+end
+fn open($item_key)
+  $item=$key.read($item_key)
+  if $item==nil then return nil end
+  $adapter=$kinds[$item.kind]
+  if $adapter==nil then return nil end
+  return $adapter.open($item)
+end
+fn actions($item_keys)
+  $groups={}
+  for $value in $item_keys
+    $item=$key.read($value)
+    if $item==nil or $kinds[$item.kind]==nil then return [] end
+    $group=$groups[$item.kind] ?? []
+    push($group,$value)
+    $groups[$item.kind]=$group
+  end
+  $common=nil
+  for $kind in keys($groups)
+    $adapter=$kinds[$kind]
+    $allowed=$adapter.actions($groups[$kind])
+    if $common==nil then $common=$allowed
+    else $common=filter($common,fn($a)=any($allowed,fn($b)=$a.id==$b.id and $a.undo==$b.undo)) end
+  end
+  return $common ?? []
+end
+fn catalogue($kind)
+  $adapter=$kinds[$kind]
+  return $adapter.actions([$key.make("account",$kind,"item")])
+end
+fn affected($kind,$change)
+  $adapter=$kinds[$kind]
+  return $adapter.affected($change)
+end

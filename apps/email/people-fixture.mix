@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "surface.mix"
+include "navigation.mix"
+include "selection.mix"
+include "chat-owner.mix"
+include "chat-group-fixture.mix"
+$server=require("chat-wire.mix")
+$active="one";$mode="mail";$ctx={pid:1}
+$entries=[{id:"one",name:"One",user:$me.email},{id:"two",name:"Two",user:"second@example.com"},{id:"connecting",name:"Connecting",user:"connecting@example.com"}]
+$boxes=[{id:"in",role:"inbox",name:"Inbox"},{id:"archive",role:"archive",name:"Archive"}]
+$box="in";$message=nil;$mailbox="Inbox";$revision=0;$total=0;$offset=0;$rows=[];$status="";$fixture=false
+$push={account:"one",epoch:1};$wire_running={a:true,b:true,c:true,d:true};$timers=[]
+$session.raw.accounts.server.accountCapabilities[$cap].people=true
+$wire_sessions.one=$session
+$wire_sessions.two=merge($session,{account:"second",raw:{capabilities:$session.raw.capabilities,accounts:{second:$session.raw.accounts.server}}})
+$wire_views={one:{state:"ready"},two:{state:"ready"}}
+$wire_data={one:{boxes:$boxes,box:$box},two:{boxes:$boxes,box:$box}}
+$dav_card={id:"dav",uid:"dav",kind:"individual"}
+$dav_wire_card={id:"dav",uid:"dav",fullName:"Dav Reader",email:"dav@example.com"}
+$person={name:"Ann",email:$ann.email,unread:3,newestAt:"2026-12-29T03:12:00Z"}
+$bob_row=merge($person,{name:"Bob",email:$bob.email})
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  push($timers,merge($value,{delay:$delay}))
+end
+-- lint: ignore MIX-W2313
+fn viu_instants($stamps)={now:{},values:{}}
+fn compact_date($stamp)="Today"
+fn reader_text($m)=$m.text
+fn last_job()=$wire_pending[$wire_waiting[len($wire_waiting)-1]]
+fn finish_job($job,$body)
+  global $wire_waiting
+  $wire_waiting=filter($wire_waiting,fn($id)=$id!=$job.id)
+  wire_completed({tag:{owner:{id:$job.id}},rc:0,body:{rc:0,body:$body}})
+end
+fn list_body($ids=["mine","line","other"])
+  $mixed={ids:$ids,chats:{line:$group},position:0,total:50,queryState:"q"}
+  $emails=map(filter($ids,fn($id)=$id!="line"),fn($id)={id:$id,from:if $id=="mine" then [$me] else [$ann] end,subject:$id})
+  return {mixed:$mixed,total:50,emails:$emails,offset:0}
+end
+fn show_person($email)
+  equal(chat_owner_command("email.person.show",{email:$email}).rc,0)
+end
+fn table_event($event)
+  return surface_intent({id:"emails",value:$event})
+end
+fn tree_click($key,$action="select")
+  return surface_intent({id:"account-tree",action:$action,value:{key:$key}})
+end
+fn tree_keys()=map(navigation_rows(),fn($r)=$r.key)
+fn tree_people($id)
+  people_read($id,time())
+  finish_job(last_job(),{people:[$person,$bob_row],more:true})
+end

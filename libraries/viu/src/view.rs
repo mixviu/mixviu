@@ -487,7 +487,7 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let mut set = scene::bindings::BindingSet::from_resolved(&self.tree);
+        let mut set = self.bindings.clone();
         // A full model replacement need not evaluate every binding. Compare
         // the top-level value containing each recorded dependency; whole-model
         // and dynamic reads remain conservative. Validation still runs below.
@@ -3444,14 +3444,17 @@ fn validate_controls(
     tree: &ResolvedScene,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
-    let mut resolved = tree.clone();
-    crate::lengths::defaults()
-        .scene(&mut resolved)
-        .map_err(|e| e.message)?;
-    let tree = &resolved;
+    let mut nodes = tree.nodes.clone();
+    let lengths = crate::lengths::defaults();
+    for (id, node) in &mut nodes {
+        lengths.node(id, node).map_err(|e| e.message)?;
+    }
+    if let Some(mut window) = tree.window.clone() {
+        lengths.window(&mut window).map_err(|e| e.message)?;
+    }
     let templates = crate::templates::template_ids(tree);
     if let Some(families) = families {
-        for node in tree.nodes.values() {
+        for node in nodes.values() {
             let weight = num(node, "weight").unwrap_or(
                 if node.ports.get("bold") == Some(&Value::Bool(true)) {
                     700.
@@ -3472,7 +3475,7 @@ fn validate_controls(
         }
     }
     let mut slots = std::collections::BTreeSet::new();
-    for node in tree.nodes.values() {
+    for node in nodes.values() {
         if let Some(slot) = node.ports.get("window_slot") {
             let name = slot
                 .as_str()
@@ -3483,7 +3486,7 @@ fn validate_controls(
             }
         }
     }
-    for (id, node) in &tree.nodes {
+    for (id, node) in &nodes {
         if node
             .ports
             .get("slot_only")
@@ -3492,8 +3495,7 @@ fn validate_controls(
             return Err("slot-only node requires a declared scene slot".into());
         }
         if node.ports.contains_key("window_slot")
-            && !tree
-                .nodes
+            && !nodes
                 .values()
                 .any(|parent| parent.family == "dock" && children(parent).any(|child| child == id))
         {
@@ -3548,7 +3550,7 @@ fn validate_controls(
                 for child in children(node) {
                     let group = &node.ports["groups"][child];
                     if group["preferred"] == "content" || group["minimum"] == "content" {
-                        let child = &tree.nodes[child];
+                        let child = &nodes[child];
                         if child.family != "text"
                             && !(child.family == "control"
                                 && child.ports.get("definition").is_some_and(|definition| {
@@ -5070,7 +5072,14 @@ fn prepare_measurements(
             && let Some(definition) = node.ports.get("definition")
         {
             let key = definition["id"].as_str().unwrap_or(id);
-            let value = model["values"].get(key).cloned().unwrap_or(Value::Null);
+            let value = model["values"].get(key).map_or(Value::Null, |value| {
+                if definition["kind"] == "tree-table" && definition["properties"]["style"] == "gold"
+                {
+                    gold_table_measure_value(value)
+                } else {
+                    value.clone()
+                }
+            });
             node.ports.insert("__measure_value".into(), value);
         }
         let name = format!("{scene}/{id}");
@@ -5159,6 +5168,38 @@ fn prepare_measurements(
             }
         }
     }
+}
+
+fn gold_table_measure_value(value: &Value) -> Value {
+    let Some(table) = value.as_object() else {
+        return value.clone();
+    };
+    // Gold lays out the table in its allocated viewport. Row text can move
+    // its internal columns but cannot change the outer measurement.
+    let mut measure: serde_json::Map<_, _> = table
+        .iter()
+        .filter(|(key, _)| *key != "rows")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(rows) = table.get("rows").and_then(Value::as_array) {
+        let compact = rows
+            .iter()
+            .filter(|row| row.get("divider").is_some() || row.get("action").is_some())
+            .count();
+        measure.insert("rows".into(), json!([rows.len(), compact]));
+    }
+    Value::Object(measure)
+}
+
+#[test]
+fn gold_table_cell_edits_keep_the_outer_measurement() {
+    let mut table =
+        json!({"rows":[{"key":"a","cells":["Yesterday"]}],"state":{"density":"compact"}});
+    let measured = gold_table_measure_value(&table);
+    table["rows"][0]["cells"][0] = json!("Tomorrow 18:57");
+    assert_eq!(gold_table_measure_value(&table), measured);
+    table["rows"][0] = json!({"key":"a","divider":"Now"});
+    assert_ne!(gold_table_measure_value(&table), measured);
 }
 #[cfg(test)]
 thread_local! {static MEASUREMENT_WORK:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}

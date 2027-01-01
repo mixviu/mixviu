@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$key=require("item-key.mix")
+$kinds=require("item-kinds.mix")
+$arguments=require("arguments.mix")
+
+fn batch($command)
+  return contains(["email.mark","email.move","email.junk","email.delete"],$command)
+end
+fn mail_command($command)
+  return batch($command) or contains(["email.open","email.get","email.attachments","email.attachment.save",
+    "email.attachment.open","email.reply","email.forward","email.print"],$command)
+end
+fn target_keys($args,$many)
+  if $args.key==nil and $args.keys==nil then return nil end
+  if ($args.key!=nil and $args.keys!=nil) or $args.id!=nil or $args.ids!=nil then
+    raise("INVALID_ARGUMENT","Supply key or keys from email.list, or use the legacy id arguments on their own.")
+  end
+  if ($args.keys!=nil and not $many) or ($args.key!=nil and type($args.key)!="string") then
+    raise("INVALID_ARGUMENT","Supply one key from email.list.")
+  end
+  $values=unique(if $args.keys!=nil then $arguments.list($args,"keys") else [$args.key] end)
+  if len($values)==0 or len($values)>5000 then raise("INVALID_ARGUMENT","Supply 1 to 5,000 keys from email.list.") end
+  return $values
+end
+fn resolve($args,$values)
+  $items=map($values,fn($value)=$key.read($value))
+  if any($items,fn($item)=$item==nil or not $kinds.supported($item.kind) or ($item.kind!="event" and $item.occurrence!=nil)) then
+    raise("INVALID_ARGUMENT","Use a typed key returned by email.list or shown in Email’s window model.")
+  end
+  $account=$arguments.text($args,"account") ?? $items[0].account
+  if any($items,fn($item)=$item.account!=$account) then
+    raise("INVALID_ARGUMENT","Use keys from one account and omit account or supply that same account.")
+  end
+  return {account:$account,keys:$values,items:$items,args:merge(delete(delete($args,"key"),"keys"),{account:$account})}
+end

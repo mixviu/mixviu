@@ -6,12 +6,19 @@
 -- lint: globals config_migration compose_quoting compose_suggest mode surface_account surface_mode selection_cancel selection_completed
 -- lint: globals chat_owner_close chat_owner_session chat_owner_answer chat_owner_forget preview_completed config_migrate_start config_migrate_finish composer_reconcile
 -- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
--- lint: globals selection_targets selection_notice selection_mail_id selection_rows selection_folder chat_owner_read_current
+-- lint: globals selection_targets selection_notice selection_primary_id selection_rows selection_folder chat_owner_read_current
+-- lint: globals people_read people_unavailable contacts_available
+-- lint: globals group_verified chat_contacts_saved
+-- lint: globals contacts_disconnect contacts_written
+-- lint: globals message_sent contacts_received contacts_refresh contacts_rebuild contacts_overflow_answer contact_cache
 -- lint: globals chat_live_finished chat_live_ready push_sync push_eligible
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
 $wire_chat_view=require("chat-view.mix")
+$wire_item_key=require("item-key.mix")
+-- lint: ignore MIX-W2401
+include "item-owner.mix"
 $wire_chat_owner=false
 $wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={};$wire_gone=nil
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
@@ -22,28 +29,17 @@ end
 fn wire_refuse($code,$message)
   return {rc:10,body:{error_code:$code,message:$message}}
 end
-fn wire_chat_denied($command,$id,$args)
-  if not $wire_chat_view.guarded($command) then return false end
-  $known=($wire_data[$id] ?? {}).chat_ids ?? {}
-  if len(keys($known))==0 then return false end
-  $ids=concat($argument_policy.list($args,"ids") ?? [],$argument_policy.list($args,"id") ?? [])
-  return any($ids,fn($value)=$known[$value]==true)
-end
 fn wire_current($job)
   if $job.purpose=="settings" then return true end
   $entry=wire_entry($job.account)
   return $entry!=nil and $entry.enabled!=false and $entry.url==$job.entry.url and $entry.user==$job.entry.user and $entry.ca_file==$job.entry.ca_file and ($wire_generations[$job.account] ?? 0)==$job.generation
 end
--- The host's receipt for a request. Scripts can't replace a host function; a test replaces this one.
 fn wire_receipt($step,$token,$answer)=viu_reply($step,$token,$answer)
-fn wire_start($command,$args,$event=nil,$purpose="query")
-  try
-    return wire_schedule($command,$args,$event,$purpose)
-  catch $message,$error
-    return wire_refuse(if $error.code=="INVALID_ARGUMENT" then "INVALID_ARGUMENT" else "SERVER" end,$message)
-  end
-end
-fn wire_schedule($command,$args,$event,$purpose)
+include "wire-items.mix"
+include "one-list-owner.mix"
+include "held-owner.mix"
+include "one-list-live.mix"
+fn wire_schedule($command,$args,$event,$purpose,$target)
   global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
   $selection_token=if $purpose=="bulk-mutation" then $args._selection_token else nil end
@@ -51,8 +47,8 @@ fn wire_schedule($command,$args,$event,$purpose)
   $settings=contains(["email.account.set","email.account.remove","email.account.default","email.account.password.set","email.account.migrate"],$command)
   if $settings then $purpose="settings" end
   if $command=="email.send" then
-    $args._compose_owner=$purpose=="compose-send"
-    if $purpose!="compose-send" then $args=delete($args,"attempt") end
+    $args._compose_owner=contains(["compose-send","message-send"],$purpose)
+    if not $args._compose_owner then $args=delete($args,"attempt") end
   end
   $id=$argument_policy.text($args,"account") ?? $active;$entry=wire_entry($id)
   if $command=="email.account.connect" then $id=$argument_policy.required($args,"id");$entry=wire_entry($id) end
@@ -61,56 +57,58 @@ fn wire_schedule($command,$args,$event,$purpose)
     if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if $id=="" or $id==nil then "No account is selected" else "No account "..to_string($id) end) end
     if $entry.enabled==false then return wire_refuse("NOT_CONNECTED","Not connected") end
     if $command!="email.account.connect" and $wire_sessions[$id]==nil then return wire_refuse("NOT_CONNECTED","Not connected") end
-    if $command=="email.list" then $args.mailbox=$args.mailbox ?? ($wire_data[$id] ?? {}).box ?? (if $id==$active then $box else nil end) end
+    if $command=="email.list" then $args=wire_list_scope($args,$id,$purpose) end
     if contains(["email.list","email.search"],$command) then
-      $args.limit=$args.limit ?? $mail_settings.page_size
-      $args=delete($args,"chat_show")
-      $data=$wire_data[$id] ?? {}
-      $args=$wire_chat_view.list_args($args,$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),$data.chat_show ?? "all")
+      $list=wire_list_arguments($command,$args,$wire_sessions[$id],$wire_data[$id] ?? {},$purpose)
+      if $list.result!=nil then return $list.result end
+      $args=$list.args
     end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
-    if contains(["email.contacts","email.contact.create"],$command) then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
+    if $command=="email.contact.create" then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
+    if $command=="email.ids" and (($wire_data[$id] ?? {}).person!=nil or ($wire_data[$active] ?? {}).person!=nil) then return wire_refuse("DISABLED","Select rows on this page.") end
     if $command=="email.ids" then
       $data=$wire_data[$id] ?? {}
       $args=$wire_chat_view.list_args(delete($args,"chat_show"),$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),"mail")
     end
-    if ($wire_chat_view.availability($wire_sessions[$id]).read and $args.id==nil and $args.ids==nil and
-        contains(["email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command)) then
-      if $id==$active and $mail_everything and contains(["email.mark","email.move","email.junk","email.delete"],$command) then
-        $request_policy.check_request($command,merge($args,{ids:["selection"]}))
-        return selection_folder(nil,$command,$args,$event)
-      end
-      $target=selection_targets($id)
-      selection_notice($target.skipped)
-      if $target.skipped>0 and len($target.ids)==0 then return $wire_chat_view.refusal() end
-      $args._left_chats=$target.skipped>0
-      if contains(["email.reply","email.forward","email.print"],$command) then
-        $args.id=selection_mail_id($id,$target)
-      else $args.ids=$target.ids end
-    end
+    $implicit=wire_implicit_items($command,$args,$id,$event)
+    if $implicit.result!=nil then return $implicit.result end
+    $args=$implicit.args;$target=merge($target,delete($implicit,"args"))
+    if wire_held_mutation($command,$id,$args) then return held_refusal() end
     if $command=="email.print" then
       $args.id=$argument_policy.text($args,"id") ?? ((($wire_data[$id] ?? {}).message ?? {}).id)
       if $args.id==nil then return wire_refuse("NOT_FOUND","No email is open") end
       $args.markdown=$id==$active and ($message ?? {}).id==$args.id and $reader_markdown
     end
-    if wire_chat_denied($command,$id,$args) then return $wire_chat_view.refusal() end
+    if (contains(["email.mark","email.move","email.junk","email.delete"],$command) and
+        (($wire_data[$id] ?? {}).person!=nil or ($wire_data[$active] ?? {}).person!=nil)) then
+      $ids=$argument_policy.list($args,"ids") ?? []
+      $visible=map(($wire_data[$id] ?? {}).emails ?? [],fn($m)=$m.id)
+      if $id!=$active or len($ids)==0 or any($ids,fn($key)=not contains($visible,$key)) then
+        return wire_refuse("DISABLED","Select rows on this page.")
+      end
+      -- Inbox is only the query anchor. Let batch read actual memberships.
+      $args=delete($args,"from")
+    end
+    if not $target.typed and wire_chat_denied($command,$id,$args) then return $wire_chat_view.refusal() end
     $request_policy.check_request($command,$args)
   end
   if len(keys($wire_pending))>=512 then return wire_refuse("BUSY","Too many requests pending") end
   if $command=="email.account.connect" then
     $wire_generations[$id]=($wire_generations[$id] ?? 0)+1;$wire_sessions=delete($wire_sessions,$id)
+    if $wire_chat_owner then contacts_disconnect($id) end
     if $id==$active then push_reset($id,time()) end
   end
   $token=if $event!=nil then $event.headers["viu-call"] else $selection_token end
   if $token!=nil and $selection_token==nil and not wire_receipt("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
-  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
+  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose,notice:$target.notice,typed:$target.typed==true}
   if contains(["list","refresh-list"],$purpose) then $wire_list_targets[$id]=$job end
   if $purpose=="boxes" and $args._push_epoch==nil then $wire_box_asked[$id]=$wire_sequence end
-  if contains(["events","contacts"],$purpose) then $wire_pim_targets[$id.."/"..$purpose]=$job end
+  if $purpose=="events" then $wire_pim_targets[$id.."/"..$purpose]=$job end
   if $command=="email.open" then
     if $id!=$active then surface_account($id) end
-    if $wire_chat_view.availability($wire_sessions[$id]).read then chat_owner_close() end
+    if $wire_chat_owner or $wire_chat_view.availability($wire_sessions[$id]).read then chat_owner_close() end
+    if $target.open_key!=nil then item_focus_open($target.open_key) end
     $owner.mailbox=$box;$wire_open_targets[$id]=$job
   end
   $owner.session=if $command=="email.account.connect" then nil else $wire_sessions[$id] end
@@ -159,7 +157,9 @@ fn wire_refresh($id)
   if $out.rc==0 and not any(values($wire_pending),fn($j)=$j.account==$id and $j.purpose=="boxes" and $j.sequence==$wire_box_asked[$id]) then $out=wire_refuse("SERVER",$wire_data[$id].boxes_error) end
   if $out.rc!=0 then return $out end
   if $id==$active then wire_refresh_list($id) end
-  wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
+  wire_start("email.calendars",{account:$id},nil,"parents")
+  if not $wire_chat_owner or $contact_cache.supported($wire_sessions[$id]) then wire_start("contacts.books",{account:$id},nil,"parents") end
+  if $wire_chat_owner and $contact_cache.supported($wire_sessions[$id]) then contacts_refresh($id) end
   return $out
 end
 -- An account whose server gave no answer, or that got no worker, connects by itself: after 5 s, then at
@@ -281,6 +281,7 @@ fn wire_leave_mailbox($id,$gone)
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
   if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id) end
   if ($wire_data[$id] ?? {}).box==$gone then
+    one_list_discard($id)
     $kept=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}})
     -- What was selected in it goes too. The sort and the columns stay.
     if $kept.table!=nil then $kept.table=merge($kept.table,{selection:[],focus:nil,everything:false}) end
@@ -330,13 +331,24 @@ fn wire_pump()
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
+      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
+      if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},false) end
+      if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
+      if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
       if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
       continue
     end
-    if wire_chat_denied($job.command,$job.account,$job.args) then
+    if wire_held_mutation($job.command,$job.account,$job.args) then
+      $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
+      $refusal=held_refusal()
+      if $job.account==$active then selection_set_notice($refusal.body.message) end
+      if $job.token!=nil then wire_receipt("finish",$job.token,$refusal) end
+      continue
+    end
+    if not $job.typed and wire_chat_denied($job.command,$job.account,$job.args) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
       $refusal=$wire_chat_view.refusal()
       selection_notice(1)
@@ -365,6 +377,10 @@ fn wire_pump()
       if $job.command=="email.account.connect" then wire_retry_later($job.account) end
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
+      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"Couldn’t start sending."}}) end
+      if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},true) end
+      if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
+      if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
@@ -436,6 +452,7 @@ fn wire_session($update)
     end
   end
   if $previous_page_size!=$mail_settings.page_size and $connected and $box!="" then wire_start("email.list",{mailbox:$box,limit:$mail_settings.page_size},nil,"list") end
+  if $wire_chat_owner then contacts_rebuild() end
   config_migrate_start()
   composer_reconcile()
 end
@@ -467,6 +484,10 @@ fn wire_apply_completed($d)
   wire_pump()
   $entry=wire_entry($job.account)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
+  if one_list_page_completed($job,$answer) then return end
+  if contains(["list","refresh-list"],$job.purpose) and ($job.args.person!=nil or ($wire_data[$job.account] ?? {}).person!=nil) then
+    if $job.account!=$active or $wire_list_targets[$job.account]!=$id or $job.args._person_view!=($wire_data[$job.account] ?? {}).person then return end
+  end
   if $job.purpose=="chat-live" then
     $current=wire_current($job)
     if $current and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
@@ -475,6 +496,15 @@ fn wire_apply_completed($d)
   elif $job.purpose=="chat-pane" then
     if wire_current($job) and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
     chat_owner_answer($job.args.request,if wire_current($job) and $d.rc==0 then $answer else nil end)
+    return
+  end
+  if $job.purpose=="message-send" then message_sent($job.args,$answer) end
+  if $job.command=="email.send" and $answer.rc==0 and $wire_chat_owner then contacts_written($job.account,$job.args) end
+  if $job.purpose=="contacts-cache" then contacts_received($job,$answer,wire_current($job));return end
+  if $job.purpose=="chat-contact" then chat_contacts_saved($job,$answer);return end
+  if $job.purpose=="group-check" then group_verified($job,if wire_current($job) then $answer else {rc:10} end);return end
+  if $job.purpose=="contacts-overflow" then
+    if wire_current($job) then contacts_overflow_answer($job,$answer) end
     return
   end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
@@ -487,9 +517,9 @@ fn wire_apply_completed($d)
     return
   end
   if $job.purpose=="bulk-ids" then selection_completed($job,$answer);return end
+  if $job.purpose=="group-edit" and $answer.rc!=0 then $status=$answer.body.message end
   if $job.purpose=="reader-transfer" then reader_transfer_completed($job,$answer) end
   if $job.purpose=="compose-send" then composer_sent($job.args.window,$answer) end
-  if $job.purpose=="compose-suggest" then composer_suggest_completed($job.args,$answer) end
   if $job.purpose=="form" and $mail_form!=nil then
     if $answer.rc==0 then $mail_form=nil else $mail_form.busy=false;$mail_form.error=$answer.body.message end
   end
@@ -498,14 +528,18 @@ fn wire_apply_completed($d)
     return
   end
   if contains(["list","refresh-list"],$job.purpose) and $wire_list_targets[$job.account]!=$id then return end
+  one_list_failed($job,$answer)
   -- Not read after all: the next action says the list changed, and Select all asks again.
   if $answer.rc!=0 and contains(["list","refresh-list"],$job.purpose) and ($wire_data[$job.account] ?? {}).select_waiting==true then
     $wire_data[$job.account].select_waiting=false
   end
-  if contains(["events","contacts"],$job.purpose) and $wire_pim_targets[$job.account.."/"..$job.purpose]!=$id then return end
+  if $job.purpose=="events" and $wire_pim_targets[$job.account.."/"..$job.purpose]!=$id then return end
   if $answer.rc==0 and $answer.session!=nil then
     $wire_sessions[$job.account]=$answer.session
-    if $wire_chat_owner and $job.command=="email.account.connect" then chat_owner_session($job.account) end
+    if $wire_chat_owner and $job.command=="email.account.connect" then
+      if ($wire_data[$job.account] ?? {}).person!=nil and not $wire_chat_view.availability($answer.session).people and not contacts_available($job.account) then people_unavailable($job.account) end
+      chat_owner_session($job.account)
+    end
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
@@ -516,6 +550,7 @@ fn wire_apply_completed($d)
     if $answer.body.mixed!=nil then
       $wire_data[$job.account].chat_ids=$wire_chat_view.remember($wire_data[$job.account].chat_ids ?? {},$job.account,$answer.body.mixed)
     end
+    if $job.command=="email.list" and $job.purpose=="query" then wire_store_query_items($job.account,$answer.body.items) end
     if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
       $before=$wire_data[$job.account].boxes ?? []
       $mailboxes=$answer.body.mailboxes
@@ -536,23 +571,19 @@ fn wire_apply_completed($d)
     for $kind in ["calendars","books"]
       if $answer.body[$kind]!=nil then
         $wire_data[$job.account][$kind]=$answer.body[$kind]
-        $first=$answer.body[$kind][0]
+        $first=if $kind=="books" then filter($answer.body.books,fn($book)=$book.isDefault==true)[0] ?? $answer.body.books[0] else $answer.body.calendars[0] end
         $selected_key=if $kind=="calendars" then "calendar" else "book" end
         if not any($answer.body[$kind],fn($p)=$p.id==$wire_data[$job.account][$selected_key]) then $wire_data[$job.account][$selected_key]=($first ?? {}).id end
-        if $job.purpose=="parents" then
-          $child_kind=if $kind=="calendars" then "events" else "contacts" end
-          $wire_data[$job.account][if $kind=="calendars" then "open_event" else "open_contact" end]=nil
-          if $wire_data[$job.account][$selected_key]!=nil then wire_start("email."..$child_kind,{account:$job.account},nil,$child_kind)
-          else $wire_data[$job.account][$child_kind]=[] end
+        if $job.purpose=="parents" and $kind=="calendars" then
+          $wire_data[$job.account].open_event=nil
+          if $wire_data[$job.account].calendar!=nil then wire_start("email.events",{account:$job.account},nil,"events")
+          else $wire_data[$job.account].events=[] end
         end
       end
     end
-    for $kind in ["events","contacts"]
-      $parent_key=if $kind=="events" then "calendar" else "book" end
-      if $job.purpose==$kind and $job.args[$parent_key]==$wire_data[$job.account][$parent_key] then
-        $wire_data[$job.account][$kind]=$answer.body[$kind]
-        $wire_data[$job.account][if $kind=="events" then "open_event" else "open_contact" end]=nil
-      end
+    if $job.purpose=="events" and $job.args.calendar==$wire_data[$job.account].calendar then
+      $wire_data[$job.account].events=$answer.body.events
+      $wire_data[$job.account].open_event=nil
     end
   end
   if $answer.rc==0 and $job.purpose=="compose-open" then
@@ -560,9 +591,6 @@ fn wire_apply_completed($d)
     if $job.command=="email.forward" then $raw_to=join($draft_args.to,", ");$draft_args.to=[] end
     $opened=composer_open($draft_args,$raw_to)
     $answer.rc=$opened.rc;$answer.body=$opened.body
-  end
-  if $answer.rc==0 and $job.command=="email.contacts.suggest" then
-    $answer.body.suggestions=$compose_suggest.ranked($answer.body.suggestions,($wire_data[$job.account] ?? {}).recent ?? [],$job.args.text,min(50,max(1,$job.args.limit ?? 8)))
   end
   if $job.command=="email.account.connect" then
     if $answer.rc!=0 then $wire_views[$job.account]={state:if $answer.body.error_code=="NO_PASSWORD" then "no_password" else "failed" end,error:if $answer.body.error_code=="NO_PASSWORD" then nil else $answer.body.message end,has_password:$answer.body.error_code!="NO_PASSWORD"} end
@@ -583,8 +611,10 @@ fn wire_apply_completed($d)
       elif len($inbox)>0 and not $left_missing then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
     end
     if $answer.rc==0 then
+      if $wire_chat_owner and $contact_cache.supported($answer.session) then contacts_refresh($job.account) end
+      if $wire_chat_owner and $wire_chat_view.availability($answer.session).people then people_read($job.account,time()) end
       wire_start("email.calendars",{account:$job.account},nil,"parents")
-      wire_start("email.books",{account:$job.account},nil,"parents")
+      if not $wire_chat_owner or $contact_cache.supported($answer.session) then wire_start("contacts.books",{account:$job.account},nil,"parents") end
     end
     $answer.body={id:$job.account}
   elif $answer.rc==0 and contains(["list","refresh-list"],$job.purpose) and $job.account==$active then
@@ -593,9 +623,10 @@ fn wire_apply_completed($d)
       wire_start("email.list",merge(delete($job.args,"_push_epoch"),{offset:0,account:$job.account}),nil,"refresh-list")
       return
     end
+    $answer.body=one_list_refresh_body($job,$prior,$answer.body)
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
-    if $answer.body.mixed!=nil then $rows=$wire_chat_view.rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp)) end
-    $wire_data[$job.account].mixed=$answer.body.mixed
+    $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
+    wire_store_list($job.account,$answer.body,$id)
     if $wire_data[$job.account].select_waiting==true then
       $wire_data[$job.account].select_waiting=false
       $wire_data[$job.account].select_state=($answer.body.mixed ?? {}).queryState
@@ -610,7 +641,7 @@ fn wire_apply_completed($d)
     if $job.purpose=="list" then $mail_selection=[];$mail_focus=nil;$mail_everything=false
     else
       if $mail_everything then
-        $mail_selection=$wire_chat_view.mail_targets($wire_data[$job.account].chat_ids ?? {},map($rows,fn($r)=$r.key)).ids
+        $mail_selection=filter(map($rows,fn($r)=$r.key),fn($key)=$wire_item_key.read($key).kind=="mail")
       else $mail_selection=filter($mail_selection,fn($id)=any($rows,fn($r)=$r.key==$id)) end
       -- Keep the key even if it moved off this page.
     end
@@ -623,9 +654,10 @@ fn wire_apply_completed($d)
       $part=($m.textBody ?? [])[0] ?? {};$kind=lower(trim(split($part.type ?? "",";")[0]))
       $reader_detected=contains(["text/markdown","text/x-markdown"],$kind) or (contains(["","text/plain"],$kind) and viu_markdown_detect($m.text ?? ""));$reader_markdown=$reader_detected;$reader_auto=true
     end
-    $message=$m;$selected=$m.id;$reader=reader_text($message);$wire_data[$job.account].message=$m;$wire_data[$job.account].open_ticket=$id
-    if $mail_settings.mark_read_on_open and ($m.keywords ?? {})["$seen"]!=true then wire_start("email.mark",{ids:[$m.id],read:true},nil,"mutation") end
-    $answer.body={account:$job.account,id:$m.id,subject:$m.subject}
+    $message=$m;$selected=$m.id;$reader=reader_text($message);$wire_data[$job.account]=merge($wire_data[$job.account],{message:$m,open_ticket:$id,open_item:nil,open_key:$wire_item_key.make($job.account,"mail",$m.id)})
+    $key=$wire_data[$job.account].open_key
+    if $mail_settings.mark_read_on_open and ($m.keywords ?? {})["$seen"]!=true then wire_start("email.mark",{key:$key,read:true},nil,"mutation") end
+    $answer.body={account:$job.account,id:$m.id,subject:$m.subject,kind:"mail",key:$key}
   end
   if $answer.rc==0 and $job.purpose=="settings" then
     if $answer.settings!=nil then wire_session({state:merge($answer.settings,{binding:$mail_settings.binding,lost:false}),confirmed:true}) end
@@ -635,24 +667,27 @@ fn wire_apply_completed($d)
   if $job.command=="email.account.migrate" then config_migrate_finish($answer) end
   if $job.command=="email.print" and $answer.rc==0 then
     $status=if $answer.body.opened then "The print page is open in the browser: "..$answer.body.path else "No browser to print with: open "..$answer.body.path.." yourself" end
-    if $job.args._left_chats then $status=$status.." Chats were left alone." end
   end
   if $job.token!=nil then
     $public=$answer.body
-    if $answer.rc==0 and $public.mixed!=nil then
-      $public=merge(delete($public,"mixed"),{chats:$wire_chat_view.public_rows($job.account,$public.mixed)})
+    if $job.notice!=nil then $public=merge($public,{notice:$job.notice}) end
+    if $answer.rc==0 and contains(["email.list","email.search"],$job.command) then
+      $public=require("item-list.mix").public_page($job.account,$public)
     end
     wire_receipt("finish",$job.token,{rc:$answer.rc,body:$public})
   end
+  held_finished($job,$answer)
+  one_list_after_first($job,$answer)
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
+    if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)
     $left=false
     if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end
     if $job.account==$active and not $left then wire_refresh_list($job.account) end
   end
   if $answer.rc==0 and $job.account==$active and ($answer.body.calendars!=nil or $answer.body.books!=nil) then surface_mode($mode) end
-  if $answer.rc==0 and contains(["email.event.create","email.event.update","email.event.delete","email.contact.create","email.contact.update","email.contact.delete"],$job.command) then
-    $is_event=starts_with($job.command,"email.event.")
-    wire_start(if $is_event then "email.events" else "email.contacts" end,{account:$job.account},nil,if $is_event then "events" else "contacts" end)
+  if $wire_chat_owner and $answer.rc==0 and contains(["email.contact.create","email.contact.update","email.contact.delete","email.group.create","email.group.update","email.group.delete"],$job.command) and $contact_cache.supported($wire_sessions[$job.account]) then contacts_refresh($job.account) end
+  if $answer.rc==0 and contains(["email.event.create","email.event.update","email.event.delete"],$job.command) then
+    wire_start("email.events",{account:$job.account},nil,"events")
   end
 end
