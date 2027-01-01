@@ -517,6 +517,11 @@ fn event_fields($b)
 end
 
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
+-- What a refusal by maild means, where its type alone says too little.
+fn refusal_text($why)
+  return {"EmailSubmission/set: overQuota":"The mailbox can hold no more mail for later. Stop a held mail first, or send this one without at."}[$why] ?? $why
+end
+
 fn mail_failure($code, $message)
   if $code == "CHECKING" then return nil end
   if contains(["USAGE","CONTACTS","STRANGER","REFUSED","UNVERIFIED","NO_TURN","LIMIT","PAUSED","ALREADY_ANSWERED","NO_MAILBOX","NOT_CONNECTED","UNCONFIRMED","PENDING"], $code) then return $message end
@@ -525,8 +530,9 @@ end
 
 -- A person may have set a new time or edited the event since the try whose answer
 -- is missing. A blind repeat would undo that.
-$LOOK_FIRST = "Nobody confirmed this. Look with read whether it happened. Try again only if it did not and is still wanted."
-fn look_first($act) = contains(["mail.stop","event.change","event.remove"],$act)
+$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. List the held mail with read: side ahead, show mail. If this mail is not there and its time has not come, it is stopped. Stop it again only if it is still there and that is still wanted.",
+  "event.change":"Nobody confirmed this. Open the event with read. Try again only if it did not happen and is still wanted.",
+  "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, it is removed. Try again only if it is still there and that is still wanted."}
 
 fn reply_to($e,$own = nil)
   $from = verified($e)

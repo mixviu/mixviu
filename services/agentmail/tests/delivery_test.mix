@@ -130,7 +130,7 @@ fn answer($name,$a)
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
     if $mode == "contacts" and ($a.create ?? {}).l != nil then
-      return {notCreated:{l:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+      return {notCreated:{l:{type:"forbiddenToSend",description:"Not allowed.",missingContacts:[$eve]}}}
     end
     if $a.update != nil and $mode == "mark-gone" then return {updated:{},notUpdated:{b:{type:"notFound"}},newState:"n"} end
     if $a.update != nil and $mode == "mark-recovered" then return {updated:{b:nil}} end
@@ -163,7 +163,7 @@ fn answer($name,$a)
       return {updated:$want}
     end
     if $mode == "contacts" then
-      return {notCreated:{a:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
+      return {notCreated:{a:{type:"forbiddenToSend",description:"Not allowed.",missingContacts:[$eve]}}}
     end
     if $mode == "confirmed" then return {created:{a:{id:"sent"}}} end
     if $mode == "method" then return {error:"invalidArguments"} end

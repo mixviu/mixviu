@@ -812,9 +812,7 @@ end
 
 fn rejected($name, $error)
   $why = $R.error_type(($error ?? {}).type)
-  if $why == "forbiddenToSend" and re_match($error.description ?? "", "Ask a person to add .+ in Contacts\\.$") then
-    $why = "CONTACTS"
-  end
+  if $why == "forbiddenToSend" and len($R.as_list($error.missingContacts ?? [])) > 0 then $why = "CONTACTS" end
   return {refused: $why, why: $name .. ": " .. $why}
 end
 

@@ -1298,7 +1298,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
     elif $r.refused == "CONTACTS" then
       refuse("CONTACTS",$R.CONTACTS)
     elif $r.refused != nil then
-      refuse("REFUSED",diagnose($address,$r.why))
+      refuse("REFUSED",$R.refusal_text(diagnose($address,$r.why)))
     else
       reply(0,json_encode($r))
     end
