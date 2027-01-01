@@ -692,6 +692,22 @@ $model=$core.project($s)"#,
     }
 
     #[test]
+    fn monitor_keeps_every_scaled_column_of_its_connections() {
+        // The page beside the chooser in the default window.
+        scaled_app_columns(
+            "monitor",
+            700.,
+            r#"$core=require("core.mix")
+$page=require("performance.mix")
+$s=$core.initial()
+$s.snapshot={tcp:{}}
+$s.connections={rows:[{local:"192.0.2.1",local_port:50542,remote:"192.0.2.112",remote_port:38112,state:"established",rx_bps:0,tx_bps:0,rtt_us:5300,retransmits:0,user:"user"}]}
+$blocks=filter($page.tcp($s),fn($b)=$b.kind=="table")
+$model={table:{id:"tcp-connections",properties:{style:"grid",vscroll:false,auto_shrink:true,read_only:true,resizable:false,row_padding:4},initial:$blocks[0].table}}"#,
+        );
+    }
+
+    #[test]
     fn bustap_keeps_every_scaled_column_inside_the_default_window() {
         scaled_app_columns(
             "bustap",
@@ -740,8 +756,11 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
         widget.properties = table["properties"].clone();
         let value = &table["initial"];
         let ctx = egui::Context::default();
+        let connections = id == "tcp-connections";
         let scales: &[f64] = if app == "bustap" {
             &[0.5, 1.0, 1.5, 2.0, 3.0]
+        } else if connections {
+            &[1.0, 1.5, 2.0, 3.0]
         } else {
             &[1.0, 1.5, 2.0]
         };
@@ -764,7 +783,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             output.textures_delta.clear();
             let columns = value["columns"].as_array().unwrap();
             let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
-            if text_scale == 1.0 {
+            if text_scale == 1.0 && !connections {
                 // Default header rectangles, including the measured vocabulary.
                 let baseline: &[(f32, f32)] = if app == "monitor" {
                     &[
@@ -809,6 +828,12 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                     "{app} {text_scale}× {}: {bounds:?} in {width}",
                     column["id"]
                 );
+                // Room for the padding and a first letter or an ellipsis.
+                assert!(
+                    !connections || bounds.width() >= 40.,
+                    "{app} {text_scale}× {}: {bounds:?} shows nothing",
+                    column["id"]
+                );
                 if column["remainder"] == true {
                     let minimum = number(column, "min_width", 0.) * text_scale as f32;
                     assert!(
@@ -817,7 +842,9 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                     );
                 }
             }
-            let expected: &[&str] = if app == "monitor" && text_scale == 1.5 {
+            let expected: &[&str] = if connections {
+                &[]
+            } else if app == "monitor" && text_scale == 1.5 {
                 &["62582", "12.3", "103 MiB"]
             } else if app == "bustap" {
                 &["shell.scene.patch", "request", "broker_handled"]
