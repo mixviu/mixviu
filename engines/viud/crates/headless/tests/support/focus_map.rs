@@ -407,14 +407,18 @@ map_test!(placement_focus_52_layer_relinquishes_keyboard, {
 });
 
 map_test!(placement_focus_53_popup_outlasts_latch, {
-    popup_outlasts_latch(KeyboardInteractivity::None);
+    popup_outlasts_latch(KeyboardInteractivity::None, false);
 });
 
 map_test!(placement_focus_58_popup_delays_on_demand_downgrade, {
-    popup_outlasts_latch(KeyboardInteractivity::OnDemand);
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, false);
 });
 
-fn popup_outlasts_latch(mode: KeyboardInteractivity) {
+map_test!(placement_focus_62_two_releases_under_one_popup, {
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, true);
+});
+
+fn popup_outlasts_latch(mode: KeyboardInteractivity, second: bool) {
     let mut f = Fixture::new("close-latch-popup", false, 0, "titlebar");
     f.assert_focus("a");
     let order = f.survivors("a");
@@ -428,6 +432,25 @@ fn popup_outlasts_latch(mode: KeyboardInteractivity) {
     layer.commit();
     f.a.roundtrip();
     f.pump_for(70);
+    if second {
+        let latch = |f: &Fixture| {
+            let focus = f.bus.call(COMP, "comp.props.get", json!({"path":"focus"}));
+            focus["exclusive_latch"].clone()
+        };
+        assert!(latch(&f).is_null());
+        let (other, role) = f.b.layer("prompt", Layer::Overlay, 0xff333333);
+        role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        other.commit();
+        f.b.roundtrip();
+        f.pump_for(70);
+        assert!(latch(&f).is_number());
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        other.commit();
+        f.b.roundtrip();
+        f.pump_for(70);
+        assert!(latch(&f).is_null());
+    }
     let keys = f.a.state.keys;
     f.type_key();
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
@@ -439,6 +462,41 @@ fn popup_outlasts_latch(mode: KeyboardInteractivity) {
     f.check_receiver("b", order);
     assert!(f.b.state.activated);
 }
+
+map_test!(placement_focus_63_unlock_after_popup_destroyed, {
+    let mut f = Fixture::new("unlock-popup", false, 0, "titlebar");
+    f.motion("human", "a", 50, 80);
+    f.button("human", "press");
+    f.pump_for(40);
+    let (surface, popup) = f.a.popup(true);
+    f.button("human", "release");
+    f.bus.call(COMP, "comp.window.raise", target(&f.row("b")));
+    f.pump_for(70);
+    let order = f.without(&Value::Null);
+    assert_eq!(order.stacks[0][0], f.row("b")["id"]);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    let lock = f.b.lock_session();
+    popup.destroy();
+    surface.destroy();
+    f.a.roundtrip();
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+    f.check_receiver("a", order);
+});
+
+map_test!(placement_focus_64_latch_keeps_draw_order_rule, {
+    let mut f = Fixture::new("latch-order", false, 0, "titlebar");
+    f.bus.call(COMP, "comp.window.raise", target(&f.row("b")));
+    f.assert_focus("a");
+    let order = f.without(&Value::Null);
+    assert_eq!(order.stacks[0][0], f.row("b")["id"]);
+    let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    role.destroy();
+    layer.destroy();
+    f.a.roundtrip();
+    f.check_receiver("b", order);
+});
 
 map_test!(placement_focus_54_lock_refuses_visibility_changes, {
     let mut f = Fixture::new("close-locked-dialog", false, 0, "titlebar");
