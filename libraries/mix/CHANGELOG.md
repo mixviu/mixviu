@@ -77,6 +77,7 @@
   with the way to run it: the prompt never waits for messages, so it could not
   fire. Its lines used to run one by one as programs, and a handler behind a
   `;` was taken without a word. `mix -c` takes a source that begins with `on`.
+  A program of that name still runs by its path.
 
 ### Added
 

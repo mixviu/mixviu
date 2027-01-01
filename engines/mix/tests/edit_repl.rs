@@ -133,7 +133,9 @@ fn a_handler_typed_at_the_prompt_is_read_whole_and_refused() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
-            stderr.matches("on demo.ping: a handler never runs at the prompt").count(),
+            stderr
+                .matches("on demo.ping: a handler never runs at the prompt")
+                .count(),
             1,
             "{typed}: {stderr}"
         );

@@ -427,11 +427,11 @@ fn every_unclosed_loop_names_itself_and_its_opening_line() {
 #[test]
 fn a_handler_may_open_a_command_line_source() {
     for source in [
-        "on timer.tick\nprint(\"fired\")\nexit()\nend\n$t = timer_once(0.01, \"go\")",
-        "on timer.tick; print(\"fired\"); exit(); end; $t = timer_once(0.01, \"go\")",
+        "on timer.tick\nprint(\"fired\")\nexit()\nend\n$t = timer_once(0.01, \"go\")\nprint(\"armed\")",
+        "on timer.tick; print(\"fired\"); exit(); end; $t = timer_once(0.01, \"go\"); print(\"armed\")",
     ] {
         let (code, out, err) = run(&["-c", source]);
-        assert_eq!((code, out.as_str()), (0, "fired\n"), "{source}: {err}");
+        assert_eq!((code, out.as_str()), (0, "armed\nfired\n"), "{source}: {err}");
     }
 }
 
