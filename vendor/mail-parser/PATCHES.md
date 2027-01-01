@@ -1,4 +1,4 @@
-# mail-parser 0.11.5: MIME structure limits
+# mail-parser 0.11.5: local patches
 
 The workspace selects this fork through `[patch.crates-io]`. The upstream
 revision and checksum are recorded in README.patch.md. The upstream licence
@@ -16,3 +16,7 @@ truncation. Upstream's three-decoded-layer policy remains in effect.
 and preserves its start offset for header-only IMAP fetches.
 The direct regression tests in `services/maild/tests/parser_nesting.rs` run with
 `cargo test -p maild --test parser_nesting`.
+
+`src/parsers/fields/date.rs` leaves line endings unread when consuming an
+obsolete time zone. This preserves the following header after short zones
+such as `Z` (UTC) or `UT`. Its date tests cover those forms, `-Z` and `EST`.

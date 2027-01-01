@@ -79,6 +79,7 @@ layer = ["dep:smithay-client-toolkit", "dep:wayland-scanner", "dep:wgpu", "dep:e
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 wayland-backend = { workspace = true, features = ["client_system"] }
+wayland-protocols = { workspace = true, features = ["client", "unstable"] }
 zbus = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 

@@ -18,3 +18,13 @@ check(deep_eq(map($keys,fn($r)=[$r.shortcut,$r.repeat]),[["Ctrl+M",false],["F9",
 $keys=filter($actions.shortcuts($s),fn($r)=$r.id=="mail.delete")
 check(deep_eq(map($keys,fn($r)=[$r.shortcut,$r.repeat]),[["Delete",true],["F8",true]]),"Both keys of a repeating command repeat it")
 print("email actions: ok")
+for $kind in ["held","event"]
+  $counts={};$counts[$kind]=1
+  $s.selection={counts:$counts,actions:[],mixed:false}
+  $s.targeted=false
+  $message=filter($actions.menus($s),fn($r)=$r.id=="Message")[0]
+  $menu=filter($message.children,fn($r)=$r.id=="mail.delete")[0]
+  $shortcut=filter($actions.shortcuts($s),fn($r)=$r.id=="mail.delete")[0]
+  $command=filter($actions.registry($s),fn($r)=$r.id=="mail.delete")[0]
+  check($menu.enabled and $shortcut.enabled and $command.enabled,"Delete gives the same notice from the menu, key and Bus")
+end

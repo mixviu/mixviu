@@ -6,6 +6,14 @@ include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $pager=require("one-list-page.mix")
 $projection=require("one-list-scene.mix")
+$same_time=1798611799000
+$unordered=[
+  {id:"m10",kind:"mail",at:$same_time},{id:"m1",kind:"mail",at:$same_time},
+  {id:"y2000",kind:"mail",at:946684800000},{id:"chat",kind:"chat",at:$same_time},
+  {id:"y2001",kind:"mail",at:1000000000000}]
+$ordered=["y2000","y2001","chat","m1","m10"]
+equal(map($pager.order_rows($unordered,"ahead"),fn($row)=$row.id),$ordered)
+equal(map($pager.order_rows($unordered,"past"),fn($row)=$row.id),reverse($ordered))
 fn page_model()
   return $projection.apply({values:{},native_table:{initial:{state:{selection:$mail_selection}},properties:{}}},
     one_list_scene_data($active,$wire_data[$active]),$rows,$mail_focus,$active)
@@ -121,13 +129,14 @@ equal([len($complete.past.rows),$complete.past.cursor],[1,nil])
 $burst=merge($fresh,{past:{rows:numbered_mail(-50,-1,$now),total:200,cursor:"burst-next"}})
 $overlap=$pager.refresh($loaded,$burst,{},true)
 equal([len($overlap.past.rows),$overlap.past.cursor],[200,"burst-next"])
-$at_cap=$pager.refresh($full,merge($fresh,{ahead:$full.ahead,past:merge($full.past,{rows:concat($arrival,slice($full.past.rows,0,49))})}),{},true)
-equal([$pager.size($at_cap),$at_cap.past.rows[0].id,$at_cap.past.rows[-1].id],[1000,"1","999"])
+$cap_reply=merge($fresh,{ahead:$full.ahead,past:merge($full.past,{rows:concat($arrival,slice($full.past.rows,0,49))})})
+$at_cap=$pager.refresh($full,$cap_reply,{},true)
+equal([$pager.size($at_cap),$at_cap.past.rows[0].id,$at_cap.past.rows[-1].id],[1000,"0","998"])
 $candidate=merge($full.past.rows[150],{id:"returned"})
 $limited=$pager.refresh($full,merge($fresh,{ahead:$full.ahead,past:merge($full.past,{rows:slice($full.past.rows,0,50)})}),
   {removed:{"500":true},arrivals:[$candidate,merge($candidate,{id:"other",at:$candidate.at-1})]},true)
 equal([$pager.size($limited),$limited.at_limit],[1000,true])
-equal(map(filter($limited.past.rows,fn($r)=contains(["returned","other","500"],$r.id)),fn($r)=$r.id),["returned"])
+equal(map(filter($limited.past.rows,fn($r)=contains(["returned","other","500"],$r.id)),fn($r)=$r.id),["returned","other"])
 $in_flight={now:$now,past:{rows:numbered_mail(151,160,$now),cursor:nil}}
 equal($pager.merge_page($kept,$in_flight,"past",$pager.capacity()),nil)
 
@@ -146,6 +155,20 @@ $fresh.past.rows=filter($fresh.past.rows,fn($row)=$row.kind=="mail")
 finish_job($refresh,merge($one.project($fresh,[]),{mail_delta:{removed:{"12":true,"120":true}}}))
 equal([$wire_data.one.one_list.past.rows[0].id,$wire_data.one.one_list.past.rows[-1].id],["0","150"])
 equal(any($wire_data.one.one_list.past.rows,fn($row)=contains(["12","120","151"],$row.id)),false)
+wire_start("email.list",{mailbox:"in"},nil,"list")
+finish_job(last_job(),$one.project($full,[]))
+$retained=$surface_key.make("one","mail","500")
+$evicted=$surface_key.make("one","mail","999")
+table_event({event:"selection",keys:[$retained,$evicted],focus:500})
+equal($mail_selection,[$retained,$evicted])
+$viewport=page_model().values.emails.key
+wire_refresh_list("one")
+finish_job(last_job(),$one.project($cap_reply,[]))
+$capped=page_model().values.emails
+equal([$mail_selection,$capped.selected_keys], [[$retained],[$retained]])
+equal($capped.key,$viewport)
+equal($capped.rows[2].key,$surface_key.make("one","mail","0"))
+equal($capped.after_divider,"Showing the newest 1,000. Search to find older mail.")
 $wire_data.one.one_list=$full
 $wire_data.one.one_list.ahead.cursor="more-ahead"
 $before_jobs=len(keys($wire_pending))

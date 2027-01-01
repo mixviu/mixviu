@@ -1471,6 +1471,12 @@ fn run_command_line(
             }
             shell::InputKind::Incomplete => {
                 eprintln!("mix: -c: incomplete input (unterminated block, string, or expression)");
+                // The parser knows which block is open, and since which line.
+                if let Err(error) = shell::probe_parse_mix_result(&line)
+                    && shell::is_incomplete_error(&error)
+                {
+                    eprintln!("{error}");
+                }
                 1
             }
             shell::InputKind::MixCode(stmts) => {

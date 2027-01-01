@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$protocol=require("protocol.mix")
+$wire_sessions.one=one_list_offer($session)
+wire_start("email.list",{mailbox:"in"},nil,"list")
+finish_job(last_job(),$one.project(one_list_fixture("server","mail",$group),[]))
+equal(one_list_show_available(),true)
+table_event({event:"sort",sort:{column:"date",order:"ascending"}})
+$job=last_job()
+equal([$job.args._item_query,$job.args.ascending,one_list_show_available()],[nil,true,false])
+equal($protocol.list_query($wire_sessions.one,$job.args).sort,[{property:"receivedAt",isAscending:true}])
+equal(($wire_data.one ?? {}).one_list,nil)
+surface_account("two")
+surface_account("one")
+equal([$rows,one_list_show_available()], [[],false])
+finish_job($job,{emails:[{id:"older",subject:"Older"},{id:"newer",subject:"Newer"}],offset:0,total:2})
+equal(map($rows,fn($row)=$row.key),map(["older","newer"],fn($id)=$surface_key.make("one","mail",$id)))
+table_event({event:"page",page:1})
+equal([last_job().args.ascending,last_job().args._item_query],[true,nil])
+equal(wire_start("email.list",{mailbox:"in",sort:"date",ascending:true}).rc,0)
+equal([last_job().args.ascending,last_job().args._item_query],[true,nil])
+$answer=wire_start("email.list",{mailbox:"in",ascending:true,show:["event"]})
+equal($answer.body.error_code,"DISABLED")
+equal(contains($answer.body.hint,"ascending"),true)
+equal(surface_mailbox("one","archive").rc,0)
+equal([last_job().args.ascending,last_job().args._item_query],[true,nil])
+equal(surface_mailbox("one","in").rc,0)
+equal([last_job().args.ascending,last_job().args._item_query],[true,nil])
+table_event({event:"sort",sort:{column:"date",order:"descending"}})
+equal(last_job().args._item_query!=nil,true)
+$wire_data.one.chat_show="events"
+$prior=last_job().id
+$answer=table_event({event:"sort",sort:{column:"date",order:"ascending"}})
+equal([$answer.body.error_code,last_job().id,$mail_sort.order],["DISABLED",$prior,"descending"])
+equal(contains($answer.body.hint,"Choose All or Mail"),true)

@@ -78,6 +78,10 @@ $mail_choices=message_contact_choices(wire_entry("one"),$message)
 equal(map($mail_choices,fn($c)=$c.person.email),[$ann.email,$bob.email])
 equal(message_contact_add($mail_choices[1].id).rc,0)
 equal([$mail_form.account,$mail_form.email],["two",$bob.email])
+$chat_contact_jobs["gone"]="ticket"
+$status="The current account"
+chat_contacts_saved({account:"gone",args:{key:"gone",ticket:"ticket"}},{rc:10})
+equal([$status,$chat_contact_jobs["gone"]],["The current account",nil])
 $mail_form=nil
 $message.id="other-mail"
 equal(message_contact_add($mail_choices[1].id).rc,10)

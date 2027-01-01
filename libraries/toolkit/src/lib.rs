@@ -66,6 +66,8 @@ pub mod file_drag;
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 mod shadow;
 mod window_frame;
+#[cfg(target_os = "linux")]
+pub mod window_parent;
 pub use choose::choose;
 pub use window_frame::WindowFrameState;
 pub mod fonts;

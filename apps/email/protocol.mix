@@ -268,9 +268,13 @@ fn get($e,$s,$id)
   end
   return $m
 end
-fn batch($e,$s,$command,$a)
+fn batch_ids($a)
   $ids=$arguments.list($a,"ids") ?? $arguments.list($a,"id")
   if $ids==nil or len($ids)==0 then raise("INVALID_ARGUMENT","ids is required") end
+  return unique($ids)
+end
+fn batch($e,$s,$command,$a,$ids=nil,$transport=nil)
+  $ids=$ids ?? batch_ids($a)
   $patch={};$done=[];$failed=[];$destroy=$command=="email.delete" and ($arguments.flag($a,"destroy") ?? false)
   if $command=="email.mark" then
     if not contains(keys($a),"read") and not contains(keys($a),"flagged") then raise("INVALID_ARGUMENT","read or flagged is required") end
@@ -285,7 +289,7 @@ fn batch($e,$s,$command,$a)
     $destination=$a.mailbox
     if $command=="email.delete" or $command=="email.junk" then
       $role=if $command=="email.delete" then "trash" elif $a.junk==true then "junk" else "inbox" end
-      $boxes=call($e,$s,"Mailbox/get",{}).list
+      $boxes=call($e,$s,"Mailbox/get",{},$transport).list
       $found=filter($boxes,fn($b)=$b.role==$role)
       if len($found)==0 then raise("SERVER","no mailbox has the "..$role.." role") end
       $destination=$found[0].id
@@ -295,7 +299,7 @@ fn batch($e,$s,$command,$a)
     if $from!=nil then $patch["mailboxIds/"..pointer($from)]=nil end
     $patch["mailboxIds/"..pointer($destination)]=true
   end
-  $ids=unique($ids);$at=0;$limit=object_limit($s,"maxObjectsInSet")
+  $at=0;$limit=object_limit($s,"maxObjectsInSet")
   -- JMAP Email ids are immutable (RFC 8621 §4.1.1); moves need no id remapping.
   while $at<len($ids)
     $part=slice($ids,$at,$at+$limit);$at=$at+$limit
@@ -307,7 +311,7 @@ fn batch($e,$s,$command,$a)
       if not $destroy then
         $members={}
         if $command!="email.mark" and $from==nil then
-          $current=slice_get($e,$s,$part,["mailboxIds"])
+          $current=slice_get($e,$s,$part,["mailboxIds"],$transport)
           for $m in $current.list $members[$m.id]=$m.mailboxIds ?? {} end
         end
         for $id in $part
@@ -323,7 +327,7 @@ fn batch($e,$s,$command,$a)
         $part=filter($part,fn($id)=contains(keys($args.update),$id))
         if len($part)==0 then continue end
       end
-      $r=call($e,$s,"Email/set",$args)
+      $r=call($e,$s,"Email/set",$args,$transport)
       $unknown=[]
       for $id in $part
         $error=if $destroy then ($r.notDestroyed ?? {})[$id] else ($r.notUpdated ?? {})[$id] end
@@ -334,7 +338,7 @@ fn batch($e,$s,$command,$a)
       end
       if len($unknown)>0 then
         try
-          $checked=slice_get($e,$s,$unknown,["id"])
+          $checked=slice_get($e,$s,$unknown,["id"],$transport)
           for $id in $unknown
             if contains($checked.notFound,$id) then
               if $destroy then push($done,$id) else push($failed,{id:$id,reason:"notFound"}) end

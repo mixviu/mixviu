@@ -411,6 +411,9 @@ fn rgb(pixels: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
     &pixels[(y * width + x) * 3..(y * width + x + 1) * 3]
 }
 
+/// A channel has to move by more than this before `bounds` counts the pixel.
+const VISIBLE: u8 = 4;
+
 /// Bounding box of changes within an output-local region, excluding the cursor.
 fn bounds(before: &[u8], after: &[u8], width: usize, region: [usize; 4]) -> Option<[usize; 4]> {
     let [x, y, w, h] = region;
@@ -420,7 +423,7 @@ fn bounds(before: &[u8], after: &[u8], width: usize, region: [usize; 4]) -> Opti
             if rgb(before, width, px, py)
                 .iter()
                 .zip(rgb(after, width, px, py))
-                .any(|(a, b)| a.abs_diff(*b) > 4)
+                .any(|(a, b)| a.abs_diff(*b) > VISIBLE)
             {
                 result[0] = result[0].min(px);
                 result[1] = result[1].min(py);
@@ -430,6 +433,61 @@ fn bounds(before: &[u8], after: &[u8], width: usize, region: [usize; 4]) -> Opti
         }
     }
     (result[2] > result[0] && result[3] > result[1]).then_some(result)
+}
+
+/// The top of a dark card over the green client, and how far the card darkens it.
+/// `None` until the card itself can be seen: in the first frames of an entrance
+/// only its light text differs enough, and the text starts below the card's top.
+fn card_sample(
+    before: &[u8],
+    after: &[u8],
+    width: usize,
+    region: [usize; 4],
+) -> Option<(usize, f64)> {
+    let bbox = bounds(before, after, width, region)?;
+    let (x, y) = (bbox[0] + 4, (bbox[1] + bbox[3]) / 2);
+    assert!(
+        x < width && (y * width + x) * 3 < before.len(),
+        "motion sample outside output: {bbox:?}"
+    );
+    let darker = f64::from(rgb(before, width, x, y)[1]) - f64::from(rgb(after, width, x, y)[1]);
+    (darker > f64::from(VISIBLE)).then_some((bbox[1], darker))
+}
+
+#[test]
+fn a_card_is_not_sampled_while_only_its_text_shows() {
+    let (width, height) = (60, 40);
+    let client = [32_u8, 208, 64];
+    let before = client.repeat(width * height);
+    // A dark card at 10,10 to 50,30 with two light words inside it, faded in so
+    // far. The sample point of the words' box, 24,20, is in the gap between them.
+    let frame = |opacity: f64| {
+        let mut pixels = before.clone();
+        for y in 10..30 {
+            for x in 10..50 {
+                let text =
+                    (18..22).contains(&y) && ((20..23).contains(&x) || (26..40).contains(&x));
+                let ink = if text { [255.0; 3] } else { [20.0, 46.0, 40.0] };
+                for (channel, to) in ink.into_iter().enumerate() {
+                    let from = f64::from(client[channel]);
+                    pixels[(y * width + x) * 3 + channel] =
+                        (from + (to - from) * opacity).round() as u8;
+                }
+            }
+        }
+        pixels
+    };
+    let region = [0, 0, width, height];
+    // The text's red moves by 5 here, the card's green by 4.
+    let faint = frame(0.023);
+    assert_eq!(
+        bounds(&before, &faint, width, region),
+        Some([20, 18, 40, 22]),
+        "only the text differs enough"
+    );
+    assert_eq!(card_sample(&before, &faint, width, region), None);
+    let (top, _) = card_sample(&before, &frame(0.07), width, region).unwrap();
+    assert_eq!(top, 10, "the card starts above its text");
 }
 
 fn decoded_rgb(frame: &[u8]) -> Vec<u8> {
@@ -706,23 +764,15 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     let mut last = None;
     while let Some(frame) = reader.read().unwrap() {
         let pixels = decoded_rgb(frame.pixels);
-        if let Some(bbox) = bounds(&before, &pixels, width, region)
-            && last != Some(bbox[1])
+        if let Some((top, green_delta)) = card_sample(&before, &pixels, width, region)
+            && last != Some(top)
         {
-            let x = bbox[0] + 4;
-            let y = (bbox[1] + bbox[3]) / 2;
-            assert!(
-                x < width && y < height,
-                "motion sample outside output: {bbox:?}"
-            );
-            let green_delta =
-                f64::from(rgb(&before, width, x, y)[1]) - f64::from(rgb(&pixels, width, x, y)[1]);
             observed.push((
                 frame.t_us as f64 / 1_000_000.0,
-                bbox[1] as f64,
+                top as f64,
                 green_delta / steady_green_delta,
             ));
-            last = Some(bbox[1]);
+            last = Some(top);
         }
     }
     let preset = motion::presets()
