@@ -33,7 +33,7 @@ fn project($s,$rows=nil)
   $rows=$rows ?? shown(nil,$s).rows
   $columns=[]
   for $pair in [["time","Time",112],["direction","Direction",76],["from","From",100],["to","To",100],["command","Command",220],["kind","Kind",64],["rc","RC",40],["outcome","Outcome",110],["latency","ms",60],["size","Bytes",70]]
-    push($columns,{id:$pair[0],label:$pair[1],width:$pair[2],min_width:35,sortable:false,remainder:$pair[0]=="command",align:if contains(["rc","latency","size"],$pair[0]) then "right" else "left" end})
+    push($columns,{id:$pair[0],label:$pair[1],width:$pair[2],min_width:if $pair[0]=="command" then 144 else 35 end,sortable:false,remainder:$pair[0]=="command",align:if contains(["rc","latency","size"],$pair[0]) then "right" else "left" end})
   end
   $registry=$actions.registry($s);$menus=[]
   for $name in ["File","View"] push($menus,{id:$name,label:$name,enabled:true,children:filter($registry,fn($a)=$a.menu==$name)}) end

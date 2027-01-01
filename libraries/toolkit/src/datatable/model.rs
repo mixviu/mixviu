@@ -75,8 +75,10 @@ impl Sort {
 /// How a column takes its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Width {
-    /// Always this many points.
+    /// This many points when the column minimums fit.
     Fixed(f32),
+    /// Prefers `initial` points and can give way down to `min`.
+    Preferred { initial: f32, min: f32 },
     /// Starts at `initial` points; the person can drag it, down to `min`.
     Resizable { initial: f32, min: f32 },
     /// `share` (0..1) of the table's width, or less when the other columns

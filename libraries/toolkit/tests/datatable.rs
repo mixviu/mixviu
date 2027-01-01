@@ -514,6 +514,30 @@ fn heads(h: &Harness<'static, Sample>) -> [egui::Rect; 3] {
 }
 
 #[test]
+fn a_saved_default_width_survives_a_narrow_layout() {
+    let mut sample = Sample::new(5);
+    sample.columns[0].width = Width::Resizable {
+        initial: 120.,
+        min: 80.,
+    };
+    sample.state.widths.insert("from".into(), 300.);
+    let mut h = light(sample);
+    for (window, expected) in [(720., 300.), (400., 180.), (720., 300.)] {
+        h.set_size(vec2(window, 260.));
+        h.run();
+        let [from, _, date] = heads(&h);
+        assert!(date.right() <= window + 1.0, "{date:?} at {window}");
+        if window == 400. {
+            assert!((80.0..=expected + 1.).contains(&from.width()), "{from:?}");
+        } else {
+            assert!((from.width() - expected).abs() <= 1., "{from:?}");
+        }
+        assert_eq!(h.state().state.widths["from"], 300.);
+        assert!(h.state().seen.is_empty(), "{:?}", h.state().seen);
+    }
+}
+
+#[test]
 fn two_shared_columns_use_the_room_there_is() {
     let mut sample = Sample::new(5);
     sample.columns[1].width = Width::Share {

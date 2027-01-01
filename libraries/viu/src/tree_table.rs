@@ -565,6 +565,166 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn monitor_keeps_every_scaled_column_inside_the_default_window() {
+        scaled_app_columns(
+            "monitor",
+            980.,
+            r#"$core=require("core.mix")
+$s=$core.initial()
+$s.processes=[{pid:62582,name:"Sample process",user:"user",cpu:12.3,memory:108003328,read_bps:300,cmdline:"sample --run"}]
+$model=$core.project($s)"#,
+        );
+    }
+
+    #[test]
+    fn bustap_keeps_every_scaled_column_inside_the_default_window() {
+        scaled_app_columns(
+            "bustap",
+            1180.,
+            r#"$core=require("core.mix")
+$view=require("view.mix")
+$model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","shell","shell.scene.patch","call","0","ok","12","2048"]}])"#,
+        );
+    }
+
+    fn scaled_app_columns(app: &str, width: f32, source: &str) {
+        use crate::runtime::{Program, Runtime};
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let (ready, rx) = mpsc::channel();
+        let mut runtime = Runtime::new(
+            8,
+            Arc::new(move || {
+                let _ = ready.send(());
+            }),
+            None,
+        );
+        runtime
+            .load(Program {
+                path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../apps")
+                    .join(app)
+                    .join("app.mix"),
+                source: format!(
+                    "{source}\nsend \"viu-local\" \"scenes.model\" body={{generation:viu_context().generation,value:$model}}"
+                ),
+                scene: app.into(),
+                citizen: app.into(),
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{app}: {:?}", done.error);
+        let model = done.model.unwrap();
+        let table = &model["table"];
+        let id = table["id"].as_str().unwrap();
+        let mut widget = Widget::new(id, "tree-table", "", json!({}));
+        widget.properties = table["properties"].clone();
+        let value = &table["initial"];
+        let ctx = egui::Context::default();
+        for text_scale in [1.0, 1.5, 2.0] {
+            let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            toolkit::install(&ctx, &theme);
+            let mut geometry = BTreeMap::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 240.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, &widget, value, &mut geometry, &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            let columns = value["columns"].as_array().unwrap();
+            let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
+            if text_scale == 1.0 {
+                // Header rectangles recorded at the default widths on 801db8129.
+                let baseline: &[(f32, f32)] = if app == "monitor" {
+                    &[
+                        (0., 240.),
+                        (248., 318.),
+                        (326., 426.),
+                        (434., 504.),
+                        (512., 602.),
+                        (610., 700.),
+                        (708., 974.),
+                    ]
+                } else {
+                    &[
+                        (0., 112.),
+                        (120., 196.),
+                        (204., 304.),
+                        (312., 412.),
+                        (420., 790.),
+                        (798., 862.),
+                        (870., 910.),
+                        (918., 1028.),
+                        (1036., 1096.),
+                        (1104., 1174.),
+                    ]
+                };
+                assert_eq!(columns.len(), baseline.len());
+                for (column, &(left, right)) in columns.iter().zip(baseline) {
+                    let bounds = rect(column);
+                    let expected = Rect::from_min_max(egui::pos2(left, 0.), egui::pos2(right, 30.));
+                    assert!(
+                        (bounds.min - expected.min).length() <= 0.5
+                            && (bounds.max - expected.max).length() <= 0.5,
+                        "{app} {}: {bounds:?}, expected {expected:?}",
+                        column["id"]
+                    );
+                }
+            }
+            for column in columns {
+                let bounds = rect(column);
+                assert!(
+                    bounds.is_positive() && bounds.right() <= width + 0.5,
+                    "{app} {text_scale}× {}: {bounds:?} in {width}",
+                    column["id"]
+                );
+                if column["remainder"] == true {
+                    let minimum = number(column, "min_width", 0.) * text_scale as f32;
+                    assert!(
+                        bounds.width() >= minimum - 0.5,
+                        "{app} {text_scale}×: {bounds:?}, minimum {minimum}"
+                    );
+                }
+            }
+            let expected: &[&str] = if app == "monitor" && text_scale == 1.5 {
+                &["62582", "12.3", "103 MiB"]
+            } else if app == "bustap" {
+                &["shell.scene.patch"]
+            } else {
+                &[]
+            };
+            for label in expected {
+                assert!(
+                    output.shapes.iter().any(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return false;
+                        };
+                        let ink = text.visual_bounding_rect();
+                        let clip = shape.clip_rect.expand(0.5);
+                        text.galley.text() == *label
+                            && !text.galley.elided
+                            && ink.left() >= clip.left()
+                            && ink.right() <= clip.right()
+                    }),
+                    "{app} {text_scale}×: {label} was elided"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn gold_retains_saved_widths_at_each_text_scale() {
         let mut widget = Widget::new("mail", "tree-table", "Mail", json!({}));
         widget.properties["style"] = json!("gold");
@@ -2088,7 +2248,7 @@ fn draw_grid(
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
-    use egui_extras::{Column, TableBuilder};
+    use egui_extras::TableBuilder;
     use toolkit::collection;
     use toolkit::datatable::{self, Align, TableState, Width};
     let id = &widget.id;
@@ -2101,12 +2261,6 @@ fn draw_grid(
         |padding| ui.text_style_height(&TextStyle::Body) + (padding as f32).clamp(0.0, 32.0),
     );
     ui.scope(|ui| {
-        let scale_changed = ui.data_mut(|d| {
-            let key = ui.scope_id().with((id, "column-text-scale"));
-            let last = d.get_temp::<f32>(key);
-            d.insert_temp(key, text_scale);
-            last.is_some_and(|last| last != text_scale)
-        });
         let read_only = widget.properties["read_only"] == true;
         ui.spacing_mut().item_spacing.y = 0.0;
         if widget.properties["frame"] == "dock" {
@@ -2135,7 +2289,10 @@ fn draw_grid(
                 let min = number(column, "min_width", 50.0) * text_scale;
                 let measured = sample_width(ui, id, column, rows, index).unwrap_or(0.0);
                 let width = if column["samples"].is_array() {
-                    Width::Fixed(measured.max(min))
+                    Width::Preferred {
+                        initial: measured,
+                        min,
+                    }
                 } else if column["remainder"] == true {
                     Width::Remainder { min }
                 } else if let Some(fraction) = column["fraction"].as_f64() {
@@ -2158,7 +2315,31 @@ fn draw_grid(
                     })
             })
             .collect::<Vec<_>>();
-        let shares = datatable::share_widths(&sizes, &TableState::default(), available, gap);
+        let state_id = ui.scope_id().with(egui::IdSalt::new(id));
+        let saved_widths = state_id.with("dragged-widths");
+        let mut state = TableState {
+            widths: ui.data(|d| d.get_temp(saved_widths)).unwrap_or_default(),
+            ..Default::default()
+        };
+        let fitted = datatable::column_widths(&sizes, &state, available, gap);
+        let handles = (0..columns.len())
+            .map(|index| {
+                ui.ctx()
+                    .read_response(state_id.with("resize_column").with(index))
+            })
+            .collect::<Vec<_>>();
+        let held = handles.iter().flatten().any(|handle| {
+            handle.is_pointer_button_down_on() || handle.drag_stopped() || handle.double_clicked()
+        });
+        let place = !held
+            && !ui.is_sizing_pass()
+            && ui.data_mut(|d| {
+                let key = state_id.with("fitted-columns");
+                let previous = d.get_temp::<Vec<f32>>(key);
+                d.insert_temp(key, fitted.clone());
+                previous.as_ref() != Some(&fitted)
+            });
+        let resizable = widget.properties["resizable"] != false;
         let header_height = collection::height(ui, metrics);
         let mut table = TableBuilder::new(ui)
             .id_salt(id)
@@ -2166,24 +2347,19 @@ fn draw_grid(
             .vscroll(vscroll)
             .stick_to_bottom(widget.properties["stick_to_bottom"] == true)
             .striped(true)
-            .resizable(widget.properties["resizable"] != false)
+            .resizable(resizable)
             .sense(if read_only {
                 Sense::hover()
             } else {
                 Sense::click()
             })
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (column, share) in sizes.iter().zip(shares) {
-            let width = match column.width {
-                Width::Fixed(width) => Column::exact(width),
-                Width::Remainder { min } => Column::remainder().at_least(min).resizable(false),
-                Width::Share { .. } => Column::exact(share).resizable(false),
-                Width::Resizable { initial, min } => Column::initial(initial).at_least(min),
-            };
-            table = table.column(width.clip(true));
-        }
-        if scale_changed {
-            table.reset();
+        for (column, width) in sizes.iter().zip(fitted) {
+            table = table.column(datatable::fitted_column(
+                column.width,
+                width,
+                resizable && !place && matches!(column.width, Width::Resizable { .. }),
+            ));
         }
         table
             .header(header_height, |mut header| {
@@ -2227,6 +2403,16 @@ fn draw_grid(
                 }
             })
             .body(|body| {
+                for (index, handle) in handles.iter().enumerate() {
+                    if handle
+                        .as_ref()
+                        .is_some_and(|handle| handle.drag_stopped() || handle.double_clicked())
+                    {
+                        state
+                            .widths
+                            .insert(COLUMN_KEYS[index].into(), body.widths()[index]);
+                    }
+                }
                 body.rows(height, rows.len(), |mut row| {
                     let data = &rows[row.index()];
                     let key = text(data, "key");
@@ -2274,6 +2460,7 @@ fn draw_grid(
                     }
                 });
             });
+        ui.data_mut(|d| d.insert_temp(saved_widths, state.widths));
     })
     .response
 }
@@ -2507,19 +2694,12 @@ pub(crate) fn gold_rows(
                 };
             let sampled = (has_samples && saved.is_none()).then_some(measured);
             let minimum = saved.map_or(minimum, |width| minimum.min(width));
-            let floor = if let Some(saved) = saved {
-                saved
-            } else if sampled.is_some() || flexible && !resizable {
-                minimum
-            } else {
-                (number(column, "width", 90.0) * text_scale).max(minimum)
-            };
             let header = if (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.column == text(column, "id"));
-                let header = floor.max(collection::header_width(
+                let header = minimum.max(collection::header_width(
                     ui,
                     text(column, "label"),
                     metrics,
@@ -2532,10 +2712,10 @@ pub(crate) fn gold_rows(
                     header.max(measured)
                 }
             } else {
-                floor
+                minimum
             };
             let shown = visible(column) || visible_count == 0 && index == 0;
-            (sampled, saved, minimum, floor, header, shown)
+            (sampled, saved, minimum, header, shown)
         })
         .collect::<Vec<_>>();
     let budget = ui.available_width()
@@ -2543,11 +2723,11 @@ pub(crate) fn gold_rows(
         - ui.spacing().scroll.allocated_width();
     let (minimum_total, header_total, sample_total) = preferred
         .iter()
-        .filter(|(_, _, _, _, _, shown)| *shown)
+        .filter(|(_, _, _, _, shown)| *shown)
         .fold((0.0, 0.0, 0.0), |(min, head, full), entry| {
-            let (sampled, _, _, floor, header, _) = *entry;
+            let (sampled, _, minimum, header, _) = *entry;
             (
-                min + floor,
+                min + minimum,
                 head + header,
                 full + sampled.unwrap_or(0.0).max(header),
             )
@@ -2568,12 +2748,8 @@ pub(crate) fn gold_rows(
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let (sampled, saved, minimum, floor, header, _) = preferred[index];
-            let min = if header > floor {
-                floor + (header - floor) * header_share
-            } else {
-                minimum
-            };
+            let (sampled, saved, minimum, header, _) = preferred[index];
+            let min = minimum + (header - minimum) * header_share;
             let width = if let Some(initial) =
                 saved.filter(|_| column["samples"].is_array() || column["remainder"] == true)
             {
@@ -2581,7 +2757,10 @@ pub(crate) fn gold_rows(
             } else if let Some(width) = sampled {
                 // Keep room for headings before spending surplus width on
                 // longer cells, even when there are no rows on the page.
-                Width::Fixed(min + (width - min).max(0.0) * sample_share)
+                Width::Preferred {
+                    initial: min + (width - min).max(0.0) * sample_share,
+                    min,
+                }
             } else if column["remainder"] == true {
                 Width::Remainder { min }
             } else if let Some(share) = column["fraction"].as_f64() {
@@ -2591,11 +2770,14 @@ pub(crate) fn gold_rows(
                 }
             } else if column["resizable"] == true {
                 Width::Resizable {
-                    initial: floor,
+                    initial: number(column, "width", 90.0) * text_scale,
                     min,
                 }
             } else {
-                Width::Fixed(floor)
+                Width::Preferred {
+                    initial: number(column, "width", 90.0) * text_scale,
+                    min,
+                }
             };
             let mut result = Column::new(COLUMN_KEYS[index], COLUMN_KEYS[index])
                 .width(width)
