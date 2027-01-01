@@ -68,7 +68,6 @@ fn ced_status($s,$t)
   end
   $errors=[]
   if starts_with($s.status,"Failed:") then push($errors,$s.status) end
-  if $s.session_error!=nil then push($errors,"Failed to save session: "..$s.session_error) end
   $warned=filter($s.tabs,fn($tab)=$tab.reattach_needed and $s.reattach_told[$tab.document]!=nil)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
@@ -77,6 +76,8 @@ fn ced_status($s,$t)
     push($errors,$words)
   end
   $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end
+  -- Beside the line of the moment, never in its place: a notice shows for seconds only.
+  if $s.session_error!=nil then $left=join(filter([$left,"Failed to save session: "..$s.session_error],fn($words)=$words!=""), " · ") end
   return {left:$left,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
 fn tab_items($s)

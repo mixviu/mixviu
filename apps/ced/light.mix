@@ -43,10 +43,11 @@ fn accepted($s,$snapshot)
     try
       mkdir(dirname($s.light_cache),{parents:true})
       viu_atomic_replace($s.light_cache,json_encode($value),16)
-      $s.cached_light=$value
+      $s.cached_light=$value;$s.light_cache_error=nil
     catch $message
       -- The setting is stored. Only the first frame of the next start can look
       -- old, which is no reason to replace a line that somebody has to read.
+      $s.light_cache_error=$message
     end
   end
   return reconcile($s)

@@ -53,8 +53,11 @@ end
     elif $f=="actions" then
       $source=replace($source,"viu_document(","fake_document(")
       $source=$source.."fn fake_document($op,$doc,$args)\n"
-      $source=$source.."  if $op==\"command\" then write_file("..json_encode($command_file)..",json_encode($args)) end\n"
+      $source=$source.."  if $op==\"command\" then write_file("..json_encode($command_file)..",json_encode(merge($args,{document:$doc}))) end\n"
       $source=$source.."  return if $op==\"command\" and $args.name==\"save\" then {op_id:\"save-op\"} else {} end\nend\n"
+    end
+    if $f=="session" then
+      $source=replace_must($source,"viu_atomic_replace(","fake_replace(").."\nfn fake_replace($path,$body,$limit) = write_file($path,$body)\n"
     end
     write_file(path_join($dir,$f..".mix"),$source)
   end
@@ -67,6 +70,15 @@ end
   $ced_actions=require("actions.mix")
   $ced_core=require("core.mix")
 '..$key_handler.."\n  return $state\nend\n")
+  -- And the handlers of the editor's own menu and of the window frame.
+  fn handler($name)
+    return replace(before(after(read_file(path_join($app,"app.mix")),"on "..$name.."\n"),"\nend\n"),"reply(","ignored(")
+  end
+  $needs='
+  $ced_actions=require("actions.mix");$ced_bus=require("bus.mix");$ced_core=require("core.mix");$ced_dialogs=require("dialogs.mix");$ced_session=require("session.mix");$ced_ui=require("ui.mix")
+'
+  write_file(path_join($dir,"intents.mix"),"fn ignored($rc,$body) = nil\nfn intent($state,$event)"..$needs..handler("ced.intent").."\n  return $state\nend\nfn frame($state,$event)"..$needs..handler("viu.frame.intent").."\n  return $state\nend\n")
+  $intents=require(path_join($dir,"intents.mix"))
   $actions=require(path_join($dir,"actions.mix"))
   $bus=require(path_join($dir,"bus.mix"))
   $chooser=require(path_join($dir,"chooser.mix"))
@@ -378,12 +390,16 @@ end
     end
   end
   -- The editor's own menu is an action like any other. One on a closed document does nothing.
-  $left=merge($naming,{actions:[{id:"edit.select_all"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  $left=merge($naming,{actions:[{id:"edit.select_all"}],tabs:[$naming.tabs[0],{document:"2",idle:true,phase:"live"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  $menu=fn($document)={args:{id:"editor",action:"context",value:{command:"edit.select_all",document:$document}}}
   write_file($command_file,"{}")
-  $chosen=$actions.context_action($left,"edit.select_all",$left.tabs[0].document)
-  verify($chosen.status=="" and $chosen.status_failure==nil and json_parse(read_file($command_file)).name=="select-all","The editor's menu runs its command and clears the line")
+  $chosen=$intents.intent($left,$menu("2"))
+  $command=json_parse(read_file($command_file))
+  verify($chosen.status=="" and $chosen.status_failure==nil and $command.name=="select-all" and $command.document=="2" and $chosen.active==$left.active,"The editor's menu runs its command on its own document and clears the line")
   write_file($command_file,"{}")
-  verify($actions.context_action($left,"edit.select_all","99").status==$left.status and read_file($command_file)=="{}","A menu of a closed document does nothing")
+  verify($intents.intent($left,$menu("99")).status==$left.status and read_file($command_file)=="{}","A menu of a closed document does nothing")
+  $framed=$intents.frame($left,{args:{id:"frame",value:{command:"undo"}}})
+  verify($framed.status=="" and $framed.status_failure==nil and len($framed.opened)==len($left.opened)+1,"So does a button of the window frame")
   -- A session that can't be saved is no line of an action: closing a dialog, or a save that works, decides nothing for the other.
   $blocker=path_join($dir,"blocker")
   write_file($blocker,"")
@@ -391,6 +407,10 @@ end
   verify($unsaved.session_error!=nil and $unsaved.session_dirty and not $unsaved.exit_after_save and $unsaved.status=="Failed: Finish the open dialog first","A failed session save keeps Ced open and leaves the other line")
   $closed=$dialogs.clear_busy($unsaved)
   verify($closed.status=="" and $closed.session_error==$unsaved.session_error and contains($ui.ced_status(merge($closed,{edit:{},reattach_told:{}}),nil).left,"Failed to save session: "),"Closing the dialog leaves the session's failure in the line")
+  -- The next event tries again, also when the tabs are back as they were at the last save.
+  $retried=$session.session_changed(merge($unsaved,{session_loaded:true,session_path:path_join($dir,"state/session.json"),session_seen:$session.session_value($unsaved)}))
+  verify($retried.session_error==nil and not $retried.session_dirty and deep_eq(json_parse(read_file($retried.session_path)),$session.session_value($unsaved)),"A save that works ends the failure")
+  verify($ui.ced_status(merge($retried,{edit:{},reattach_told:{}}),nil).left=="Failed: Finish the open dialog first","And leaves only the other line")
   -- A program's pick doesn't take away the line that a person's own action left.
   $mine=merge($naming,{actions:[{id:"edit.duplicate_line"},{id:"file.exit"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
   for $id in ["edit.duplicate_line","file.exit"]

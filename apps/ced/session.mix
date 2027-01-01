@@ -33,9 +33,10 @@ fn session_changed($s)
   $value=session_value($s)
   if not deep_eq($value,$s.session_seen) then
     $s.session_dirty=true
-    return save_session($s)
   end
-  return $s
+  -- After a failed save also when the tabs are back as they were: until a save
+  -- works, nobody knows what the file holds.
+  return save_session($s)
 end
 fn save_session($s)
   if $s.session_path==nil or not $s.session_dirty then return $s end
