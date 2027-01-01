@@ -92,6 +92,11 @@ fn tab_items($s)
   end
   return $items
 end
+fn exit_form($s)
+  $d=require("dialogs.mix").exit_prompt($s)
+  -- Escape dismisses a form without a cancel button with the id "close".
+  return {open:true,title:$d.title,body:$d.body,choices:map($d.buttons,fn($b)={id:$b.id,label:$b.label,enabled:true,default:$b.role=="default",destructive:$b.id=="anyway"})}
+end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
   $ced_actions=require("actions.mix")
@@ -105,12 +110,7 @@ fn ced_ui_model($s,$model)
   $close_tabs=filter($s.tabs,fn($t)=$t.document==$s.close_dialog);$disk_tabs=filter($s.tabs,fn($t)=$t.document==$s.disk_dialog)
   $close_name=if len($close_tabs)>0 then basename($close_tabs[0].path ?? "untitled-"..$close_tabs[0].document) else "" end
   $disk_name=if len($disk_tabs)>0 then basename($disk_tabs[0].path ?? "untitled-"..$disk_tabs[0].document) else "" end
-  $model.values["close-dialog"]={open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
-  if $s.exit_dialog then
-    $d=require("dialogs.mix").exit_prompt($s)
-    -- Escape dismisses a form without a cancel button with the id "close".
-    $model.values["close-dialog"]={open:true,title:$d.title,body:$d.body,choices:map($d.buttons,fn($b)={id:$b.id,label:$b.label,enabled:true,default:$b.role=="default",destructive:$b.id=="anyway"})}
-  end
+  $model.values["close-dialog"]=if $s.exit_dialog then exit_form($s) else {open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]} end
   $model.values["disk-dialog"]={open:$s.disk_dialog!=nil,title:"The file changed on disk",body:$disk_name.." was changed on disk since it was opened. Save over it anyway?",choices:[{id:"save",label:"Save Anyway",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["open-dialog"].title="Open";$model.values["open-dialog"].body="Path to a file, optionally :line[:col]"
   $model.values["open-dialog"].quick_entrance=true
