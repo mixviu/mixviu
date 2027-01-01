@@ -448,28 +448,36 @@ fn reopen_after_guard(
 
 #[test]
 fn a_sibling_release_under_lock_survives_the_panels_menu() {
-    if !inactive_fixture_available() {
-        return;
-    }
-    release_behind_menu(true, false);
+    release_behind_menu(MenuClose::Locked);
 }
 
 #[test]
 fn a_held_menu_cannot_restore_a_released_launcher() {
-    if !inactive_fixture_available() {
-        return;
-    }
-    release_behind_menu(false, false);
+    release_behind_menu(MenuClose::Released);
 }
 
 #[test]
 fn a_late_menu_hold_cannot_restore_a_released_launcher() {
-    if inactive_fixture_available() {
-        release_behind_menu(false, true);
-    }
+    release_behind_menu(MenuClose::LateHold);
 }
 
-fn release_behind_menu(locked: bool, late: bool) {
+#[test]
+fn a_held_menu_returns_to_a_window_after_its_launcher_is_destroyed() {
+    release_behind_menu(MenuClose::Destroyed);
+}
+
+#[derive(PartialEq)]
+enum MenuClose {
+    Locked,
+    Released,
+    LateHold,
+    Destroyed,
+}
+
+fn release_behind_menu(order: MenuClose) {
+    if !inactive_fixture_available() {
+        return;
+    }
     let mut f = SiblingFocus::new();
     f.bottom.destroy_window();
     let reporter = Reporter::named(&f.bus, "panel-sibling-reporter");
@@ -495,7 +503,7 @@ fn release_behind_menu(locked: bool, late: bool) {
             0,
         );
     };
-    if !late {
+    if order != MenuClose::LateHold {
         hold();
     }
     hover_panel(&f.bus, false);
@@ -505,9 +513,14 @@ fn release_behind_menu(locked: bool, late: bool) {
     );
     f.bottom.roundtrip();
     assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
-    let lock = locked.then(|| f.bottom.lock_session());
-    f.release(&reporter);
-    if late {
+    let lock = (order == MenuClose::Locked).then(|| f.bottom.lock_session());
+    if order == MenuClose::Destroyed {
+        role.destroy();
+        left.destroy();
+    } else {
+        f.release(&reporter);
+    }
+    if order == MenuClose::LateHold {
         hold();
     }
     if let Some(lock) = lock {
@@ -533,6 +546,9 @@ fn release_behind_menu(locked: bool, late: bool) {
         f.prior.state.keyboard_focus.as_ref(),
         Some(&f.prior.surface)
     );
+    if order == MenuClose::Destroyed {
+        return;
+    }
     hover_panel(&f.bus, true);
     f.press();
     f.acquire(&reporter, 0);
