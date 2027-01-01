@@ -500,7 +500,7 @@ llvmpipe available. The two commits must exist in the worker's Git history.
 ```text
 mix tools/scene-pixels.mix list
 mix tools/scene-pixels.mix prove
-mix tools/scene-pixels.mix --filter volume HEAD~1 HEAD
+mix tools/scene-pixels.mix --keep captures --filter volume HEAD~1 HEAD
 ```
 
 `prove` captures twice with the same build. It checks a one-unit change to
@@ -509,7 +509,9 @@ the reference. Both builds receive the invoking checkout's scene sources,
 models and test adapter. This isolates renderer changes and lets A predate
 the harness. Use the same worker for both sides.
 
-The printed temporary directory contains PNG and JSON files named by
+Scratch files and archive builds are removed even on failure. Pass
+`--keep DIR` to retain captures and reports in a new directory.
+It contains PNG and JSON files named by
 scene, model, width, host and sample. `revisions/report.json` lists every
 difference with paths to both pictures, changed pixel count, inclusive
 physical pixel bounds and maximum absolute channel change (0–255, including
@@ -616,8 +618,21 @@ the earlier call so its late reply cannot restore stale state.
 
 Lists instantiate row templates with `$item`; legacy cells substitution runs
 after binding evaluation and never reinterprets bound results as substitution
-source. The host refuses nested lists and preflights templates before commit.
-(`engines/viu/src/templates.rs:38`, `engines/viu/src/templates.rs:102`.)
+source. A row can contain a list. Bind its `rows` to `"= $item.entries"` on
+the outer item. Its row template sees each entry as its own `$item`. IDs must
+be unique within each list, so two groups can both contain an entry called
+`open`. Nested events and layout rows include an `ancestors` array such as
+`[{"list":"groups","item":"today"}]`. Flat replies keep their existing shape.
+
+Both hosts check the whole revision before accepting it. Use at most 500
+items per list and 16,384 instantiated nodes across the revision. All rows
+share the evaluation deadline. Page long lists, flatten deeper hierarchies
+into the inner rows and use separate templates to avoid recursive references.
+
+In a horizontal list an explicit positive `grow` on the template root shares
+space between cells after gaps, fixed widths and minimum widths. Use `basis`
+for a starting width and `max_width` to cap growth. To keep a growing row at
+18 points high, set both `min_height` and `max_height` to 18.
 
 Event ports name a handler on the document's citizen. Interaction bodies are
 `{scene,node,kind,value?,item?}`; kinds include click, context, change and
