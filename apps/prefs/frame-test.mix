@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("core.mix")
+for $open in [true,false]
+  $state=$c.initial("example");$state.nav.sidebar=$open
+  $button=$c.framed($state).values["gold-toolbar"][0]
+  if $button.id!="sidebar.toggle" or $button.checked!=$open then raise("FRAME","Title bar reflects the sidebar drawer") end
+end
+
+print("Prefs sidebar switch passes")
