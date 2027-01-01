@@ -349,7 +349,7 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
             b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
             b if quote == Some(b) => quote = None,
             b'$' if quote != Some(b'\'') && bytes.get(i + 1) == Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2).unwrap_or(bytes.len());
+                i = cmdsubst_span_end(bytes, i + 2);
                 word_start = false;
                 continue;
             }
