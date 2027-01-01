@@ -191,11 +191,14 @@ fn egress($st, $f)
   return {state: $st, lines: [], inject: []}
 end
 
+-- The changes of a fileChange item that are maps; anything else is left out.
+fn _changes($item) = filter(if type($item.changes) == "list" then $item.changes else [] end, fn($c) = type($c) == "map")
+
 fn tool_start($item)
   $t = $item.type
   if $t == "commandExecution" then return {kind: "execute", title: slice("Run: " .. to_string($item.command), 0, 200), raw: {command: $item.command, cwd: $item.cwd}}
   elif $t == "fileChange" then
-    $paths = map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.path))
+    $paths = map(_changes($item), fn($c) = to_string($c.path))
     return {kind: "edit", title: slice("Edit: " .. join($paths, ", "), 0, 200), raw: {changes: $paths}}
   elif $t == "mcpToolCall" then return {kind: "other", title: slice(to_string($item.server) .. "." .. to_string($item.tool), 0, 200), raw: $item.arguments}
   elif $t == "webSearch" then return {kind: "fetch", title: slice("Search: " .. to_string($item.query), 0, 200), raw: {query: $item.query}}
@@ -205,7 +208,7 @@ end
 
 fn tool_output($item)
   if $item.type == "commandExecution" then return to_string($item.aggregatedOutput ?? "") end
-  if $item.type == "fileChange" then return join(map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.diff ?? "")), "\n") end
+  if $item.type == "fileChange" then return join(map(_changes($item), fn($c) = to_string($c.diff ?? "")), "\n") end
   if $item.type == "mcpToolCall" then return if $item.error != nil then json_encode($item.error) else json_encode($item.result) end end
   return ""
 end
