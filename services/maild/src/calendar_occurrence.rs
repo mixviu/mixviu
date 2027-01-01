@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use davproto::ical::{Schedule, WrittenTime};
+use davproto::ical::{Change, Schedule, WrittenTime};
 use serde::Serialize;
 
 mod rule;
@@ -86,6 +86,29 @@ pub fn expand_until(
 
 pub(crate) fn first_open(schedule: &Schedule, deadline: Instant) -> Expanded {
     expand_schedule(schedule, i64::MIN, i64::MAX, 1, deadline, true)
+}
+
+/// When one date of a to-do is due, as written.
+pub(crate) fn written_due(
+    schedule: &Schedule,
+    change: Option<&Change>,
+    start: &WrittenTime,
+    duration: Option<&str>,
+) -> Option<WrittenTime> {
+    let zones = &schedule.zones;
+    if let Some(due) = change.and_then(|change| change.due.clone()) {
+        return Some(due);
+    }
+    if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
+        // Carry the written offset so DATE and local DUE keep their wall time across DST.
+        let offset = due.local().duration_since(anchor.local());
+        return start
+            .local()
+            .checked_add(offset)
+            .ok()
+            .map(|local| due.at(local));
+    }
+    zones.local_at(zones.end_after(start, duration?, false)?, start)
 }
 
 fn expand_schedule(

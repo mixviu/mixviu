@@ -19,13 +19,15 @@ const TEXT: [(&str, &str); 4] = [
     ("status", "STATUS"),
 ];
 const TIMES: [(&str, &str); 3] = [("start", "DTSTART"), ("due", "DUE"), ("done", "COMPLETED")];
-const ALARM_FIELDS: [&str; 6] = [
+const ALARM_FIELDS: [&str; 8] = [
     "ACTION",
     "TRIGGER",
     "DESCRIPTION",
     "SUMMARY",
     "REPEAT",
     "DURATION",
+    "ACKNOWLEDGED",
+    "UID",
 ];
 
 pub struct Schedule {
@@ -163,7 +165,7 @@ fn cancelled(component: &Component) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
 }
 
-fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
+pub(super) fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
     component.property(name).and_then(WrittenTime::property)
 }
 
@@ -911,7 +913,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     }
     let mut spans = Vec::new();
     Document::patch_properties(master, &edits, &mut spans);
-    if let Some(alarms) = patch.get("alarms") {
+    let alarms = if let Some(alarms) = patch.get("alarms") {
         let alarms = alarms.as_array().context("expected calendar alarms")?;
         ensure!(alarms.len() <= MAX_ALARMS, ItemLimit("alarm"));
         let mut blocks = Vec::new();
@@ -938,17 +940,28 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                     let related = token(related)?;
                     ensure!(matches!(related, "START" | "END"), "invalid alarm relation");
                     block.push(format!("{name};RELATED={related}:{}", token(value)?));
+                } else if name == "TRIGGER" && super::alarm::fixed(token(value)?) {
+                    block.push(format!("{name};VALUE=DATE-TIME:{}", token(value)?));
                 } else {
                     block.push(format!("{name}:{}", token(value)?));
                 }
             }
             block.push("END:VALARM".to_owned());
-            blocks.extend(block);
+            blocks.push(block);
         }
-        doc.replace_children(master, "VALARM", blocks, &mut spans);
-    }
+        doc.replace_children(master, "VALARM", blocks.concat(), &mut spans);
+        blocks
+    } else {
+        super::alarm::blocks(&doc, master)
+    };
     if patch.get("changes").is_some() {
-        patch_changes(&doc, master, &zones, patch, &edits, &mut spans)?;
+        // A new changed occurrence rings like the others.
+        let alarms: Vec<_> = alarms
+            .into_iter()
+            .filter(|alarm| super::alarm::relative(alarm))
+            .flatten()
+            .collect();
+        patch_changes(&doc, master, &zones, patch, &edits, &alarms, &mut spans)?;
     }
     let result = doc.splice(spans);
     Document::parse(&result)?.master()?;
@@ -979,6 +992,7 @@ fn patch_changes(
     zones: &Zones,
     patch: &Value,
     master_edits: &[(&str, Vec<String>)],
+    alarms: &[String],
     spans: &mut Vec<Splice>,
 ) -> Result<()> {
     let changes = patch["changes"]
@@ -1127,6 +1141,9 @@ fn patch_changes(
             appended.push(format!("DURATION:{duration}"));
         }
         appended.extend(edits.into_iter().flat_map(|(_, lines)| lines));
+        if !cancel {
+            appended.extend_from_slice(alarms);
+        }
         appended.push(format!("END:{}", master.kind));
     }
     if !appended.is_empty() {
@@ -1267,6 +1284,61 @@ mod tests {
                 Some(WrittenTime::Utc(_))
             ));
         }
+    }
+
+    #[test]
+    fn calendar_alarm_edit_keeps_its_uid_and_seen_mark() {
+        let alarm = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "UID:bell\r\nACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarm}END:VEVENT"), 1);
+        let item = item_model(&raw).unwrap();
+        assert_eq!(item["more"], false);
+        let mut alarms = item["alarms"].clone();
+        alarms[0]["description"] = json!("New");
+        let patched = patch_item(&raw, &json!({"alarms": alarms})).unwrap();
+        for line in [
+            "UID:bell\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\n",
+            "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "DESCRIPTION:New\r\n",
+        ] {
+            assert!(patched.contains(line), "{patched}");
+        }
+    }
+
+    #[test]
+    fn calendar_moved_occurrence_keeps_the_alarms_of_its_series() {
+        let alarms = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nX-NOTE:kept\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n",
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarms}END:VEVENT"), 1);
+        let key = "2026-01-02T09:00:00";
+        let moved = json!({"changes":{(key):{"patch":{
+            "start":{"local":"2026-01-02T15:00:00","zone":"Australia/Sydney"}
+        }}}});
+        let its = |raw: &str| item_model(raw).unwrap()["changes"][key]["patch"]["alarms"].clone();
+        let patched = patch_item(&raw, &moved).unwrap();
+        // The alarm at a fixed moment stays with the series.
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT10M","acknowledged":"20260101T000100Z"}])
+        );
+        assert_eq!(patched.matches("X-NOTE:kept\r\n").count(), 2);
+        // Moved again, it keeps what it has.
+        let again = patch_item(&patched, &moved).unwrap();
+        assert_eq!(its(&again), its(&patched));
+        // Alarms set in the same edit are the ones it gets.
+        let mut both = moved.clone();
+        both["alarms"] = json!([{"action":"DISPLAY","trigger":"-PT5M"}]);
+        let patched = patch_item(&raw, &both).unwrap();
+        assert_eq!(its(&patched), json!([{"action":"DISPLAY","trigger":"-PT5M"}]));
+        let cancelled = json!({"changes":{(key):{"cancelled":true}}});
+        let patched = patch_item(&raw, &cancelled).unwrap();
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 2);
     }
 
     #[test]

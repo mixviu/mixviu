@@ -4,11 +4,11 @@
 use std::time::Instant;
 
 use anyhow::Result;
-use davproto::ical::{Change, Schedule, WrittenTime};
+use davproto::ical::{Schedule, WrittenTime};
 use rusqlite::{Connection, named_params, params};
 
 use super::item::EventWindow;
-use crate::calendar_occurrence::{ExpansionStatus, first_open};
+use crate::calendar_occurrence::{ExpansionStatus, first_open, written_due};
 
 // The exclusive upper bound of the four-digit iCalendar date range, in ms.
 pub(crate) const UNDATED: i64 = 253_402_300_800_000;
@@ -139,28 +139,6 @@ fn last_done(schedule: &Schedule, changed: Option<i64>) -> Option<Entry> {
             })
         })
         .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)))
-}
-
-fn written_due(
-    schedule: &Schedule,
-    change: Option<&Change>,
-    start: &WrittenTime,
-    duration: Option<&str>,
-) -> Option<WrittenTime> {
-    let zones = &schedule.zones;
-    if let Some(due) = change.and_then(|change| change.due.clone()) {
-        return Some(due);
-    }
-    if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
-        // Carry the written offset so DATE and local DUE keep their wall time across DST.
-        let offset = due.local().duration_since(anchor.local());
-        return start
-            .local()
-            .checked_add(offset)
-            .ok()
-            .map(|local| due.at(local));
-    }
-    zones.local_at(zones.end_after(start, duration?, false)?, start)
 }
 
 pub(super) fn write(
