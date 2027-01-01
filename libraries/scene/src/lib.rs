@@ -1354,21 +1354,10 @@ fn reachable(d: &SceneDocument) -> HashSet<String> {
         if !s.insert(id.into()) {
             return;
         }
-        if let Some(n) = d.nodes.get(id) {
-            if n.widget == "list"
-                && let Some(row) = n.ports.get("row").and_then(JsonValue::as_str)
-                && go(row, d, a, done)
-            {
-                return true;
-            }
-            for c in n
-                .ports
-                .get("children")
-                .and_then(JsonValue::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(JsonValue::as_str)
-            {
+        if let Some(n) = d.nodes.get(id)
+            && let Some(cs) = n.ports.get("children").and_then(JsonValue::as_array)
+        {
+            for c in cs.iter().filter_map(JsonValue::as_str) {
                 go(c, d, s);
             }
         }
@@ -1394,6 +1383,13 @@ fn has_cycle(d: &SceneDocument) -> bool {
             return false;
         }
         a.insert(id.into());
+        if let Some(n) = d.nodes.get(id)
+            && n.widget == "list"
+            && let Some(row) = n.ports.get("row").and_then(JsonValue::as_str)
+            && go(row, d, a, done)
+        {
+            return true;
+        }
         if let Some(n) = d.nodes.get(id)
             && let Some(cs) = n.ports.get("children").and_then(JsonValue::as_array)
         {
