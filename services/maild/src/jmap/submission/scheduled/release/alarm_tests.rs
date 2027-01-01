@@ -113,6 +113,35 @@ async fn startup_after_missed_deadline_takes_64_then_yields_and_pushes_once() {
 }
 
 #[tokio::test]
+async fn a_clock_set_back_brings_the_alarm_back_and_waits_no_longer() {
+    let (_dir, built) = fixture().await;
+    let state = built.app_state.clone();
+    drop(built);
+    let now = Utc::now().timestamp_millis();
+    let due = (now / 1000 + 3600) * 1000;
+    add(&state, 1, due).await;
+    let mut pass = alarms::Pass::default();
+    pass.step(&state, due + 1000).await;
+    assert_eq!(pass.step(&state, due + 1000).await, None);
+    let mut next = None;
+    for _ in 0..500 {
+        next = pass.step(&state, now).await;
+        if next.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(next, Some(due));
+
+    let sql = |sql: &str| state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
+    sql("ALTER TABLE calendar_alarm RENAME TO away");
+    let retry = pass.step(&state, due).await.unwrap();
+    assert_eq!(retry, due + 60_000);
+    sql("ALTER TABLE away RENAME TO calendar_alarm");
+    assert_ne!(pass.step(&state, now).await, Some(retry));
+}
+
+#[tokio::test]
 async fn alarm_failure_waits_sixty_seconds_without_delaying_a_send_and_vice_versa() {
     for fail_alarm in [true, false] {
         let (_dir, built) = fixture().await;

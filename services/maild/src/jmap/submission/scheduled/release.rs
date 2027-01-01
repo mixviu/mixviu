@@ -500,11 +500,11 @@ async fn send_step(state: &AppState) -> Result<Option<i64>> {
         if filing_due {
             finish_filing(state).await?;
         }
-        return released.map(|()| Some(now));
+        return released.map(|()| Some(super::AT_ONCE));
     }
     if filing_due {
         finish_filing(state).await?;
-        return Ok(Some(now));
+        return Ok(Some(super::AT_ONCE));
     }
     Ok(next.into_iter().chain(filing).min())
 }

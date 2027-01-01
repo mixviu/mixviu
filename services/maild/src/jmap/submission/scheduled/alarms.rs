@@ -2,6 +2,8 @@
 // Copyright 2027 Mark Constable <mc@mixviu.ai>
 
 //! One batch per scheduler step so held mail gets a turn between batches.
+//! Times are the clock's, which can be set back: nothing may wait for more
+//! than it would have waited before.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +15,8 @@ use crate::jmap::{AppState, StateChange};
 #[derive(Default)]
 pub(super) struct Pass {
     started: bool,
+    set_back: bool,
+    latest: i64,
     retry: Option<i64>,
     as_of: Option<i64>,
     states: BTreeMap<i32, i64>,
@@ -20,7 +24,10 @@ pub(super) struct Pass {
 
 impl Pass {
     pub(super) async fn step(&mut self, state: &AppState, now: i64) -> Option<i64> {
-        if self.retry.is_some_and(|retry| retry > now) {
+        if self
+            .retry
+            .is_some_and(|retry| retry > now && retry <= now + alarm::RETRY)
+        {
             return self.retry;
         }
         self.retry = None;
@@ -47,9 +54,16 @@ impl Pass {
 
     async fn work(&mut self, state: &AppState, now: i64) -> Result<Option<i64>> {
         let db = &state.db;
-        if !self.started {
-            alarm::resume(db).await?;
+        // What the clock had passed comes again, so its alarms do too.
+        if now + alarm::RETRY < self.latest {
+            self.set_back = true;
+            self.latest = now;
+        }
+        self.latest = self.latest.max(now);
+        if !self.started || self.set_back {
+            alarm::resume(db, self.set_back).await?;
             self.started = true;
+            self.set_back = false;
         }
         if self.as_of.is_none() {
             let next = alarm::next(db).await?;
@@ -62,6 +76,6 @@ impl Pass {
         self.states.extend(batch.states);
         self.as_of = batch.full.then_some(as_of);
         // Re-read both deadlines after doing work, including a clock step.
-        Ok(Some(now))
+        Ok(Some(super::AT_ONCE))
     }
 }

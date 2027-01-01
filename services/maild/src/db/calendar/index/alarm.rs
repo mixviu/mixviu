@@ -156,7 +156,8 @@ impl Write {
 }
 
 /// Check the version even when no client opens a calendar after an upgrade.
-pub(crate) async fn resume(db: &Db) -> Result<()> {
+/// `again` works everything out anew, for a clock that was set back.
+pub(crate) async fn resume(db: &Db, again: bool) -> Result<()> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let accounts = {
@@ -168,6 +169,9 @@ pub(crate) async fn resume(db: &Db) -> Result<()> {
         for account in accounts {
             let range = {
                 let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                if again {
+                    super::invalidate(&db, account)?;
+                }
                 super::window(&db, account)?
             };
             if !range.ready || range.retry_at.is_some() {
@@ -191,13 +195,23 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get(0)?,
-            account: row.get(1)?,
-            data: row.get(2)?,
-            zone: row.get(3)?,
-        })
+    /// One at a time: a document can be a megabyte.
+    pub fn read(db: &Connection, account: i32, id: &str) -> Result<Option<Self>> {
+        Ok(db
+            .prepare_cached(
+                "SELECT e.data,COALESCE(c.timezone,a.zone) FROM calendar_events e
+                 JOIN calendars c ON c.id=e.calendar_id AND c.account_id=e.account_id
+                 JOIN accounts a ON a.id=e.account_id WHERE e.id=?1 AND e.account_id=?2",
+            )?
+            .query_row(params![id, account], |row| {
+                Ok(Self {
+                    id: id.to_owned(),
+                    account,
+                    data: row.get(0)?,
+                    zone: row.get(1)?,
+                })
+            })
+            .optional()?)
     }
 
     pub fn raw(&self) -> Result<String> {
@@ -215,19 +229,20 @@ const VISIBLE: &str = "FROM calendar_alarm r
     JOIN calendar_item_window w ON w.account_id=r.account_id
     WHERE w.ready=1 AND c.is_visible<>0";
 
+/// The items of which something rings, or has come due since the last pass.
 pub(crate) fn candidates(
     db: &Connection,
     account: i32,
     now: i64,
     items: Option<&str>,
-) -> Result<Vec<Document>> {
+) -> Result<Vec<String>> {
     let mut stmt = db.prepare_cached(&format!(
-        "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
-         AND r.account_id=?1 AND r.first<=?2 AND (r.until IS NULL OR r.until>?2)
+        "SELECT r.event_id {VISIBLE}
+         AND r.account_id=?1 AND r.first<=?2 AND (r.until IS NULL OR r.until>?2 OR r.next<=?2)
          AND (?3 IS NULL OR r.event_id IN (SELECT value FROM json_each(?3)))"
     ))?;
     Ok(stmt
-        .query_map(params![account, now, items], Document::read)?
+        .query_map(params![account, now, items], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -271,20 +286,25 @@ pub(crate) async fn batch_with_budget(
              (SELECT event_id FROM calendar_alarm WHERE next IS NULL AND until<=?1 LIMIT 64)",
             [now],
         )?;
-        let docs = tx
+        let due = tx
             .prepare_cached(&format!(
-                "SELECT e.id,e.account_id,e.data,COALESCE(c.timezone,a.zone) {VISIBLE}
-             AND r.next<=?1 ORDER BY r.next LIMIT ?2"
+                "SELECT r.account_id,r.event_id {VISIBLE}
+                 AND r.next<=?1 ORDER BY r.next LIMIT ?2"
             ))?
-            .query_map(params![now, 64 - expired as i64], Document::read)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        result.full = expired + docs.len() == 64;
+            .query_map(params![now, 64 - expired as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(i32, String)>>>()?;
+        result.full = expired + due.len() == 64;
         let clock = Instant::now();
-        for (n, doc) in docs.into_iter().enumerate() {
+        for (n, (account, id)) in due.into_iter().enumerate() {
             if n > 0 && clock.elapsed() >= total {
                 result.full = true;
                 break;
             }
+            let Some(doc) = Document::read(&tx, account, &id)? else {
+                continue;
+            };
             let deadline = Instant::now() + budget;
             let found = doc
                 .raw()

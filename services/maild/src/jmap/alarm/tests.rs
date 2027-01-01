@@ -91,6 +91,46 @@ async fn a_slow_batch_gives_the_database_back_and_goes_on() {
 }
 
 #[tokio::test]
+async fn an_alarm_just_due_rings_before_the_timer_has_seen_it() {
+    let f = Fixture::new().await;
+    f.put("VTODO", "task", TODO).await;
+    // As after an earlier alarm of the same item has stopped by itself.
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE calendar_alarm SET until=1,next=2", [])
+        .unwrap();
+    assert_eq!(f.page().await["list"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn many_marks_in_one_item_are_one_edit() {
+    let f = Fixture::new().await;
+    let body: String = (0..32)
+        .map(|n| TODO.replace("ACTION:", &format!("UID:bell-{n}\r\nACTION:")))
+        .collect();
+    f.put("VTODO", "task", &body).await;
+    let page = f.page().await;
+    let list = page["list"].as_array().unwrap();
+    assert_eq!(list.len(), 32);
+    let update: Map<_, _> = list
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                json!({"acknowledged":true}),
+            )
+        })
+        .collect();
+    let result = set(&f.db, 1, json!({"update":update})).await.unwrap();
+    assert_eq!(result["updated"].as_object().unwrap().len(), 32);
+    assert_eq!(f.page().await["list"], json!([]));
+    assert_eq!(f.count("SELECT COUNT(*) FROM changelog WHERE object_type='CalendarEvent' AND change_type='updated'"), 1);
+    let many: Vec<_> = (0..501).map(|n| n.to_string()).collect();
+    assert!(set(&f.db, 1, json!({"destroy":many})).await.is_err());
+}
+
+#[tokio::test]
 async fn an_alarm_not_looked_at_is_not_called_missing() {
     let f = Fixture::new().await;
     f.put("VTODO", "task", TODO).await;

@@ -60,6 +60,7 @@ fn decode(value: &str) -> Option<(Uuid, Option<String>)> {
 }
 
 fn value(
+    key: &str,
     item: Uuid,
     model: &Value,
     ring: &Ringing,
@@ -82,7 +83,7 @@ fn value(
     let due = DateTime::<Utc>::from_timestamp_millis(ring.due)
         .ok_or_else(|| anyhow::anyhow!("alarm time outside UTC range"))?;
     let mut result = json!({
-        "id":id(item, original, &ring.alarm), "itemId":item.to_string(),
+        "id":key, "itemId":item.to_string(),
         "occurrence":original, "kind":model["kind"],
         "title":field("title").as_str().unwrap_or_default(), "place":field("place"),
         "text":ring.text, "due":due.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -92,6 +93,49 @@ fn value(
         result["limited"] = json!(true);
     }
     Ok(result)
+}
+
+struct Row {
+    due: i64,
+    key: String,
+    value: Value,
+}
+
+/// What rings of one item, latest first. `None` when the time ran out.
+fn read(
+    doc: &alarm::Document,
+    now: i64,
+    deadline: Instant,
+    wanted: Option<&BTreeSet<String>>,
+) -> Result<Option<Vec<Row>>> {
+    let raw = doc.raw()?;
+    let zone = doc.zone.as_deref();
+    let found = alarms(&raw, zone, now, deadline)?;
+    if found.timed_out {
+        return Ok(None);
+    }
+    if found.ringing.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let item = doc.id.parse()?;
+    let model = ical::item_model_in(&raw, zone)?;
+    let zones = Zones::from_ics(&raw, zone)?;
+    found
+        .ringing
+        .iter()
+        .map(|ring| (id(item, ring.occurrence.as_deref(), &ring.alarm), ring))
+        .filter(|(key, _)| wanted.is_none_or(|ids| ids.contains(key)))
+        .take(super::MAX_OBJECTS_PER_CALL)
+        .map(|(key, ring)| {
+            let value = value(&key, item, &model, ring, &zones, zone, found.limited)?;
+            Ok(Row {
+                due: ring.due,
+                key,
+                value,
+            })
+        })
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
@@ -128,9 +172,10 @@ async fn get_within(db: &Db, account: i32, args: Value, total: Duration) -> Resu
             )
             .to_string()
         });
-        let (now, state, docs) = {
-            let guard = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-            let now = Utc::now().timestamp_millis();
+        let lock = || conn.lock().map_err(|e| anyhow::anyhow!("{e}"));
+        let now = Utc::now().timestamp_millis();
+        let (state, items) = {
+            let guard = lock()?;
             let state = changelog::current_state_conn(&guard, account, "Alarm")?;
             if !alarm::ready(&guard, account)? {
                 calendar::refresh(conn.clone(), account);
@@ -138,67 +183,50 @@ async fn get_within(db: &Db, account: i32, args: Value, total: Duration) -> Resu
                     "pending":true,"list":[],"notFound":[],"more":false}));
             }
             (
-                now,
                 state,
                 alarm::candidates(&guard, account, now, items.as_deref())?,
             )
         };
-        let mut rows = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         let mut pending = false;
         let mut more = false;
         let clock = Instant::now();
-        for doc in docs {
+        for item in items {
             if clock.elapsed() >= total {
                 pending = true;
                 break;
             }
-            let zone = doc.zone.as_deref();
+            let Some(doc) = alarm::Document::read(&lock()?, account, &item)? else {
+                continue;
+            };
             let deadline = Instant::now() + Duration::from_millis(100);
-            let read = doc
-                .raw()
-                .and_then(|raw| alarms(&raw, zone, now, deadline).map(|found| (raw, found)));
-            let (raw, found) = match read {
-                Ok(read) => read,
+            let found = match read(&doc, now, deadline, wanted.as_ref()) {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    pending = true;
+                    continue;
+                }
                 // One broken item must not hide the others.
                 Err(error) => {
-                    tracing::warn!(%error, item = %doc.id, "cannot read calendar alarms");
+                    tracing::warn!(%error, %item, "cannot read calendar alarms");
                     continue;
                 }
             };
-            if found.timed_out {
-                pending = true;
-                continue;
-            }
-            if found.ringing.is_empty() {
-                continue;
-            }
-            let item = doc.id.parse()?;
-            let model = ical::item_model_in(&raw, zone)?;
-            let zones = Zones::from_ics(&raw, zone)?;
-            for ring in found.ringing {
-                if let Some(ids) = &mut wanted
-                    && !ids.remove(&id(item, ring.occurrence.as_deref(), &ring.alarm))
-                {
-                    continue;
-                }
-                let at = rows.partition_point(|(due, _)| *due >= ring.due);
-                if wanted.is_none() && rows.len() == PAGE {
+            for row in found {
+                let at = rows.partition_point(|old| old.due >= row.due);
+                if let Some(ids) = &mut wanted {
+                    ids.remove(&row.key);
+                } else if rows.len() == PAGE {
                     more = true;
                     if at == PAGE {
                         break;
                     }
                     rows.pop();
                 }
-                rows.insert(
-                    at,
-                    (
-                        ring.due,
-                        value(item, &model, &ring, &zones, zone, found.limited)?,
-                    ),
-                );
+                rows.insert(at, row);
             }
         }
-        let list: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
+        let list: Vec<_> = rows.into_iter().map(|row| row.value).collect();
         // What was not looked at is not missing.
         if pending {
             wanted = None;
@@ -216,17 +244,24 @@ enum Mark {
     Silent,
 }
 
+type Marks = BTreeMap<String, Mark>;
+
+/// Marks the alarms in the text. `None` when it stays as it is.
 fn mark(
-    event: &mut calendar::CalendarEvent,
+    raw: &str,
     zone: Option<&str>,
     item: Uuid,
     ids: &[String],
-) -> Result<(BTreeMap<String, Mark>, bool)> {
-    let raw = event.document()?;
+) -> Result<(Marks, Option<String>)> {
+    let deadline = Instant::now() + READ_TIME;
+    let in_time = || {
+        anyhow::ensure!(Instant::now() < deadline, "no time left, try again");
+        Ok(())
+    };
     let now = Utc::now().timestamp_millis();
-    let found = alarms(&raw, zone, now, Instant::now() + Duration::from_secs(2))?;
+    let found = alarms(raw, zone, now, deadline)?;
     anyhow::ensure!(!found.timed_out, "calendar expansion timed out, try again");
-    let mut results = BTreeMap::new();
+    let mut results = Marks::new();
     let mut keys = BTreeMap::new();
     let mut remaining: BTreeSet<_> = ids.iter().cloned().collect();
     for ring in &found.ringing {
@@ -241,8 +276,9 @@ fn mark(
         }
     }
     if !remaining.is_empty() {
-        let written = ical::alarms(&raw, zone)?;
+        let written = ical::alarms(raw, zone)?;
         for request in remaining {
+            in_time()?;
             if let Some((_, original)) = decode(&request)
                 && let Some(alarm) = written
                     .iter()
@@ -257,17 +293,60 @@ fn mark(
             }
         }
     }
-    let mut patched = raw.clone();
+    let mut patched = raw.to_owned();
     for (key, due) in keys {
+        in_time()?;
         patched = acknowledge(&patched, zone, key, due, now)?
             .ok_or_else(|| anyhow::anyhow!("alarm disappeared during edit"))?;
     }
-    let changed = patched != raw;
-    if changed {
-        ical::check_size(patched.len())?;
-        event.data[ical::RAW_ICAL_KEY] = Value::String(patched);
+    ical::check_size(patched.len())?;
+    Ok((results, (patched != raw).then_some(patched)))
+}
+
+/// Works the marks out without the database, and writes them only into the
+/// text they were made for.
+async fn mark_item(db: &Db, account: i32, item: Uuid, ids: &[String]) -> Result<Option<Marks>> {
+    for _ in 0..3 {
+        let conn = db.conn.clone();
+        let wanted = ids.to_vec();
+        let made = tokio::task::spawn_blocking(move || -> Result<_> {
+            let doc = {
+                let db = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                alarm::Document::read(&db, account, &item.to_string())?
+            };
+            let Some(doc) = doc else { return Ok(None) };
+            let raw = doc.raw()?;
+            let (marks, patched) = mark(&raw, doc.zone.as_deref(), item, &wanted)?;
+            Ok(Some((raw, marks, patched)))
+        })
+        .await??;
+        let Some((raw, marks, patched)) = made else {
+            return Ok(None);
+        };
+        let Some(patched) = patched else {
+            return Ok(Some(marks));
+        };
+        let saved = calendar::edit_event(
+            &db.conn,
+            account,
+            item,
+            move |event, _| {
+                let same = ical::raw_ical(&event.data)? == Some(raw.as_str());
+                if same {
+                    event.data[ical::RAW_ICAL_KEY] = Value::String(patched);
+                }
+                Ok((same, same))
+            },
+            true,
+        )
+        .await?;
+        match saved {
+            None => return Ok(None),
+            Some(true) => return Ok(Some(marks)),
+            Some(false) => {}
+        }
     }
-    Ok((results, changed))
+    anyhow::bail!("the item keeps changing, try again")
 }
 
 pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
@@ -282,6 +361,14 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut reply = json!({"accountId":account.to_string(),"oldState":old,
         "created":null,"destroyed":null,"updated":null,
         "notCreated":null,"notDestroyed":null,"notUpdated":null});
+    let size = |key: &str| match &args[key] {
+        Value::Object(rows) => rows.len(),
+        Value::Array(rows) => rows.len(),
+        _ => 0,
+    };
+    if size("create") + size("update") + size("destroy") > super::MAX_OBJECTS_PER_CALL {
+        return Err(invalid("too many changes").into());
+    }
     let hint = json!({"type":"forbidden","description":"Edit alarms on the calendar item with CalendarEvent/set"});
     if let Some(creates) = args["create"].as_object() {
         for key in creates.keys() {
@@ -296,9 +383,6 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut items: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     let mut failures = Map::new();
     if let Some(updates) = args["update"].as_object() {
-        if updates.len() > super::MAX_OBJECTS_PER_CALL {
-            return Err(invalid("too many updates").into());
-        }
         for (key, patch) in updates {
             if *patch != json!({"acknowledged":true}) {
                 failures.insert(
@@ -313,15 +397,7 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
         }
     }
     for (item, ids) in items {
-        let requests = ids.clone();
-        let result = calendar::edit_event(
-            &db.conn,
-            account,
-            item,
-            move |event, zone| mark(event, zone, item, &requests),
-            true,
-        )
-        .await;
+        let result = mark_item(db, account, item, &ids).await;
         for key in ids {
             match result.as_ref().map(|r| r.as_ref().and_then(|m| m.get(&key))) {
                 Ok(Some(Mark::Updated)) => reply["updated"][&key] = Value::Null,
