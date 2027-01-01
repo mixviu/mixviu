@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "one-list-reconcile-fixture.mix"
+
+$ids=map(range(51,349),fn($n)="mail-"..to_string($n))
+for $max_get in [100,500]
+  begin_case()
+  $changes.old=delta("old","next",true,[],slice($ids,0,200))
+  $changes.next=delta("next","new",false,[],slice($ids,200),["mail-500"])
+  $wire_sessions.one.raw.capabilities["urn:ietf:params:jmap:core"]={maxObjectsInGet:$max_get}
+  refresh_case()
+  equal(map(filter($calls,fn($c)=$c[0]=="Email/changes"),fn($c)=$c[1].sinceState),["old","next"])
+  equal($calls[2][1].maxChanges,200)
+  equal($calls[1][1].properties,$calls[-1][1].properties)
+  equal(map(filter($calls,fn($c)=$c[0]=="Email/get"),fn($c)=len($c[1].ids)),if $max_get==100 then [50,100,100,99] else [50,299] end)
+  equal(len($rows),499)
+  equal(any($rows,fn($row)=$row.id=="mail-500"),false)
+  equal(filter($rows,fn($row)=$row.id=="mail-349")[0].strong,true)
+end
+for $failure in ["limit","cannotCalculateChanges","transport","details","incomplete"]
+  begin_case()
+  if $failure=="limit" then
+    $from="old"
+    for $i=1 to 5
+      $to="state-"..to_string($i)
+      $changes[$from]=delta($from,$to,true,[],["mail-150"])
+      $from=$to
+    end
+  elif $failure=="cannotCalculateChanges" then $changes.old={error:$failure}
+  elif $failure=="details" then
+    $changes.old=delta("old","new",false,[],["mail-150"])
+    $failed_get="mail-150"
+  elif $failure=="incomplete" then
+    $changes.old=delta("old","new",false,[],["mail-150"])
+    $details["mail-150"]={id:"mail-150"}
+  end
+  refresh_case()
+  equal([len($rows),$wire_data.one.one_list.past.cursor],[50,"fresh"])
+  equal(count($calls,fn($c)=$c[0]=="Email/changes"),if $failure=="limit" then 5 else 1 end)
+end

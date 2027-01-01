@@ -5,6 +5,64 @@
 
 use maild_auth::Domain;
 
+pub(crate) struct RawDkimHeaders<'a> {
+    fields: Vec<(usize, &'a [u8])>,
+    end: usize,
+}
+
+impl RawDkimHeaders<'_> {
+    pub(crate) fn matches_parser(&self, parsed: &[mail_parser::Header<'_>]) -> bool {
+        // offset_field precedes the name, and offset_end follows the last
+        // physical line (including CRLF), even for a folded field.
+        parsed.len() == self.fields.len()
+            && parsed.last().map(|header| header.offset_end as usize) == Some(self.end)
+            && parsed
+                .iter()
+                .zip(&self.fields)
+                .all(|(header, (start, name))| {
+                    header.offset_field as usize == *start
+                        && header.name.as_str().as_bytes().eq_ignore_ascii_case(name)
+                })
+    }
+
+    pub(crate) fn count(&self, name: &str) -> usize {
+        self.fields
+            .iter()
+            .filter(|(_, field)| field.eq_ignore_ascii_case(name.as_bytes()))
+            .count()
+    }
+}
+
+/// Walk the original SMTP header block using the field boundaries and names
+/// that mail-auth signs. Restrict this to unambiguous CRLF-delimited fields.
+pub(crate) fn unambiguous_dkim_headers(raw: &[u8]) -> Option<RawDkimHeaders<'_>> {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    for physical_line in raw.split_inclusive(|&byte| byte == b'\n') {
+        let line = physical_line.strip_suffix(b"\r\n")?;
+        if line.is_empty() {
+            return (!fields.is_empty()).then_some(RawDkimHeaders { fields, end: start });
+        }
+        if !line.iter().all(|&byte| matches!(byte, b'\t' | b' '..=b'~')) {
+            return None;
+        }
+        if matches!(line[0], b' ' | b'\t') {
+            if fields.is_empty() {
+                return None;
+            }
+        } else {
+            let colon = line.iter().position(|&byte| byte == b':')?;
+            let name = &line[..colon];
+            if name.is_empty() || !name.iter().all(u8::is_ascii_graphic) {
+                return None;
+            }
+            fields.push((start, name));
+        }
+        start += physical_line.len();
+    }
+    None
+}
+
 /// Extract the domain from the *first* `From:` address using the
 /// existing `mail_parser` dependency. Returns `None` if the message
 /// has no `From:` header, the header has no addr-spec, or the
@@ -87,6 +145,31 @@ pub(crate) fn strip_own_results(data: &[u8], host: &str) -> (Vec<u8>, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dkim_header_comparison_checks_field_starts_and_block_end() {
+        let first = b"From: alice@example.org\r\n";
+        let folded = b"sUbJeCt: first line\r\n\tsecond line\r\n";
+        let raw = [&first[..], &folded[..], b"\r\nbody\r\n"].concat();
+        let walked = unambiguous_dkim_headers(&raw).unwrap();
+        assert_eq!(
+            walked.fields,
+            [(0, &b"From"[..]), (first.len(), &b"sUbJeCt"[..])]
+        );
+        assert_eq!(walked.end, first.len() + folded.len());
+
+        let parsed = mail_parser::MessageParser::default()
+            .parse_headers(&raw)
+            .unwrap();
+        let mut headers = parsed.headers().to_vec();
+        assert!(walked.matches_parser(&headers));
+        assert!(!walked.matches_parser(&headers[1..]));
+        headers[0].offset_field += 1;
+        assert!(!walked.matches_parser(&headers));
+        headers[0].offset_field -= 1;
+        headers[1].offset_end -= 2;
+        assert!(!walked.matches_parser(&headers));
+    }
 
     fn dom(s: &str) -> Domain {
         Domain::new(s)

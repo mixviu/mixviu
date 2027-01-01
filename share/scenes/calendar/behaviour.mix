@@ -113,7 +113,7 @@ on open_calendar async
   if not $out.ok then $r.respond($out); return end
   if type($out.value) != "list" then $r.respond($r.failure("apps_invalid_reply", "apps.list must return a list")); return end
   if length($out.value) > 0 then
-    $out = $r.call($APPS, "apps.launch", {id: $out.value[0].id})
+    $out = $r.launch($ctx, $APPS, $out.value[0].id)
     if not $out.ok then $r.respond($out); return end
   elif which("thunderbird") != nil then
     spawn(["thunderbird", "-calendar"], {detach: true})

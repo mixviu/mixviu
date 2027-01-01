@@ -94,8 +94,8 @@ pub fn describe(app: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The command that raises the same change as `event` (`None`: a drag, which
-/// agents do with the app's own move command).
+/// The command that raises the same change as `event`, if it has a generic
+/// table command. Apps expose their own commands for actions and dragging.
 pub fn command_for(event: &TableEvent) -> Option<&'static str> {
     Some(match event {
         TableEvent::SortChanged(_) => "table.sort",
@@ -108,7 +108,9 @@ pub fn command_for(event: &TableEvent) -> Option<&'static str> {
         TableEvent::ContextMenu { .. } => "table.context",
         TableEvent::ColumnResized { .. } | TableEvent::ColumnShown { .. } => "table.column",
         TableEvent::DensityChanged(_) => "table.density",
-        TableEvent::DragStarted { .. } => return None,
+        TableEvent::DragStarted { .. } | TableEvent::Action { .. } | TableEvent::NearEnd => {
+            return None;
+        }
     })
 }
 

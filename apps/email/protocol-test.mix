@@ -160,7 +160,8 @@ $answers=[{status:200,body:json_encode({sessionState:"two",methodResponses:[["Em
 call($e,$old,"Email/set",{});equal([receipt($e,$old),$reads],[$old,0])
 print("email protocol: a changed session is read once for each new state")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
-fn call($e,$s,$method,$args)
+-- lint: ignore MIX-W2313
+fn call($e,$s,$method,$args,$transport=nil)
   global $calls
   push($calls,{method:$method,args:$args})
   if $method=="Mailbox/get" then return {list:[{id:"C",role:"trash"},{id:"C",role:"junk"}]} end

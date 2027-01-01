@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+include "forms.mix"
+
+$clean=require("kind-event.mix")
+$untrusted={key:"event-test",title:"Planning\u{202e}\n day",place:"Office\t west"}
+equal(slice($clean.row($untrusted).cells,0,2),["Planning day","Office west"])
+equal([$clean.detail($untrusted,[]).title,$clean.detail($untrusted,[]).lines],["Planning day",["Where: Office west"]])
+
+$result={emails:[{id:"same",subject:"Email",from:[$ann]}],total:5,offset:0,items:blended_fixture("same",$group)}
+$page={mailbox:"in"}
+for $state in ["connecting","failed","old-server","no-chat","no-contacts","ready"]
+  $wire_views.one={state:if contains(["connecting","failed"],$state) then $state else "ready" end}
+  $wire_sessions.one=if contains(["connecting","failed"],$state) then nil
+    elif contains(["old-server","no-chat"],$state) then {account:"server",raw:{}} else $session end
+  $out=wire_start("email.list",$page,nil,"list")
+  if $wire_sessions.one==nil then
+    equal($out.body.error_code,"NOT_CONNECTED")
+    continue
+  end
+  equal($out.rc,0)
+  $body=if contains(["old-server","no-chat"],$state) then delete($result,"items") else $result end
+  finish_job(last_job(),$body)
+  if $body.items==nil then
+    equal(map($rows,fn($r)=$surface_key.read($r.key).kind),["mail"])
+    continue
+  end
+  equal(map($rows,fn($r)=$surface_key.read($r.key).kind),["event","event","event","mail","chat"])
+  $first=$rows[0].key;$second=$rows[1].key
+  equal([$rows[0].cells,$rows[0].strong,$rows[0].markers[0]],[["Planning day","","2027-02-08"],false,["calendar","repeat"]])
+  equal($rows[2].cells[2]!="",true)
+  equal([$surface_key.read($first).id,$surface_key.read($second).id],["same","same"])
+  equal($first!=$second,true)
+  $waiting=$wire_waiting
+  table_event({event:"select",key:$first})
+  equal([item_open_key(),$mail_focus,$mail_selection,$wire_waiting],[$first,$first,[$first],$waiting])
+  equal($wire_data.one.open_item.description,"Bring notes.")
+  table_event({event:"activate",key:$second})
+  equal(item_open_key(),$second)
+  surface_account("two")
+  equal(item_open_key(),nil)
+  equal(table_event({event:"activate",key:$first}).body.error_code,"STALE")
+  surface_account("one")
+  equal([item_open_key(),$mail_focus,$mail_selection],[$second,$second,[$second]])
+end
+$mail=$rows[3].key
+table_event({event:"selection",keys:[$rows[0].key,$rows[1].key,$mail,$rows[4].key],focus:1})
+$scope=selection_scope("one")
+equal([$scope.mixed,$scope.count,$scope.actions],[true,4,[]])
+equal(selection_act("move").body.error_code,"MIXED_SELECTION")
+equal(wire_start("email.mark",{read:true}).body.error_code,"MIXED_SELECTION")
+equal(selection_act("delete").body.notice,"2 events were left alone. Chats were left alone.")
+equal($mail_form.ids,["same"])
+equal(form_submit(nil).rc,0)
+equal([last_job().command,last_job().args.ids,item_open_key()],["email.delete",["same"],$rows[1].key])
+table_event({event:"selection",keys:[$rows[0].key,$rows[4].key],focus:0})
+$waiting=$wire_waiting
+equal(selection_act("delete").body.error_code,"READ_ONLY")
+equal($wire_waiting,$waiting)
+equal($status,"1 event was left alone. Chats were left alone.")
