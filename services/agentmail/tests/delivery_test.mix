@@ -36,6 +36,7 @@ fn decision($id)
   return $e
 end
 $moved = 0
+$new_time = false
 fn answer($name,$a)
   global $moved
   global $bodies
@@ -142,7 +143,7 @@ fn answer($name,$a)
     if $mode == "pending" or $mode == "final" then
       if $a.filter.undoStatus == nil then return {ids:["old-stop"]} end
       if $a.filter.undoStatus != $mode then return {ids:[]} end
-      if $mode == "pending" then return {ids:["sub","sub2"],queryState:"s" .. to_string(len($calls))} end
+      if $mode == "pending" then return {ids:if $new_time and len($calls) > 2 then ["sub3"] else ["sub","sub2"] end,queryState:"s" .. to_string(len($calls))} end
     elif $a.filter.undoStatus != nil then
       return {ids:[]}
     end
@@ -487,7 +488,12 @@ check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$s
 $mode = "pending"
 $moved = 1
 $calls = []
-check("a new time in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 6 and $calls[2][0] == "EmailSubmission/query")
+check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 6 and $calls[2][0] == "EmailSubmission/query")
+$moved = 1
+$calls = []
+$new_time = true
+check("a person's new time in between stays",$M.perform($box,$stop,{}).refused == "changedMeanwhile" and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1 and not any($calls,fn($c) = $c[0] == "Email/set"))
+$new_time = false
 $moved = 3
 $calls = []
 $why = ""

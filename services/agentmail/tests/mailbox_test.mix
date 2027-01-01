@@ -64,7 +64,7 @@ fn answer($name,$a)
   end
   if $name == "Calendar/get" then return {list:[{id:"home",allowedKinds:["event"]}]} end
   if $name == "CalendarEvent/get" then
-    if $guest_at == 1 then $meeting.item.guests = [{address:$ann}] end
+    if $guest_at == 1 then $meeting.item = merge($meeting.item,$edit_between) end
     $guest_at = $guest_at - 1
     return {state:"e1",list:[$meeting]}
   end
@@ -95,6 +95,7 @@ fn fixture($body)
   return {status:200,body:json_encode({methodResponses:$rows})}
 end
 $guest_at = 0
+$edit_between = {guests:[{address:$ann}]}
 $box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body)}
 check($M.supports_verification($box),"probe")
 $old = merge($box,{post:fn($body,$timeout) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
@@ -155,6 +156,17 @@ for $write in [$rename,{act:"event.remove",key:$edit.key}]
   $meeting.item = {title:"free"}
   $guest_at = 2
   check($M.event_write($box,$write).refused == "notPrivate" and len($patches) == 2,"a guest added in between")
+  $meeting.item = {title:"free"}
+  $guest_at = 2
+  $edit_between = {title:"a person's title"}
+  check($M.event_write($box,$write).refused == "changedMeanwhile" and len($patches) == 2,"a person's edit in between stays")
+  $meeting.item = {title:"free"}
+  $guest_at = 2
+  $edit_between = {}
+  $done_here = $M.event_write($box,$write)
+  check($done_here.key == $edit.key or $done_here.removed,"another event's change in between: go on")
+  $patches = slice($patches,0,2)
+  $edit_between = {guests:[{address:$ann}]}
 end
 $guest_at = 0
 for $extra in [{guests:[{address:$ann}]},{rule:"FREQ=WEEKLY"},{added:[{}]},{excluded:[{}]},{changes:{date:{cancelled:true}}}]

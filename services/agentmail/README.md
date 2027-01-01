@@ -122,7 +122,8 @@ Only qualifying items carry `person: true`.
 - `do {act: "mail.stop", key}` cancels a held mail and removes the draft.
   Wait for confirmation of the order first. If nobody confirms a stop or an
   `event.change`, the tool doesn't repeat it: the agent looks first, since a
-  person may have set a new time or edited the event.
+  person may have set a new time or edited the event. If one did so during the
+  call, nothing is done and the answer says so.
   Stopping does not restore the slot. If a person stopped the mail first, the
   draft stays.
 - `do {act: "mail.reply", key, text}` answers the verified sender. Add

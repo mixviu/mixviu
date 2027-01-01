@@ -1333,6 +1333,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
       return
     end
     $messages = {cannotUnsend:"This mail has already gone out.",notHeld:"There is no held mail with this key.",
+      changedMeanwhile:"Somebody changed this while you worked on it, so nothing was done. Look with read and decide again.",
       repeatedEvent:"This event repeats, and this would affect the whole series. Ask a person to do it."}
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $messages[$r.refused] ?? $why)
     return

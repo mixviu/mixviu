@@ -429,41 +429,53 @@ fn destination($box, $b)
   return {to: $R.as_list($b.to ?? [])}
 end
 
--- A write that maild refuses because something changed since it was checked is
--- checked again, three times at most.
-fn while_same($write)
+-- Maild's state covers all events or submissions of the account. If it changed
+-- since the look, the write goes on only if this item (`what`) is still the same:
+-- a person's new time or edit is not the agent's to undo. Three looks at most.
+fn while_same($look,$write)
+  $first = nil
   for $try in range(1,3)
+    $now = $look()
+    if $now.answer != nil then return $now.answer end
+    if $try > 1 and not deep_eq($now.what,$first) then return rejected("mailbox/write",{type:"changedMeanwhile"}) end
+    $first = $now.what
     try
-      return $write()
+      return $write($now)
     catch $msg
       if $try == 3 or not ends_with($msg,"/set: stateMismatch") then raise("MAILD",$msg) end
     end
   end
 end
 
-fn event_edit($box, $b)
-  $id = $R.key_id($b.key)
+fn event_look($box, $b, $id)
   $old = method($box,"CalendarEvent/get",{ids: [$id]})
-  if $b.act == "event.remove" and contains($old.notFound ?? [], $id) then return {removed: true} end
+  if $b.act == "event.remove" and contains($old.notFound ?? [], $id) then return {answer: {removed: true}} end
   $current = ($old.list ?? [])[0]
-  if $current == nil or $current.id != $id or $current.kind != "event" then return rejected("CalendarEvent/get",{type:"notFound"}) end
-  if not $R.private_event($current.item) then return rejected("CalendarEvent/get",{type:"notPrivate"}) end
-  if $R.repeated_event($current.item) then return rejected("CalendarEvent/get",{type:"repeatedEvent"}) end
+  if $current == nil or $current.id != $id or $current.kind != "event" then return {answer: rejected("CalendarEvent/get",{type:"notFound"})} end
+  if not $R.private_event($current.item) then return {answer: rejected("CalendarEvent/get",{type:"notPrivate"})} end
+  if $R.repeated_event($current.item) then return {answer: rejected("CalendarEvent/get",{type:"repeatedEvent"})} end
   if type($old.state) != "string" then raise("MAILD","CalendarEvent/get: invalidResponse") end
+  return {what: $current, state: $old.state}
+end
+
+fn event_edit($box, $b, $id, $state)
   if $b.act == "event.change" then
     $update = {}
     $update[$id] = $R.event_patch($b)
-    $r = method($box,"CalendarEvent/set",{update:$update,ifInState:$old.state})
+    $r = method($box,"CalendarEvent/set",{update:$update,ifInState:$state})
     if has_key($r.updated ?? {},$id) then return {key:$b.key} end
     return rejected("CalendarEvent/set",($r.notUpdated ?? {})[$id])
   end
-  $r = method($box,"CalendarEvent/set",{destroy: [$id],ifInState:$old.state})
+  $r = method($box,"CalendarEvent/set",{destroy: [$id],ifInState:$state})
   if contains($r.destroyed ?? [], $id) then return {removed: true} end
   return rejected("CalendarEvent/set", ($r.notDestroyed ?? {})[$id])
 end
 
 fn event_write($box, $b)
-  if $b.act != "event.add" then return while_same(fn() = event_edit($box,$b)) end
+  if $b.act != "event.add" then
+    $id = $R.key_id($b.key)
+    return while_same(fn() = event_look($box,$b,$id),fn($now) = event_edit($box,$b,$id,$now.state))
+  end
   $calendars = method($box,"Calendar/get",{}).list
   $own = filter($calendars, fn($c) = contains($c.allowedKinds ?? ["event"],"event"))
   if len($own) == 0 then return rejected("Calendar/get",{type:"noEventCalendar"}) end
@@ -490,7 +502,10 @@ fn event_write($box, $b)
 end
 
 fn perform($box, $b, $dest)
-  if $b.act == "mail.stop" then return while_same(fn() = stop_mail($box,$R.key_id($b.key))) end
+  if $b.act == "mail.stop" then
+    $email = $R.key_id($b.key)
+    return while_same(fn() = held_look($box,$email),fn($now) = stop_mail($box,$email,$now.what,$now.state))
+  end
   if $b.act != "chat.send" then return event_write($box, $b) end
   $line = {lineId: $b.line_id, text: $b.text}
   if $b.chat != nil then
@@ -879,21 +894,24 @@ end
 
 -- After a new time was set an older, cancelled submission is still there. So first
 -- what is held, then what has gone out, and last a stop that is only repeated.
--- Only this call's own stop removes the draft: somebody else may have stopped the
--- mail to work on it, or given it a new time since the question. So the cancel
--- holds only in the state that the question saw.
-fn stop_mail($box,$email)
+fn held_look($box,$email)
   $held = submissions($box,$email,"pending",50)
   $ids = $held.ids
   if len($ids) == 0 then
-    if len(submissions($box,$email,"final").ids) > 0 then return rejected("EmailSubmission/query",{type:"cannotUnsend"}) end
-    if len(submissions($box,$email).ids) > 0 then return {stopped:true} end
-    return rejected("EmailSubmission/query",{type:"notHeld"})
+    if len(submissions($box,$email,"final").ids) > 0 then return {answer:rejected("EmailSubmission/query",{type:"cannotUnsend"})} end
+    if len(submissions($box,$email).ids) > 0 then return {answer:{stopped:true}} end
+    return {answer:rejected("EmailSubmission/query",{type:"notHeld"})}
   end
+  if type($held.queryState) != "string" then raise("MAILD","EmailSubmission/query: invalidResponse") end
+  return {what:sort($ids),state:$held.queryState}
+end
+
+-- Only this call's own stop removes the draft: somebody else may have stopped the
+-- mail to work on it.
+fn stop_mail($box,$email,$ids,$state)
   $update = {}
   for $id in $ids $update[$id] = {undoStatus:"canceled"} end
-  if type($held.queryState) != "string" then raise("MAILD","EmailSubmission/query: invalidResponse") end
-  $r = method($box,"EmailSubmission/set",{update:$update,ifInState:$held.queryState})
+  $r = method($box,"EmailSubmission/set",{update:$update,ifInState:$state})
   for $id in $ids
     if not has_key($r.updated ?? {},$id) then return rejected("EmailSubmission/set",($r.notUpdated ?? {})[$id]) end
   end
