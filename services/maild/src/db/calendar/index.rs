@@ -81,6 +81,7 @@ struct Window {
     scanned: String,
     ready: bool,
     retry_due: bool,
+    retry_at: Option<i64>,
     max_duration: i64,
 }
 
@@ -175,11 +176,12 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
 fn read_window(conn: &Connection, account: i32) -> Result<Window> {
     Ok(conn.query_row(
         "SELECT generation, zone_data, begin_at, end_at, scan_after, ready, max_duration,
-          EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
-                 WHERE e.account_id=?1 AND i.generation=w.generation AND i.expansion='timedOut' AND i.retry_at<=?2)
+          (SELECT MIN(i.retry_at) FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
+           WHERE e.account_id=?1 AND i.generation=w.generation AND i.expansion='timedOut')
          FROM calendar_item_window w WHERE account_id = ?1",
-        params![account, datetime::Utc::now().timestamp_millis()],
+        [account],
         |row| {
+            let retry_at: Option<i64> = row.get(7)?;
             Ok(Window {
                 generation: row.get(0)?,
                 zone_data: row.get(1)?,
@@ -188,7 +190,8 @@ fn read_window(conn: &Connection, account: i32) -> Result<Window> {
                 scanned: row.get(4)?,
                 ready: row.get(5)?,
                 max_duration: row.get(6)?,
-                retry_due: row.get(7)?,
+                retry_due: retry_at.is_some_and(|at| at <= datetime::Utc::now().timestamp_millis()),
+                retry_at,
             })
         },
     )?)
@@ -410,6 +413,7 @@ fn scan_batch(
 
 type RefreshKey = (usize, i32);
 static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
+static RETRY_WAKES: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
 type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
 static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
 
@@ -461,6 +465,25 @@ impl Drop for Refresh {
     }
 }
 
+fn schedule_retry(conn: &Arc<Mutex<Connection>>, account: i32, at: Option<i64>) {
+    let Some(at) = at else { return };
+    let key = (Arc::as_ptr(conn) as usize, account);
+    if !RETRY_WAKES.lock().is_ok_and(|mut wakes| wakes.insert(key)) {
+        return;
+    }
+    let conn = Arc::downgrade(conn);
+    let delay = at.saturating_sub(datetime::Utc::now().timestamp_millis()).max(0) as u64;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if let Ok(mut wakes) = RETRY_WAKES.lock() {
+            wakes.remove(&key);
+        }
+        if let Some(conn) = conn.upgrade() {
+            refresh(conn, account);
+        }
+    });
+}
+
 pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
     let Some(mut refresh) = Refresh::claim(&conn, account) else {
         return;
@@ -478,11 +501,13 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                     if range.ready && !range.retry_due {
                         // Release the claim before another writer can invalidate this window.
                         refresh.finish();
+                        schedule_retry(&conn, account, range.retry_at);
                         return Ok(());
                     }
                     let source = rebuild::read(&conn, account, &range, retry_before, || Instant::now() >= deadline)?;
                     if range.ready && source.is_empty() {
                         refresh.finish();
+                        schedule_retry(&conn, account, range.retry_at);
                         return Ok(());
                     }
                     (range, source)
