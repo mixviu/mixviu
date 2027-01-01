@@ -576,7 +576,7 @@ impl SceneButton {
         let role = |name| crate::style::colour(style.roles.colour(name).expect("design role"));
         if interaction == InteractionState::Pressed || (self.selected == Some(true) && enabled) {
             let hover = interaction == InteractionState::Hovered;
-            let selected = style.roles.control_selection;
+            let selected = style.roles.control_selection();
             face.fill = Some(crate::style::colour(if hover {
                 selected.hover
             } else {
@@ -603,6 +603,11 @@ impl SceneButton {
                     face.ink,
                 )
             });
+        } else if interaction == InteractionState::Hovered
+            && self.variant == ButtonVariant::Default
+            && style.house
+        {
+            face.fill = Some(chrome.palette.well_hover());
         }
         let radius = face.radius;
         let focus = std::mem::replace(&mut face.focus, Stroke::NONE);
@@ -1317,7 +1322,7 @@ mod tests {
                     rect = button.inline(ui, layout).rect;
                 });
                 let fill = if selected {
-                    crate::style::colour(SceneStyle::of(&ctx).roles.control_selection.fill)
+                    crate::style::colour(SceneStyle::of(&ctx).roles.control_selection().fill)
                 } else {
                     chrome.palette.well()
                 };
@@ -1351,7 +1356,7 @@ mod tests {
                     let style = SceneStyle::of(&ctx);
                     let roles = &style.roles;
                     let chrome = Chrome::of(&ctx);
-                    let selected = roles.control_selection;
+                    let selected = roles.control_selection();
                     let colour = |name| roles.colour(name).unwrap();
                     let regular = ratio(colour("ink"), colour("surface"));
                     let lit = ratio(selected.ink, selected.fill);
@@ -1370,10 +1375,11 @@ mod tests {
                     let page = crate::style::colour(colour("surface"));
                     let raised = crate::style::colour(colour("raised"));
                     eprintln!(
-                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3}",
+                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3} brand_before={:.3}",
                         ratio(colour("selected.ink"), colour("selected")),
                         rest(page),
                         rest(raised),
+                        ratio(design::LinearRgba::WHITE, colour("selected")),
                     );
                     assert!(
                         lit >= regular && lit_hover >= regular,

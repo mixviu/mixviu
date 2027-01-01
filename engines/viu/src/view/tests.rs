@@ -1247,7 +1247,7 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
     }
     let theme = popup.theme();
     let selected_fill =
-        toolkit::style::colour(toolkit::style::roles(&theme).colour("selected").unwrap());
+        toolkit::style::colour(toolkit::style::roles(&theme).control_selection().fill);
     for (stem, selected) in [("vo", false), ("vi", true), ("vs", false)] {
         let id = format!("{stem}_mute");
         assert_eq!(doc.nodes[&id].widget, "button");

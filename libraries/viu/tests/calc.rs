@@ -1283,7 +1283,8 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             let well = colour("control.well");
             let fill = bg.blend(well);
             let ink = colour("text");
-            let hover = colour("hover");
+            let hover_wash = colour("control.well.hover");
+            let hover = bg.blend(hover_wash);
             let pressed = colour("control.selected");
             let pressed_ink = colour("control.selected.ink");
             assert!(
@@ -1291,13 +1292,15 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
                 "{scheme}/{mode} highlight hover label"
             );
             eprintln!(
-                "CALC_CONTRAST {scheme}/{mode} border={} label={} hover_label={} pressed_label={} hover={} pressed_hover={}",
+                "CALC_CONTRAST {scheme}/{mode} border={:.3} rest_before={:.3} rest={:.3} hover_before={:.3} hover={:.3} lit_before={:.3} lit={:.3} hover_step={:.3}",
                 ratio(edge, bg),
+                ratio(ink, colour("card")),
                 ratio(ink, fill),
+                ratio(ink, colour("hover")),
                 ratio(ink, hover),
+                ratio(colour("accent_button_text"), colour("accent_button")),
                 ratio(pressed_ink, pressed),
                 ratio(fill, hover),
-                ratio(hover, pressed)
             );
             assert!(ratio(edge, bg) >= 1.5, "{scheme}/{mode} edge");
             assert!(ratio(ink, fill) >= 4.5, "{scheme}/{mode} label");
@@ -1349,7 +1352,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
                         view.show(ui);
                     },
                 );
-                let expected = if down { well } else { hover };
+                let expected = if down { well } else { hover_wash };
                 assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect == key && r.fill == expected)),"{scheme}/{mode} down={down}: missing native row fill");
                 output.drop_without_applying_deltas();
             }
