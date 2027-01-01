@@ -187,6 +187,17 @@ fn bus_command($s,$e)
     $discover={command:"ced.actions",body:{},reason:"Choose an action id from ced.actions"}
     if type($a.id)!="string" then return refused($s,"INVALID_ARGUMENT","id must be an action id string","bad_args",$discover) end
     if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action",$discover) end
+    -- A row was on when the menu opened, and may be off by the time of the pick.
+    -- The shell has answered whoever picked it, so the status line says why
+    -- nothing happened.
+    if from_comp($e.headers) then
+      $row=filter($ced_actions.action_rows($s),fn($r)=$r.id==$a.id)[0]
+      if not $row.enabled then
+        $busy=$ced_dialogs.dialog_busy($s)
+        $why=if $busy then "Finish the open dialog first" else ($row.label ?? $a.id).." isn't available now" end
+        return refused($ced_actions.failed($s,$a.id,$why,{details:{reason:if $busy then "dialog_busy" else "unavailable" end}}),"CONFLICT",$why)
+      end
+    end
     -- The window menu and the title bar icons are the person at the desk, as is
     -- a click in the app's own menu: ask that person, and hold no call open that
     -- would close the dialog again. The compositor passes nothing on for another machine.
@@ -213,7 +224,11 @@ fn bus_command($s,$e)
       return refused($s,"CONFLICT","The only tab is an unused document","placeholder",{command:"ced.tabs",body:{},reason:"ced.tabs marks this tab placeholder: true"})
     end
     if $a.id=="file.exit" then
-      if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
+      if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then
+        $why="Save or discard mail document changes before quitting"
+        if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$why,{}) end
+        return refused($s,"CONFLICT",$why)
+      end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
@@ -222,7 +237,10 @@ fn bus_command($s,$e)
     -- changes too: nobody would see the refusal.
     if from_comp($e.headers) and $a.id=="file.close" then $args.prompt=true end
     try $out=$ced_actions.do_action($s,$a.id,$args,caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
-    catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
+    catch $message,$error
+      if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$message,$error) end
+      return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message)
+    end
     $s=$out.state
     if $out.kind=="light-apply" then return hold_call($s,$e,{kind:"job",timeout_ms:10000}) end
     -- Nobody waits behind a program's menu pick either: the shell has answered it.

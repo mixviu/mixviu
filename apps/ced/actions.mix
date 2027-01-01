@@ -21,12 +21,16 @@ fn ui_action($s,$id,$origin)
     return do_action($s,$id,{},nil,nil,nil,$origin).state
   catch $message,$error
     if $error.code!="CONFLICT" then raise($error.code,$message) end
-    $s.status="Failed: "..$message
-    $s.mail_conflict_document=$error.details?.mail_document
-    $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
-    if $id=="view.text_light" then $s.status_failure="light-apply" end
-    return $s
+    return failed($s,$id,$message,$error)
   end
+end
+-- Say in the status line why an action did nothing.
+fn failed($s,$id,$message,$error)
+  $s.status="Failed: "..$message
+  $s.mail_conflict_document=$error.details?.mail_document
+  $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
+  if $id=="view.text_light" and $s.status_failure!="dialog_busy" then $s.status_failure="light-apply" end
+  return $s
 end
 -- Commands a held key runs again and again. Any other runs once for each press:
 -- a held Ctrl+N would open a tab for every repeat, and Ctrl+W close one.
