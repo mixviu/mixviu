@@ -5212,11 +5212,16 @@ mod search_input_tests {
                         look.sidebar = fill;
                         let card = ui.available_rect_before_wrap();
                         let (mut side, _) = sidebar_card(ui, "test", card, look, false);
-                        toolkit::pane_scroll::show(&mut side, egui::ScrollArea::vertical(), |ui| {
-                            let row = Rect::from_min_size(card.min, vec2(card.width(), 30.0));
-                            toolkit::collection::row_surface(ui, row, true, false);
-                            ui.allocate_space(vec2(100., 800.));
-                        });
+                        toolkit::pane_scroll::show(
+                            &mut side,
+                            egui::ScrollArea::vertical().max_height(card.height()),
+                            |ui| {
+                                let row = Rect::from_min_size(card.min, vec2(card.width(), 30.0));
+                                toolkit::collection::row_surface(ui, row, true, false);
+                                ui.allocate_space(vec2(100., 800.));
+                            },
+                        );
+                        ui.advance_cursor_after_rect(card);
                     });
                 });
             },
@@ -5228,7 +5233,7 @@ mod search_input_tests {
                 .iter()
                 .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
         );
-        let expected = root.blend(parent).blend(fill);
+        let expected = root.blend(parent.blend(fill));
         assert_ne!(expected, root.blend(fill));
         assert!(
             shapes.iter().any(|s| {

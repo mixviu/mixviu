@@ -464,6 +464,7 @@ fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
 
 #[test]
 fn shell_button_ok_follows_text_size_on_both_cards() {
+    let body = crate::appearance::fixture("dark", 1.).theme.style().body_size;
     for scale in [0.5, 1., 1.25, 1.5, 2., 2.5, 3.] {
         let mut fixture = PairFixture::new(scale);
         let note = Notification {
@@ -475,7 +476,7 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
         let (toast, notes) = fixture.paired_layout(380, 1.);
         for surface in [toast, notes] {
             let ink = surface.ink["action 1"];
-            assert_eq!(surface.fonts["action 1"], 13.0 * scale as f32);
+            assert_eq!(surface.fonts["action 1"], (body * scale) as f32);
             for role in ["action 1", "card"] {
                 let rect = surface.rects[role];
                 assert!(
