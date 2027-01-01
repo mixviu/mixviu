@@ -576,7 +576,7 @@ impl SceneButton {
         let role = |name| crate::style::colour(style.roles.colour(name).expect("design role"));
         if interaction == InteractionState::Pressed || (self.selected == Some(true) && enabled) {
             let hover = interaction == InteractionState::Hovered;
-            let selected = style.roles.control_selection;
+            let selected = style.roles.control_selection();
             face.fill = Some(crate::style::colour(if hover {
                 selected.hover
             } else {
@@ -1322,7 +1322,7 @@ mod tests {
                     rect = button.inline(ui, layout).rect;
                 });
                 let fill = if selected {
-                    crate::style::colour(SceneStyle::of(&ctx).roles.control_selection.fill)
+                    crate::style::colour(SceneStyle::of(&ctx).roles.control_selection().fill)
                 } else {
                     chrome.palette.well()
                 };
@@ -1356,7 +1356,7 @@ mod tests {
                     let style = SceneStyle::of(&ctx);
                     let roles = &style.roles;
                     let chrome = Chrome::of(&ctx);
-                    let selected = roles.control_selection;
+                    let selected = roles.control_selection();
                     let colour = |name| roles.colour(name).unwrap();
                     let regular = ratio(colour("ink"), colour("surface"));
                     let lit = ratio(selected.ink, selected.fill);

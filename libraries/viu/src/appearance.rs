@@ -263,7 +263,7 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
         "control.well" => return Some(toolkit::chrome::Chrome::of(ctx).palette.well()),
         "control.well.hover" => return Some(toolkit::chrome::Chrome::of(ctx).palette.well_hover()),
         "control.selected" | "control.selected.hover" | "control.selected.ink" => {
-            let selection = roles(ctx).control_selection;
+            let selection = roles(ctx).control_selection();
             return Some(toolkit::style::colour(match name {
                 "control.selected" => selection.fill,
                 "control.selected.hover" => selection.hover,

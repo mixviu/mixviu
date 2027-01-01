@@ -397,9 +397,9 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
             for theme in [&blue, &red] {
                 let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
                 for (alias, colour) in [
-                    ("selected", expected.control_selection.fill),
-                    ("selected-hover", expected.control_selection.hover),
-                    ("selected-foreground", expected.control_selection.ink),
+                    ("selected", expected.control_selection().fill),
+                    ("selected-hover", expected.control_selection().hover),
+                    ("selected-foreground", expected.control_selection().ink),
                     ("selected-border", expected.values["selected.border"].colour),
                     ("selected-hover-border", expected.values["selected.hover.border"].colour),
                 ] {

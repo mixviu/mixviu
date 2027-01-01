@@ -5,6 +5,7 @@
 use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 #[cfg(test)]
 #[path = "roles_contrast_tests.rs"]
@@ -597,7 +598,7 @@ pub struct Roles {
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
-    pub control_selection: ControlSelection,
+    control_selection: OnceLock<ControlSelection>,
     /// Status projections whose shared-hue ramp could not clear all surfaces.
     pub status_fallbacks: Vec<&'static str>,
 }
@@ -1003,21 +1004,30 @@ impl Roles {
             None => Default::default(),
         };
         repair_pairs(&mut values, contrast)?;
-        let control_selection =
-            ControlSelection::new(values["selected"].colour, surface, values["ink"].colour);
         Ok(Self {
             tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
             tint_held,
             scale,
             values,
             selection: selected,
-            control_selection,
+            control_selection: OnceLock::new(),
             status_fallbacks,
         })
     }
 
     pub fn colour(&self, name: &str) -> Option<LinearRgba> {
         self.values.get(name).map(|r| r.colour)
+    }
+
+    /// Resolve the selected control faces when a scene needs them.
+    pub fn control_selection(&self) -> ControlSelection {
+        *self.control_selection.get_or_init(|| {
+            ControlSelection::new(
+                self.values["selected"].colour,
+                self.values["surface"].colour,
+                self.values["ink"].colour,
+            )
+        })
     }
 
     /// Every native window outline shares the panel edge's border role.
@@ -1033,11 +1043,10 @@ impl Roles {
 
     /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
     pub fn panel(&self, name: &str) -> Option<LinearRgba> {
-        let selected = self.control_selection;
         match name {
-            "selected" => return Some(selected.fill),
-            "selected-hover" => return Some(selected.hover),
-            "selected-foreground" => return Some(selected.ink),
+            "selected" => return Some(self.control_selection().fill),
+            "selected-hover" => return Some(self.control_selection().hover),
+            "selected-foreground" => return Some(self.control_selection().ink),
             _ => {}
         }
         self.colour(match name {
