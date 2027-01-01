@@ -170,8 +170,8 @@ fn shell_button_default_geometry() {
             // Network's empty message now uses the wrapped-text layout.
             "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
             "editor" => "9b990b9ef08af61d80dc30bf9674093e2886cda00c4345d7c10530aa4bfd013d",
-            "installed" => "6e4aab52af978864c064bbf0879bedb2015ce28a542d95507eddc622de3f4ff4",
-            "fork" => "c3a99c26e26ad603ee2b24b4fafbdcfd3a8f5e6c895db001ce431bfab25eed41",
+            "installed" => "c2eda3d44484aae142a0df3e794c78e4325c4143c17fc491623b0c240aef1348",
+            "fork" => "d9f6bbe05bb43f403a8c08a09a7c4428b46d741db1d0c49b5a3b30366bb0980a",
             _ => unreachable!(),
         };
         let hash = format!("{:x}", hash.finalize());
