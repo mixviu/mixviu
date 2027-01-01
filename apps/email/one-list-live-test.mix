@@ -48,7 +48,14 @@ equal(wire_start("email.open",{key:$key}).rc,0)
 equal(item_open_key(),$key)
 $old=latest_timer()
 deliver("CalendarEvent","v1")
+equal(last_job(),nil)
 deliver("Mailbox","new")
+$folders=last_job() ?? {}
+equal([$folders.command,$folders.purpose,len($wire_waiting)],["email.mailboxes","boxes",1])
+finish_job($folders,{mailboxes:[
+  {id:"in",name:"Inbox",role:"inbox",unreadEmails:0},
+  {id:"archive",name:"Archive",unreadEmails:4}]})
+equal([$boxes[1].unreadEmails,$wire_views.one.unread,$wire_list_targets.one],[4,4,$loading.id])
 equal(last_job(),nil)
 one_list_clock_sync(true,10.5,1000005)
 equal(latest_timer().delay,1)
@@ -78,6 +85,16 @@ $next.states.Calendar="p2"
 finish_job($again,$one.project($next,[]))
 deliver("Calendar","p2")
 equal(last_job(),nil)
+
+deliver("Email","e2")
+$mail_jobs=map($wire_waiting,fn($id)=$wire_pending[$id])
+equal(sort(map($mail_jobs,fn($job)=$job.purpose)),["chat-pane","refresh-list"])
+$people_job=filter($mail_jobs,fn($job)=$job.purpose=="chat-pane")[0]
+equal($people_job.args.request.op,"people")
+$mail_job=filter($mail_jobs,fn($job)=$job.purpose=="refresh-list")[0]
+$next.states.Email="e2"
+finish_job($people_job,{people:[],more:false})
+finish_job($mail_job,$one.project($next,[]))
 
 $next.nextChange=$next.now+60000
 wire_start("email.list",{mailbox:"in"},nil,"list")

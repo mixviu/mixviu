@@ -6,6 +6,14 @@ include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $pager=require("one-list-page.mix")
 $projection=require("one-list-scene.mix")
+$same_time=1798611799000
+$unordered=[
+  {id:"m10",kind:"mail",at:$same_time},{id:"m1",kind:"mail",at:$same_time},
+  {id:"y2000",kind:"mail",at:946684800000},{id:"chat",kind:"chat",at:$same_time},
+  {id:"y2001",kind:"mail",at:1000000000000}]
+$ordered=["y2000","y2001","chat","m1","m10"]
+equal(map($pager.order_rows($unordered,"ahead"),fn($row)=$row.id),$ordered)
+equal(map($pager.order_rows($unordered,"past"),fn($row)=$row.id),reverse($ordered))
 fn page_model()
   return $projection.apply({values:{},native_table:{initial:{state:{selection:$mail_selection}},properties:{}}},
     one_list_scene_data($active,$wire_data[$active]),$rows,$mail_focus,$active)

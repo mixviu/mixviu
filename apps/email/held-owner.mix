@@ -18,7 +18,7 @@ fn held_request($command,$args,$event=nil,$purpose="held")
     try
       $worker.send_at=$held_args.instant($held_args.required($args,"send_at"))
     catch $invalid
-      return wire_refuse("INVALID_ARGUMENT","Use a future RFC 3339 send_at with a time zone offset.")
+      return wire_refuse("INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset.")
     end
   end
   return wire_start($command,$worker,$event,$purpose)

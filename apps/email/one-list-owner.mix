@@ -92,7 +92,7 @@ fn wire_store_list($account,$body,$ticket)
     $wire_data[$account].open_item=$open
   end
   $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
-    one_list_base:$ticket,one_error:nil,
+    one_list_base:$ticket,one_error:nil,one_empty_pages:{},
     held_keys:one_list_held_keys($account,$body.items),one_clock:{mono:monotonic(),wall:time()}})
 end
 fn one_list_held_keys($account,$items)
@@ -112,16 +112,20 @@ fn one_list_page_pending($account,$side)
   return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
     $job.args.item_base==$wire_list_targets[$account])
 end
-fn one_list_more($side)
+fn one_list_more($side,$automatic=false)
+  global $wire_data
   $data=$wire_data[$active] ?? {}
   $base=$wire_list_targets[$active]
   $body=$data.one_list ?? {}
   $page=$body[$side] ?? {}
   if $page.cursor==nil or $base==nil or $data.one_list_base!=$base or one_list_page_pending($active,$side) then return {rc:0,body:{}} end
+  if $automatic and $one_list_page.auto_paused($data,$side) then return {rc:0,body:{}} end
   $size=max(1,floor($mail_settings.page_size/2))
   $limit=min($size,$one_list_page.capacity()-$one_list_page.size($body))
   if $limit<=0 then return {rc:0,body:{}} end
-  return wire_start("email.list",{account:$active,mailbox:$box,cursor:$page.cursor,limit:$limit,item_side:$side,item_base:$base},nil,"item-page")
+  $out=wire_start("email.list",{account:$active,mailbox:$box,cursor:$page.cursor,limit:$limit,item_side:$side,item_base:$base},nil,"item-page")
+  if not $automatic and $out.rc==0 then $wire_data[$active].one_empty_pages[$side]=0 end
+  return $out
 end
 fn one_list_scene_data($account,$data)
   if ($data.one_error ?? {}).ticket!=$wire_list_targets[$account] then $data.one_error=nil end
@@ -156,7 +160,7 @@ fn one_list_fill_ahead()
   $body=$data.one_list ?? {}
   $page=$body.ahead ?? {}
   if $page.cursor==nil then return end
-  if $data.ahead_expanded!=true and len($page.rows)<3 then one_list_more("ahead") end
+  if $data.ahead_expanded!=true and len($page.rows)<3 then one_list_more("ahead",true) end
 end
 fn one_list_page_completed($job,$answer)
   if $job.purpose!="item-page" then return false end
@@ -177,23 +181,24 @@ fn one_list_page_completed($job,$answer)
   $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity(),$append)
   if $merged==nil then return true end
   $body=$answer.body
+  $added=len($merged[$side].rows)-len($before[$side].rows)
   $new_rows=$one_list_items.rows($active,nil,gold_rows($body.emails),fn($stamp)=compact_date($stamp),$body.items)
   if $append then
-    $take=len($merged[$side].rows)-len($before[$side].rows)
-    $held=one_list_held_keys($active,slice($body.items,0,$take))
-    $display=$one_list_page.append_display($data,$rows,$body,$new_rows,$side,$take,$held)
+    $held=one_list_held_keys($active,slice($body.items,0,$added))
+    $display=$one_list_page.append_display($data,$rows,$body,$new_rows,$side,$added,$held)
   else $display=$one_list_page.page_display($merged,$data,$rows,$body,$new_rows) end
   $total=(($merged.ahead ?? {}).total ?? 0)+(($merged.past ?? {}).total ?? 0)
   $wire_data[$active]=merge($data,{one_list:$merged,items:$display.items,emails:$display.emails,total:$total,
     one_error:nil,held_keys:$display.held_keys})
+  $wire_data[$active].one_empty_pages[$side]=if $added>0 then 0 else (($data.one_empty_pages ?? {})[$side] ?? 0)+1 end
   $mail_emails=$display.emails;$offset=0;$revision=$revision+1
   $rows=$display.rows
   if $side=="ahead" then one_list_fill_ahead()
-  elif ($merged.past.cursor!=nil and len($before.past.rows)==len($merged.past.rows) and
+  elif ($merged.past.cursor!=nil and $added==0 and
       ($append or deep_eq(rows_project($before.past.rows,fn($row)=[$row.kind,$row.id]),
         rows_project($merged.past.rows,fn($row)=[$row.kind,$row.id])))) then
     -- The native table sees the same row keys. Advance the new cursor here.
-    one_list_more("past")
+    one_list_more("past",true)
   end
   return true
 end
