@@ -134,7 +134,7 @@ fn watch_manifests($needed)
     $manifests = nil
   elif $manifests == nil and $manifest_failure == nil then
     send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
-    if $rc == 0 then
+    if $rc >= 0 and $rc < 10 then
       $manifests = $reply.subscription_id
     else
       $manifest_failure = if $rc < 0 then "retry" else "refused" end
@@ -196,7 +196,7 @@ fn discover($refresh, $replaced)
         $routes[$verb] = {retry: "owner", why: "No answer about the owner of " .. $verb .. ". Retrying"}
         continue
       end
-      if $rc != 0 or type($reply) != "map" or type($reply.services) != "list" or len($reply.services) != 1 then
+      if $rc >= 10 or type($reply) != "map" or type($reply.services) != "list" or len($reply.services) != 1 then
         $routes[$verb] = {why: "Expected one local service for " .. $verb}
         continue
       end
@@ -204,7 +204,7 @@ fn discover($refresh, $replaced)
     end
     if not has_key($help, $target) then
       send $target HELP timeout=3
-      $help[$target] = {missing: $rc < 0, rows: if $rc == 0 then $reply else [] end}
+      $help[$target] = {missing: $rc < 0, rows: if $rc >= 0 and $rc < 10 then $reply else [] end}
     end
     if $help[$target].missing then
       $routes[$verb] = {target: $target, retry: "HELP", why: "No HELP answer for " .. $verb .. ". Retrying"}
