@@ -68,6 +68,7 @@ mod window_frame;
 #[cfg(target_os = "linux")]
 pub mod window_parent;
 pub use choose::choose;
+pub use window_frame::WindowFrameState;
 pub mod fonts;
 pub mod graph;
 pub mod header_form;

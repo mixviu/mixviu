@@ -177,6 +177,13 @@ fn bus_command($s,$e)
     $discover={command:"ced.actions",body:{},reason:"Choose an action id from ced.actions"}
     if type($a.id)!="string" then return refused($s,"INVALID_ARGUMENT","id must be an action id string","bad_args",$discover) end
     if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action",$discover) end
+    -- The window menu and the title bar icons are the person at the desk, as is
+    -- a click in the app's own menu: ask that person, and hold no call open that
+    -- would close the dialog again. The compositor passes nothing on for another machine.
+    if $e.headers.broker_origin=="local" and $e.headers.from=="comp" then
+      $s=$ced_actions.ui_action($s,$a.id,"menu")
+      reply(0,json_encode({id:$a.id,ok:true,result:nil}));return $s
+    end
     if $a.params!=nil and type($a.params)!="map" then
       return refused($s,"INVALID_ARGUMENT","params must be an object. "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,{}))
     end

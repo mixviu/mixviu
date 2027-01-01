@@ -1862,7 +1862,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("surfaces"), S, L("title_bar_reason")],
         String,
-        "Reason the compositor cannot change this title bar, or null"
+        "Source of a hidden title bar (person, rule or app), a refusal reason, or null"
     ),
     descriptor!(
         &[L("surfaces"), S, L("menu_button")],
@@ -1940,7 +1940,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("title_bar_reason")],
         String,
-        "Reason the compositor cannot change this title bar, or null"
+        "Source of a hidden title bar (person, rule or app), a refusal reason, or null"
     ),
     descriptor!(
         &[L("windows"), S, L("interactive")],

@@ -449,7 +449,7 @@ It is the format for substrate-internal config that must never run as code.
 
 - `data_parse(string)` — text → value (the non-executing parser).
 - `data_encode(value[, pretty])` — value → text, with correct escaping; **round-trips** through `data_parse` and **preserves key order**.
-- `load_data($path)` — read + `data_parse` a file (the non-executing twin of [`source`/`include`](functions.md), which *run* a file).
+- `load_data($path)` — read + `data_parse` a file (the non-executing twin of [`source`/`include`](functions.md), which *run* a file). A file holds a map or a list, never one scalar on its own.
 
 Literal heredocs are accepted as strings, including their normal trailing-newline
 semantics. A heredoc containing `${...}` interpolation or `$(...)` command
@@ -517,6 +517,21 @@ x$
 b
 7
 ```
+
+So is it for one value that is not a tree, such as the reply of a remote script:
+
+```mix
+print(data_parse(data_encode("a b")))
+print(data_parse("-1.5") + 1)
+```
+
+```text
+a b
+-0.5
+```
+
+A string on its own must be quoted: `data_parse("error")` still raises, so a
+program's stray one-word output is not taken for data.
 
 `data_parse` accepts the canonical no-braces top-level map (newline- or
 comma-separated `key: value`):
