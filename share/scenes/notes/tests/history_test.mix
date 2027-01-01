@@ -231,6 +231,6 @@ for $case in [$history, $marks, $filtered]
 end
 if len($errors) > 0 then raise("NOTES_TEST", join($errors, "\n")) end
 check("open mark precedes the app name", deep_eq(slice($nodes.n_head.children, 0, 3), ["n_dot", "n_open", "n_app"]) and
-  $nodes.n_dot.src == "icon:dot" and $nodes.n_open.text == "Open" and
+  $nodes.n_dot.background == "panel.accent" and $nodes.n_open.text == "Open" and
   $nodes.n_dot.hidden == '= not $item.open' and $nodes.n_open.hidden == '= not $item.open')
 check("filter hides at zero", $nodes.nh_filter.hidden == '= $model.open == 0' and $nodes.nh_filter.on_click == "notes_toggle")
