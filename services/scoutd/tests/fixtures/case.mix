@@ -94,9 +94,16 @@ fn next_run($id, $do)
   return summary($id).last_run.result
 end
 
--- Events reach scoutd in order: once it has had this one, it has had all before it.
+-- Events reach scoutd in order: once it has had this one, it has had all before it. What it published is
+-- in order too, so once the observer has the two events of this run, it has all before them. What it
+-- notes of the traffic comes by another way and may be a moment behind.
 fn flush()
-  $_ = next_run("control", fn() event("example.control", {folder: "inbox"}) end)
+  $n = len(published("control"))
+  $came = next_run("control", fn() event("example.control", {folder: "inbox"}) end)
+  -- A run that the database refused publishes nothing.
+  if $came == "The rule matched" then until(fn() = len(published("control")) == $n + 2, "the events of the control run") end
+  $all = len(call("observer", "fixture.events").events)
+  until(fn() = sent("topic.publish") >= $all, "the traffic of those events")
 end
 
 fn rows($id)
@@ -111,6 +118,10 @@ fn traffic()
   $r = call("observer", "fixture.traffic")
   if $r.lost != 0 or $r.subscription == nil then raise("OBSERVE", json_encode($r)) end
   return $r.sent
+end
+
+fn sent($command)
+  return len(filter(traffic(), fn($name) = $name == $command))
 end
 
 fn reads()
