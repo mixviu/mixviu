@@ -111,14 +111,23 @@ end
 
 -- An observation has present=true, false, or nil. Only a typed NOT_FOUND
 -- maps to false. Sizes are decimal strings, including in recorded evidence.
+fn same_identity($seen, $record)
+  return (($record.type == nil or $seen.type == $record.type)
+    and ($record.device == nil or $seen.device == $record.device)
+    and ($record.inode == nil or $seen.inode == $record.inode))
+end
+
 fn matches_evidence($seen, $record)
   return ($seen.present == true and $record != nil and $record.size != nil
+    and ($seen.type == nil or $seen.type == "file") and same_identity($seen, $record)
     and $seen.size == $record.size
     and ($record.mtime_utc == nil or $seen.mtime_utc == $record.mtime_utc))
 end
 
 fn agreed_target($seen, $agreed, $replacement_deleted)
-  return (not $replacement_deleted and $seen.present == true and $agreed != nil
+  return (not $replacement_deleted and $seen.present == true and $agreed != nil and $agreed.present == true
+    and same_identity($seen, $agreed)
+    and ($agreed.changed == nil or $seen.changed == $agreed.changed)
     and $seen.size == $agreed.size and $seen.mtime_utc == $agreed.mtime_utc)
 end
 
@@ -129,6 +138,9 @@ fn settle_remote($intent, $temporary, $target, $check)
     return {next: "publishing", code: "UNAVAILABLE", pass: false}
   end
   $verified = $intent.temporary
+  if $temporary.present == true and $temporary.type != nil and $temporary.type != "file" then
+    return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+  end
   if $temporary.present == true and $temporary.size != nil and $temporary.size != $verified.size then
     return {next: "discard_temporary", code: nil, pass: false}
   end
@@ -164,8 +176,7 @@ fn interrupted_publication($state, $decision)
 end
 
 fn same_local_partial($seen, $record)
-  return ($seen.present == true and $record.device != nil and $record.inode != nil
-    and $seen.device == $record.device and $seen.inode == $record.inode and $seen.size == $record.size)
+  return $record.device != nil and $record.inode != nil and matches_evidence($seen, $record)
 end
 
 -- §4. A successful result still requires syncing the held directory handle.
@@ -174,7 +185,7 @@ fn settle_local($intent, $temporary, $target)
     return {next: "sync_and_finish", code: nil}
   end
   if (same_local_partial($temporary, $intent.temporary)
-    and ($target.present == false or agreed_target($target, $intent.agreed, false))) then
+    and ($target.present == false or agreed_target($target, $intent.agreed, $intent.replacement_deleted))) then
     return {next: "continue_publication", code: nil}
   end
   return {next: "needs_review", code: "PUBLICATION_UNCERTAIN"}
@@ -208,6 +219,9 @@ fn rename_reply($outcome, $intent, $temporary, $target)
   if $outcome == "PermissionDenied" then return rename_failure($intent, "PERMISSION") end
   if $outcome == "Unsupported" or $intent.replacement_deleted then return rename_failure($intent, "UNSUPPORTED") end
   if $outcome == "TargetExists" or $outcome == "Refused" then
+    if $target.present == true and $target.type != nil and $target.type != "file" then
+      return rename_failure($intent, "EXISTS")
+    end
     if agreed_target($target, $intent.agreed, false) then
       if matches_evidence($temporary, $intent.temporary) then
         return {next: "delete_agreed_target", code: nil}

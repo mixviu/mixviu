@@ -726,13 +726,20 @@ fn temporary_name(path: &BytePath, nonce: &str) -> remote::Result<BytePath> {
     BytePath::new(temporary)
 }
 
+fn same_file_id(seen: &Json, expected: &Json) -> bool {
+    // Remote observations have neither field.
+    seen["device"] == expected["device"] && seen["inode"] == expected["inode"]
+}
+
 fn agrees(seen: &Json, expected: &Json) -> bool {
     seen["present"] == expected["present"]
         && (seen["present"] == false
             || (seen["present"] == true
                 && seen["size"] == expected["size"]
                 && seen["mtime_utc"] == expected["mtime_utc"]
-                && seen["type"] == expected["type"]))
+                && seen["changed"] == expected["changed"]
+                && seen["type"] == expected["type"]
+                && same_file_id(seen, expected)))
 }
 
 fn verified(seen: &Json, expected: &Json) -> bool {
@@ -740,8 +747,8 @@ fn verified(seen: &Json, expected: &Json) -> bool {
         && expected["size"].is_string()
         && seen["size"] == expected["size"]
         && (expected["mtime_utc"].is_null() || seen["mtime_utc"] == expected["mtime_utc"])
-        && (expected["inode"].is_null()
-            || (seen["inode"] == expected["inode"] && seen["device"] == expected["device"]))
+        && (seen["type"] == "file" || (seen["type"].is_null() && expected["type"].is_null()))
+        && same_file_id(seen, expected)
 }
 
 impl Runtime {
@@ -826,14 +833,13 @@ impl Runtime {
                 }
                 let same = if source {
                     seen == expected
-                } else {
-                    // Maintenance has only the partial's identity. Replacement
-                    // also requires the size and time the person agreed to.
+                } else if expected.get("size").is_none() {
+                    // Maintenance records only the partial's identity.
                     seen["present"] == true
-                        && seen["inode"] == expected["inode"]
-                        && seen["device"] == expected["device"]
                         && seen["type"] == expected["type"]
-                        && (expected.get("size").is_none() || agrees(&seen, &expected))
+                        && same_file_id(&seen, &expected)
+                } else {
+                    agrees(&seen, &expected)
                 };
                 if !same {
                     return Ok(json!({"guard":"target","target":seen}));

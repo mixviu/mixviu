@@ -294,6 +294,10 @@ check($queue.settle_local($local, $absent, merge($inode, {mtime_utc: nil})).next
   "same inode and extent with changed time cannot confirm a local copy")
 check($queue.settle_remote($intent, $absent, merge($complete_file, {type: "directory"}), $first_check).next == "needs_review",
   "a directory cannot confirm a file upload")
+check($queue.settle_remote($intent, merge($short, {type: "directory"}), $absent, $first_check).next == "needs_review",
+  "do not discard a non-file at the temporary name")
+check($queue.rename_reply("Refused", $replacement, $inode, merge($approved, {type: "directory"})).code == "EXISTS",
+  "do not offer to overwrite a directory on rename refusal")
 check($queue.rename_reply("Refused", $replacement, merge($inode, {inode: "19"}), $approved).next == "check_publication",
   "refused rename cannot use a substituted partial")
 check($queue.settle_local($local, $absent, $inode).next == "sync_and_finish", "local final matches inode and extent")
