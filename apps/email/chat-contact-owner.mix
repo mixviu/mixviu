@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals active entries status wire_data wire_sessions wire_start wire_entry contacts_find contacts_home
+-- lint: globals contact_cache contacts_refresh
+$chat_contacts_enabled=false
+$chat_contact_jobs={}
+$chat_contact_who=require("addresses.mix")
+
+fn chat_contacts_save($receipt)
+  global $chat_contact_jobs,$status
+  $source=wire_entry($receipt.account)
+  $sender=$wire_sessions[$receipt.account]
+  $home=contacts_home()
+  if $source==nil or $sender==nil then return end
+  $emails=[];$seen={}
+  for $email in $receipt.emails
+    if type($email)!="string" then continue end
+    try
+      $decoded=$chat_contact_who.decode($email)
+      $key=lower($email)
+      if len($decoded)==1 and $decoded[0].email==$email and $seen[$key]==nil then
+        push($emails,$email)
+        $seen[$key]=true
+      end
+    catch $invalid
+    end
+  end
+  if len($emails)==0 then return end
+  $known={}
+  for $email in $emails
+    $contact=contacts_find($email)
+    if ($contact ?? {}).uid!=nil then $known[lower($email)]=$contact.uid end
+  end
+  if not $receipt.group and len(keys($known))==len($emails) then return end
+  if $home==nil or not $contact_cache.supported($wire_sessions[$home]) then
+    $status="Couldn’t save the contact."
+    return
+  end
+  $key=json_encode([$receipt.account,$receipt.id])
+  if $chat_contact_jobs[$key]!=nil then return end
+  $accounts=[]
+  for $entry in $entries
+    if $entry.enabled==false or not $contact_cache.supported($wire_sessions[$entry.id]) then continue end
+    $d=$wire_data[$entry.id] ?? {}
+    $cached=$d.contacts_at!=nil and $d.contacts_at==$d.contacts_ticket and not $d.contacts_more
+    push($accounts,{entry:$entry,session:$wire_sessions[$entry.id],cached:$cached})
+  end
+  $ticket=uuid()
+  $chat_contact_jobs[$key]=$ticket
+  $r=wire_start("contacts.auto",{account:$home,key:$key,ticket:$ticket,receipt:merge($receipt,{emails:$emails}),
+    source:{entry:$source,session:$sender},known:$known,accounts:$accounts},nil,"chat-contact")
+  if $r.rc!=0 then chat_contacts_saved({account:$home,args:{key:$key,ticket:$ticket}},$r) end
+end
+fn chat_contacts_saved($job,$answer)
+  global $chat_contact_jobs,$status
+  if $chat_contact_jobs[$job.args.key]!=$job.args.ticket then return end
+  $chat_contact_jobs=delete($chat_contact_jobs,$job.args.key)
+  if wire_entry($job.account)==nil then return end
+  if $answer.rc!=0 then
+    $status="Couldn’t save the contact."
+    return
+  end
+  if $answer.body.saved then contacts_refresh($job.account) end
+end

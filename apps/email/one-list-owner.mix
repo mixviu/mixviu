@@ -1,0 +1,212 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals wire_chat_view mail_settings wire_refuse wire_data wire_pending wire_list_targets wire_current
+-- lint: globals active box rows mail_emails total offset revision wire_start wire_sessions gold_rows compact_date
+-- lint: globals wire_refresh_list status
+$one_list_wire=require("one-list-wire.mix")
+$one_list_page=require("one-list-page.mix")
+$one_list_items=require("item-list.mix")
+$one_list_key=require("item-key.mix")
+
+fn wire_list_scope($args,$account,$purpose)
+  if $purpose=="query" then
+    if $args.person==nil and $args.cursor==nil then
+      $args.mailbox=$args.mailbox ?? $wire_chat_view.inbox(($wire_data[$account] ?? {}).boxes ?? [])
+    end
+    return $args
+  end
+  $args.mailbox=$args.mailbox ?? ($wire_data[$account] ?? {}).box ?? (if $account==$active then $box else nil end)
+  if contains(["list","refresh-list"],$purpose) and $args.sort==nil and $args.ascending==nil then
+    $sort=(($wire_data[$account] ?? {}).table ?? {}).sort
+    if $sort!=nil and ($sort.column!="date" or $sort.order=="ascending") then
+      $args=$wire_chat_view.list_position($args,$sort,$args.offset,$args.query)
+    end
+  end
+  return $args
+end
+fn wire_list_arguments($command,$args,$session,$data,$purpose)
+  $args=delete($args,"_item_query")
+  $args=delete($args,"_item_refresh")
+  $view=contains(["list","refresh-list"],$purpose)
+  $person=if $view then $data.person else nil end
+  $choice=if $view then $data.chat_show else nil end
+  $inbox=$wire_chat_view.inbox($data.boxes ?? [])
+  $offer=$one_list_wire.support($session)
+  if $purpose=="item-page" then
+    if $offer==nil then return {result:wire_refuse("DISABLED","Open the Inbox again to start a new list.")} end
+    $query=$one_list_wire.question({cursor:$args.cursor,limit:$args.limit},$offer,nil,nil,$mail_settings.page_size)
+    return {args:merge($args,{_item_query:$query})}
+  end
+  $new_args=$args.person!=nil or $args.show!=nil or $args.sides!=nil or $args.text!=nil or $args.cursor!=nil
+  if $command=="email.list" and $purpose=="query" and $args.ascending==true and $new_args then
+    return {result:{rc:10,body:{error_code:"DISABLED",message:"These filters need the Inbox timeline in descending order.",
+      hint:"Omit ascending or set it to false. For ascending mail use mailbox, query and offset."}}}
+  end
+  $eligible=($command=="email.list" and $offer!=nil and contains(["date","receivedAt"],$args.sort ?? "receivedAt") and
+    $args.ascending!=true and ($args.offset ?? 0)==0 and
+    (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and ($args.person!=nil or $args.cursor!=nil))))
+  if $eligible then
+    $people=if $person==nil then nil else $data.person_addresses ?? [$person] end
+    $budget=if $view then max(1,floor($mail_settings.page_size/2)) else min($mail_settings.page_size,200) end
+    if $view then $args.limit=min($args.limit ?? $budget,$budget) end
+    $query=$one_list_wire.question($args,$offer,if $args.cursor==nil then $people else nil end,if $args.cursor==nil then $choice else nil end,$budget)
+    if $purpose=="refresh-list" and $data.one_list!=nil and deep_eq(delete($query,"limit"),delete(($data.list_args ?? {})._item_query ?? {},"limit")) then
+      $plain=$query.person==nil and trim($query.text ?? "")=="" and ($query.show==nil or contains($query.show,"mail"))
+      $args._item_refresh={mailbox:if $plain then $args.mailbox else nil end,
+        email_state:$data.one_list.states.Email,
+        ahead:map(filter(($data.one_list.ahead ?? {}).rows ?? [],fn($row)=$row.kind=="mail"),fn($row)=$row.id),
+        loaded:map(filter(($data.one_list.past ?? {}).rows ?? [],fn($row)=$row.kind=="mail"),fn($row)=$row.id)}
+    end
+    return {args:merge($args,{_item_query:$query,_person_view:$person})}
+  end
+  if $new_args and $command=="email.list" and $purpose=="query" then
+    return {result:wire_refuse("DISABLED","Use these filters with a server that offers Item/query, on the Inbox in date order. For other folders use mailbox, query and offset.")}
+  end
+  $args.limit=$args.limit ?? $mail_settings.page_size
+  $args=delete(delete($args,"chat_show"),"person")
+  $show=if $choice=="events" then "all" else $choice ?? "all" end
+  $args=$wire_chat_view.list_args($args,$session,$inbox,$show)
+  if $person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$show end
+  if $person!=nil and $args.mailbox==$data.box then
+    $addresses=$data.person_addresses ?? [$person]
+    if not $wire_chat_view.availability($session).people or $args.chat_show==nil or len($addresses)>10 then
+      if $args.ascending==true then
+        return {result:{rc:10,body:{error_code:"DISABLED",message:"The older ascending query cannot show this contact’s history.",
+          hint:"Sort by date descending to use the contact timeline."}}}
+      end
+      return {result:wire_refuse("DISABLED","History is unavailable. Open the Inbox or connect to a server that offers contact history.")}
+    end
+    $args.person=if len($addresses)>1 then $addresses else $addresses[0] end
+    $args._person_view=$person
+  end
+  return {args:$args}
+end
+fn one_list_refresh_body($job,$prior,$body)
+  if $job.args._item_refresh==nil or $body.one_list==nil or $prior.one_list==nil or ($body.mail_delta ?? {}).reset==true then return $body end
+  $q=$job.args._item_query
+  $stable_past=$q.person==nil and not deep_eq($q.show,["event"])
+  $delta=$body.mail_delta ?? {}
+  $merged=$one_list_page.refresh($prior.one_list,$body.one_list,$delta,$stable_past)
+  return $one_list_wire.project($merged,$one_list_page.retained_mail($merged,$prior.emails ?? [],concat($body.emails,$delta.emails ?? [])))
+end
+fn wire_store_list($account,$body,$ticket)
+  global $wire_data
+  $open=$wire_data[$account].open_item
+  if $open!=nil and $body.one_list!=nil then
+    $key=$wire_data[$account].open_key
+    $fresh=$one_list_items.summary($account,$body.items,$key)
+    if $fresh!=nil and ($open.kind=="event" or $fresh.held!=nil) then $open=$fresh
+    else $open.list_now=$body.one_list.now end
+    $wire_data[$account].open_item=$open
+  end
+  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
+    one_list_base:$ticket,one_error:nil,one_empty_pages:{},
+    held_keys:one_list_held_keys($account,$body.items),one_clock:{mono:monotonic(),wall:time()}})
+end
+fn one_list_held_keys($account,$items)
+  $held={}
+  for $item in $items ?? []
+    if $item.kind=="mail" then $held[$one_list_key.make($account,"mail",$item.id)]=$item.held!=nil end
+  end
+  return $held
+end
+fn wire_store_query_items($account,$items)
+  global $wire_data
+  $details=if $items==nil then nil else filter($items,fn($item)=$item.kind!="mail" or $item.held!=nil) end
+  $wire_data[$account].list_items=$details
+  $wire_data[$account].list_held_keys=one_list_held_keys($account,$items)
+end
+fn one_list_page_pending($account,$side)
+  return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
+    $job.args.item_base==$wire_list_targets[$account])
+end
+fn one_list_more($side,$automatic=false)
+  global $wire_data
+  $data=$wire_data[$active] ?? {}
+  $base=$wire_list_targets[$active]
+  $body=$data.one_list ?? {}
+  $page=$body[$side] ?? {}
+  if $page.cursor==nil or $base==nil or $data.one_list_base!=$base or one_list_page_pending($active,$side) then return {rc:0,body:{}} end
+  if $automatic and $one_list_page.auto_paused($data,$side) then return {rc:0,body:{}} end
+  $size=max(1,floor($mail_settings.page_size/2))
+  $limit=min($size,$one_list_page.capacity()-$one_list_page.size($body))
+  if $limit<=0 then return {rc:0,body:{}} end
+  $out=wire_start("email.list",{account:$active,mailbox:$box,cursor:$page.cursor,limit:$limit,item_side:$side,item_base:$base},nil,"item-page")
+  if not $automatic and $out.rc==0 then $wire_data[$active].one_empty_pages[$side]=0 end
+  return $out
+end
+fn one_list_scene_data($account,$data)
+  if ($data.one_error ?? {}).ticket!=$wire_list_targets[$account] then $data.one_error=nil end
+  return $data
+end
+fn one_list_failed($job,$answer)
+  global $wire_data
+  if ($job.args._item_query==nil or not contains(["list","refresh-list","item-page"],$job.purpose) or
+      $job.account!=$active or $answer.rc==0) then return end
+  $ticket=if $job.purpose=="item-page" then $job.args.item_base else $job.id end
+  if $wire_list_targets[$active]!=$ticket then return end
+  $wire_data[$active].one_error={ticket:$ticket,args:delete($job.args,"_push_epoch"),purpose:$job.purpose,
+    message:$answer.body.message ?? "Could not read the list."}
+end
+fn one_list_retry()
+  $error=(one_list_scene_data($active,$wire_data[$active] ?? {}).one_error ?? {})
+  if $error.message==nil then return {rc:0,body:{}} end
+  if $error.purpose=="item-page" then return one_list_more($error.args.item_side) end
+  return wire_start("email.list",$error.args,nil,$error.purpose)
+end
+fn one_list_toggle()
+  global $wire_data
+  $data=$wire_data[$active] ?? {}
+  if $data.one_list==nil then return {rc:0,body:{}} end
+  $now=$data.ahead_expanded!=true
+  $wire_data[$active].ahead_expanded=$now
+  if $now and ($data.one_list.ahead ?? {}).cursor!=nil then return one_list_more("ahead") end
+  return {rc:0,body:{}}
+end
+fn one_list_fill_ahead()
+  $data=$wire_data[$active] ?? {}
+  $body=$data.one_list ?? {}
+  $page=$body.ahead ?? {}
+  if $page.cursor==nil then return end
+  if $data.ahead_expanded!=true and len($page.rows)<3 then one_list_more("ahead",true) end
+end
+fn one_list_page_completed($job,$answer)
+  if $job.purpose!="item-page" then return false end
+  global $wire_data,$wire_sessions,$rows,$mail_emails,$total,$offset,$revision,$status
+  if $job.account!=$active or $job.args.mailbox!=$box or not wire_current($job) or $job.args.item_base!=$wire_list_targets[$active] then return true end
+  $data=$wire_data[$active]
+  $before=$data.one_list
+  $side=$job.args.item_side
+  if $before==nil or $before[$side].cursor!=$job.args.cursor then return true end
+  if $answer.rc!=0 then
+    one_list_failed($job,$answer)
+    return true
+  end
+  if $answer.session!=nil then $wire_sessions[$active]=$answer.session end
+  $after=$answer.body.one_list
+  if $after==nil then return true end
+  $append=$one_list_page.appendable($before[$side].rows,($after[$side] ?? {}).rows ?? [],$side)
+  $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity(),$append)
+  if $merged==nil then return true end
+  $body=$answer.body
+  $added=len($merged[$side].rows)-len($before[$side].rows)
+  $new_rows=$one_list_items.rows($active,nil,gold_rows($body.emails),fn($stamp)=compact_date($stamp),$body.items)
+  if $append then
+    $held=one_list_held_keys($active,slice($body.items,0,$added))
+    $display=$one_list_page.append_display($data,$rows,$body,$new_rows,$side,$added,$held)
+  else $display=$one_list_page.page_display($merged,$data,$rows,$body,$new_rows) end
+  $total=(($merged.ahead ?? {}).total ?? 0)+(($merged.past ?? {}).total ?? 0)
+  $wire_data[$active]=merge($data,{one_list:$merged,items:$display.items,emails:$display.emails,total:$total,
+    one_error:nil,held_keys:$display.held_keys})
+  $wire_data[$active].one_empty_pages[$side]=if $added>0 then 0 else (($data.one_empty_pages ?? {})[$side] ?? 0)+1 end
+  $mail_emails=$display.emails;$offset=0;$revision=$revision+1
+  $rows=$display.rows
+  if $side=="ahead" then one_list_fill_ahead()
+  elif ($merged.past.cursor!=nil and $added==0 and
+      ($append or deep_eq(rows_project($before.past.rows,fn($row)=[$row.kind,$row.id]),
+        rows_project($merged.past.rows,fn($row)=[$row.kind,$row.id])))) then
+    -- The native table sees the same row keys. Advance the new cursor here.
+    one_list_more("past",true)
+  end
+  return true
+end

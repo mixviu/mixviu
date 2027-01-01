@@ -231,6 +231,7 @@ pub const KINDS: &[&str] = &[
     "image-view",
     "image-fill",
     "image-canvas",
+    "video",
     "macro-window",
     "swatches",
     "composition",
@@ -282,22 +283,23 @@ impl Widget {
     pub fn decode(value: &Value) -> Result<Self, String> {
         // Scene numbers deliberately resolve as f64. Typed native payloads
         // (RGBA bytes, IDs and pixel extents) still require integral JSON.
-        let value = native_numbers(value);
+        let mut value = native_numbers(value);
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| format!("widget missing {name}"))
         };
-        let mut widget = Self::new(
-            field("id")?,
-            field("kind")?,
-            field("label")?,
-            value["initial"].clone(),
-        );
-        widget.properties = value
-            .get("properties")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let id = field("id")?.to_owned();
+        let kind = field("kind")?.to_owned();
+        let label = field("label")?.to_owned();
+        let object = value.as_object_mut().expect("widget fields are named");
+        let widget = Self {
+            id,
+            kind,
+            label,
+            initial: object.remove("initial").unwrap_or(Value::Null),
+            properties: object.remove("properties").unwrap_or_else(|| json!({})),
+        };
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }
@@ -773,8 +775,9 @@ impl Widget {
             "file-previews" => return crate::file_previews::validate(value),
             "image-fill" => return crate::image_view::validate_fill(value),
             "image-canvas" => return crate::image_view::validate_canvas(value),
+            "video" => return crate::video::play::validate(value),
             "composition" => return crate::composition::validate(value),
-            "tree-table" => return crate::tree_table::validate(value),
+            "tree-table" => return crate::tree_table::validate_style(value, &self.properties),
             "terminal" => return crate::terminal::view::validate(value),
             "icon" => {
                 value["name"]
@@ -996,6 +999,9 @@ impl Widget {
         if self.kind == "image-canvas" {
             return vec!["pan", "zoom", "pick", "gesture", "viewport"];
         }
+        if self.kind == "video" {
+            return crate::video::play::ACTIONS.to_vec();
+        }
         if self.kind == "network-map" {
             return vec!["set", "node", "edge", "inspect"];
         }
@@ -1160,6 +1166,9 @@ impl Widget {
         if self.kind == "image-canvas" {
             return crate::image_view::admit_canvas(self.value(model), action, value);
         }
+        if self.kind == "video" {
+            return crate::video::play::admit(self.value(model), action, value);
+        }
         if self.kind == "dashboard" {
             return crate::dashboard::admit(self.value(model), action, value);
         }
@@ -1186,7 +1195,7 @@ impl Widget {
             return crate::rich::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "tree-table" && action != "set" {
-            return crate::tree_table::admit(self.value(model), action, value);
+            return crate::tree_table::admit(self.value(model), &self.properties, action, value);
         }
         if action == "activate" && self.kind == "icon" && self.value(model)["enabled"] != true {
             return Err("DISABLED".into());
@@ -1637,10 +1646,17 @@ pub struct Widgets {
     visible_compositions: BTreeSet<String>,
     terminals: crate::terminal::sessions::Sessions,
     terminal_views: crate::terminal::view::Views,
+    videos: crate::video::play::Videos,
 }
 impl Widgets {
     pub fn set_terminals(&mut self, terminals: crate::terminal::sessions::Sessions) {
         self.terminals = terminals;
+    }
+    pub fn set_videos(&mut self, videos: crate::video::play::Videos) {
+        self.videos = videos;
+    }
+    pub(crate) fn videos(&self) -> &crate::video::play::Videos {
+        &self.videos
     }
     pub fn set_rasters(&mut self, rasters: crate::raster::Rasters) {
         self.rasters = Some(rasters);
@@ -1682,6 +1698,7 @@ impl Widgets {
         self.dialogs.begin_frame();
         self.visible_compositions.clear();
         self.terminal_views.begin_frame();
+        self.videos.begin_frame();
         self.geometry.clear();
         self.text_input_active = false;
         self.focus_error = None;
@@ -1766,6 +1783,7 @@ impl Widgets {
         self.compositions
             .retain(|id, _| self.visible_compositions.contains(id));
         self.terminal_views.finish_frame();
+        self.videos.finish_frame();
         self.images.finish();
         if let Some(images) = &mut self.canvases {
             images.finish();
@@ -2146,6 +2164,7 @@ impl Widgets {
                 images.set_rasters(self.rasters.clone());
                 images.draw_canvas(ui, id, value, events)
             }
+            "video" => self.videos.draw(ui, id, value, &mut self.geometry, events),
             "composition" => {
                 self.visible_compositions.insert(id.into());
                 let rasters = self.rasters.clone().unwrap_or_default();

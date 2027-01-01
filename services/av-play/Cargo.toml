@@ -1,0 +1,21 @@
+[package]
+name = "av-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap.workspace = true
+libc.workspace = true
+logging = { path = "../../libraries/logging" }
+media-out = { path = "../../libraries/media/out" }
+media-play = { path = "../../libraries/media/play" }
+media-play-wire = { path = "../../libraries/media/play-wire" }
+
+[dev-dependencies]
+media-webm = { path = "../../libraries/media/webm" }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

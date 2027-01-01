@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$kinds=require("item-kinds.mix")
+$key=require("item-key.mix")
+$chat_view=require("chat-view.mix")
+$mail_kind=require("kind-mail.mix")
+
+-- The current query orders Email IDs, some of which have a Chat summary.
+-- This adapter translates that wire format into explicit kinds.
+fn rows($account,$mixed,$mail,$date,$items=nil)
+  if $items!=nil then return blended_rows($account,$items,$mail,$date) end
+  if $mixed==nil then return $mail end
+  $by_key={}
+  for $row in $mail $by_key[$row.key]=$row end
+  $out=[]
+  for $id in $mixed.ids
+    $chat=$mixed.chats[$id]
+    if $chat!=nil then
+      push($out,$kinds.row($account,"chat",{id:$chat.id,data:$chat,date:$date($chat.startedAt ?? $chat.newestAt)}))
+    else
+      $mail_row=$by_key[$key.make($account,"mail",$id)]
+      if $mail_row!=nil then push($out,$mail_row) end
+    end
+  end
+  return $out
+end
+fn blended_rows($account,$items,$mail,$date)
+  $mail_by_key={}
+  for $row in $mail $mail_by_key[$row.key]=$row end
+  $out=[]
+  for $summary in $items
+    if not $kinds.supported($summary.kind) then continue end
+    if $summary.kind=="mail" then
+      $row=$mail_by_key[$key.make($account,"mail",$summary.id)]
+      if $row!=nil and $summary.held!=nil then $row=$mail_kind.held_row($row,$summary) end
+      if $row!=nil then push($out,with_side($row,$summary)) end
+    else
+      if $summary.kind=="chat" then $summary.date=$date($summary.data.startedAt ?? $summary.data.newestAt) end
+      push($out,with_side($kinds.row($account,$summary.kind,$summary),$summary))
+    end
+  end
+  return $out
+end
+fn with_side($row,$summary)
+  return if $summary.side==nil then $row else merge($row,{side:$summary.side,at:$summary.at,id:$summary.id}) end
+end
+fn summary($account,$items,$item_key)
+  return filter($items ?? [],fn($item)=$key.make($account,$item.kind,$item.id,$item.occurrence)==$item_key)[0]
+end
+fn public_page($account,$page)
+  if $page.one_list!=nil then return public_one_list($account,$page) end
+  $mail=map($page.emails ?? [],fn($item)=public_item($account,"mail",$item))
+  $mail_by_id={}
+  for $item in $mail $mail_by_id[$item.id]=$item end
+  $mixed=$page.mixed
+  $chats=$chat_view.public_rows($account,$mixed)
+  $items=$page.items
+  if $items!=nil then
+    $rows=[]
+    $chats=[]
+    for $item in $items
+      if $item.kind=="mail" then $row=$mail_by_id[$item.id]
+      elif $item.kind=="chat" then
+        $row=$chat_view.public_row($account,$item.data)
+        push($chats,$row)
+      elif $kinds.supported($item.kind) then $row=public_item($account,$item.kind,$item)
+      else continue end
+      if $row!=nil then push($rows,$row) end
+    end
+  elif $mixed!=nil then
+    $rows=[]
+    for $id in $mixed.ids
+      $chat=$mixed.chats[$id]
+      $row=if $chat!=nil then $chat_view.public_row($account,$chat) else $mail_by_id[$id] end
+      if $row!=nil then push($rows,$row) end
+    end
+  else $rows=$mail end
+  $out=merge(delete(delete($page,"mixed"),"items"),{emails:$mail,rows:$rows})
+  if $mixed!=nil or len($chats)>0 then $out.chats=$chats end
+  return $out
+end
+fn public_one_list($account,$page)
+  $out=$page.one_list
+  $out.rows=[]
+  $out.total=0
+  $has_total=false
+  for $side in ["ahead","past"]
+    $body=$out[$side]
+    if $body==nil then continue end
+    $rows=map($body.rows,fn($row)=public_one_row($account,$row,$side))
+    $out[$side].rows=$rows
+    $out.rows=concat($out.rows,$rows)
+    if $body.total!=nil then
+      $has_total=true
+      $out.total=$out.total+$body.total
+    end
+  end
+  if not $has_total then $out=delete($out,"total") end
+  $out.offset=0
+  $out.emails=map($page.emails ?? [],fn($row)=public_item($account,"mail",$row))
+  $out.chats=map(filter($out.rows,fn($row)=$row.kind=="chat"),fn($row)=$chat_view.public_row($account,merge($row,{kind:$row.chatKind})))
+  return $out
+end
+fn public_one_row($account,$row,$side)
+  $out=public_item($account,$row.kind,merge($row,{side:$side}))
+  if $row.kind=="event" and $row.start.zone!=nil then $out.zone=$row.start.zone end
+  return $out
+end
+fn public_item($account,$kind,$item)
+  return merge($item,{kind:$kind,key:$key.make($account,$kind,$item.id,$item.occurrence)})
+end
+fn focus_index($rows,$key)
+  if $key==nil then return nil end
+  $index=index_of(rows_project($rows,fn($r)=$r.key),$key)
+  return if $index<0 then nil else $index end
+end

@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$key=require("item-key.mix")
+$kinds=require("item-kinds.mix")
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+$mail=$key.make("one","mail","same")
+$chat=$key.make("one","chat","same")
+equal($kinds.open($mail),{reader:"mail",command:"email.open",args:{account:"one",id:"same"}})
+equal($kinds.open($chat),{reader:"chat",command:"email.chat.open",args:{account:"one",id:"same"}})
+equal($kinds.open($key.make("two","mail","same")).args.account,"two")
+equal($kinds.open($key.make("one","other","same")),nil)
+equal($kinds.affected("mail",{state:{Email:"new"}}),{rows:"page",open:nil})
+equal($kinds.affected("mail",{state:{ContactCard:"new"}}),nil)
+equal($kinds.affected("chat",{account:"two",chatId:"same"}),{rows:[$key.make("two","chat","same")],open:$key.make("two","chat","same")})
+for $kind in ["mail","chat"]
+  equal(all($kinds.catalogue($kind),fn($a)=$a.label!="" and $a.icon!="" and type($a.undo)=="bool"),true)
+end
+$event=$key.make("one","event","same","2027-01-08")
+$next=$key.make("one","event","same","2027-01-15")
+equal($kinds.affected("event",{account:"one",kind:"event",id:"same",occurrence:"2027-01-08",visible:[$event,$next,$mail],open:$next}),{rows:[$event],open:nil})
+equal($kinds.affected("event",{account:"one",kind:"event",id:"same",visible:[$event,$next,$mail],open:$next}),{rows:[$event,$next],open:$next})

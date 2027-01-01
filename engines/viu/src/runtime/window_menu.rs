@@ -394,6 +394,7 @@ pub(super) fn drive(
     state: &Shared,
     comp: &str,
     args: &Value,
+    driver: &str,
 ) -> Result<(Value, Option<Outgoing>), Refusal> {
     let mut shared = state.lock().unwrap();
     let popup = shared.window_menu.as_ref().ok_or((
@@ -483,7 +484,9 @@ pub(super) fn drive(
                         "Open the submenu and pick an enabled action.",
                     ))?,
             );
-            if matches!(outgoing, Some(Outgoing::PickApp(..))) {
+            if let Some(Outgoing::PickApp(_, args)) = &mut outgoing {
+                // The app must not take a program's pick for the person's.
+                args["driver"] = json!(driver);
                 return Ok((json!({"open":false}), outgoing));
             }
         }
@@ -872,9 +875,10 @@ mod tests {
             &state,
             "comp",
             &json!({"op":"pick","serial":1,"path":["Keep above"]}),
+            "local:agent",
         );
         assert!(matches!(error, Err(STALE)));
-        let (list, _) = drive(&state, "comp", &json!({"op":"list"})).unwrap();
+        let (list, _) = drive(&state, "comp", &json!({"op":"list"}), "local:agent").unwrap();
         assert_eq!(list["serial"], 2);
         assert_eq!(list["target"]["generation"], 4);
         assert_eq!(
@@ -898,7 +902,7 @@ mod tests {
                     let args: Value = serde_json::from_str(&request.body).unwrap();
                     assert_eq!(
                         args,
-                        json!({"command":"file.open","id":7,"generation":3,"menu_serial":1})
+                        json!({"command":"file.open","id":7,"generation":3,"menu_serial":1,"driver":"local:agent"})
                     );
                     if accepted {
                         // This time the window has been replaced in the compositor.

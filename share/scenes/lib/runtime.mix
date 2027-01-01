@@ -51,6 +51,19 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+fn launch($ctx, $apps, $id)
+  $args = {id: $id}
+  try
+    $out = call($ctx.host, $ctx.host .. ".launch.token", {})
+    if $out.ok and type($out.value) == "map" and type($out.value.token) == "string" then
+      $args.activation_token = $out.value.token
+    end
+  catch $e
+    -- Focus is optional even when the host connection fails.
+  end
+  return call($apps, "apps.launch", $args)
+end
+
 -- Only the panel requests the second-line switches. All scenes share the
 -- existing time topic and read on startup, on its events and when arrived().
 $CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
