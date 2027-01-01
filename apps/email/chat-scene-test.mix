@@ -4,6 +4,10 @@
 include "scene-test-fixture.mix"
 
 connect_mail_fixture()
+$cap="https://mixviu.ai/jmap/chat"
+$wire_sessions.a.raw.capabilities[$cap]={version:1}
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true,people:false}
+
 $slot=$chat.key("a","chat-a")
 $chat_state.active=$slot
 $chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
