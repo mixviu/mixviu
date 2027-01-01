@@ -76,6 +76,14 @@ pub struct Notice {
     /// behaviour as `$event.generation`.
     pub generation: u64,
 }
+/// A name that only this process gives a notice: what it says of its own
+/// connection, timers, jobs, windows and session. The app can't tell a Bus
+/// message of that name from the real one, so none is let in.
+fn is_own_notice(name: &str) -> bool {
+    name.starts_with("viu.")
+        || matches!(name, "bus.overflow" | "bus.hint.completed")
+        || mix::is_own_event(name)
+}
 type SharedClient = tokio::sync::watch::Sender<Option<Arc<SupervisedClient>>>;
 fn passive_frame_stats(
     contexts: &Mutex<BTreeMap<String, egui::Context>>,
@@ -496,6 +504,7 @@ impl Endpoint {
                     if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
                         let mut headers = command.headers;
                         let notice = headers.get("topic").cloned().unwrap_or(command.command);
+                        if is_own_notice(&notice) { continue; }
                         headers.insert("type".into(), "event".into());
                         headers.remove("id");
                         headers.insert("from".into(), command.from);
@@ -1123,6 +1132,83 @@ mod tests {
             assert!(!notice.headers.contains_key("id"));
             assert!(endpoint.requests.try_recv().is_err());
         }
+        caller.close().await;
+    }
+
+    #[tokio::test]
+    async fn no_client_can_send_a_notice_of_the_apps_own() {
+        use ::bus::native_client::NodedClient;
+
+        let broker = test_broker::Broker::start();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        let next = async || {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Some(notice) => break notice,
+                        None => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        };
+        // The real one arrives.
+        assert_eq!(next().await.command, "bus.connected");
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        let send = async |headers: &[(&str, &str)], n: usize| {
+            let mut event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_body(&json!({ "n": n }).to_string());
+            for (name, value) in headers {
+                event.set(name, value);
+            }
+            caller.send_raw(&event).await.unwrap();
+        };
+        for (n, name) in [
+            "bus.connected",
+            "bus.disconnected",
+            "bus.overflow",
+            "bus.hint.completed",
+            "timer.tick",
+            "proc.line",
+            "fs.changed",
+            "viu.timer",
+            "viu.session",
+            "viu.job.completed",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            send(&[("command", name)], n).await;
+            send(&[("command", "article.changed"), ("topic", name)], n).await;
+            // One sender's events keep their order: the next to arrive is
+            // this one, or a forged one got in.
+            send(&[("command", "article.changed")], n).await;
+            let notice = next().await;
+            assert_eq!(
+                (notice.command.as_str(), &notice.args["n"]),
+                ("article.changed", &json!(n)),
+                "{name}"
+            );
+        }
+        // Word of lost records keeps the name of its topic.
+        let marker = [
+            ("command", "timer.tick"),
+            ("topic", "article.news"),
+            ("gap", "true"),
+        ];
+        send(&marker, 0).await;
+        let notice = next().await;
+        assert_eq!(notice.command, "article.news");
+        assert_eq!(notice.headers["gap"], "true");
         caller.close().await;
     }
 

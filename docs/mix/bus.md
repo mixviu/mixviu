@@ -917,7 +917,9 @@ of them comes over the Bus, its handler never runs: a request gets
 `UNKNOWN_COMMAND` (`rc 10`) and an ordinary event is dropped. `HELP` does not
 list these names. A [drop marker](#lost-records-on-busgap) still reaches
 `on bus.gap`, or else `topic.*`. Give a topic or command of your own another
-name.
+name. An app that `viu` runs drops events with these names too, whether as
+command or as topic, and with `bus.overflow`, `bus.hint.completed` and every
+name that begins with `viu.`.
 
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):
