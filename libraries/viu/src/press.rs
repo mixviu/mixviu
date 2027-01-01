@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pointer ownership for the two scene hosts. Record the paint tree only on
-//! button edges. Keyboard and accessibility activation stay with egui.
+//! button edges or while a press is held. Keyboard and accessibility stay with egui.
 use egui::{Id, LayerId, PointerButton, Pos2, Rect, Ui};
 use scene::Node;
 use std::collections::HashMap;
@@ -81,6 +81,14 @@ impl<T: Clone> Presses<T> {
     pub fn begin(&mut self, ui: &Ui) {
         use PointerButton::{Primary, Secondary};
         ui.input(|i| {
+            for (slot, button) in self.held.iter_mut().zip([Primary, Secondary]) {
+                if slot.is_some()
+                    && !i.pointer.button_down(button)
+                    && !i.pointer.button_released(button)
+                {
+                    *slot = None;
+                }
+            }
             for event in &i.events {
                 if let egui::Event::PointerButton {
                     pos,
@@ -115,7 +123,7 @@ impl<T: Clone> Presses<T> {
     }
 
     pub fn active(&self) -> bool {
-        !self.edges.is_empty()
+        !self.edges.is_empty() || self.held != [None; 2]
     }
 
     /// Hosts visit parents before children. The inline host fills in the
@@ -207,6 +215,20 @@ impl<T: Clone> Presses<T> {
 
     pub fn finish(&mut self, ui: &Ui) -> Vec<Activation<T>> {
         if !self.active() {
+            return Vec::new();
+        }
+        // A missing frame ends the instance's lifetime. Reusing its item
+        // ID later must not revive a press, even at the same position.
+        for slot in &mut self.held {
+            if let Some(id) = *slot
+                && !self.hits.iter().any(|hit| hit.id == id)
+            {
+                *slot = None;
+            }
+        }
+        if self.edges.is_empty() {
+            self.hits.clear();
+            self.bars.clear();
             return Vec::new();
         }
         let layers = ui
