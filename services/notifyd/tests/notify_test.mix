@@ -76,6 +76,14 @@ $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)
 $s = $a.state
 check("first id is 1", $a.record.id == 1)
 check("app defaults to source", $a.record.app == "claude@vt4")
+-- The card has one line for the app name and for a button.
+$wide = $n.add($n.new_state(), {summary: "x", app: " Files\nsecond\r\n\tline\u{2028}end ", actions: [{id: "a", label: "Keep\nthis\u{7}file"}, {id: "b", label: "Don't ask"}]}, 1, $T).record
+check("line breaks in the app name become one space", $wide.app == "Files second line end")
+check("line breaks in a label become one space", $wide.actions[0].label == "Keep this file" and $wide.actions[1].label == "Don't ask")
+check("an app name from the source is one line too", $n.add($n.new_state(), {summary: "x", source: "a\nb"}, 1, $T).record.app == "a b")
+check("an app name of only line breaks falls back to the source", $n.add($n.new_state(), {summary: "x", app: "\n \n", source: "job"}, 1, $T).record.app == "job")
+check("the source itself is kept as sent", $n.add($n.new_state(), {summary: "x", source: "a\nb"}, 1, $T).record.source == "a\nb")
+refuses("a label of only line breaks", "USAGE", fn() = $n.add($n.new_state(), {summary: "x", actions: [{id: "a", label: "\n\n"}]}, 1, $T))
 $b = $n.add($s, {summary: "Is this okay?", actions: $yes_no, timeout_ms: 5000}, 100, $T)
 $s = $b.state
 check("deadline is now + timeout", $b.record.deadline_t == 105)
