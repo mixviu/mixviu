@@ -2,7 +2,7 @@
 -- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
 -- lint: globals wire_sessions item_open_key wire_start form_open
--- lint: globals item_is_held wire_receipt
+-- lint: globals item_is_held wire_receipt held_refusal
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
@@ -53,13 +53,13 @@ fn selection_allows($scope,$id)
 end
 fn selection_check($scope,$action)
   if $action=="mail.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then return {rc:0,body:{notice:selection_read_only_notice($scope)}} end
+  if $scope.counts.held!=nil then return held_refusal() end
   if $scope.mixed and not selection_allows($scope,$action) then
     return {rc:10,body:{error_code:"MIXED_SELECTION",message:"This action is unavailable for the selected kinds. Select only emails or choose a shared action."}}
   end
   if ($scope.counts.event ?? 0)>0 and not selection_allows($scope,$action) then
     return {rc:10,body:{error_code:"READ_ONLY",message:"Events are read-only here. Select an email for this action."}}
   end
-  if $scope.counts.held!=nil then return {rc:10,body:{error_code:"HELD",message:"Open the held email for Stop or Change time."}} end
   return {rc:0,body:{}}
 end
 fn selection_set_notice($notice)
@@ -112,7 +112,9 @@ fn selection_act($action,$keys=nil)
     $target=selection_targets($active,$keys)
     if $check.body.notice!=nil then
       $status=$check.body.notice
-      if len($target.ids)==0 then return {rc:10,body:{error_code:"READ_ONLY",message:$status.." Select an email to delete."}} end
+      if len($target.ids)==0 then
+        return if $scope.counts.held!=nil then held_refusal() else {rc:10,body:{error_code:"READ_ONLY",message:$status.." Select an email to delete."}} end
+      end
       $out=selection_apply($active,$target.ids,$action)
       if $out.rc==0 then $out.body.notice=$status end
       return $out

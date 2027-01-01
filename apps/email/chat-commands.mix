@@ -5,6 +5,11 @@
 -- lint: globals chat_owner_new chat_owner_open chat_owner_pane chat_owner_membership chat_owner_update item_open_key
 $chat_targets=require("item-arguments.mix")
 $chat_target_kinds=require("item-kinds.mix")
+$chat_target_shape=require("chat-shape.mix")
+
+fn chat_file_index($index,$files)
+  return type($index)=="number" and $index>=0 and $index<len($files ?? []) and floor($index)==$index
+end
 
 fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
@@ -21,7 +26,7 @@ fn chat_owner_command($command,$args)
   if $command=="email.list.show" then return surface_list_show($args.show) end
   if $command=="email.chat.new" then return chat_owner_new($args) end
   if $command=="email.chat.open" then
-    if type($args.id)!="string" or $args.id=="" or byte_length($args.id)>255 then return wire_refuse("INVALID_ARGUMENT","Supply a chat ID.") end
+    if not $chat_target_shape.id_ok($args.id) then return wire_refuse("INVALID_ARGUMENT","Supply a chat ID.") end
     if $args.matchSeq!=nil and (type($args.matchSeq)!="number" or $args.matchSeq<1 or floor($args.matchSeq)!=$args.matchSeq) then
       return wire_refuse("INVALID_ARGUMENT","The match sequence must be a positive integer.")
     end
@@ -55,12 +60,12 @@ fn chat_owner_command($command,$args)
       if len($args.paths)+len($pane.files)>10 then return wire_refuse("INVALID_ARGUMENT","A line can have up to 10 files.") end
       chat_owner_update({kind:"add_files",paths:$args.paths})
     elif $command=="email.chat.detach" then
-      $file=if type($args.index)=="number" then $pane.files[$args.index] else nil end
-      if $file==nil then return wire_refuse("INVALID_ARGUMENT","Supply index, counted from 0 in the unsent files.") end
+      if not chat_file_index($args.index,$pane.files) then return wire_refuse("INVALID_ARGUMENT","Supply index, counted from 0 in the unsent files.") end
+      $file=$pane.files[$args.index]
       chat_owner_update({kind:"remove_file",id:$file.id})
     else
       $line=filter($pane.lines,fn($line)=$line.seq==$args.seq)[0]
-      if $line==nil or type($args.index)!="number" or ($line.files ?? [])[$args.index]==nil then
+      if $line==nil or not chat_file_index($args.index,$line.files) then
         return wire_refuse("INVALID_ARGUMENT","Supply seq, a line in the open chat, and index, counted from 0 in its files.")
       end
       if $args.dir!=nil and (type($args.dir)!="string" or not starts_with($args.dir,"/")) then return wire_refuse("INVALID_ARGUMENT","dir must be an absolute path.") end

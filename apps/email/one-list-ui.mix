@@ -5,7 +5,7 @@ fn chat_switch_visible()
   return $box!="" and $box==$chat_view.inbox($boxes) and (one_list_show_available() or $chat_view.availability($wire_sessions[$active]).read)
 end
 fn one_list_show_available()
-  return ($box!="" and $box==$chat_view.inbox($boxes) and $mail_sort.column=="date" and
+  return ($box!="" and $box==$chat_view.inbox($boxes) and $mail_sort.column=="date" and $mail_sort.order!="ascending" and
     require("one-list-wire.mix").support($wire_sessions[$active])!=nil)
 end
 fn one_list_switch_model($data)

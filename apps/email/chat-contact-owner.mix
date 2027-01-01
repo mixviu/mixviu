@@ -54,6 +54,7 @@ fn chat_contacts_saved($job,$answer)
   global $chat_contact_jobs,$status
   if $chat_contact_jobs[$job.args.key]!=$job.args.ticket then return end
   $chat_contact_jobs=delete($chat_contact_jobs,$job.args.key)
+  if wire_entry($job.account)==nil then return end
   if $answer.rc!=0 then
     $status="Couldn’t save the contact."
     return

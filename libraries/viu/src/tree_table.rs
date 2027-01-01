@@ -475,6 +475,22 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_inline_fields_use_the_cell_byte_limit() {
+        let mut value = json!({
+            "key":"messages","columns":[{"id":"title","label":"Title"}],
+            "rows":[{"key":"now","divider":"Now"},{"key":"more","action":"ahead","label":"More"}]
+        });
+        let props = json!({"style":"gold"});
+        for (row, field) in [(0, "divider"), (1, "action"), (1, "label")] {
+            value["rows"][row][field] = json!("é".repeat(2048));
+            validate_style(&value, &props).unwrap();
+            value["rows"][row][field] = json!("é".repeat(2049));
+            assert!(validate_style(&value, &props).is_err(), "{field}");
+            value["rows"][row][field] = json!("short");
+        }
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -1310,10 +1326,14 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
         if row.get("divider").is_some() || row.get("action").is_some() {
             let divider = row["divider"]
                 .as_str()
-                .is_some_and(|label| !label.is_empty())
+                .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
                 && row.as_object().is_some_and(|row| row.len() == 2);
-            let action = row["action"].as_str().is_some_and(|id| !id.is_empty())
-                && row["label"].as_str().is_some_and(|label| !label.is_empty())
+            let action = row["action"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id.len() <= 4096)
+                && row["label"]
+                    .as_str()
+                    .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
                 && row.as_object().is_some_and(|row| row.len() == 3);
             if !gold || !(divider || action) {
                 return Err("use an item with cells, or in a Gold table use {key, divider} or {key, action, label}".into());
