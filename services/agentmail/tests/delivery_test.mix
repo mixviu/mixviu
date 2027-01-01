@@ -39,6 +39,12 @@ fn answer($name,$a)
     return {created:$ids,newState:"next"}
   end
   if $name == "Email/get" then
+    if $mode == "pending" then return {list:[{id:"draft",mailboxIds:{d:true}}],state:"fence"} end
+    if $mode == "canceled" then return {list:[],notFound:["draft"]} end
+    if $mode == "held" then
+      check("look up keywords by email id",contains($a.properties,"keywords") and deep_eq($a.ids,["draft","limited"]))
+      return {list:[{id:"draft",keywords:{}},{id:"limited",keywords:{"mixviu-agentmail-limited":true}}]}
+    end
     if len($a.ids) == 0 then return {list:[],state:"fence"} end
     if $a.fetchTextBodyValues then
       push($bodies,$a.ids)
@@ -57,6 +63,10 @@ fn answer($name,$a)
     return {list:map($a.ids,fn($id) = decision($id))}
   end
   if $name == "Item/query" then
+    if $mode == "held" then
+      $row = {kind:"mail",id:"draft",held:{id:"sub"},title:"hello",who:[{email:$ann}],at:123,preview:"private"}
+      return {ahead:{rows:[$row,merge($row,{id:"limited",held:{id:"other"}})]}}
+    end
     -- Item/query rewrites kind and retains chatKind, with peer/members and
     -- who from page.rs. Time is the row's integer sort timestamp.
     $row = {id:"a",kind:"mail",at:1735689600000,title:"subject",who:[{email:$ann}],unread:true,preview:"hi",attachments:[]}
@@ -119,7 +129,16 @@ fn answer($name,$a)
     if $a.destroy != nil then return {destroyed:$a.destroy} end
     return {created:{a:{id:"draft"}}}
   end
+  if $name == "EmailSubmission/query" then
+    check("query by email",deep_eq($a.filter.emailIds,["draft"]))
+    return {ids:if $mode == "never" then [] else ["sub"] end}
+  end
   if $name == "EmailSubmission/set" then
+    if $a.update != nil then
+      check("cancel submission",deep_eq($a.update,{sub:{undoStatus:"canceled"}}))
+      if $mode == "final" then return {notUpdated:{sub:{type:"cannotUnsend",undoStatus:"final"}}} end
+      return {updated:{sub:{undoStatus:"canceled"}}}
+    end
     if $mode == "contacts" then
       return {notCreated:{a:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
     end
@@ -417,4 +436,25 @@ $next = $M.fresh_mail($box,scan_state($copies),$book,false,$copies.items,$copies
 $wake = $R.next_wake([$ann],$me,$next.items,$limits,[$ann],$plan.recent)
 check("the next batch finds a genuine person mail after copies",
   deep_eq($bodies,[["new"]]) and $wake.lines[0].mail == "new" and $wake.lines[0].person)
+$mode = "held"
+$rows = $M.read_item($box,{side:"ahead"},[]).value.rows
+check("ahead shows only safe fields",deep_eq($rows,[{key:"mail:draft",at:123,title:"hello",who:[{email:$ann}]},{key:"mail:limited",at:123}]))
+$stop = {act:"mail.stop",key:"mail:draft"}
+check("stop without contacts",$R.validate_tool("do",$stop) and $R.permission($stop.act,[],[],[],false) == nil)
+check("limited cannot stop",$R.permission($stop.act,[],[],[],true) == "STRANGER")
+check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$stop.key) and not $R.confirming({unconfirmed:{g:{email:"other"}}},$stop.key))
+for $mode_name in ["pending","canceled","final","never"]
+  $mode = $mode_name
+  $calls = []
+  $result = $M.perform($box,$stop,{})
+  if $mode == "pending" then
+    check("stop before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
+  elif $mode == "canceled" then
+    check("stop again",$result.stopped and len($calls) == 3)
+  elif $mode == "final" then
+    check("gone out",$result.refused == "cannotUnsend" and len($calls) == 2)
+  else
+    check("never held",$result.refused == "notHeld" and len($calls) == 1)
+  end
+end
 print("delivery and fault fixtures passed")

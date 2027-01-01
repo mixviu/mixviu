@@ -1195,6 +1195,10 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     refuse("NO_TURN","Wait for a mailbox turn before writing.")
     return
   end
+  if $b.act == "mail.stop" and not $R.exposed($a) and $R.confirming($a,$b.key) then
+    refuse("REFUSED","Agentmail is still confirming this mail.")
+    return
+  end
   if not $R.same_mail_sent($a.sent[$turn],$b) and $R.mail_attempt_blocked($a,$b) then
     $earlier = settle_submission($address,$box,hash_sha256($goal),true)
     if $earlier.pending then
@@ -1235,7 +1239,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   end
   try
     $dest = $M.destination($box, $b)
-    $contacts = current_contacts($address,$deadline)
+    $contacts = if $b.act == "mail.stop" then [] else current_contacts($address,$deadline) end
     $no = $R.permission($b.act, $dest.to, $CONF.persons, $contacts, $R.exposed($a))
   catch $err
     refuse("REFUSED",diagnose($address,$err))
@@ -1243,7 +1247,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   end
   if $no != nil then
     $why = {CONTACTS: $R.CONTACTS,
-      STRANGER: "From now on write only to persons and make no calendar changes.",
+      STRANGER: "Write only to persons. A limited session cannot stop mail or change the calendar.",
       UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered."}
     refuse($no, $why[$no])
     return
@@ -1313,7 +1317,8 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
       refuse("CONTACTS",$R.CONTACTS)
       return
     end
-    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $why)
+    $messages = {cannotUnsend:"This mail has already gone out.",notHeld:"There is no held mail with this key."}
+    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $messages[$r.refused] ?? $why)
     return
   end
   $S.a[$address].sent[$turn].by[$goal].sent = true

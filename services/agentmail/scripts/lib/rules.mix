@@ -471,7 +471,7 @@ fn targets($chat)
 end
 
 fn permission($act, $to, $persons, $contacts, $restricted)
-  if contains(["event.add","event.remove"], $act) then return if $restricted then "STRANGER" else nil end end
+  if starts_with($act,"event.") or $act == "mail.stop" then return if $restricted then "STRANGER" else nil end end
   if $act == "mail.reply" and len($to) == 0 then return "UNVERIFIED" end
   if len($to) == 0 or any($to, fn($p) = not _address($p) or not is_person($contacts, $p)) then return "CONTACTS" end
   if $restricted and len(missing($to, $persons)) > 0 then return "STRANGER" end
@@ -540,6 +540,10 @@ fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@
 fn list_row($row, $trusted)
   $key = $row.kind .. ":" .. $row.id
   if not contains(["mail","chat","event"], $row.kind) then return {key: $key, kind: $row.kind, at: $row.at} end
+  if $row.kind == "mail" and $row.held != nil then
+    if $trusted[$row.id] != true then return {key:$key,at:$row.at} end
+    return {key:$key,at:$row.at,title:$row.title,who:$row.who}
+  end
   if $row.kind == "mail" and $trusted[$row.id] != true then
     $from = if len($row.who ?? []) > 0 then $row.who[0].email else nil end
     if plain_address($from) then
@@ -612,11 +616,11 @@ fn validate_tool($name, $b, $now = nil)
     end
     _only($b, ["act","to","subject","text","at"])
     if $b.to == nil or type($b.subject) != "string" or re_match($b.subject, '[\r\n\x00]') then _usage("give to and a single-line subject") end
-  elif $b.act == "mail.reply" or $b.act == "event.remove" then
-    $mail = $b.act == "mail.reply"
-    _only($b, if $mail then ["act","key","text"] else ["act","key"] end)
+  elif contains(["mail.reply","mail.stop","event.remove"],$b.act) then
+    $mail = $b.act != "event.remove"
+    _only($b, if $b.act == "mail.reply" then ["act","key","text"] else ["act","key"] end)
     if not _need($b.key) or not re_match($b.key, if $mail then '^mail:[^:\s]+$' else '^event:[^:\s]+$' end) then _usage("wrong key") end
-    if not $mail then return true end
+    if $b.act != "mail.reply" then return true end
   elif $b.act == "event.add" then
     _only($b, ["act","title","start","end"])
     if not _need($b.title) or re_match($b.title, '[\r\n\x00]') then _usage("give a single-line title") end
@@ -644,6 +648,7 @@ fn page_args($b)
 end
 
 fn goal($b)
+  if $b.act == "mail.stop" then return "stop " .. $b.key end
   if $b.key != nil then return $b.key end
   if $b.act == "event.add" then return "event " .. json_encode([$b.title,$b.start,$b.end]) end
   if $b.chat != nil then return $b.chat end
@@ -787,6 +792,8 @@ end
 fn mail_attempt_blocked($a,$b)
   return is_mail($b.act) and ($a.unconfirmed ?? {})[hash_sha256(goal($b))] != nil
 end
+
+fn confirming($a,$key) = any(values($a.unconfirmed ?? {}),fn($p) = $p.email == key_id($key))
 
 fn overdue_attempt($attempt,$now) = $attempt.email != nil and $now >= $attempt.at + 900
 
