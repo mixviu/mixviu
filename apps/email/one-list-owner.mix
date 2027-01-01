@@ -28,9 +28,8 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   $args=delete($args,"_item_query")
   $args=delete($args,"_item_refresh")
   $view=contains(["list","refresh-list"],$purpose)
-  $view_filters=$view or $command=="email.search"
-  $person=if $view_filters then $data.person else nil end
-  $choice=if $view_filters then $data.chat_show else nil end
+  $person=if $view then $data.person else nil end
+  $choice=if $view then $data.chat_show else nil end
   $inbox=$wire_chat_view.inbox($data.boxes ?? [])
   $offer=$one_list_wire.support($session)
   if $purpose=="item-page" then
