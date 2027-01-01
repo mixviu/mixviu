@@ -192,6 +192,9 @@ for $attempt in [2,3]
     check("second failure keeps mail pending",deep_eq($retry.retry,{b:2}) and len($retry.errors) == 0)
   else
     check("third failure names the mail",len($retry.pending) == 0 and deep_eq($retry.errors,[{id:"b",why:"Email/get: HTTP_BODY"}]))
+    $saved = json_parse(json_encode($R.mail_checkpoint({given:{}},$retry)))
+    check("the save that drops the mail holds its notice",len($saved.pending) == 0 and deep_eq($saved.lost,{b:"Email/get: HTTP_BODY"}))
+    check("only its own accepted notice clears it",deep_eq($R.lost_told($saved,"fetch/c").lost,$saved.lost) and deep_eq($R.lost_told($saved,"fetch/b").lost,{}))
   end
 end
 for $case in ["size","notFound"]

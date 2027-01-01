@@ -370,9 +370,16 @@ fn pending($ids, $given) = filter(unique($ids), fn($id) = $given["mail:" .. $id]
 
 fn after_marks($lines,$given) = filter($lines,fn($l) = $l.seq > ($given[$l.chat] ?? 0))
 
+-- `lost`: mail given up on, until its notice is accepted.
 fn mail_checkpoint($a,$mail)
+  $lost = $a.lost ?? {}
+  for $error in $mail.errors ?? [] $lost[$error.id] = cause($error.why) end
   return merge($a,{email_state:$mail.state,pending:$mail.pending,mail_contacts:$mail.contact_state,
-    mail_retry:$mail.retry,mail_sweep:$mail.sweep})
+    mail_retry:$mail.retry,mail_sweep:$mail.sweep,lost:$lost})
+end
+fn lost_told($a,$why)
+  if starts_with($why,"fetch/") then $a.lost = delete($a.lost ?? {},slice($why,6)) end
+  return $a
 end
 
 fn oldest($a)

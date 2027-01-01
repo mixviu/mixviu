@@ -229,7 +229,7 @@ fn outcome($address, $op, $deadline = nil)
       if $mail.issue != nil then diagnose($address,$mail.issue) end
       $kept = $R.mail_checkpoint($a,$mail)
       if not deep_eq($a,$kept) then
-        for $key in ["email_state","pending","mail_contacts","mail_retry","mail_sweep"] $S.a[$address][$key] = $kept[$key] end
+        for $key in ["email_state","pending","mail_contacts","mail_retry","mail_sweep","lost"] $S.a[$address][$key] = $kept[$key] end
         save()
       end
       $S.box[$address].mail_changed = $mail.catch_up == true
@@ -238,10 +238,8 @@ fn outcome($address, $op, $deadline = nil)
       $fresh = concat($fresh,$mail.items)
       $left_pending = len($mail.pending) - len($mail.items)
       if len(keys($mail.retry)) > 0 then later(10,"mail-fetch",$address) end
-      for $error in $mail.errors
-        $why = diagnose($address,$error.why)
-        tell($address,"fetch/" .. $error.id,$why .. " left out " .. $error.id,false)
-      end
+      for $error in $mail.errors diagnose($address,$error.why) end
+      tell_lost($address)
     else
       $left_pending = len($a.pending ?? [])
       if $box.verification and not $box.mail_changed and $a.mail_contacts == $S.box[$address].book.state then
@@ -317,6 +315,12 @@ fn tell($address, $why, $text, $remember = true)
   send_notice($key)
 end
 
+-- Kept in the saved state: a restart between the save and the notice tells it again.
+fn tell_lost($address)
+  $lost = $S.a[$address].lost ?? {}
+  for $id in keys($lost) tell($address,"fetch/" .. $id,$lost[$id] .. " left out " .. $id,false) end
+end
+
 fn retry_notices($address)
   for $key in keys($S.notices)
     if $S.notices[$key].address == $address then send_notice($key) end
@@ -353,6 +357,10 @@ on agentmail.tell
     return
   end
   $S.notices = delete($S.notices,$n.key)
+  if $S.a[$n.address] != nil and starts_with($n.why,"fetch/") then
+    $S.a[$n.address] = $R.lost_told($S.a[$n.address],$n.why)
+    save()
+  end
   if $n.remember and $S.a[$n.address] != nil then
     $S.a[$n.address].told = $R.notice_marks($S.a[$n.address].told,$n,$accepted)
     save()
@@ -710,6 +718,7 @@ if is_file($KEPT) then
     $S.a[$address].stranger = $R.exposed($was[$address])
     $S.session[$was[$address].session] = $address
     open($address)
+    tell_lost($address)
   end
 end
 
@@ -728,7 +737,7 @@ fn take_over($address, $session)
   $read_pending = $previous.read_pending ?? {}
   $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? [], limit_told: $previous.limit_told,
-    mail_retry: $previous.mail_retry,
+    mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
     answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
     day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused,
