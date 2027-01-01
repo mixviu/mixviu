@@ -526,7 +526,7 @@ end
 -- A person may have set a new time or edited the event since the try whose answer
 -- is missing. A blind repeat would undo that.
 $LOOK_FIRST = "Nobody confirmed this. Look with read whether it happened. Try again only if it did not and is still wanted."
-fn look_first($act) = contains(["mail.stop","event.change"],$act)
+fn look_first($act) = contains(["mail.stop","event.change","event.remove"],$act)
 
 fn reply_to($e,$own = nil)
   $from = verified($e)

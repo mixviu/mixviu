@@ -206,7 +206,7 @@ $turn.mail_sent[$R.action_payload($first_mail)] = true
 $turn.mail_sent[$R.action_payload($different)] = true
 check("lost reply cannot repeat an already sent payload",$R.same_mail_sent($turn,$again))
 check("a reply to all is another mail",$R.action_payload(merge($again,{all:true})) != $R.action_payload($again) and $R.action_payload(merge($again,{all:false})) == $R.action_payload($again))
-check("no blind repeat of a stop or a change",$R.look_first("mail.stop") and $R.look_first("event.change") and not $R.look_first("event.add") and not $R.look_first("chat.send"))
+check("no blind repeat of a stop or a change",$R.look_first("mail.stop") and $R.look_first("event.change") and $R.look_first("event.remove") and not $R.look_first("event.add") and not $R.look_first("chat.send"))
 check("another subject can be sent",not $R.same_mail_sent($turn,merge($again,{subject:"New subject"})))
 check("another full body can be sent",not $R.same_mail_sent($turn,merge($again,{text:repeat("a",1000) .. "c"})))
 $was = {sent:true,who:"old",payload:$R.action_payload($first_mail)}

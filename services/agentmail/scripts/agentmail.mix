@@ -1260,7 +1260,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
       return
     end
     if $no != nil then
-      $why = {CONTACTS: $R.CONTACTS, STRANGER: "A limited session can write only to persons.",
+      $why = {CONTACTS: $R.CONTACTS, STRANGER: "A limited session can write only to the people you work for.",
         UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered.",
         UNREADABLE: "An address on this mail cannot be read, so nobody was written to. You may reply to the sender alone."}
       refuse(if $no == "UNREADABLE" then "REFUSED" else $no end, $why[$no])

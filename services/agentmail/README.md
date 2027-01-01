@@ -120,12 +120,13 @@ Only qualifying items carry `person: true`.
   The answer gives the mail key and `at`. Maild keeps the draft and files it
   when the mail goes out. The order uses a slot on the day it is placed.
 - `do {act: "mail.stop", key}` cancels a held mail and removes the draft.
-  Wait for confirmation of the order first. If nobody confirms a stop or an
-  `event.change`, the tool doesn't repeat it: the agent looks first, since a
+  Wait for confirmation of the order first. If nobody confirms a stop, an
+  `event.change` or an `event.remove`, the tool doesn't repeat it: the agent looks first, since a
   person may have set a new time or edited the event. If one did so during the
   call, nothing is done and the answer says so.
   Stopping does not restore the slot. If a person stopped the mail first, the
-  draft stays.
+  draft stays. It also stays if the connection breaks between the two steps of
+  a stop.
 - `do {act: "mail.reply", key, text}` answers the verified sender. Add
   `all: true` to copy the original To and Cc recipients, excluding the
   sender, the mailbox's own addresses and duplicates. An unreadable address
