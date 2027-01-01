@@ -109,8 +109,11 @@ fn note_row($n, $app, $armed)
       $i = $i + 1
     end
   end
-  return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
-    labels: $labels, shown: $shown, open: $n.outcome == nil}
+  -- A literal note shows its text as it is, and all of it (the toast does too).
+  $literal = $n.literal == true
+  $text = fn($s) = if $literal then $s else $plain.plain($s) end
+  return {id: to_string($n.id), cells: [$app, $text($n.summary ?? ""), $text($n.body ?? "")],
+    lines: if $literal then 1024 else 3 end, labels: $labels, shown: $shown, open: $n.outcome == nil}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither

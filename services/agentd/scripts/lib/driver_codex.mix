@@ -212,7 +212,7 @@ end
 fn _approval($st, $m, $kind, $title)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = $m.id
-  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  $call = {toolCallId: $m.params.itemId ?? $key, title: $title, kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
     params: {sessionId: $st.thread, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
 end
@@ -266,7 +266,7 @@ fn ingress($st, $line)
     if $m.method == "item/commandExecution/requestApproval" then
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
-      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+      return _approval($st, $m, "edit", "Edit files (this card doesn't show the change)" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
     end
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
   end

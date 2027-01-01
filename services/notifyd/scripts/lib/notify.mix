@@ -8,7 +8,8 @@
 --
 -- State: {schema: 1, seq, records: [record, ...]} oldest first.
 -- Record: {id, summary, body, app, source, actions: [{id, label, confirm?}], thread,
---   request_id, human_only?, urgency, presented, created_at, created_t, deadline_t, outcome}
+--   request_id, human_only?, literal?, urgency, presented, created_at, created_t, deadline_t, outcome}
+-- literal: the text is no markup; a card shows it as it is, and all of it.
 -- Outcome: nil while open, else {kind, action, at, press?}; kind is one of
 --   action (a button; action is its id), dismissed (the human closed it
 --   without choosing), expired (its timeout passed), closed (the sender or
@@ -16,6 +17,7 @@
 
 $SUMMARY_MAX = 120
 $BODY_MAX = 500
+$LITERAL_BODY_MAX = 1200
 $TEXT_MAX = 80
 $ACTIONS_MAX = 4
 $OPEN_ACTIONABLE_MAX = 8
@@ -110,7 +112,8 @@ fn add($state, $args, $now, $now_iso)
   if type($args) != "map" then _usage("the body must be a JSON object") end
   $summary = _text($args, "summary", $SUMMARY_MAX, true)
   if trim($summary) == "" then _usage("summary is required") end
-  $body = _text($args, "body", $BODY_MAX, false)
+  if has_key($args, "literal") and type($args.literal) != "bool" then _usage("literal must be a bool") end
+  $body = _text($args, "body", if $args.literal == true then $LITERAL_BODY_MAX else $BODY_MAX end, false)
   $source = _text($args, "source", $TEXT_MAX, false)
   $app = _text($args, "app", $TEXT_MAX, false)
   if $app == "" then $app = if $source != "" then $source else "MixViu" end end
@@ -150,6 +153,7 @@ fn add($state, $args, $now, $now_iso)
     actions: $actions, thread: $thread, request_id: $request_id, urgency: $urgency, presented: {},
     created_at: $now_iso, created_t: $now, deadline_t: $deadline, outcome: nil}
   if has_key($args, "human_only") then $rec.human_only = $args.human_only end
+  if has_key($args, "literal") then $rec.literal = $args.literal end
   $records = $state.records
   push($records, $rec)
   $state.records = $records
@@ -215,6 +219,7 @@ fn view($r)
     outcome: $r.outcome, read: $r.read ?? ($r.outcome != nil),
     urgency: $r.urgency ?? "normal", presented: $r.presented ?? {}}
   if has_key($r, "human_only") then $record.human_only = $r.human_only end
+  if has_key($r, "literal") then $record.literal = $r.literal end
   return $record
 end
 
@@ -340,6 +345,9 @@ fn restore($text)
   for each $r in $v.records
     if type($r) != "map" or type($r.id) != "number" or type($r.summary) != "string" or type($r.actions) != "list" then
       raise("STATE_INVALID", "state file has a malformed record")
+    end
+    if has_key($r, "literal") and type($r.literal) != "bool" then
+      raise("STATE_INVALID", "record has a malformed literal flag")
     end
     if has_key($r, "human_only") and type($r.human_only) != "bool" then
       raise("STATE_INVALID", "record has a malformed human_only flag")

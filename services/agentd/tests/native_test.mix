@@ -132,6 +132,30 @@ for each $driver in [$dcx, $dcl]
 end
 $alias = $dcx.egress($st0, {id: 10, method: "session/set_config_option", params: {configId: "effort", value: "low"}})
 check("codex: effort alias stores the turn effort and replies with ACP configOptions", $alias.state.effort == "low" and type($alias.inject[0].result.configOptions) == "list")
+-- Allow sends the input back, so a number that decoding changes would run changed.
+fn claude_ask($input)
+  global $dcl
+  return $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, "{\"type\":\"control_request\",\"request_id\":\"p1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"mcp__mix__note\",\"input\":" .. $input .. ",\"tool_use_id\":\"t\"}}")
+end
+for each $input in ["{\"id\":9007199254740993}", "{\"a\":[{\"id\":-9007199254740993}]}", "{\"id\":9007199254740993e0}", "{\"id\":9007199254740993.0}"]
+  $r = claude_ask($input)
+  $said = if len($r.lines) == 1 then json_parse($r.lines[0]).response.response else {} end
+  check("claude: a call with a number that would change is denied, with the reason: " .. $input, len($r.msgs) == 0 and $said.behavior == "deny" and contains(to_string($said.message), "9007199254740993"))
+end
+$tiny = claude_ask("{\"n\":1e-400}")
+check("claude: a number too small to keep is denied too", len($tiny.msgs) == 0 and len($tiny.lines) == 1 and contains($tiny.lines[0], "\"behavior\":\"deny\"") and contains($tiny.lines[0], "1e-400"))
+check("claude: a number that would lose its sign is denied too", all(["-0", "-0.0"], fn($n) = len(claude_ask("{\"n\":" .. $n .. "}").msgs) == 0))
+$edit_ask = $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, json_encode({type: "control_request", request_id: "p2", request: {subtype: "can_use_tool", tool_name: "Edit", input: {file_path: "/w/a", old_string: "x", new_string: "y"}}}))
+check("claude: a request to edit a file shows the change", $edit_ask.msgs[0].params.toolCall.title == "Edit: /w/a\nAlso: {\"new_string\":\"y\",\"old_string\":\"x\"}")
+$bash_ask = $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, json_encode({type: "control_request", request_id: "p3", request: {subtype: "can_use_tool", tool_name: "Bash", input: {command: "ls", run_in_background: true}}}))
+check("claude: a command shows what else goes with it", $bash_ask.msgs[0].params.toolCall.title == "Bash: ls\nAlso: {\"run_in_background\":true}")
+$file_ask = $dcx.ingress($st0, json_encode({method: "item/fileChange/requestApproval", id: 3, params: {itemId: "f", reason: "tidy"}}))
+check("codex: a request to change files says that the change isn't shown", $file_ask.msgs[0].params.toolCall.title == "Edit files (this card doesn't show the change): tidy")
+for each $input in ["{\"id\":9007199254740992}", "{\"id\":\"9007199254740993\",\"n\":1.5}", "{\"id\":-123456789012345680,\"n\":0.30000000000000004}", "{\"a\":0,\"b\":100,\"c\":-7,\"d\":0.001}"]
+  $r = claude_ask($input)
+  $back = $dcl.egress($r.state, {jsonrpc: "2.0", id: ($r.msgs[0] ?? {}).id, result: {outcome: {outcome: "selected", optionId: "allow"}}})
+  check("claude: any other call is asked about, and Allow runs it unchanged: " .. $input, len($r.msgs) == 1 and len($back.lines) == 1 and contains($back.lines[0], "\"updatedInput\":" .. $input))
+end
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
 check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
 $refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))
