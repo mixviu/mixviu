@@ -89,7 +89,7 @@ reply:{widget:"control",definition:{id:"reply",kind:"editor",label:"Reply",initi
 "mesh-flows":{widget:"control",definition:"= $model.mesh_flows"},
 "mesh-tools":{widget:"row",native_spacing:true,children:["mesh-replay","picture-switch"],gap:"design.panel_inline_gap"},
 "picture-switch":{widget:"control",definition:"= $model.picture_switch",on_intent:"workshop.intent"},
-"picture":{widget:"control",hidden:"= $model.picture_off",height:"= $model.picture_room",definition:"= $model.picture"},
+"picture":{widget:"control",hidden:"= $model.picture_off",min_height:"= $model.picture_room",max_height:"= $model.picture_room",definition:"= $model.picture"},
 "picture-note":{widget:"control",hidden:"= $model.picture_off",definition:{id:"picture-note",kind:"label",label:"",initial:"The twelve busiest programs and nodes. Taller means more messages, orange means some failed, and a moving cube is a pair talking now.",properties:{small:true}}},
 "mesh-canvas":{widget:"control",hidden:"= $model.picture_on",definition:"= $model.mesh_canvas",on_intent:"workshop.intent"},
 "mesh-node-divider":{widget:"control",definition:{id:"mesh-node-divider",kind:"divider",label:"",initial:nil,properties:{axis:"horizontal"}}},
