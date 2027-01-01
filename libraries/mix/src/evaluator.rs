@@ -5704,6 +5704,9 @@ pub(crate) struct EvaluatorGlobals {
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
     handlers_published: bool,
+    /// Set by a host that never runs the event pump (the interactive
+    /// prompt): an `on` typed there is refused, for it would never fire.
+    typed_handlers_refused: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5789,6 +5792,7 @@ impl EvaluatorGlobals {
             stats: None,
             handlers: HashMap::new(),
             handlers_published: false,
+            typed_handlers_refused: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -6362,6 +6366,14 @@ impl Evaluator {
     /// release the shared-globals borrow before each `.await`.
     pub fn set_bus_handler(&mut self, handler: Rc<dyn BusHandler>) {
         self.globals.borrow_mut().bus_handler = Some(handler);
+    }
+
+    /// Refuse an `on` handler that stands in no file. For the interactive
+    /// prompt, which never runs [`Self::run_event_pump`]: the handler would be
+    /// taken without a word and never fire. A sourced file still registers its
+    /// handlers, so that a service's functions can be tried at the prompt.
+    pub fn refuse_typed_handlers(&mut self) {
+        self.globals.borrow_mut().typed_handlers_refused = true;
     }
 
     /// Install the host database seam consulted by `db_query`/`db_exec`.
@@ -11518,6 +11530,19 @@ impl Evaluator {
                     body,
                 } => {
                     self.refuse_inside_provide("on", "register the handler")?;
+                    if self.ctx.current_file.is_none()
+                        && self.globals.borrow().typed_handlers_refused
+                    {
+                        return Err(MixError::structured(
+                            "HANDLER_AT_PROMPT",
+                            format!(
+                                "on {command}: a handler never runs at the prompt, which waits \
+                                 for your next line and not for messages; save it in a file and \
+                                 run `mix FILE`, or `mix --serve FILE --name NAME` to answer \
+                                 requests (see: mix man serve)"
+                            ),
+                        ));
+                    }
                     if self.globals.borrow().handlers_published {
                         return Err(MixError::structured(
                             "MANIFEST_SEALED",

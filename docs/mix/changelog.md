@@ -116,6 +116,12 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   line by line. In a script or `mix -c`, a loop or an `on` handler without its
   `end` is named with the line it was opened on.
 
+- An `on` handler typed at the prompt is read up to its `end` and refused,
+  with the way to run it: the prompt never waits for messages, so it could not
+  fire. Its lines used to run one by one as programs, and a handler behind a
+  `;` was taken without a word. `mix -c` takes a source that begins with `on`.
+  A program of that name still runs by its path.
+
 ### Added
 
 - `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
