@@ -1846,8 +1846,7 @@ impl SceneView {
                                     .max_rect(egui::Rect::from_min_max(origin, origin))
                                     .sense(Sense::click()))
                             });
-                        let colours = row::Colours::read(node, |role| scene_paint(ui.ctx(), role));
-                        let background = colours.normal.unwrap_or(Color32::TRANSPARENT);
+                        let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
@@ -2245,7 +2244,7 @@ impl SceneView {
                             }
                             if (hit.hovered() || has_row_button && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = colours.hover {
+                                && let Some(hover) = scene_paint(ui.ctx(), text(node, "hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));

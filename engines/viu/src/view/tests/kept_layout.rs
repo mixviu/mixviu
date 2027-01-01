@@ -15,6 +15,11 @@ extra: {widget: text, text: "Extra", hidden: true}
 "#;
 
 fn draw(scene: &mut SceneUi, ctx: &egui::Context, width: f32, scale: f32) -> usize {
+    frame(scene, ctx, width, scale).drop_without_applying_deltas();
+    work::SCENE_LAYOUTS.take()
+}
+
+fn frame(scene: &mut SceneUi, ctx: &egui::Context, width: f32, scale: f32) -> egui::FullOutput {
     let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -28,8 +33,16 @@ fn draw(scene: &mut SceneUi, ctx: &egui::Context, width: f32, scale: f32) -> usi
         .native_pixels_per_point = Some(scale);
     work::SCENE_LAYOUTS.set(0);
     ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
-        .drop_without_applying_deltas();
-    work::SCENE_LAYOUTS.take()
+}
+
+fn painted(out: &egui::FullOutput, label: &str) -> (egui::Pos2, Arc<egui::Galley>) {
+    out.shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text == label => Some((t.pos, t.galley.clone())),
+            _ => None,
+        })
+        .unwrap()
 }
 
 fn settle(source: &str) -> (SceneUi, egui::Context) {
@@ -109,14 +122,21 @@ fn fit_and_paint_keep_separate_results_across_an_unchanged_refresh() {
 fn width_and_monitor_scale_expire_layout_independently() {
     let (mut scene, ctx) = settle(LABEL);
     for (width, scale) in [(680., 1.), (680., 1.5), (400., 1.5)] {
-        assert_eq!(draw(&mut scene, &ctx, width, scale), 1);
+        let output = frame(&mut scene, &ctx, width, scale);
+        assert_eq!(work::SCENE_LAYOUTS.take(), 1);
+        assert_eq!(scene.layout.nodes["root"].width(), width);
+        let (_, galley) = painted(&output, "Short");
+        assert_eq!(galley.pixels_per_point, scale);
+        assert!((scene.layout.nodes["label"].width() - galley.size().x).abs() < 1.);
+        output.drop_without_applying_deltas();
         assert_eq!(draw(&mut scene, &ctx, width, scale), 0);
     }
 }
 
 #[test]
 fn text_scale_density_and_font_installation_each_expire_layout() {
-    let (mut scene, ctx) = settle(LABEL);
+    let (mut scene, ctx) = settle(&LABEL.replace("hidden: true", "hidden: false"));
+    let mut metrics = Vec::new();
     for (scale, density, weight) in [
         (1., 1., 400),
         (1.5, 1., 400),
@@ -132,8 +152,17 @@ fn text_scale_density_and_font_installation_each_expire_layout() {
         assert!(draw(&mut scene, &ctx, 400., 1.) > 0);
         // Fonts installed inside show bind on the next pass.
         draw(&mut scene, &ctx, 400., 1.);
-        assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+        let output = frame(&mut scene, &ctx, 400., 1.);
+        assert_eq!(work::SCENE_LAYOUTS.take(), 0);
+        let (_, galley) = painted(&output, "Short");
+        let label = scene.layout.nodes["label"];
+        assert!((label.width() - galley.size().x).abs() < 1.);
+        metrics.push((galley.size().x, scene.layout.nodes["extra"].left() - label.right()));
+        output.drop_without_applying_deltas();
     }
+    assert!(metrics[1].0 > metrics[0].0);
+    assert!(metrics[2].1 > metrics[1].1);
+    assert_ne!(metrics[3].0, metrics[2].0);
     // A font replacement outside SceneUi changes neither look nor scale.
     ctx.set_fonts(egui::FontDefinitions::default());
     assert_eq!(draw(&mut scene, &ctx, 400., 1.), 1);
@@ -149,13 +178,14 @@ fn scrolling_moves_open_list_cells_without_solving_again() {
         edge_pass(&mut scene, &ctx, 600., vec![]).drop_without_applying_deltas();
     }
     let area = scene.layout.lists["v_outs"].rect;
-    let row = scene.layout.placed.iter().find(|p| p.cell).unwrap().clone();
+    let before = edge_pass(&mut scene, &ctx, 600., vec![]);
+    let y = painted(&before, "Device 3").0.y;
+    before.drop_without_applying_deltas();
     work::SCENE_LAYOUTS.set(0);
-    edge_pass(&mut scene, &ctx, 600., wheel_at(area.center(), 32.)).drop_without_applying_deltas();
+    let after = edge_pass(&mut scene, &ctx, 600., wheel_at(area.center(), 32.));
     assert_eq!(work::SCENE_LAYOUTS.take(), 0);
     let offset = scene.scrolled("v_outs");
     assert!(offset > 0.);
-    let (rect, clip) = row.scrolled(&scene.layout, &scene.scroll, area);
-    assert_eq!(rect.top(), row.rect.top() - offset);
-    assert!(area.contains_rect(clip));
+    assert!((painted(&after, "Device 3").0.y - (y - offset)).abs() < 1.);
+    after.drop_without_applying_deltas();
 }

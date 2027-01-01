@@ -141,9 +141,9 @@ impl<'a> Label<'a> {
                     Align::Max => rect.right(),
                     Align::Min => rect.left(),
                 };
-                let height = line_height(self.node).unwrap_or_else(|| style.line(self.size));
+                let height = wrap.then(|| line_height(self.node).unwrap_or_else(|| style.line(self.size)));
                 let draw = |i: usize, line: &str| {
-                    let y = if wrap {
+                    let y = if let Some(height) = height {
                         rect.top() + (i as f32 + 0.5) * height
                     } else {
                         rect.center().y
@@ -437,13 +437,26 @@ label: {widget: text, text: "fallback", size: 14, font: "Noto Sans", spans: [{te
                     .join("../../share/fonts")
                     .as_path(),
             );
+            let mut measured = (0., 0.);
             let mut draw = || {
                 ctx.run_ui(Default::default(), |ui| {
                     view.show(ui);
+                    let label = &view.tree.nodes["label"];
+                    measured = (
+                        widths(ui, label, None).0,
+                        text_baseline(ui, label, &mut view.numbers),
+                    );
                 })
             };
             draw().drop_without_applying_deltas();
             let output = draw();
+            let painted = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Καλή μέρα" => Some(&t.galley),
+                _ => None,
+            }).unwrap();
+            let row = &painted.rows[0];
+            assert_eq!(measured.0, painted.size().x);
+            assert_eq!(measured.1, row.pos.y + row.glyphs[0].pos.y);
             let tree = output.platform_output.accesskit_update.as_ref().unwrap();
             assert!(
                 tree.nodes

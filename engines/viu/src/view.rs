@@ -324,6 +324,8 @@ fn embedded(dialog: bool) -> Arc<Theme> {
 // detaches from this content even when the revision number stays the same.
 // refresh expires both slots on look or image visibility changes, setup on
 // font installation. Scroll and motion only transform the result in paint.
+// Every host install of chrome, design metrics or fonts must go through
+// setup. The context identity alone cannot detect a style change.
 struct CachedLayout {
     content: Arc<Content>,
     atlas: Arc<egui::Galley>,
