@@ -603,6 +603,11 @@ impl SceneButton {
                     face.ink,
                 )
             });
+        } else if interaction == InteractionState::Hovered
+            && self.variant == ButtonVariant::Default
+            && style.house
+        {
+            face.fill = Some(chrome.palette.well_hover());
         }
         let radius = face.radius;
         let focus = std::mem::replace(&mut face.focus, Stroke::NONE);
@@ -1370,10 +1375,11 @@ mod tests {
                     let page = crate::style::colour(colour("surface"));
                     let raised = crate::style::colour(colour("raised"));
                     eprintln!(
-                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3}",
+                        "SCENE_CONTROL_CONTRAST {scheme:?}/{mode:?}/{contrast:?} neighbour={regular:.3} selected_before={:.3} selected={lit:.3} hover={lit_hover:.3} rest_before={rest_before:.3} rest_page={:.3} rest_card={:.3} brand_before={:.3}",
                         ratio(colour("selected.ink"), colour("selected")),
                         rest(page),
                         rest(raised),
+                        ratio(design::LinearRgba::WHITE, colour("selected")),
                     );
                     assert!(
                         lit >= regular && lit_hover >= regular,

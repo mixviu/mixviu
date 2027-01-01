@@ -19,7 +19,7 @@ fn render($s)
     keys:{},local_mode:$s.mode,keyboard_events:true,text_events:true,native_header:true,window_close:$s.closed,values:{}}
   for $id in $core.key_ids
     $lit=$s.pressed==$id or $id=="equals"
-    $hover=$lit ? "design.control.selected.hover" : "design.hover"
+    $hover=$lit ? "design.control.selected.hover" : "design.control.well.hover"
     $m.keys[$id]={
       hover:$hover,
       background:if $s.hovered==$id and $s.pressed!=$id then $hover elif $lit then "design.control.selected" else "design.control.well" end,
