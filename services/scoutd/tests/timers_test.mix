@@ -12,6 +12,10 @@ fn test_copy($ctx, $driven)
     $src = replace_must($src, "monotonic()", "clock_time()")
     $src = replace_must($src, "interval(", "clock_interval(")
     $src = replace_must($src, "timer_once(", "clock_once(")
+    -- Leave the broker without a subscription during the outage.
+    $observe = filter(lines($src), fn($line) = contains($line, "send noded noded.observe.start"))[0]
+    $src = replace_must($src, $observe, "    if lose_answer(\"observe\") then $rc = -2 elif lose_answer(\"refusal\") then $rc = 10 else\n" ..
+      $observe .. "\n    end")
     -- Drop selected replies after the real Bus calls, as a send timeout would.
     for $send in ["send noded noded.commands.owner body={command: $verb} timeout=3", "send $target HELP timeout=3"]
       $kind = if contains($send, "HELP") then "HELP" else "owner" end
@@ -20,11 +24,59 @@ fn test_copy($ctx, $driven)
     $src = replace_must($src, "cancel_timer(", "clock_cancel(")
     $src = read_file($root .. "/fixtures/clock.mix") .. "\n" .. $src
     $src = $src .. "\non fixture.advance\n  advance_clock($event.args.seconds, fn($t) tick($t) end)\n" ..
-      "  reply(0, json_encode({active: $active, due: $timers.disk?.due}))\nend\n"
+      "  reply(0, json_encode({active: $active, due: $timers.disk?.due, token: $routes[\"example.disk\"]?.token}))\nend\n" ..
+      "on fixture.reobserve\n  watch_manifests(false)\n  arm(nil, nil)\n  reply(0, \"{}\")\nend\n"
   else
     $src = replace_must($src, "interval($every,", "interval(0.25,")
   end
   return $t.serve_copy($ctx, $src)
+end
+
+fn observation()
+  $t.change({"scouts.mail.actions.read": ["example.disk"], "scouts.old.actions.read": ["fixture.seen"]})
+  $t.until(fn() = advance().token != nil, "both commands routed")
+  $token = advance().token
+  $t.call("scout", "fixture.lose", {replies: ["observe", "observe"]})
+  $t.call("scout", "fixture.reobserve")
+  $first = advance()
+  $t.check($t.summary("mail").state == "invalid" and len($first.active) == 1 and values($first.active)[0].delay == 2,
+    "unanswered observation start schedules a retry")
+  $second = advance(2)
+  $t.check(len($second.active) == 1 and values($second.active)[0].delay == 4 and $second.token == nil,
+    "observation backs off with no cached token")
+  $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk"]})
+  $t.check(deep_eq(advance(3), $second), "no early observation retry")
+  $recovered = advance(1)
+  $t.check(len($recovered.active) == 0 and $t.summary("mail").state == "watching" and
+    $recovered.token != nil and $recovered.token != $token, "recovery retires even the unchanged command's token")
+  $t.check($t.summary("old").state == "invalid" and contains(json_encode($t.summary("old").errors), "fixture.seen"),
+    "recovery detects a command withdrawn while unobserved")
+  $t.call("scout", "fixture.lose", {replies: ["refusal"]})
+  $t.call("scout", "fixture.reobserve")
+  $t.change({"scouts.mail.title": "Refused"})
+  $t.until(fn() = $t.summary("mail").title == "Refused", "edit after refusal")
+  $t.check(len(advance().active) == 0 and $t.summary("mail").state == "invalid", "no retry after observation refusal")
+  $t.change({"scouts.mail.actions.read": [], "scouts.old.actions.read": []})
+  $t.until(fn() = $t.summary("mail").state == "watching", "no more reads")
+end
+
+fn shared()
+  $subscriptions = $t.sent("topic.subscribe")
+  $t.call("scout", "fixture.lose", {replies: ["HELP"]})
+  $t.change({"scouts.old.actions.read": ["fixture.seen"], "scouts.old.subscriptions": ["example.second"]})
+  $t.until(fn() = $t.summary("old").state == "invalid", "second command lost HELP")
+  $t.check($t.summary("mail").state == "watching", "missing HELP leaves the first command on that service alone")
+  $t.check(len(advance(2).active) == 0 and $t.summary("old").state == "watching", "second command recovered")
+  -- The subscription changes follow discovery in the observer's traffic.
+  $t.until(fn() = $t.sent("topic.subscribe") > $subscriptions, "observer saw recovery")
+  $unsubscriptions = $t.sent("topic.unsubscribe")
+  $before = $t.traffic()
+  $t.change({"scouts.old.actions.read": ["example.disk"], "scouts.old.subscriptions": ["example.mail.arrived"]})
+  $t.until(fn() = $t.sent("topic.unsubscribe") > $unsubscriptions, "observer saw the sharing edit")
+  $sent = slice($t.traffic(), len($before))
+  $t.check(not contains($sent, "HELP") and not contains($sent, "noded.commands.owner"),
+    "sharing a route needs no discovery " .. json_encode($sent))
+  $t.change({"scouts.old.actions.read": []})
 end
 
 fn discovery()
@@ -38,6 +90,7 @@ fn discovery()
   $t.check(deep_eq(advance(3), $second) and $t.summary("mail").state == "invalid", "no early retry")
   $t.check(len(advance(1).active) == 0 and $t.summary("mail").state == "watching", "recovery without an edit or broker event")
   $t.check(len($t.rows("mail")) == 1, "one error for the whole outage")
+  shared()
   for $verb in ["example.missing", "example.erase"]
     $t.change({"scouts.mail.actions.read": [$verb]})
     $t.until(fn() = contains(json_encode($t.summary("mail").errors), $verb), "definitive answer for " .. $verb)
@@ -93,7 +146,7 @@ fn timers($ctx)
   $t.stop_scout($ctx.scout)
   $pid = test_copy($ctx, true)
   try
-    $t.with_meter($ctx, fn($c) edges($c); discovery() end)
+    $t.with_meter($ctx, fn($c) edges($c); discovery(); observation() end)
   finally
     $t.stop_scout($pid)
   end

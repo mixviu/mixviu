@@ -28,6 +28,9 @@ on example.disk kind "query" async
   $waiting = $waiting - 1
   if $value < 0 then reply(10, '{"error_code":"UNAVAILABLE"}') else reply(0, json_encode({used: $value})) end
 end
+on example.unavailable kind "query"
+  reply(10, '{"error_code":"UNAVAILABLE"}')
+end
 on example.erase kind "intent"
   push($calls, "erase")
   reply(0, "{}")

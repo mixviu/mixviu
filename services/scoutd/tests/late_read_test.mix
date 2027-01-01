@@ -60,6 +60,14 @@ fn late($ctx)
     $t.until(fn() = $t.summary("disk").title == $title, "title " .. $title)
   end
   release_read("a reply after an edit and undo is dropped")
+  $t.call("meter", "fixture.set", {value: 10})
+  hold_read()
+  $helps = $t.sent("HELP")
+  $t.call("scout", "fixture.redeclare")
+  $t.until(fn() = $t.sent("HELP") >= $helps + 2, "both manifest notices processed")
+  release_read("the same query still has its sole owner")
+  $t.check($t.summary("disk").last_run.result == "No match", "the original service's answer counts")
+  $t.call("meter", "fixture.set", {value: 95})
   hold_read()
   $t.execute("scout.delete", {scout: "disk"})
   $t.until(fn() = len($t.execute("scout.list").scouts) == 2, "deleted")
@@ -70,8 +78,13 @@ end
 
 fn ordered($ctx)
   $t.stop_scout($ctx.scout)
+  -- Both changes finish inside one serial handler, before either notice is processed.
   $src = $t.scout_source() .. "\n$finished = 0\non scout.read\n  $finished = $finished + 1\nend\n" ..
-    "on fixture.finished\n  reply(0, json_encode({total: $finished}))\nend\n"
+    "on fixture.finished\n  reply(0, json_encode({total: $finished}))\nend\n" ..
+    "on fixture.redeclare\n  send meter fixture.declare body={names: [\"fixture.declare\"]}\n" ..
+    "  if $rc != 0 then reply($rc, \"{}\"); return end\n" ..
+    "  send meter fixture.declare body={names: [\"fixture.declare\", \"fixture.set\", \"fixture.seen\", \"example.disk\"]}\n" ..
+    "  reply($rc, \"{}\")\nend\n"
   $pid = $t.serve_copy($ctx, $src)
   try
     $t.with_meter($ctx, fn($c) late($c) end)

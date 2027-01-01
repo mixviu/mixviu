@@ -16,6 +16,26 @@ fn silent_read($n, $fired, $result)
     "only the read, no publication or row " .. json_encode($sent))
 end
 
+fn failed_edit($label, $changes, $expected)
+  $t.change(merge($changes, {"scouts.disk.title": $label}))
+  $t.until(fn() = $t.summary("disk").title == $label, $label)
+  $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $expected, $label)
+  $t.until(fn() = len($t.published("disk")) == $expected, "error events match history")
+end
+
+fn change_read()
+  failed_edit("Same read at a different interval", {"scouts.disk.schedule.every_s": 120}, 4)
+  $check = $t.disk()["scouts.disk.check"]
+  $check.read.params.path = "/data"
+  failed_edit("New arguments", {"scouts.disk.check": $check}, 5)
+  $check.read.verb = "example.unavailable"
+  $read = {"scouts.disk.check": $check, "scouts.disk.actions.read": [$check.read.verb]}
+  failed_edit("New command", $read, 6)
+  $t.change({"scouts.disk.schedule.every_s": 0, "scouts.disk.check": delete($check, "read")})
+  $t.until(fn() = $t.execute("scout.get", {scout: "disk"}).definition.check.read == nil, "event only")
+  failed_edit("Restored after removal", $read, 7)
+end
+
 fn checks($ctx)
   $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
   $t.check($t.summary("disk").state == "watching", "the command prefix need not be the owner " .. json_encode($t.summary("disk")))
@@ -51,8 +71,9 @@ fn checks($ctx)
   $t.check($t.manual().rc == 0, "a good reply ends the failure")
   $t.call("meter", "fixture.set", {value: -1})
   $t.check($t.manual().rc != 0 and len($t.rows("disk")) == 4, "a new failure has its own row")
+  change_read()
   $changed = merge($t.disk()["scouts.disk.check"], {when: [{path: "used", op: "changed"}]})
-  $t.change({"scouts.disk.check": $changed, "scouts.disk.cooldown_s": 0})
+  $t.change(merge($t.disk(), {"scouts.disk.check": $changed, "scouts.disk.cooldown_s": 0}))
   $t.until(fn() = $t.execute("scout.get", {scout: "disk"}).definition.cooldown_s == 0, "changed check")
   $t.call("meter", "fixture.set", {value: 50})
   $t.check(not $t.manual().value.fired, "first read stores a value")

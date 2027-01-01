@@ -18,6 +18,7 @@ $refused = {}
 $halted = {}
 $registry = "noded.props.changed"
 $manifests = nil
+$manifest_failure = nil
 -- Exact command to its sole owner and current classification.
 $routes = {}
 $timers = {}
@@ -120,13 +121,20 @@ end
 -- declares its commands later, without a second services.registered.
 -- Observe just that broker operation, after it runs, with no body.
 fn watch_manifests($needed)
-  global $manifests
-  if $needed and $manifests == nil then
-    send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
-    if $rc == 0 then $manifests = $reply.subscription_id else eprint("scoutd cannot watch command registrations") end
-  elif not $needed and $manifests != nil then
+  global $manifests, $manifest_failure
+  if not $needed then
+    $manifest_failure = nil
+    if $manifests == nil then return end
     send noded noded.observe.stop body={subscription_id: $manifests} timeout=3
     if $rc == 0 then $manifests = nil end
+  elif $manifests == nil and $manifest_failure == nil then
+    send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
+    if $rc == 0 then
+      $manifests = $reply.subscription_id
+    else
+      $manifest_failure = if $rc < 0 then "retry" else "refused" end
+      eprint("scoutd cannot watch command registrations")
+    end
   end
 end
 
@@ -134,7 +142,7 @@ end
 -- can settle them before the next attempt. Negative answers never poll.
 fn discovery_backoff()
   global $rediscover, $rediscover_s
-  if not any(values($routes), fn($route) = $route.retry != nil) then
+  if $manifest_failure != "retry" and not any(values($routes), fn($route) = $route.retry != nil) then
     if $rediscover != nil then cancel_timer($rediscover) end
     $rediscover = nil
     $rediscover_s = $RETRY_S
@@ -157,17 +165,22 @@ fn discover($refresh, $replaced)
       $wanted[$verb] = true
     end
   end
+  watch_manifests(len($wanted) > 0)
+  if len($wanted) == 0 or $manifests == nil then
+    -- Commands can change unseen. Drop even pending HELP retries so
+    -- recovery starts with fresh owners and tokens for every command.
+    $routes = {}
+    discovery_backoff()
+    return
+  end
   for $verb in keys($routes)
     if not has_key($wanted, $verb) then $routes = delete($routes, $verb) end
   end
-  watch_manifests(len($wanted) > 0)
-  if len($wanted) == 0 then discovery_backoff(); return end
   if not has_key($heard, $registry) then
     subscribe($registry)
     $heard[$registry] = true
   end
   $help = {}
-  $old = $routes
   for $verb in keys($wanted)
     if $refresh != nil and not has_key($refresh, $verb) and has_key($routes, $verb) then continue end
     if $refresh != nil and $refresh[$verb] == "HELP" then
@@ -184,24 +197,19 @@ fn discover($refresh, $replaced)
       end
       $target = $reply.services[0]
     end
-    $routes[$verb] = {target: $target}
     if not has_key($help, $target) then
       send $target HELP timeout=3
       $help[$target] = {missing: $rc < 0, rows: if $rc == 0 then $reply else [] end}
     end
-  end
-  for $verb in keys($routes)
-    $target = $routes[$verb].target
-    if $target == nil or not has_key($help, $target) then continue end
     if $help[$target].missing then
       $routes[$verb] = {target: $target, retry: "HELP", why: "No HELP answer for " .. $verb .. ". Retrying"}
     elif $rules.classify($verb, $help[$target].rows) != "query" then
       $routes[$verb] = {target: $target, why: $verb .. " is not a read-only query"}
     else
-      -- Only an uninterrupted query route keeps its token. Ambiguity
-      -- breaks continuity even when the original service wins again.
-      $token = $old[$verb]?.token
-      if $token == nil or $old[$verb].target != $target or $replaced == nil or contains($replaced, $target) then
+      -- Keep a token across manifest notices if the same registration
+      -- still owns the query. Observed ambiguity removes it above.
+      $token = $routes[$verb]?.token
+      if $token == nil or $routes[$verb].target != $target or $replaced == nil or contains($replaced, $target) then
         $token = uuid()
       end
       $routes[$verb] = {target: $target, token: $token}
@@ -311,20 +319,20 @@ fn install_prefix($body, $reconnect = false)
     $reads = delete($reads, $id)
     clear($id, "DELETE FROM state WHERE scout = ?")
   end
-  $added = {}
   for $id in concat($delta.added, $delta.changed)
     disarm($id)
-    $before = $scouts[$id]?.definition?.actions?.read ?? []
+    $before = $scouts[$id]?.definition?.check?.read
     $scouts[$id] = $rules.definition($id, $records[$id])
-    for $verb in $scouts[$id].definition?.actions?.read ?? []
-      if not contains($before, $verb) then $added[$verb] = "owner" end
-    end
-    -- Reload the persisted check state without ending a failure or invalid episode.
+    $after = $scouts[$id].definition?.check?.read
+    -- A failure belongs to the command and arguments sent on the Bus.
     $old = $live[$id] ?? {}
+    if $before?.verb != $after?.verb or json_encode($before?.params ?? {}) != json_encode($after?.params ?? {}) then
+      $old.failed = false
+    end
     $live[$id] = merge($old, load_state($id, $old.last_run))
   end
   $held = $body
-  if $reconnect then arm(nil, nil) else arm($added) end
+  if $reconnect then arm(nil, nil) else arm() end
 end
 
 -- A Scout deleted while scoutd was away. Only settingsd itself can say so: the broker may hold an
@@ -567,17 +575,19 @@ end
 on bus.connected
   if len($event.headers) != 0 then publication($event); return end
   $manifests = nil
+  $manifest_failure = nil
   read_prefix(true)
 end
 
 fn tick($t)
-  global $retry, $timers, $rediscover
+  global $retry, $timers, $rediscover, $manifest_failure
   $id = $t.tag
   if $id == "scouts.read" and $t.id == $retry then
     $retry = nil
     read_prefix()
   elif $id == "scouts.discover" and $t.id == $rediscover then
     $rediscover = nil
+    if $manifest_failure == "retry" then $manifest_failure = nil end
     $again = {}
     for $verb in keys($routes)
       if $routes[$verb].retry != nil then $again[$verb] = $routes[$verb].retry end
