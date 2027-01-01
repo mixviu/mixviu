@@ -111,12 +111,7 @@ fn command_description(command_name: &str) -> &'static str {
 
 /// The command manifest, derived from the frozen `wire::COMMANDS` list.
 pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
-    let mut command_names = vec![::bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List all commands this service accepts",
-        true,
-    )];
+    let mut command_names = Vec::from(::bus::CommandDescriptor::discovery());
     for (command_name, read_only) in COMMANDS {
         command_names.push(::bus::CommandDescriptor::new(
             command_name,
@@ -133,7 +128,7 @@ fn remote_manifest() -> Vec<::bus::CommandManifestEntry> {
         .into_iter()
         .map(|command| ::bus::CommandManifestEntry::Kind {
             kind: match command.name.as_str() {
-                "HELP" | "edit.ping" => RemoteKind::Query,
+                "HELP" | "app.describe" | "edit.ping" => RemoteKind::Query,
                 _ => RemoteKind::Intent,
             },
             name: command.name,
@@ -324,13 +319,13 @@ mod tests {
             }
         }
         queries.sort_unstable();
-        assert_eq!(queries, ["HELP", "edit.ping"]);
+        assert_eq!(queries, ["HELP", "app.describe", "edit.ping"]);
     }
 
     #[test]
     fn manifest_covers_every_command_with_a_description() {
         let manifest = command_manifest();
-        assert_eq!(manifest.len(), COMMANDS.len() + 1);
+        assert_eq!(manifest.len(), COMMANDS.len() + 2);
         for (command_name, _) in COMMANDS {
             assert!(
                 !command_description(command_name).is_empty(),

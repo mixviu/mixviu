@@ -58,6 +58,38 @@ pub struct Facilities {
 }
 #[cfg(test)]
 #[test]
+fn list_contracts_answer_describe_even_when_registered_as_host_commands() {
+    let ctx = egui::Context::default();
+    for app in ["backdrop", "osd", "calc"] {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps").join(app);
+        let bundle = crate::bundle::Bundle::load(&root, &[]).unwrap();
+        let mut facilities = Facilities::new(&bundle.manifest, Arc::new(|| {}));
+        let expected = facilities.surface.as_ref().unwrap()["commands"].clone();
+        assert_eq!(expected[1]["name"], "app.describe");
+        for command in ["HELP", "app.describe"] {
+            let (reply, mut result) = tokio::sync::oneshot::channel();
+            let request = Request {
+                command: command.into(),
+                body: "{}".into(),
+                args: json!({}),
+                from: "test".into(),
+                headers: Default::default(),
+                caller: None,
+                generation: 1,
+                reply,
+                close_after_reply: Default::default(),
+                dispatch: Default::default(),
+                delivery: Default::default(),
+                deferred: Default::default(),
+            };
+            assert!(facilities.request(request, &ctx).is_none(), "{app} {command}");
+            assert_eq!(result.try_recv().unwrap(), (0, expected.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn native_descriptor_order_preserves_both_compatibility_contracts() {
     for after_ui in [false, true] {
         let manifest = Facilities::descriptor_order_test_manifest(after_ui);
@@ -169,7 +201,10 @@ impl Facilities {
             } else {
                 Default::default()
             },
-            mix_describe: manifest.commands.iter().any(|name| name == "app.describe"),
+            // A list contract can include app.describe in host.commands for
+            // registration without implementing an `on app.describe` handler.
+            mix_describe: !surface.as_ref().is_some_and(|s| s["describe_list"] == true)
+                && manifest.commands.iter().any(|name| name == "app.describe"),
 
             installed: false,
             context: None,

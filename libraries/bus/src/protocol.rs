@@ -15,6 +15,14 @@ pub struct CommandDescriptor {
 }
 
 impl CommandDescriptor {
+    /// Protocol discovery for services whose two replies use the same list.
+    pub fn discovery() -> [Self; 2] {
+        [
+            Self::new("HELP", &[], "List all commands this service accepts", true),
+            Self::new("app.describe", &[], "Describe the service commands", true),
+        ]
+    }
+
     pub fn new(name: &str, args: &[&str], description: &str, read_only: bool) -> Self {
         Self {
             name: name.into(),
@@ -23,6 +31,14 @@ impl CommandDescriptor {
             read_only,
         }
     }
+}
+
+/// Also usable by dispatchers reached without the native HELP reader.
+pub fn discovery_reply(command: &str, manifest: fn() -> Vec<CommandDescriptor>) -> Option<(u8, String)> {
+    matches!(command, "HELP" | "app.describe").then(|| {
+        let body = serde_json::to_string(&manifest()).expect("command descriptors serialise");
+        (0, body)
+    })
 }
 
 #[cfg(test)]

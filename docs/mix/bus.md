@@ -907,8 +907,11 @@ list these names. A [drop marker](#lost-records-on-busgap) still reaches
 `on bus.gap`, or else `topic.*`. Give a topic or command of your own another
 name.
 
+A served script answers `app.describe` with the `HELP` list unless it defines
+its own `on app.describe` handler. See [reserved commands](serve.md#reserved-commands--what-the-runtime-injects).
+
 A live citizen answers the standard commands like any Rust daemon (captured
-before `RELOAD` was added to the list and `read_only` to every descriptor):
+before `app.describe`, `RELOAD` and the `read_only` field were added):
 
 ```mix
 send statecache HELP

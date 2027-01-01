@@ -164,6 +164,9 @@ mod tests {
             else {
                 panic!("verified")
             };
+            let help = caller.client().call("hostd", "HELP", json!({})).await.unwrap();
+            assert_eq!(help, json!(service::manifest()));
+            assert_eq!(caller.client().call("hostd", "app.describe", json!({})).await.unwrap(), help);
             let status = caller
                 .client()
                 .call("hostd", "hostd.status", json!({}))

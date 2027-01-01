@@ -312,8 +312,8 @@ pub async fn run(
 /// The commands advertised by maild, checked against the repository registry.
 pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
-    vec![
-        CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+    let mut commands = Vec::from(CommandDescriptor::discovery());
+    commands.extend([
         CommandDescriptor::new(
             "maild.nodes",
             &[],
@@ -679,14 +679,15 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             "Look up a numeric account id without opening its mail store",
             true,
         ),
-    ]
+    ]);
+    commands
 }
 
 fn command_kind(name: &str) -> RemoteKind {
     match name {
         // Under enforce, noded promotes maild.* queries to intents. Server
         // stats therefore need a remote allow just like private rule stats.
-        "HELP" | "maild.stats.server" => RemoteKind::Query,
+        "HELP" | "app.describe" | "maild.stats.server" => RemoteKind::Query,
         "maild.rules.stats" | "maild.queue.scheduled" => RemoteKind::Private,
         _ => RemoteKind::Intent,
     }
@@ -946,7 +947,9 @@ async fn dispatch_loop(
             discovery: client,
             max_message_size,
         };
-        let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
+        let (rc, body) = if let Some(reply) = ::bus::discovery_reply(&cmd.command, command_manifest) {
+            reply
+        } else if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(cmd, &db).await
         } else if cmd.command == "maild.queue.cancel" {
             if let Some(actor) = submission_actor(cmd, caller) {
@@ -1226,7 +1229,7 @@ mod tests {
                             assert_eq!(entries.len(), command_manifest().len());
                             for (entry, command) in entries.iter().zip(command_manifest()) {
                                 let kind = match command.name.as_str() {
-                                    "HELP" | "maild.stats.server" => "query",
+                                    "HELP" | "app.describe" | "maild.stats.server" => "query",
                                     "maild.rules.stats" | "maild.queue.scheduled" => "private",
                                     _ => "intent",
                                 };

@@ -767,7 +767,7 @@ async fn own(
                         let connection = connection.clone();
                         // Static discovery remains available while attachment
                         // is being refreshed; it needs no bound record.
-                        if command.command == "HELP" && requests.len() < crate::session_status::DISPATCH_SLOTS {
+                        if matches!(command.command.as_str(), "HELP" | "app.describe") && requests.len() < crate::session_status::DISPATCH_SLOTS {
                             requests.spawn(async move {
                                 crate::session_status::help(&connection, &event).await;
                             });

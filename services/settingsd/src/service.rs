@@ -53,12 +53,7 @@ const NOTICE_CAPABILITY: &str = "settings-notices";
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    std::iter::once(bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List served commands",
-        true,
-    ))
+    bus::CommandDescriptor::discovery().into_iter()
     .chain(COMMANDS.iter().map(|command_name| {
         bus::CommandDescriptor::new(
             command_name,
@@ -76,7 +71,7 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
 }
 
 fn remote_manifest() -> Vec<CommandManifestEntry> {
-    std::iter::once(("HELP", RemoteKind::Query))
+    ["HELP", "app.describe"].into_iter().map(|name| (name, RemoteKind::Query))
         .chain(COMMANDS.iter().map(|name| {
             let kind = match *name {
                 "settings.apply" | "settings.import" | "settings.reset" | MIRROR_ATTACH
@@ -168,7 +163,7 @@ fn describe(body: &str) -> Result<Value, Value> {
 }
 pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Result<Value, Value> {
     let mut answer = match command_name {
-        "HELP" => Ok(json!(manifest())),
+        "HELP" | "app.describe" => Ok(json!(manifest())),
         "settings.describe" => describe(body),
         "settings.get" => {
             let request: ReadRequest = decode(body)?;
@@ -2035,7 +2030,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(free, ["HELP"]);
+        assert_eq!(free, ["HELP", "app.describe"]);
     }
 
     /// The `error` headers as noded and the Bus supervisor write them

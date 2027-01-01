@@ -112,12 +112,7 @@ pub fn command_name(name: &str) -> Option<&'static Command> {
 }
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    std::iter::once(bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List served commands",
-        true,
-    ))
+    bus::CommandDescriptor::discovery().into_iter()
     .chain(
         COMMANDS
             .iter()
@@ -255,7 +250,7 @@ async fn serve(
     if matches!(origin, Origin::Unstamped) {
         return Err(refuse("unstamped", name));
     }
-    if name == "HELP" {
+    if matches!(name, "HELP" | "app.describe") {
         return Ok(json!(manifest()));
     }
     let Some(command_name) = command_name(name) else {
@@ -642,6 +637,7 @@ mod tests {
             names,
             [
                 "HELP",
+                "app.describe",
                 "host.info",
                 "net.state",
                 "hostd.status",
@@ -662,7 +658,7 @@ mod tests {
         assert_eq!(
             read_only,
             [
-                true, true, true, true, true, false, false, false, false, false, false, false,
+                true, true, true, true, true, true, false, false, false, false, false, false, false,
                 false, false, false
             ]
         );

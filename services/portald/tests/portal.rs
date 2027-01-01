@@ -217,10 +217,14 @@ fn startup_help_matches_screencast_dispatch() {
                     .call("portald", "HELP", serde_json::json!({}))
                     .await
                     .unwrap();
+                let describe = caller.call("portald", "app.describe", serde_json::json!({})).await.unwrap();
+                assert_eq!(describe, help);
                 let commands: Vec<bus::CommandDescriptor> = serde_json::from_value(help).unwrap();
-                assert_eq!(commands.len(), if enabled { 6 } else { 2 });
+                assert_eq!(commands.len(), if enabled { 7 } else { 3 });
                 assert_eq!(commands[0].name, "HELP");
-                assert_eq!(commands[1].name, "portald.status");
+                assert_eq!(commands[1].name, "app.describe");
+                assert!(commands[1].read_only);
+                assert_eq!(commands[2].name, "portald.status");
                 let screencast: Vec<_> = commands
                     .iter()
                     .filter(|c| c.name.starts_with("portald.screencast."))

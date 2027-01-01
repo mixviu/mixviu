@@ -22,7 +22,7 @@ fn registry_matches_registered_commands_and_classes() {
         .collect();
     let declared: BTreeMap<String, String> = super::command_manifest()
         .into_iter()
-        .filter(|command| command.name != "HELP")
+        .filter(|command| !matches!(command.name.as_str(), "HELP" | "app.describe"))
         .map(|command| {
             (
                 command.name,

@@ -519,7 +519,8 @@ broker bounce is a transient drop, not a death); an **unconditional** event pump
 initial connect budget that fails fast (exit non-zero) under systemd; and a
 runtime-reserved command surface — `HELP` / `INFO` / `QUIT` plus
 `<svc>.props.{get,list,describe}` are answered by the runtime pre-dispatch, so
-an `on` handler can never shadow them. Logging goes to **journald** (stderr
+an `on` handler can never shadow them. The runtime also returns the `HELP` list
+for `app.describe` unless the script defines `on app.describe`. Logging goes to **journald** (stderr
 fallback off-systemd), tagged with `service = <svc>`. The full contract is on
 [the serve page](serve.md); see [Bus messaging](bus.md) for `on … end` handlers
 and the broker model.

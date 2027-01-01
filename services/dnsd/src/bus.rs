@@ -59,8 +59,8 @@ const BUS_SERVICE: &str = "dnsd";
 
 fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
-    vec![
-        CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+    let mut commands = Vec::from(CommandDescriptor::discovery());
+    commands.extend([
         CommandDescriptor::new(
             "dnsd.zone.snapshot",
             &[],
@@ -73,7 +73,8 @@ fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             "Return DNS response counters by rcode",
             true,
         ),
-    ]
+    ]);
+    commands
 }
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -212,6 +213,9 @@ fn dispatch(
     store: &Arc<dyn ZoneStore>,
     stats: &Arc<DnsStats>,
 ) -> (u8, String) {
+    if let Some(reply) = ::bus::discovery_reply(&cmd.command, command_manifest) {
+        return reply;
+    }
     match cmd.command.as_str() {
         "dnsd.zone.snapshot" => (0, zone_snapshot_body(store)),
         "dnsd.stats" => (0, stats.snapshot_json().to_string()),
@@ -322,7 +326,7 @@ mod tests {
             .collect();
         let mut described: Vec<String> = command_manifest()
             .into_iter()
-            .filter(|command_name| command_name.name != "HELP")
+            .filter(|command_name| !matches!(command_name.name.as_str(), "HELP" | "app.describe"))
             .map(|command_name| {
                 assert!(command_name.read_only);
                 command_name.name
@@ -333,6 +337,16 @@ mod tests {
         assert!(!registered.is_empty());
         assert_eq!(registered, described);
         assert_eq!(BUS_SERVICE, crate::citizen::BUS_SERVICE);
+    }
+
+    #[test]
+    fn discovery_returns_the_read_only_manifest() {
+        let store = store_with(0, &[]);
+        let stats = Arc::new(DnsStats::new());
+        for name in ["HELP", "app.describe"] {
+            let result = dispatch(&cmd(name), &store, &stats);
+            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
+        }
     }
 
     #[test]

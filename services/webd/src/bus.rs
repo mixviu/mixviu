@@ -465,8 +465,8 @@ async fn run(node: Arc<NodeState>, url: &str) {
 
 fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
-    vec![
-        CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+    let mut commands = Vec::from(CommandDescriptor::discovery());
+    commands.extend([
         CommandDescriptor::new(
             "webd.props.get",
             &["namespace", "key"],
@@ -577,7 +577,8 @@ fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             "Revoke an account's web sessions",
             false,
         ),
-    ]
+    ]);
+    commands
 }
 
 /// Loop until `NodedClient::connect_default` succeeds, advancing the
@@ -617,6 +618,9 @@ async fn connect_with_backoff(
 /// silently accept). Split out from [`run`] so it is unit-testable
 /// without a broker.
 fn dispatch(cmd: &IncomingCommand, node: &Arc<NodeState>) -> (u8, String) {
+    if let Some(reply) = ::bus::discovery_reply(&cmd.command, command_manifest) {
+        return reply;
+    }
     match cmd.command.as_str() {
         "webd.routes.list" => (0, routes::list_body(node)),
         "webd.stats" => (0, stats::stats_body(node)),
@@ -970,6 +974,15 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn discovery_returns_the_manifest() {
+        let node = empty_node();
+        for name in ["HELP", "app.describe"] {
+            let result = dispatch(&cmd(name), &node);
+            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
+        }
     }
 
     fn empty_node() -> Arc<NodeState> {

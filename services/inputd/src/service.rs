@@ -22,8 +22,8 @@ use crate::keymap_file;
 
 pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
     use bus::CommandDescriptor;
-    vec![
-        CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+    let mut commands = Vec::from(CommandDescriptor::discovery());
+    commands.extend([
         CommandDescriptor::new("input.query", &[], "Read the keymap and input mode", true),
         CommandDescriptor::new(
             commands::DEVICES,
@@ -74,14 +74,15 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
             "Inject wheel steps (signed i32 dy, optional dx)",
             false,
         ),
-    ]
+    ]);
+    commands
 }
 
 pub fn remote_manifest() -> Vec<bus::CommandManifestEntry> {
     command_manifest()
         .into_iter()
         .map(|command| bus::CommandManifestEntry::Kind {
-            kind: if command.name == "HELP" {
+            kind: if matches!(command.name.as_str(), "HELP" | "app.describe") {
                 RemoteKind::Query
             } else {
                 RemoteKind::Intent
@@ -148,6 +149,9 @@ pub fn dispatch(
     caller: Caller<'_>,
 ) -> (u8, String) {
     let name = cmd.command.as_str();
+    if let Some(reply) = bus::discovery_reply(name, command_manifest) {
+        return reply;
+    }
     let local = matches!(caller, Caller::Local(_));
     if matches!(
         name,
@@ -642,6 +646,15 @@ mod tests {
                 );
                 assert!(reader.read(&mut [0; 96]).unwrap() > 0);
             }
+        }
+    }
+
+    #[test]
+    fn discovery_returns_the_manifest() {
+        for name in ["HELP", "app.describe"] {
+            let cmd = command(name, json!({}), None);
+            let result = dispatch(&resolver(), &Store::default(), &mut Injector::default(), &cmd);
+            assert_eq!(result, (0, serde_json::to_string(&command_manifest()).unwrap()));
         }
     }
 
@@ -1571,7 +1584,7 @@ mod tests {
                 assert_eq!(kind, RemoteKind::Intent, "{name}");
             }
         }
-        assert_eq!(queries, ["HELP"]);
+        assert_eq!(queries, ["HELP", "app.describe"]);
     }
 
     #[test]

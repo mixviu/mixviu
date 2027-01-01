@@ -2,7 +2,7 @@
 
 **`mix --serve service.mix` turns a Mix script into a supervised, mesh-registered
 Bus daemon.** Write the `on` handlers; the runtime supplies the rest — broker
-registration, reconnect with backoff, the standard `HELP`/`INFO`/`QUIT` commands, a
+registration, reconnect with backoff, the standard `HELP`/`app.describe`/`INFO`/`QUIT` commands, a
 lifecycle property tree, per-handler fault isolation, and graceful shutdown. A
 script with **one** `on <cmd> … end` handler is a complete service.
 
@@ -360,7 +360,7 @@ leaves the mark out, so read a missing mark as `false`:
 
 | `read_only` | Commands |
 |---|---|
-| `true` | `HELP`, `INFO`, `<svc>.props.get`, `<svc>.props.list`, `<svc>.props.describe` |
+| `true` | `HELP`, the default `app.describe`, `INFO`, `<svc>.props.get`, `<svc>.props.list`, `<svc>.props.describe` |
 | `true` | an authored command whose **every** handler declares `kind "query"` |
 | `false` | `QUIT`, `RELOAD` |
 | `false` | `kind "intent"`, no declaration, or handlers that disagree on one command |
@@ -561,15 +561,18 @@ tailored reply; the runtime boundary is the backstop for anything you don't catc
 
 ## Reserved commands — what the runtime injects
 
-Every serve citizen answers a fixed set of commands the author does **not** write and
-**cannot override** (SPEC 18 §7-Q4: *runtime wins*). They are intercepted
-*pre-dispatch*, so an author `on HELP …` or `on <svc>.props.get …` handler is
-unreachable — and is filtered out of `HELP` rather than advertised as a shadow
-that never fires.
+The runtime handles reserved commands before dispatch. A handler such as
+`on HELP …` or `on <svc>.props.get …` is unreachable and omitted from `HELP`.
+
+The runtime also answers `app.describe` with the same list as `HELP` by default.
+An explicit `on app.describe` handler takes precedence and can return a richer
+object. In either case `HELP` lists `app.describe` once, second. An authored
+handler supplies its own description and follows the usual `kind` rules.
 
 | Command | Level | What it returns |
 |---|---|---|
 | `HELP` | L0 | `[{name, description, args, read_only}]` — reserved commands first, then the author's commands (sorted, deduped; `description` is the handler's doc-string when one was written; `read_only` is `true` for `HELP`, `INFO` and the props reads, and for an authored command only when every handler for it is `kind "query"`) |
+| `app.describe` | L0 | The `HELP` list unless the script handles this command. |
 | `INFO` | L0 | the `{name, version, description}` triple |
 | `QUIT` | L0 | replies `rc:0`, then triggers the §3.5 graceful shutdown |
 | `RELOAD` | L0 | hot-reload (mix ≥ 0.88.0): re-parses the script; `rc:0 {reloading: true}` = accepted and parsed (the swap then commits, or reverts if the new init fails at runtime — poll `lifecycle.generation` to confirm), or `rc:10 {error}` and the citizen is untouched — see below |
@@ -583,7 +586,7 @@ same `mix_props` encoder the Rust daemons use, so a citizen's `props.get`
 output is byte-consistent with theirs.
 
 **Live** (captured from a running `statecache` citizen on mix 0.21.2, before
-`RELOAD` and the `read_only` mark existed; today each entry also carries
+`app.describe`, `RELOAD` and the `read_only` mark existed; today each entry also carries
 `read_only`):
 
 ```mix
@@ -954,7 +957,8 @@ resident `--serve` daemon is what requires the broker to be up.
 | Command under the serve name | `on @.command` registers `<svc>.command`; outside `--serve` it raises `SERVE_PREFIX_OUTSIDE_SERVE` |
 | Anonymous serve | a launch error — no nameless citizen |
 | Init | top-level body runs **once**, then the pump runs forever |
-| Reserved (injected) | `HELP`, `INFO`, `QUIT`, `<svc>.props.{get,list,describe}` |
+| Discovery | `HELP` and, unless handled by the script, `app.describe` |
+| Reserved (injected) | `HELP`, `INFO`, `QUIT`, `RELOAD`, `<svc>.props.{get,list,describe}` |
 | Author can override reserved? | **No** — runtime wins (pre-dispatch intercept) |
 | Handler fault | caught per-request, logged, `rc=15` `HANDLER_FAULT` reply, pump continues |
 | Slow downstream + concurrent callers | mark the handler `async` (Class C) |

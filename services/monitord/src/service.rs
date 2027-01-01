@@ -63,12 +63,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
-    std::iter::once(bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List served commands",
-        true,
-    ))
+    bus::CommandDescriptor::discovery().into_iter()
     .chain(
         COMMANDS
             .iter()
@@ -100,9 +95,7 @@ pub async fn dispatch(
     body: &Value,
 ) -> Result<Value, Value> {
     match command_name {
-        "HELP" => Ok(json!({
-            "commands": COMMANDS.iter().map(|v| json!({"name": v.name, "args": v.args, "summary": v.summary})).collect::<Vec<_>>()
-        })),
+        "HELP" | "app.describe" => Ok(json!(manifest())),
         "monitord.status" => Ok(status(engine)),
         "monitord.snapshot" => {
             let s = engine.snapshot().await.map_err(failed)?;
