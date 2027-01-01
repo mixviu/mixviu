@@ -42,6 +42,7 @@
 //!   size). The panel supplies its recovered glyphs.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use egui::{FontFamily, FontId, Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
@@ -488,50 +489,55 @@ fn horizontal_cell(root: &Node, wrap: bool) -> Style {
     style
 }
 
+#[derive(Clone)]
+struct InlineWidths {
+    revision: Weak<PreparedLists>,
+    constraints: egui::Id,
+    widths: Option<Arc<[f32]>>,
+}
+
 /// Inline children keep their native heights. Solve only the horizontal
 /// cells, using the same styles and rounding as a full flex scene.
 pub(crate) fn inline_widths(
     ui: &egui::Ui,
     plan: &Cells<'_>,
+    lists: &Arc<PreparedLists>,
     mut natural: impl FnMut(&Node, &BTreeMap<String, Node>) -> f32,
-) -> Option<Vec<f32>> {
-    if plan.flow != Flow::Horizontal
-        || !plan
+) -> Option<Arc<[f32]>> {
+    if plan.flow != Flow::Horizontal {
+        return None;
+    }
+    // Drawing publishes a new immutable list set on model or style changes.
+    // A weak reference distinguishes revisions even if an address is recycled.
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let constraints = egui::Id::unique((width.to_bits(),gap.to_bits(),ui.ctx().pixels_per_point().to_bits(),crate::view::font_state_key(ui)));
+    let slot = ui.make_persistent_id("cell-widths");
+    let revision = Arc::downgrade(lists);
+    if let Some(saved) = ui.ctx().data(|d|d.get_temp::<InlineWidths>(slot))
+        && saved.constraints == constraints && saved.revision.ptr_eq(&revision)
+    {
+        return saved.widths;
+    }
+    let save = |widths:Option<Arc<[f32]>>| {
+        ui.ctx().data_mut(|d|d.insert_temp(slot,InlineWidths { revision,constraints,widths:widths.clone() }));
+        widths
+    };
+    if !plan
             .iter()
             .any(|(_, _, nodes)| number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.))
     {
-        return None;
+        return save(None);
     }
-    let width = ui.available_width();
-    let gap = ui.spacing().item_spacing.x;
-    let mut key = egui::Id::unique(("horizontal-cells", width.to_bits(), gap.to_bits()));
     let mut styles = Vec::new();
     for (_, _, nodes) in plan.iter() {
         let root = &nodes[plan.template];
         let mut style = horizontal_cell(root, false);
-        let fixed = if style.flex_grow == 0. {
-            natural(root, nodes)
-        } else {
-            0.
-        };
         if style.flex_grow == 0. {
-            style.size.width = len(fixed);
+            style.size.width = len(natural(root, nodes));
             style.flex_shrink = 0.;
         }
-        key = key.with((
-            fixed.to_bits(),
-            width_floor(root).to_bits(),
-            ["grow", "basis", "max_width"].map(|p| number(root, p).map(f32::to_bits)),
-        ));
         styles.push(style);
-    }
-    let slot = ui.make_persistent_id("cell-widths");
-    if let Some((_, widths)) = ui
-        .ctx()
-        .data(|d| d.get_temp::<(egui::Id, Vec<f32>)>(slot))
-        .filter(|(old, _)| *old == key)
-    {
-        return Some(widths);
     }
     let mut tree = TaffyTree::<()>::new();
     let cells = styles
@@ -556,9 +562,7 @@ pub(crate) fn inline_widths(
         .map(|id| tree.layout(id).map(|r| r.size.width))
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(slot, (key, widths.clone())));
-    Some(widths)
+    save(Some(widths.into()))
 }
 
 fn bounded_text(nodes: Nodes<'_>, node: &Node, depth: usize) -> bool {

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Geometry {
-    #[cfg(test)]
-    probes: usize,
+    // Nested keys encode identity, not the order their parents were drawn.
+    paint_order: BTreeMap<String, usize>,
     parents: BTreeMap<String, (String, usize, crate::templates::ParentRow)>,
     nodes: BTreeMap<String, Option<Rect>>,
     rows: BTreeMap<String, BTreeMap<String, Row>>,
@@ -33,6 +33,10 @@ impl Geometry {
         if !rect.is_finite() || rect.is_negative() {
             return;
         }
+        if list.starts_with('@') {
+            let next = self.paint_order.len();
+            self.paint_order.entry(list.into()).or_insert(next);
+        }
         let row = self
             .rows
             .entry(list.into())
@@ -55,6 +59,8 @@ impl Geometry {
         for id in tree.nodes.keys().filter(|id| !templates.contains(*id)) {
             self.nodes.entry(id.clone()).or_default();
         }
+        self.parents.clear();
+        let order = std::mem::take(&mut self.paint_order);
         self.rows.retain(|list, instances| {
             let Some(data) = lists.get(list) else {
                 return false;
@@ -63,14 +69,7 @@ impl Geometry {
                 return false;
             };
             if let Some(parent) = &data.parent {
-                let Some(index) = rows(&tree.nodes[&parent.list])
-                    .iter()
-                    .position(|v| {
-                        #[cfg(test)]
-                        {self.probes+=1;}
-                        v["id"] == parent.item
-                    })
-                else {
+                let Some(&index) = order.get(list) else {
                     return false;
                 };
                 self.parents
@@ -178,17 +177,16 @@ tile: {widget:text, text:Go}
         for item in rows(&tree.nodes[list]) {
             let item = item["id"].as_str().unwrap();
             let inner = crate::templates::nested_key(list,item,"actions");
-            geometry.row_node(&inner,"go","tile",true,Rect::EVERYTHING.intersect(Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(10.,10.))));
+            geometry.row_node(&inner,"go","tile",true,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(10.,10.)));
         }
     }
     geometry.complete(&tree,&lists);
     let (_,reply) = geometry.reply(TSTransform::IDENTITY,None);
     geometry.complete(&tree,&PreparedLists::new());
     let last = &reply["actions"][500]["ancestors"][0]["list"];
-    eprintln!("parent probes {}, stale keys {}, last {last}",geometry.probes,geometry.parents.len());
     assert_eq!(last,"a");
     assert!(geometry.parents.is_empty());
-    assert!(geometry.probes<=501);
+    assert!(geometry.paint_order.is_empty());
 }
 
 pub fn node_filter(args: &Value) -> Result<Option<BTreeSet<String>>, &'static str> {

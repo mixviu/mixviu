@@ -110,7 +110,7 @@ pub struct Cell {
 
 impl Cell {
     pub fn id(ui: &Ui, scene: &str, list: &str, item: &str) -> Id {
-        Id::unique(("scene-cell", ui.ctx().viewport_id(), scene, list, item))
+        ui.make_persistent_id(("scene-cell", ui.ctx().viewport_id(), scene, list, item))
     }
 
     pub fn visible(self) -> Rect {
@@ -119,22 +119,21 @@ impl Cell {
 
     /// Reserve the parent before interactive descendants. Its final size
     /// becomes known only after the inline subtree has been laid out.
-    pub(crate) fn reserve(ui: &mut Ui) -> Ui {
+    pub(crate) fn reserve(ui: &mut Ui, id: Id, sense: Sense) -> Ui {
         let origin = ui.available_rect_before_wrap().min;
         ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("list-row-click")
+                .scope_id(id)
                 .max_rect(Rect::from_min_max(origin, origin))
-                .sense(Sense::click()),
+                .sense(sense),
         )
     }
 
     pub fn interact(self, ui: &mut Ui, id: Id, reserved: Option<Ui>) -> Response {
         if let Some(mut row) = reserved {
             row.expand_to_include_rect(self.rect);
-            let hit = row.unique_id();
             drop(row);
-            ui.ctx().read_response(hit).expect("list row hit area")
+            ui.ctx().read_response(id).expect("list row hit area")
         } else {
             ui.interact(self.visible(), id, Sense::click())
         }

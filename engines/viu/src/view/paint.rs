@@ -386,6 +386,10 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
+        if !item.cell && item.source != Source::Tree && node.family=="list" {
+            // Behind inner cells and above the outer row, including gaps.
+            ui.interact(visible,id,Sense::click()-Sense::focusable_noninteractive());
+        }
         if item.cell {
             // The whole row is the list's click target (Quoin's ClickRow).
             let Source::Row { list, item: row } = &item.source else {

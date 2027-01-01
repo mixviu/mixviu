@@ -194,7 +194,8 @@ tile: {widget:LEAF}
             enter=draw(vec![key(egui::Key::Enter)]).1;
         }
         let click = |pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Secondary,modifiers:Default::default()};
-        draw(vec![egui::Event::PointerMoved(pos), click(true)]);
+        draw(vec![egui::Event::PointerMoved(pos)]);
+        draw(vec![click(true)]);
         let menu = draw(vec![click(false)]).1;
         eprintln!("{leaf} at {pos:?}: Enter {}, menu {}",enter.len(),menu.len());
         for (events,command) in [(enter,"pick"),(menu,"menu")] {
@@ -251,12 +252,13 @@ tile: {widget:row, children:[], grow:"= $item.grow"}
 "#;
     let rows = (0..500).map(|i|json!({"id":i.to_string(),"grow":i%2})).collect::<Vec<_>>();
     let view = SceneView::with_model(source,json!({"rows":rows})).unwrap();
-    let plan = Cells::new(&view.tree.nodes["root"],&view.lists["root"],Viewport::Expanded);
+    let lists = &view.measurement_nodes.as_ref().unwrap().2;
+    let plan = Cells::new(&view.tree.nodes["root"],&lists["root"],Viewport::Expanded);
     let ctx = egui::Context::default();
     for frame in 0..2 {
         let mut calls = 0;
         ctx.run_ui(Default::default(),|ui| {
-            assert_eq!(crate::flex::inline_widths(ui,&plan,|_,_| {calls+=1; 1.}).unwrap().len(),500);
+            assert_eq!(crate::flex::inline_widths(ui,&plan,lists,|_,_| {calls+=1; 1.}).unwrap().len(),500);
         }).drop_without_applying_deltas();
         eprintln!("fixed measurements {frame}: {calls}");
         assert_eq!(calls,if frame==0 {250}else{0});
