@@ -6,6 +6,10 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use toolkit::menu::{Entry, Menu, Row};
 
+pub fn owns_context(node: &scene::Node) -> bool {
+    node.ports.contains_key("on_context") || has_context_menu(node)
+}
+
 pub fn has_context_menu(node: &scene::Node) -> bool {
     node.ports
         .get("context_menu")
