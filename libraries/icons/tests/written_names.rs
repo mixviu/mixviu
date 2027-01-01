@@ -11,8 +11,8 @@ use std::path::Path;
 
 /// The icon name at the start of `source`, inside a string closed by `quote`: all of
 /// the text, odd characters too, so that `check_extra` is not read as `check`.
-/// None for an empty text, a path, a program's own icon (`hicolor:photo`), or a
-/// piece that is joined to another with `..`.
+/// None for an empty text, a path, a program's own icon (`hicolor:photo`), a value
+/// bound with `= `, or a piece that is joined to another with `..`.
 fn name(source: &str, quote: char) -> Option<&str> {
     // A backslash ends a string that is written inside another.
     let (text, rest) = source.split_at(source.find([quote, '\\'])?);
@@ -20,7 +20,8 @@ fn name(source: &str, quote: char) -> Option<&str> {
         .trim_start_matches(['\\', '"', '\''])
         .trim_start()
         .starts_with("..");
-    (!text.is_empty() && !text.contains([':', '/']) && !joined).then_some(text)
+    let other = text.is_empty() || text.starts_with('=') || text.contains([':', '/']);
+    (!other && !joined).then_some(text)
 }
 
 /// The names in both written forms: `"icon:bell"`, and `icon: "bell"`, which may
@@ -41,10 +42,10 @@ fn names(line: &str) -> Vec<&str> {
             continue;
         }
         let value = after
-            .trim_start_matches(['"', '\''])
+            .trim_start_matches(['\\', '"', '\''])
             .trim_start()
             .strip_prefix([':', '='])
-            .map(str::trim_start);
+            .map(|value| value.trim_start().trim_start_matches('\\'));
         if let Some(value) = value
             && let Some(quote) = value.chars().next().filter(is_quote)
         {
@@ -126,7 +127,16 @@ fn both_written_forms_are_read_and_computed_names_are_not() {
             vec!["eye_x", "eye!", "Eye", "eye-"],
         ),
         (r#""icon:panel" .. $side "icon:hicolor:photo""#, vec![]),
+        // Strings written inside another, and a bound value.
         (r#""= \"icon:check\" .. $x \"icon:eye\" end""#, vec!["eye"]),
+        (
+            r#""= {icon: \"gone\"} {\"icon\": \"lost\"} $p.icon = \"off\"""#,
+            vec!["gone", "lost", "off"],
+        ),
+        (
+            r#"icon: "= $which" icon: "= if $a then 'icon:x' end""#,
+            vec!["x"],
+        ),
     ] {
         assert_eq!(names(line), expected, "{line}");
     }
