@@ -309,6 +309,30 @@ $bash_ask = $dcl.ingress($dcl.argv({argv: ["claude"]}, nil).state, json_encode({
 check("claude: a command shows what else goes with it", $bash_ask.msgs[0].params.toolCall.title == "Bash: ls\nAlso: {\"run_in_background\":true}")
 $file_ask = $dcx.ingress($st0, json_encode({method: "item/fileChange/requestApproval", id: 3, params: {itemId: "f", reason: "tidy"}}))
 check("codex: a request to change files says that the change isn't shown", $file_ask.msgs[0].params.toolCall.title == "Edit files (this card doesn't show the change): tidy")
+-- Codex announces a change before it asks, so the card shows it: every file first, then what changes in each.
+fn edit_title($frames, $more = {})
+  global $dcx, $st0
+  $st = $st0
+  for $f in $frames
+    $st = $dcx.ingress($st, json_encode($f)).state
+  end
+  return $dcx.ingress($st, json_encode({method: "item/fileChange/requestApproval", id: 3, params: merge({itemId: "f"}, $more)})).msgs[0].params.toolCall.title
+end
+fn announced($changes) return {method: "item/started", params: {item: {type: "fileChange", id: "f", status: "inProgress", changes: $changes}}} end
+$two = [{path: "/w/a", kind: {type: "update", move_path: "/w/c"}, diff: "@@ -1 +1 @@\n-x\n+y\n"}, {path: "/w/b", kind: {type: "add"}, diff: "new\n"}]
+$shown = "Edit files:\nupdate /w/a, move to /w/c\nadd /w/b\n\n/w/a:\n@@ -1 +1 @@\n-x\n+y\n\n/w/b:\nnew"
+check("codex: a request to change files shows every file, then the change", edit_title([announced($two)]) == $shown)
+check("codex: and the reason after them", edit_title([announced($two)], {reason: "tidy"}) == $shown .. "\n\nReason: tidy")
+check("codex: a change that was updated since shows as it is now", edit_title([announced([]), {method: "item/fileChange/patchUpdated", params: {itemId: "f", changes: $two}}]) == $shown)
+check("codex: a wish to write a whole folder stands first", starts_with(edit_title([announced($two)], {grantRoot: "/w"}), "Write anywhere under /w until the session ends, and edit files:\nupdate /w/a"))
+check("codex: and shows without a change too", starts_with(edit_title([], {grantRoot: "/w"}), "Write anywhere under /w until the session ends, and edit files (this card doesn't show the change)"))
+check("codex: a path can't pass for another line", contains(edit_title([announced([{path: "/w/a\nadd /w/b", kind: {type: "delete"}, diff: ""}])]), "delete /w/a[U+000A]add /w/b\n"))
+for each $odd in [nil, "x", [], [1], [{path: "/w/a", kind: {type: "update"}}], [{path: 5, kind: {type: "add"}, diff: "x"}], [$two[0], {path: "/w/b", diff: "x"}]]
+  check("codex: a change that can't be read whole is not shown in part: " .. json_encode($odd), edit_title([announced($odd)]) == "Edit files (this card doesn't show the change)")
+end
+$over = [announced($two), {method: "item/completed", params: {item: {type: "fileChange", id: "f", status: "completed", changes: $two}}}]
+check("codex: a finished change is not shown for a later question", edit_title($over) == "Edit files (this card doesn't show the change)")
+check("codex: nor one of an earlier turn", edit_title([announced($two), {method: "turn/completed", params: {}}]) == "Edit files (this card doesn't show the change)")
 for each $input in ["{\"id\":9007199254740992}", "{\"id\":\"9007199254740993\",\"n\":1.5}", "{\"id\":-123456789012345680,\"n\":0.30000000000000004}", "{\"a\":0,\"b\":100,\"c\":-7,\"d\":0.001}"]
   $r = claude_ask($input)
   $back = $dcl.egress($r.state, {jsonrpc: "2.0", id: ($r.msgs[0] ?? {}).id, result: {outcome: {outcome: "selected", optionId: "allow"}}})
