@@ -218,9 +218,6 @@ end
 on notification.closed
     push($seen, "exact")
 end
-on timer.tick
-    push($seen, "tick")
-end
 "#;
     let claimed = [
         ("type", "event"),
@@ -248,13 +245,30 @@ end
             ["exact"],
             "{stamps:?}"
         );
+        // Nor does the name of the handler reach it.
         assert!(
-            handlers_run(source, "timer.tick", &headers)
-                .await
-                .is_empty(),
+            handlers_run(source, "bus.gap", &headers).await.is_empty(),
+            "{stamps:?}"
+        );
+        let plain = [&[("type", "event")][..], stamps].concat();
+        assert!(
+            handlers_run(source, "bus.gap", &plain).await.is_empty(),
             "{stamps:?}"
         );
     }
+    // A record of a topic can have any command. It is a record all the same.
+    let record = [
+        ("type", "event"),
+        ("topic", "notify.changed"),
+        ("topic_seq", "7"),
+        ("broker_origin", "local"),
+        ("broker_connection", "c-1"),
+    ];
+    let source = format!("{source}\non \"topic.*\"\n    push($seen, \"fallback\")\nend\n");
+    assert_eq!(
+        handlers_run(&source, "bus.gap", &record).await,
+        ["fallback"]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

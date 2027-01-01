@@ -859,8 +859,9 @@ such as `HELP` never reaches a handler.
 
 Only the broker's own marker counts: its `broker_origin` is `local` and it has no
 `broker_connection`. An event that a client sends with `topic` and `gap` headers
-is an ordinary event and goes to the handler for its command. A handler that
-tests `$event.headers.gap` itself sees the sender's header there, so prefer
+is treated like any other event. `bus.gap` is no command, so no message reaches
+the handler by that name, and no list of commands holds it. A handler that tests
+`$event.headers.gap` itself sees the sender's header there, so prefer
 `on bus.gap`.
 
 While a subscriber stays behind, markers may be all it gets. Never wait for the
