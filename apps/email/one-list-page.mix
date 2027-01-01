@@ -1,9 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 fn capacity()=1000
+fn auto_paused($data,$side)=(($data.one_empty_pages ?? {})[$side] ?? 0)>=20
 fn size($body)=len(($body.ahead ?? {}).rows ?? [])+len(($body.past ?? {}).rows ?? [])
 fn identity($row)=$row.kind.."/"..$row.id
 fn order_rows($rows,$side)
-  $sorted=sort_by($rows,fn($row)=[$row.at,$row.kind,$row.id])
+  $sorted=sort_by($rows,fn($row)=$row.id)
+  $sorted=sort_by($sorted,fn($row)=$row.kind)
+  $sorted=sort_by($sorted,fn($row)=$row.at)
   return if $side=="past" then reverse($sorted) else $sorted end
 end
 fn add_rows($old,$new,$room,$side)

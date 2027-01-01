@@ -5,6 +5,12 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $body=one_list_fixture("server","same",$group)
+$query={limit:20,sides:["ahead","past"]}
+for $next in [$body.now-1,$body.now]
+  $checked=$one.check(merge($body,{nextChange:$next}),"server",$query)
+  equal($checked.nextChange,nil)
+end
+equal($one.check($body,"server",$query).nextChange,$body.nextChange)
 $chat_row=$body.past.rows[1]
 equal($one.row_ok(merge($chat_row,{id:repeat("x",255)})),true)
 equal($one.row_ok(merge($chat_row,{id:repeat("x",256)})),false)
