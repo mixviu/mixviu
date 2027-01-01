@@ -598,14 +598,22 @@ impl Session for FakeSession {
         let files = self.files.lock().unwrap();
         directory(&files, path)?;
         self.listings.fetch_add(1, Ordering::Relaxed);
+        let omit_kind = self
+            .fixture_root
+            .as_ref()
+            .is_some_and(|root| root.join("omit-list-kind").exists());
         let entries = files
             .iter()
             .filter(|(name, _)| parent(name).as_ref() == Some(path))
             .map(|(path, node)| {
                 let name = path.as_bytes().rsplit(|&byte| byte == b'/').next().unwrap();
+                let mut meta = node.metadata()?;
+                if omit_kind {
+                    meta.kind = None;
+                }
                 Ok(ListingEntry {
                     name: ByteName::new(name.to_vec())?,
-                    meta: node.metadata()?,
+                    meta,
                 })
             })
             .collect::<Result<_>>()?;
@@ -615,7 +623,13 @@ impl Session for FakeSession {
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
         self.check(step)?;
         self.record("stat", path)?;
-        self.stat_node(lookup(&self.files.lock().unwrap(), path)?)
+        let mut meta = self.stat_node(lookup(&self.files.lock().unwrap(), path)?)?;
+        if self.fixture_root.as_ref().is_some_and(|root| {
+            std::fs::read(root.join("omit-stat-kind")).is_ok_and(|p| p == path.as_bytes())
+        }) {
+            meta.kind = None;
+        }
+        Ok(meta)
     }
 
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {

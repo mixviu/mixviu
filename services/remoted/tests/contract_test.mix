@@ -317,6 +317,10 @@ for $next in ["continue_publication", "discard_temporary"]
 end
 check($queue.interrupted_publication("cancelling", {next: "done"}).next == "done", "cancel observes verified completion")
 check($queue.stop_terminal({state: "running"}, false) == "queued", "clean stop without intent requeues")
+for $case in [["cancelling", "cancelled"], ["pausing", "paused"]]
+  check($queue.stop_terminal({state: $case[0]}, false) == $case[1], "stop honours the recorded control")
+  check($queue.stop_terminal({state: $case[0], intent: $intent}, false) == $case[0], "stop retains unsettled intent")
+end
 check($queue.stop_terminal({state: "publishing", intent: $intent}, false) == "publishing", "stop retains intent")
 check($queue.stop_terminal({state: "publishing", intent: $intent}, true) == "done", "stop records verified publication")
 check($queue.settle_source($absent, true, 0).source_deleted, "source proven gone")

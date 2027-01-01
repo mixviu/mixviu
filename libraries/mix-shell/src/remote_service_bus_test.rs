@@ -1025,6 +1025,53 @@ async fn queue_folder_child_conflict_fails_the_parent() {
 }
 
 #[tokio::test]
+async fn queue_scan_resolves_missing_kinds_before_copying() {
+    for unresolved in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.persistent = true;
+        let fake = fixture.dir.path().join("fake");
+        fs::create_dir(&fake).unwrap();
+        fs::write(
+            fake.join("files.json"),
+            json!([
+                [{"utf8":"/"},null], [{"utf8":"/video"},null],
+                [{"utf8":"/video/sub"},null], [{"utf8":"/video/sub/child"},[42]]
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(fake.join("omit-list-kind"), "").unwrap();
+        if unresolved {
+            fs::write(fake.join("omit-stat-kind"), "/video/sub").unwrap();
+        }
+        let desktop = fixture.client("dopus").await;
+        let client = desktop.client();
+        fixture.start(client, false, false).await;
+        let site = add_site(client, "r1", "password").await;
+        login(client, &site).await;
+        let target = fixture.dir.path().join("folder");
+        let ticket = execute(
+            client,
+            "queue.add",
+            json!({"request_id":req(),"kind":"copy","entries":[{
+                "source":location(&site,json!({"utf8":"/video"})),
+                "destination":local_operand(&target)
+            }]}),
+        )
+        .await;
+        let id = &ticket["item_ids"][0];
+        if unresolved {
+            let row = wait_queue(client, id, "failed").await;
+            assert_eq!(row["error_code"], "UNSUPPORTED");
+            assert!(!target.exists());
+        } else {
+            wait_queue(client, id, "done").await;
+            assert_eq!(fs::read(target.join("sub/child")).unwrap(), [42]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn queue_scans_stop_at_the_limit_and_observe_cancel() {
     for (fault, local) in [
         ("small_scan_limit", true),
@@ -1548,8 +1595,51 @@ async fn queue_fresh_look_protects_late_target_and_changed_source() {
 }
 
 #[tokio::test]
+async fn queue_overwrite_refusals_free_both_site_slots() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    for name in ["first", "second", "third"] {
+        let target = fixture.dir.path().join(name);
+        if name != "third" {
+            fs::write(&target, b"keep").unwrap();
+        }
+        let ticket = execute(
+            client,
+            "queue.add",
+            json!({"request_id":req(),"kind":"copy","entries":[{
+                "source":location(&site,json!({"b64":"L3ZpZGVvL/8="})),
+                "destination":local_operand(&target)
+            }]}),
+        )
+        .await;
+        let id = &ticket["item_ids"][0];
+        if name == "third" {
+            wait_queue(client, id, "done").await;
+            assert_eq!(fs::read(&target).unwrap(), b"fixture file payload");
+            continue;
+        }
+        let waiting = wait_queue(client, id, "waiting").await;
+        let approval = question(client, &waiting).await;
+        execute(
+            client,
+            "overwrite.answer",
+            json!({"request_id":req(),"challenge_id":approval["challenge_id"],"decision":"refuse"}),
+        )
+        .await;
+        let row = wait_queue(client, id, "failed").await;
+        assert_eq!(row["error_code"], "OVERWRITE_REFUSED");
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+    }
+    wait_handles(client, 1).await; // Only the browse session remains.
+}
+
+#[tokio::test]
 async fn queue_stop_and_reload_drain_transfer_and_publication() {
-    for mode in ["stop", "uncooperative", "reload"] {
+    for mode in ["cancel", "pause", "stop", "uncooperative", "reload"] {
         let mut fixture = Fixture::new();
         fixture.fault = Some("first_byte,rename_sent");
         fixture.persistent = true;
@@ -1576,6 +1666,15 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
             assert!(Instant::now() < deadline, "{mode}: {hits}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        if matches!(mode, "cancel" | "pause") {
+            let active = queue_row(client, &ids[0]).await;
+            execute(
+                client,
+                &format!("queue.{mode}"),
+                json!({"request_id":req(),"item_id":ids[0],"if_attempt":active["attempt"]}),
+            )
+            .await;
+        }
         if mode == "reload" {
             let quiet = async {
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1593,7 +1692,7 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
             let pid = fixture.process.as_ref().unwrap().id() as libc::pid_t;
             // SAFETY: the PID belongs to this fixture's still-owned child.
             assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-            if mode == "stop" {
+            if mode != "uncooperative" {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
             }
@@ -1623,15 +1722,23 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
             fs::read(&local_source).unwrap(),
             b"move must keep this source"
         );
-        let wanted = if mode == "uncooperative" {
-            "paused"
-        } else {
-            "done"
+        let wanted = match mode {
+            "uncooperative" | "pause" => "paused",
+            "cancel" => "cancelled",
+            _ => "done",
         };
         let download = wait_queue(client, &ids[0], wanted).await;
         assert_eq!(download["source_deleted"], false, "{mode}");
         if mode == "uncooperative" {
             assert_eq!(download["error_code"], "RESTART_UNCLEAN");
+        } else if matches!(mode, "cancel" | "pause") {
+            assert_eq!(download["attempt"], 1);
+            assert!(!path.exists());
+            if mode == "pause" {
+                assert!(download["error_code"].is_null());
+            } else {
+                assert_eq!(download["error_code"], "CANCELLED");
+            }
         }
     }
 }

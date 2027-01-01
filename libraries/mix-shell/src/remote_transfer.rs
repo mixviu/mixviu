@@ -1172,6 +1172,54 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     #[test]
+    fn local_replacement_delete_rejects_in_place_rewrites() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let location = Operand {
+            scheme: "file".into(),
+            _site_id: None,
+            path: BytePath::new(target.as_os_str().as_bytes().to_vec()).unwrap(),
+        };
+        let native = Native::new(
+            Registry::default(),
+            Box::new(FixtureCredentials::default()),
+            HandleLimits::default(),
+        );
+        let step = Step {
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancelled: &|| false,
+        };
+        let runtime = Runtime::default();
+        let stamp = || local_stat(&Entry::open(&location.path).unwrap());
+        for bytes in [b"new".as_slice(), b"longer"] {
+            std::fs::write(&target, b"old").unwrap();
+            let file = File::open(&target).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            let expected = stamp();
+            std::fs::write(&target, bytes).unwrap();
+            if bytes.len() != 3 {
+                file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            }
+            assert_eq!(stamp()["inode"], expected["inode"]);
+            let result = runtime
+                .delete(
+                    &native,
+                    None,
+                    "fixture",
+                    &location,
+                    Some(expected),
+                    None,
+                    false,
+                    false,
+                    &step,
+                )
+                .unwrap();
+            assert_eq!(result["guard"], "target");
+            assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn local_replacement_delete_requires_the_recorded_temporary_file() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("target");
