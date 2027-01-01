@@ -581,7 +581,21 @@ fn doc_tab(
     let ppp = ui.pixels_per_point();
     let painter = ui.painter();
     let radius = if pro { 0 } else { chrome.metrics.radius_sm };
-    let selection = selected.then(|| crate::button::control_selection(ui.ctx()));
+    let (idle, surface) = if pro {
+        (p.text_faint, p.tab_strip)
+    } else {
+        (p.text_dim, p.canvas)
+    };
+    let selection = selected.then(|| {
+        use design::roles::from_bytes;
+        let pair = crate::button::control_selection(ui.ctx());
+        let key = Id::unique(("document-selection", pair.fill.to_srgba8(), idle, surface));
+        ui.ctx().data_mut(|data| {
+            *data.get_temp_mut_or_insert_with(key, || {
+                pair.beside(from_bytes(idle.to_array()), from_bytes(surface.to_array()))
+            })
+        })
+    });
     if let Some(selection) = selection {
         let corner = if attached {
             egui::CornerRadius {
@@ -634,11 +648,7 @@ fn doc_tab(
     let lead = marker_room(ui, tab);
     let text_room = close_rect.left() - (rect.left() + left + lead);
     let (galley, cut) = label(ui, name, name_font.clone(), text_room, 0.0);
-    let ink = match (pro, selection) {
-        (_, Some(selection)) => crate::style::colour(selection.ink),
-        (true, None) => p.text_faint,
-        (false, None) => p.text_dim,
-    };
+    let ink = selection.map_or(idle, |pair| crate::style::colour(pair.ink));
     if let Some(turn) = tab.marker {
         // A ring with a solid half-disc inside it, touching the ring's inner edge
         // (no gap). The half is turned in place; the ring never moves.
