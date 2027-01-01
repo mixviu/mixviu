@@ -680,6 +680,31 @@ fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
 }
 
+#[test]
+fn the_ring_marks_the_cursor_only_where_the_fill_does_not() {
+    let rings = |h: &Harness<'static, Sample>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r)
+                    if r.stroke.width > 0. && r.fill == egui::Color32::TRANSPARENT)
+            })
+            .count()
+    };
+    let mut h = light(Sample::new(6));
+    let none = rings(&h);
+    h.get_by_label_contains("Lunch on Friday").click();
+    h.run();
+    assert_eq!(h.state().state.selection.len(), 1);
+    assert_eq!(rings(&h), none, "one chosen row has its fill");
+    h.get_by_label_contains("Minutes")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().state.selection.len(), 3);
+    assert_eq!(rings(&h), none + 1, "the cursor among three chosen rows");
+}
+
 fn snapshot_sample() -> Sample {
     let mut sample = Sample::new(5);
     sample.state.selection = vec!["m3".into()];
