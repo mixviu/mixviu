@@ -22,6 +22,7 @@ enum At {
     Gap,
     ToGap,
     Replace,
+    Return,
     Label,
     Scroll,
     Popup,
@@ -42,6 +43,7 @@ fn press_owner_table() {
             "menu/root/one",
         ),
         ("replace", LIST.into(), Replace, "", ""),
+        ("return", LIST.into(), Return, "", ""),
         (
             "replace-toolbar",
             LIST.replace("height:32,min_width:120", "packing:toolbar"),
@@ -183,10 +185,11 @@ fn gesture(source: &str, app: bool, at: At, button: PointerButton) -> String {
     let mut view = viu::view::SceneView::new(source).unwrap();
     let mut result = Vec::new();
     let mut frame = |events: Vec<Event>, step: &str| {
-        if step == "replace" {
-            let next = source.replace("\"one\"", "\"new\"");
+        if step == "replace" || step == "restore" {
+            let id = if step == "restore" { "one" } else { "new" };
+            let next = source.replace("\"one\"", &format!("\"{id}\""));
             if app {
-                view.apply_model(json!({"rows":[{"id":"new"},{"id":"two"}]}))
+                view.apply_model(json!({"rows":[{"id":id},{"id":"two"}]}))
                     .unwrap();
             } else {
                 scene.update(SceneMessage::Replace(content(&next, None, false)));
@@ -303,8 +306,11 @@ fn gesture(source: &str, app: bool, at: At, button: PointerButton) -> String {
     };
     frame(vec![Event::PointerMoved(pos)], "");
     frame(vec![edge(pos, true)], "down");
-    if at == At::Replace {
+    if matches!(at, At::Replace | At::Return) {
         frame(vec![], "replace");
+        if at == At::Return {
+            frame(vec![], "restore");
+        }
     }
     let end = if at == At::ToGap {
         pos + vec2(0., 2.)
