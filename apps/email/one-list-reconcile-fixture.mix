@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$now=1798333200000
+$wire_sessions.one=one_list_offer($session)
+fn list_row($n)
+  return {id:"mail-"..to_string($n),kind:"mail",at:$now-$n*1000,title:"Bulk "..to_string($n),unread:false}
+end
+fn detail($id,$age,$mailbox="in")
+  $folders={};$folders[$mailbox]=true
+  return {id:$id,subject:"Updated "..$id,receivedAt:$one.stamp($now-$age*1000),
+    from:[{email:"a@example.com"}],hasAttachment:false,keywords:{"$flagged":true},mailboxIds:$folders}
+end
+fn detail_for($id)
+  if $details[$id]!=nil then return $details[$id] end
+  return detail($id,to_number(substr($id,5)))
+end
+fn reconcile_exchange($packet)
+  global $calls
+  $call=$packet.methodCalls[0]
+  push($calls,[$call[0],$call[1]])
+  $method=$call[0]
+  if $method=="Item/query" then $answer=$fresh
+  elif $method=="Email/changes" then
+    $answer=$changes[$call[1].sinceState]
+    if $answer==nil then return {status:503} end
+    if $answer.error!=nil then $method="error";$answer={type:$answer.error} end
+  elif $call[1].ids[0]==$failed_get then return {status:503}
+  else $answer={list:map($call[1].ids,fn($id)=detail_for($id)),notFound:[]} end
+  return {status:200,body:json_encode({methodResponses:[[$method,$answer,$call[2]]]})}
+end
+fn delta($from,$to,$more,$created=[],$updated=[],$destroyed=[])
+  return {oldState:$from,newState:$to,hasMoreChanges:$more,created:$created,updated:$updated,destroyed:$destroyed}
+end
+fn begin_case($args={mailbox:"in"},$cursor="loaded")
+  global $fresh,$calls,$details,$changes,$failed_get
+  $loaded={accountId:"server",now:$now,states:{Email:"old"},ahead:{rows:[],total:0},
+    past:{rows:map(range(1,500),fn($n)=list_row($n)),total:700,cursor:$cursor,continued:true}}
+  $prior_mail=map($loaded.past.rows,fn($r)={id:$r.id,subject:$r.title,keywords:{"$seen":true}})
+  equal(wire_start("email.list",$args,nil,"list").rc,0)
+  finish_job(last_job(),$one.project($loaded,$prior_mail))
+  $fresh=merge($loaded,{states:{Email:"new"},past:{rows:slice($loaded.past.rows,0,50),total:700,cursor:"fresh"}})
+  $calls=[];$details={};$changes={};$failed_get=nil
+end
+fn refresh_case()
+  one_list_push_state("one",{Email:"new"})
+  $job=last_job()
+  equal($job.purpose,"refresh-list")
+  $answer=$one.fetch($job.entry,$job.session,$job.args._item_query,fn($packet)=reconcile_exchange($packet),$job.args._item_refresh)
+  equal($answer.rc,0)
+  finish_job($job,$answer.body)
+end
+fn ids_read()
+  $ids=[]
+  for $call in $calls
+    if $call[0]=="Email/get" then $ids=concat($ids,$call[1].ids) end
+  end
+  return $ids
+end
