@@ -52,6 +52,11 @@ impl Lengths {
             ("options_height", style.pane_header),
             ("tools_width", toolkit::bars::scrolling_tools_width(style)),
             ("bar_inset", style.space_md),
+            ("popup_card_inset", style.space_md),
+            (
+                "popup_page_trailing_inset",
+                style.space_lg + f64::from(toolkit::style::scroll_style(style).allocated_width()),
+            ),
             ("workspace_label_width", 2.0 * style.row_double),
             ("topbar_button", topbar_button),
             (

@@ -1700,6 +1700,8 @@ $vs_plugs = vol_sockets(["mic", "laptop", "usb", "virtual", "screen", "phones"],
 check(deep_eq(vol_plugs($vs_plugs.sources), [false, true, true, true]) and deep_eq(vol_plugs($vs_plugs.sinks), [true, false]) and $vs_plugs.sources_plugged and $vs_plugs.sinks_plugged,
   "only a socket whose every route says no is empty: " .. json_encode([$vs_plugs.sources, $vs_plugs.sinks]))
 check(contains($models.volume($vs_plugs).status, "Default input not found"), "a plugged microphone with no default is still reported")
+check($models.volume($vs_plugs).status_text == "Default input not found", "the microphone warning does not repeat the output name")
+check($vm.status_text == "", "the output name appears only in its card")
 $vs_empty = vol_sockets(["mic", "screen", "phones"], {"default.audio.sink": "Screen", "default.audio.source": ""})
 $vm_empty = $models.volume($vs_empty)
 check($vm_empty.status == "Screen" and $vm_empty.has_out and not $vm_empty.has_in and $vm_empty.has_inputs, "an empty microphone socket is not reported, and stays listed: " .. $vm_empty.status)
