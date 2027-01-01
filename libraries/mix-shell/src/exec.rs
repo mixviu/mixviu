@@ -2329,6 +2329,19 @@ const BASH_BUILTINS: &[(&str, &str)] = &[
     ),
     ("command", "to find a program: `print(which(\"NAME\"))`"),
     ("type", "to find a program: `print(which(\"NAME\"))`"),
+    ("eval", "to run a line held in a text write `mix -c TEXT`"),
+    (
+        "trap",
+        "to clean up whatever happens write `try … finally … end` in Mix",
+    ),
+    (
+        "shopt",
+        "Mix has no shell options; `glob(\"*.txt\")` gives an empty list when nothing matches",
+    ),
+    (
+        "alias",
+        "in Mix it is a statement, not for a list with programs; put it in `~/.mixrc`",
+    ),
 ];
 
 /// `PROGRAM: why` for a pipeline that did not start. An error that belongs to no

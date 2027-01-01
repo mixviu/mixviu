@@ -124,10 +124,23 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ("readonly x=1", "Mix has no read-only variables"),
         ("command -v ls", "`print(which(\"NAME\"))`"),
         ("type ls", "`print(which(\"NAME\"))`"),
+        (r#"eval "print(1)""#, "write `mix -c TEXT`"),
+        ("trap cleanup EXIT", "`try … finally … end`"),
+        ("shopt -s nullglob", "gives an empty list when nothing matches"),
+        ("cd /; alias ll=ls", "put it in `~/.mixrc`"),
     ] {
         let (code, out, err) = run_with_path(&["-c", line], empty.path());
         assert_eq!((code, out.as_str()), (127, ""), "{line}: {err}");
         assert!(err.contains(hint), "{line}: {err}");
+    }
+    // The forms the hints name do run.
+    for (line, wanted) in [
+        (r#"mix -c "print(1)""#, "1\n"),
+        ("try print(1) finally print(2) end", "1\n2\n"),
+        (r#"print(len(glob("/nonexistent/*.txt")))"#, "0\n"),
+    ] {
+        let (code, out, err) = run(&["-c", line]);
+        assert_eq!((code, out.as_str()), (0, wanted), "{line}: {err}");
     }
     let (code, out, err) = run(&["-c", "set -e; echo next"]);
     assert_eq!((code, out.as_str()), (0, "next\n"), "{err}");
