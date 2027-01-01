@@ -16,9 +16,10 @@ use crate::db::{Db, changelog};
 use crate::jmap::StateChange;
 
 pub(crate) const RETRY: i64 = 60_000;
-/// An item that runs out of time this often in a row is left alone until it
-/// is written again.
+/// An item that runs out of time this often in a row is tried once an hour,
+/// and `Alarm/get` no longer waits for it.
 const TRIES: i64 = 3;
+const LATER: i64 = 60 * RETRY;
 /// How long one batch may keep the database from everybody else.
 pub(crate) const LOCK_TIME: Duration = if cfg!(test) {
     Duration::from_secs(10)
@@ -242,10 +243,11 @@ pub(crate) fn candidates(
     let mut stmt = db.prepare_cached(&format!(
         "SELECT r.event_id {VISIBLE}
          AND r.account_id=?1 AND r.first<=?2 AND (r.until IS NULL OR r.until>?2 OR r.next<=?2)
+         AND r.tries<?4
          AND (?3 IS NULL OR r.event_id IN (SELECT value FROM json_each(?3)))"
     ))?;
     Ok(stmt
-        .query_map(params![account, now, items], |row| row.get(0))?
+        .query_map(params![account, now, items, TRIES], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -326,13 +328,15 @@ pub(crate) async fn batch_with_budget(
             if found.timed_out {
                 let tries: i64 = tx
                     .prepare_cached(
-                        "UPDATE calendar_alarm SET next=?2,until=NULL,tries=tries+1
+                        "UPDATE calendar_alarm SET until=NULL,tries=tries+1,
+                                next=CASE WHEN tries+1<?4 THEN ?2 ELSE ?3 END
                          WHERE event_id=?1 RETURNING tries",
                     )?
-                    .query_row(params![doc.id, now + RETRY], |row| row.get(0))?;
-                if tries >= TRIES {
-                    tracing::warn!(item = %doc.id, "calendar alarms take too long, given up");
-                    store(&tx, doc.account, &doc.id, None)?;
+                    .query_row(params![doc.id, now + RETRY, now + LATER, TRIES], |row| {
+                        row.get(0)
+                    })?;
+                if tries == TRIES {
+                    tracing::warn!(item = %doc.id, "calendar alarms take too long, now hourly");
                 }
                 continue;
             }

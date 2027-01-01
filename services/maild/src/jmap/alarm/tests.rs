@@ -50,7 +50,7 @@ async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
 }
 
 #[tokio::test]
-async fn an_item_that_never_gets_done_is_given_up_until_it_is_written() {
+async fn an_item_that_never_gets_done_is_tried_hourly_and_comes_back() {
     let f = Fixture::new().await;
     let start = (Utc::now() - datetime::Duration::minutes(5)).format("%Y%m%dT%H%M%SZ");
     let body = format!(
@@ -58,14 +58,16 @@ async fn an_item_that_never_gets_done_is_given_up_until_it_is_written() {
     );
     f.put("VEVENT", "daily", &body).await;
     let mut now = Utc::now().timestamp_millis();
-    for left in [1, 1, 0] {
+    for minutes in [1, 1, 60, 60] {
         alarm::batch_with_budget(&f.db, now, Duration::ZERO, alarm::LOCK_TIME)
             .await
             .unwrap();
-        assert_eq!(f.count("SELECT COUNT(*) FROM calendar_alarm"), left);
-        now += alarm::RETRY;
+        now += minutes * alarm::RETRY;
+        assert_eq!(alarm::next(&f.db).await.unwrap(), Some(now));
     }
-    assert_eq!(alarm::next(&f.db).await.unwrap(), None);
+    // Nobody waits for it meanwhile.
+    let page = f.page().await;
+    assert_eq!((&page["list"], &page["pending"]), (&json!([]), &json!(false)));
     f.put("VEVENT", "daily", &body).await;
     assert_eq!(f.page().await["list"].as_array().unwrap().len(), 1);
 }
