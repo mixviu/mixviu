@@ -407,8 +407,9 @@ fn activate_map(state: &mut Loop, window: &Window) {
     }
 }
 
-/// A recent press can still open a peer. Without one, only a direct
-/// dialog may inherit a launch or first-map enter.
+/// A recent press can still open a peer, or a requester of another client.
+/// Without one, only the app's own direct dialog may inherit a launch or
+/// first-map enter.
 fn related_map(state: &mut Loop, window: &Window) -> bool {
     if !map_target(state, window)
         || state.state.in_popup_grab()
@@ -426,14 +427,20 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
     let Some(owner) = find::in_space(&state.inner.space_state().state, &focus) else {
         return false;
     };
-    if !same_client(window, &owner) {
-        return false;
-    }
     let x11 = owner.x11_surface().map(|x| x.window_id());
     let direct = dialog_parent(window) == SurfaceHandle::of_window(&owner);
+    let same = same_client(window, &owner);
+    // A press on the focused window also covers a Wayland dialog of another
+    // client that names it as its parent: the file requester an app asks for.
+    // WM_TRANSIENT_FOR can name any X client's window, so X11 needs both.
+    let related = if x11.is_some() {
+        direct && same
+    } else {
+        direct || same
+    };
     let hover = &state.state.hover;
-    (direct && hover.permits_dialog(enter, state.inner.comp.clock.now()))
-        || ((direct || x11.is_none()) && hover.permits_map(&focus, x11, enter))
+    (direct && same && hover.permits_dialog(enter, state.inner.comp.clock.now()))
+        || (related && hover.permits_map(&focus, x11, enter))
 }
 
 fn same_x_client_base(child: Option<u32>, parent: Option<u32>) -> bool {

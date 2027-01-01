@@ -262,9 +262,23 @@ fn another_clients_press_cancels_the_handoff() {
 }
 
 #[test]
-fn foreign_parent_link_never_conveys_keyboard_authority() {
+fn foreign_parent_link_alone_conveys_no_keyboard_authority() {
+    foreign_dialog(false);
+}
+
+/// The file requester: another client, which names the app's window as its
+/// parent. The press that asked for it lets it take the keyboard.
+#[test]
+fn a_press_on_the_parent_gives_a_foreign_requester_the_keyboard() {
+    foreign_dialog(true);
+}
+
+fn foreign_dialog(pressed: bool) {
     let mut d = Desk::new();
     let (root, top) = d.map(None, None);
+    if pressed {
+        d.key(24);
+    }
     let h = &mut d.h;
     let native = Arc::new(Native {
         conn: h.client.connection(),
@@ -286,6 +300,10 @@ fn foreign_parent_link_never_conveys_keyboard_authority() {
         d.h.record(&foreign).unwrap().transient_for(),
         Some(&d.h.handle_of(&root))
     );
+    if pressed {
+        assert_eq!(d.focus(), foreign, "the requester the press asked for");
+        return;
+    }
     assert_eq!(d.focus(), d.h.handle_of(&root));
     let (own, _) = d.map(Some(&top), None);
     assert_eq!(d.focus(), d.h.handle_of(&own), "own dialog still eligible");
