@@ -3,9 +3,10 @@ $view=require("message-view.mix")
 $dates=require("dates.mix")
 $key=require("item-key.mix")
 $clock=require("one-list-clock.mix")
+$groups=require("chat-groups.mix")
 
 fn title($summary)
-  return $summary.title ?? ($summary.data ?? {}).title ?? ""
+  return $groups.clean($summary.title ?? ($summary.data ?? {}).title)
 end
 fn date_label($summary,$stamp)
   if $stamp==nil then return "" end
@@ -23,7 +24,7 @@ end
 fn row($summary)
   $markers=["calendar"]
   if $summary.occurrence!=nil or $summary.rule!=nil or $summary.repeats==true then push($markers,"repeat") end
-  $place=if type($summary.place)=="string" then substr($summary.place,0,1023) else "" end
+  $place=if type($summary.place)=="string" then substr($groups.clean($summary.place),0,1023) else "" end
   $row=$view.row($summary.key,substr(title($summary),0,1023),$place,date_label($summary,$summary.start),false,$markers)
   if $place!="" then $row.weak_cells[1]=true end
   return $row
@@ -57,6 +58,7 @@ fn detail($summary,$calendars)
   if $calendar!=nil then push($lines,"Calendar: "..$calendar.name) end
   if $summary.rule!=nil then push($lines,"Repeats: "..$summary.rule) end
   $place=$summary.place ?? $summary.location
+  if type($place)=="string" then $place=$groups.clean($place) end
   if type($place)=="string" and $place!="" then push($lines,"Where: "..$place) end
   return {title:title($summary),lines:$lines,body:$summary.description ?? ($summary.data ?? {}).description ?? "No description."}
 end

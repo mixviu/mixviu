@@ -45,6 +45,11 @@ equal(len($calls),2)
 equal([latest().op,latest().args.id,latest().args.text],["send","pair","Go"])
 chat_owner_answer(latest(),{rc:10,body:{error_code:"QUOTA"}})
 equal([$chat_state.form.to,$chat_state.form.text],[$ann.email,"Go"])
+$pane="list";$wire_open_targets.local="pending-open"
+$mail_selection=["selected"];$mail_focus="selected";$mail_everything=true
+$before=[$pane,$wire_open_targets,$mail_selection,$mail_focus,$mail_everything,$chat_state.form]
+equal(message_new({to:$bob.email}).body.error_code,"BUSY")
+equal([$pane,$wire_open_targets,$mail_selection,$mail_focus,$mail_everything,$chat_state.form],$before)
 begin_message({to:$ann.email})
 $old=latest()
 click_chat("address",$bob.email,"set")
