@@ -865,7 +865,10 @@ pub(in crate::jmap) async fn set(
             Err(error) => {
                 if let Some(failure) = error.downcast_ref::<CancelFailed>() {
                     not_updated.insert(failure.0.to_string(), failure.1.clone());
-                    not_created.insert(key, json!({"type":"forbiddenToSend","description":failure.to_string()}));
+                    not_created.insert(
+                        key,
+                        json!({"type":"forbiddenToSend","description":failure.to_string()}),
+                    );
                     continue;
                 }
                 not_created.insert(key, set_error(error));

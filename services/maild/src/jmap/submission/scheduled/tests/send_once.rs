@@ -275,7 +275,11 @@ async fn key_bounds_and_account_scope() {
         .unwrap();
     assert!(bob["created"]["a"]["id"].is_string(), "{bob}");
     assert_ne!(alice["created"]["a"]["id"], bob["created"]["a"]["id"]);
-    assert_eq!(copies(state), [2, 2]);
+    // Bob submitted his first Inbox copy. That source is now in Sent,
+    // and the second send has delivered a fresh copy to each Inbox.
+    assert_eq!(items(state, 2, MailboxRole::Sent), [source]);
+    assert_eq!(copies(state), [2, 1]);
+    assert_ne!(items(state, 2, MailboxRole::Inbox)[0], source);
 }
 
 #[tokio::test]

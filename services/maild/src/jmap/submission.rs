@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -492,47 +491,17 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         let tx = conn.unchecked_transaction()?;
         let mut results = Vec::new();
         let mut not_found = Vec::new();
-        let read_row = |row: &rusqlite::Row<'_>| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-                row.get::<_, Option<String>>(10)?,
-            ))
-        };
-        let mut append = |(
-            id,
-            email_id,
-            from,
-            to_json,
-            send_at,
-            undo_status,
-            identity,
-            thread,
-            parameters,
-            hold_reason,
-            submission_key,
-        ): (
-            String,
-            _,
-            _,
-            String,
-            _,
-            _,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )|
-         -> Result<()> {
+        let mut append = |row: &rusqlite::Row<'_>| -> Result<()> {
+            let id: String = row.get(0)?;
+            let email_id: String = row.get(1)?;
+            let from: String = row.get(2)?;
+            let to_json: String = row.get(3)?;
+            let send_at: String = row.get(4)?;
+            let undo_status: String = row.get(5)?;
+            let identity: Option<String> = row.get(6)?;
+            let thread: Option<String> = row.get(7)?;
+            let parameters: Option<String> = row.get(8)?;
+            let hold_reason: Option<String> = row.get(9)?;
             let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
             let rcpt_to: Vec<_> = to_addrs
                 .iter()
@@ -556,7 +525,7 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 "deliveryStatus": delivery_status,
             });
             if include_key {
-                item[key::PROPERTY] = json!(submission_key);
+                item[key::PROPERTY] = json!(row.get::<_, Option<String>>(10)?);
             }
             if let Some(parameters) = parameters {
                 item["identityId"] = serde_json::json!(identity);
@@ -578,10 +547,8 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                  WHERE s.id = ?1 AND s.account_id = ?2",
             )?;
             for id in ids {
-                if let Some(row) = stmt
-                    .query_row(rusqlite::params![id, account_id], read_row)
-                    .optional()?
-                {
+                let mut rows = stmt.query(rusqlite::params![id, account_id])?;
+                if let Some(row) = rows.next()? {
                     append(row)?;
                 } else {
                     not_found.push(id);
@@ -597,8 +564,9 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                     ORDER BY created_at DESC LIMIT 100
                  )) ORDER BY s.created_at DESC",
             )?;
-            for row in stmt.query_map([account_id], read_row)? {
-                append(row?)?;
+            let mut rows = stmt.query([account_id])?;
+            while let Some(row) = rows.next()? {
+                append(row)?;
             }
         }
         let state = db::changelog::current_state_conn(&tx, account_id, "EmailSubmission")?;
