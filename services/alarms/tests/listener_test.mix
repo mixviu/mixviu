@@ -93,6 +93,7 @@ try
   $row = {id: "bell", due: now_iso(), title: "Appointment", place: "Room 7"}
   control({list: [$row]})
   cards(1)
+  check(notes()[0].literal == true, "a title is no markup")
   check(notes()[0].summary == $row.title and contains(notes()[0].body, $row.place), "text from Alarm/get")
   control({list: [$row]})
   until_ok(fn() = control().gets == 3, "second push rereads")

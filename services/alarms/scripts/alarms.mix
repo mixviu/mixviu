@@ -121,7 +121,7 @@ fn draw($slots)
         if $w != "gone" then return $w == "stuck" end
       end
       $req = uuid()
-      $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", request_id: $req})
+      $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", literal: true, request_id: $req})
       $r = notify_call("notify.send", $post)
       if $r.rc == 16 and $single then
         -- plan() takes the alarms being marked off the slots by itself.
