@@ -215,7 +215,8 @@ fn a_scroll_area_or_a_pane_still_holds_a_growing_card() {
         r#"list:{widget:"column",scroll:true,fill:true,children:["a","b"]},
 b:{widget:"column",children:["more"]},more:{widget:"spacer",size:400}"#,
         r#"list:{widget:"column",fill:true,children:["pane"]},
-pane:{widget:"dock",children:["a"],placements:{a:{edge:"fill"}}}"#,
+pane:{widget:"dock",children:["hold"],placements:{hold:{edge:"fill"}}},
+hold:{widget:"column",children:["a"]}"#,
     ] {
         let source = format!(
             r##"---
