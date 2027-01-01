@@ -360,6 +360,17 @@ fn recover($sid)
   end
 end
 
+-- Read the history at an event. If the read is refused, answer the requests
+-- that wait; otherwise they stay open until some later event.
+fn follow($sid)
+  try
+    return catch_up($sid)
+  catch $message
+    session_failed($sid, $message)
+  end
+  return nil
+end
+
 on bus.gap async
   if not contains(["agent.session.updated", "agent.permission.requested", "agent.session.ended", "agent.session.suspended"], $event.headers.topic) then return nil end
   if gap_pending() then return nil end
@@ -394,18 +405,12 @@ end
 
 on agent.session.updated
   $sid = body().session
-  if $S.sessions[$sid] != nil and not gap_pending() then
-    try
-      $v = catch_up($sid)
-    catch $message
-      session_failed($sid, $message)
-    end
-  end
+  if $S.sessions[$sid] != nil and not gap_pending() then $v = follow($sid) end
 end
 
 on agent.permission.requested
   $sid = body().session
-  if $S.sessions[$sid] != nil and not gap_pending() then $v = catch_up($sid) end
+  if $S.sessions[$sid] != nil and not gap_pending() then $v = follow($sid) end
 end
 
 on agent.session.ended
@@ -419,20 +424,14 @@ end
 on agent.session.suspended
   $sid = body().session
   if $S.sessions[$sid] != nil and not gap_pending() then
-    $v = catch_up($sid)
-    if $v.status == "waiting" then session_failed($sid, "native session suspended") end
+    $v = follow($sid)
+    if $v != nil and $v.status == "waiting" then session_failed($sid, "native session suspended") end
   end
 end
 
 on bus.connected
   if gap_pending() then return nil end
-  for $sid in keys($S.sessions)
-    try
-      $v = catch_up($sid)
-    catch $message
-      session_failed($sid, $message)
-    end
-  end
+  for $sid in keys($S.sessions) $v = follow($sid) end
 end
 
 subscribe("agent.session.updated")

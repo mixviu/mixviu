@@ -29,6 +29,7 @@ end
 on agent.session.read
   $sid = $event.args.session
   $since = $event.args.since
+  if $sid == "acp" and is_file($dir .. "/refuse") then return reply(10, {error_code: "STORE", message: "history is unreadable"}) end
   -- Hold one read open, so the test can send input while it is out.
   if $sid == "acp" and not $held and is_file($dir .. "/slow") then
     $held = true

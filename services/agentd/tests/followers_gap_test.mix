@@ -194,6 +194,22 @@ try
   check(kill($acp, 18), "could not resume ACP")
   check(wait_file($tmp .. "/gap-acp.out", '"id":5'), "ACP did not answer the load after a lost ended event")
   print("PASS ACP answers a load whose ended event was lost, when another client resumed the session")
+  -- Each of these events makes the worker read the history. When that read is
+  -- refused, the prompt that waits is answered at once, not at some later event.
+  $id = 6
+  for $topic in ["agent.permission.requested", "agent.session.suspended"]
+    call("gap-acp", "acp.input", {operation: "prompt", request: $id, args: {session: "acp", content: "go"}})
+    check(not contains(read_file($tmp .. "/gap-acp.out"), '"id":' .. to_string($id)), "the prompt is already over before " .. $topic)
+    write_file($tmp .. "/refuse", "")
+    $sent = publish($topic, json_encode({session: "acp"}), {command: $topic})
+    check($sent == 0, $topic .. " publish failed")
+    check(wait_file($tmp .. "/gap-acp.out", '"id":' .. to_string($id)), "ACP left a prompt open when the read after " .. $topic .. " was refused: " .. read_file($tmp .. "/gap-acp.err"))
+    $answer = filter(split(read_file($tmp .. "/gap-acp.out"), "\n"), fn($l) = contains($l, '"id":' .. to_string($id)))[0]
+    check(contains($answer, "history is unreadable"), "the prompt's answer does not say why: " .. $answer)
+    remove($tmp .. "/refuse")
+    $id = $id + 1
+  end
+  print("PASS ACP answers a waiting prompt when the read after a permission or a suspend is refused")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   for $err in [nil, "/dev/full"]
     remove($tmp .. "/full.prompt")
