@@ -1543,16 +1543,15 @@ mod doorway_tests {
             let variants = if sign_subject {
                 let prepend = |line: &[u8]| insert_at(0, line);
                 let append = |line: &[u8]| insert_at(end, line);
-                let hidden_fields = String::from_utf8(prepend(
-                    b"Subject: Other\r\nTo: other@example.org\r\n",
-                ))
-                .unwrap()
-                .replace("\r\nTo: bob@", "\r\nResent-Date: -Z\r\nTo: bob@")
-                .replace(
-                    "\r\nSubject: Example",
-                    "\r\nResent-Date: -Z\r\nSubject: Example",
-                )
-                .into_bytes();
+                let hidden_fields =
+                    String::from_utf8(prepend(b"Subject: Other\r\nTo: other@example.org\r\n"))
+                        .unwrap()
+                        .replace("\r\nTo: bob@", "\r\nResent-Date: -Z\r\nTo: bob@")
+                        .replace(
+                            "\r\nSubject: Example",
+                            "\r\nResent-Date: -Z\r\nSubject: Example",
+                        )
+                        .into_bytes();
                 let mut trace = b"Date: Fri, 1 Jan 2027 10:00:00 Z\r\n".to_vec();
                 trace.extend(
                     b"Received: from mail.example.org by mx.example.org; Fri, 1 Jan 2027 10:00:00 +0000\r\n"
@@ -1593,11 +1592,7 @@ mod doorway_tests {
                         prepend(b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
                         Any,
                     ),
-                    (
-                        "CR before line end",
-                        append(b"X-Note: example\r\r\n"),
-                        Any,
-                    ),
+                    ("CR before line end", append(b"X-Note: example\r\r\n"), Any),
                     (
                         "whitespace within name",
                         append(b"X-No te: example\r\n"),
