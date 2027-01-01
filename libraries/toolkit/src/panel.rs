@@ -276,11 +276,13 @@ fn section<R>(
         } else {
             tokens.space_wide as f32
         };
+        // Every tab on the row can show at least its ellipsis.
+        let minimum = (tokens.panel_pill_min as f32).max(pad + name_width(ui, "…", &font).ceil());
         let fit = widths(
             ui,
             &names,
             pad,
-            tokens.panel_pill_min as f32,
+            minimum,
             room + inset,
             state.selected,
         );
