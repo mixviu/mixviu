@@ -849,12 +849,14 @@ end
 fn submission_id($box,$email,$stop = false)
   $filter = {emailIds:[$email]}
   $r = method($box,"EmailSubmission/query",{filter:$filter,limit:1})
+  if type($r.ids) != "list" or (len($r.ids) > 0 and type($r.ids[0]) != "string") then raise("MAILD","EmailSubmission/query: invalidResponse") end
   -- A reschedule can leave an older cancellation with a later sendAt.
   if $stop and ($r.total ?? 0) > 1 then
-    $pending = method($box,"EmailSubmission/query",{filter:merge($filter,{undoStatus:"pending"}),limit:1})
-    if len($pending.ids) > 0 then return $pending.ids[0] end
+    for $status in ["pending","final"]
+      $match = method($box,"EmailSubmission/query",{filter:merge($filter,{undoStatus:$status}),limit:1})
+      if len($match.ids) > 0 then return $match.ids[0] end
+    end
   end
-  if type($r.ids) != "list" then raise("MAILD","EmailSubmission/query: invalidResponse") end
   return $r.ids[0]
 end
 
@@ -869,7 +871,10 @@ fn stop_mail($box,$email)
   $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
   if not contains($draft.notFound ?? [],$email) then
     $folders = email_row($draft,$email).mailboxIds
-    if len($folders) == 1 and $folders[$box.drafts] then discard_draft($box,$email,$draft.state) end
+    if len($folders) == 1 and $folders[$box.drafts] then
+      if type($draft.state) != "string" then raise("MAILD","Email/get: invalidResponse") end
+      discard_draft($box,$email,$draft.state)
+    end
   end
   return {stopped:true}
 end

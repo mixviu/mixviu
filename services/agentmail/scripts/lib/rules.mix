@@ -159,6 +159,7 @@ fn already($was,$show_excerpt = true)
     return "An earlier turn already took this action for an item that came back. Check what remains to be answered."
   end
   if starts_with($was.act ?? "", "event.") then return if $was.sent == false then "An earlier try may have changed the calendar. Check with read." else "An earlier try already changed the calendar." end end
+  if $was.act == "mail.stop" then return "An earlier try asked to stop this mail. It is safe to repeat the stop." end
   if not $show_excerpt then return if $was.sent == false then "An earlier try may have sent a reply. Check with read." else "An earlier try already sent a reply. Check what remains to be answered." end end
   if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
   return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
@@ -524,8 +525,10 @@ fn targets($chat)
   return [($chat.peer ?? {}).email]
 end
 
+fn private_action($act) = contains(["event.add","event.change","event.remove","mail.stop"],$act)
+
 fn permission($act, $to, $persons, $contacts, $restricted)
-  if starts_with($act,"event.") or $act == "mail.stop" then return if $restricted then "STRANGER" else nil end end
+  if private_action($act) then return if $restricted then "STRANGER" else nil end end
   if $act == "mail.reply" and len($to) == 0 then return "UNVERIFIED" end
   if len($to) == 0 or any($to, fn($p) = not _address($p) or not is_person($contacts, $p)) then return "CONTACTS" end
   if $restricted and len(missing($to, $persons)) > 0 then return "STRANGER" end

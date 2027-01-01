@@ -137,6 +137,10 @@ fn answer($name,$a)
   end
   if $name == "EmailSubmission/query" then
     check("query by email",deep_eq($a.filter.emailIds,["draft"]))
+    if $mode == "pending" or $mode == "final" then
+      if $a.filter.undoStatus == nil then return {ids:["old-stop"],total:2} end
+      if $a.filter.undoStatus != $mode then return {ids:[]} end
+    end
     return {ids:if $mode == "never" then [] else ["sub"] end}
   end
   if $name == "EmailSubmission/set" then
@@ -473,11 +477,11 @@ for $mode_name in ["pending","canceled","final","never"]
   $calls = []
   $result = $M.perform($box,$stop,{})
   if $mode == "pending" then
-    check("stop before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
+    check("stop active hold before removing draft",$result.stopped and $calls[4][0] == "Email/set" and $calls[4][1].ifInState == "fence" and deep_eq($calls[4][1].destroy,["draft"]))
   elif $mode == "canceled" then
     check("stop again",$result.stopped and len($calls) == 3)
   elif $mode == "final" then
-    check("gone out",$result.refused == "cannotUnsend" and len($calls) == 2)
+    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 4)
   else
     check("never held",$result.refused == "notHeld" and len($calls) == 1)
   end
