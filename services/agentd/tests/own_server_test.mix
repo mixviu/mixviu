@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- agentd gives every agent one tool server of its own, mix-mcp. A question to the
+-- person that arrives in its name can be Codex asking whether a tool may run, or the
+-- server asking for something itself, and nothing in the message tells the two
+-- apart. So mix-mcp never asks: if it did, the person could say yes to one thing
+-- and grant another. This reads its source, where such a question has that name.
+$root = path_join(dirname(realpath(script_path())), "../../mix-mcp")
+$files = concat(glob(path_join($root, "src/*.rs")), glob(path_join($root, "src/**/*.rs")), [path_join($root, "Cargo.toml")])
+if not contains(map($files, fn($f) = basename($f)), "main.rs") then raise("OWN_SERVER", "the source of mix-mcp is not in " .. $root) end
+$asking = filter($files, fn($f) = re_match(lower(read_file($f)), "elicit"))
+if len($asking) > 0 then
+  raise("OWN_SERVER", "mix-mcp must not ask the person anything itself, and these files speak of it: " .. join($asking, ", "))
+end
+print("PASS mix-mcp never asks the person a question of its own")

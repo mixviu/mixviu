@@ -5,6 +5,7 @@
   {package: "viu", name: "viu"},
   {package: "viud", name: "viud"},
   {package: "av", name: "av"},
+  {package: "av-play", name: "av-play"},
   {package: "inputd", name: "inputd"},
   {package: "portald", name: "portald"},
   {package: "mix-mcp", name: "mix-mcp"},

@@ -157,6 +157,12 @@ in [screenshot.md](screenshot.md) and [prefs.md](prefs.md).
 
 ## Dopus migration
 
+`viu_window_handle()` returns the app window's xdg-foreign v2 capability in
+`wayland:HANDLE` form. Pass it as `parent_window` in a `files.choose` request
+and omit the field when the primitive returns `nil`. Headless hosts and
+windows without a usable export return `nil`. Keep the capability out of
+models, history and logs. Viu owns the export until the app window closes.
+
 Dopus now uses `viu run apps/dopus`. Its per-app Rust host and comparator
 are retired. Mix owns CLI policy, file actions, forms, configuration, chooser
 policy and application models. Reusable Viu facilities own native viewports,

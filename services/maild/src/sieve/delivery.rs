@@ -224,7 +224,7 @@ pub async fn deliver(
     ms: &Arc<SqliteMailStore>,
     delivery: Delivery<'_>,
 ) -> Result<Option<ItemId>> {
-    deliver_with_key(db, ms, delivery, None).await
+    deliver_with_key(db, ms, delivery, None, None).await
 }
 
 #[derive(Clone, Copy)]
@@ -247,10 +247,11 @@ pub(crate) async fn deliver_with_key(
     ms: &Arc<SqliteMailStore>,
     delivery: Delivery<'_>,
     attempt: Option<ScheduledAttempt>,
+    submitter: Option<crate::smtp::inbound::LocalSubmitter<'_>>,
 ) -> Result<Option<ItemId>> {
     let mut remaining = super::MAX_REDIRECTS;
     let hops = own_received(delivery.data, &db.sieve_hostname);
-    deliver_inner(db, ms, delivery, &mut remaining, hops, attempt).await
+    deliver_inner(db, ms, delivery, &mut remaining, hops, attempt, submitter).await
 }
 
 async fn deliver_inner(
@@ -260,6 +261,7 @@ async fn deliver_inner(
     remaining: &mut usize,
     hops: usize,
     attempt: Option<ScheduledAttempt>,
+    submitter: Option<crate::smtp::inbound::LocalSubmitter<'_>>,
 ) -> Result<Option<ItemId>> {
     let selected = plan(db, ms, &delivery).await;
     let mut plan = match selected {
@@ -440,6 +442,7 @@ async fn deliver_inner(
             vec![(delivery.default_mailbox, Flags(0), Tags::new())]
         }
     };
+    let verified_from = crate::smtp::inbound::verified_from(&delivery, submitter).await;
     let mut first = None;
     for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global
@@ -451,6 +454,7 @@ async fn deliver_inner(
         }
         let ms = ms.clone();
         let data = delivery.data.to_vec();
+        let verified_from = verified_from.clone();
         let item = tokio::task::spawn_blocking(move || -> Result<ItemId> {
             let message = MessageParser::default()
                 .parse(&data)
@@ -469,7 +473,9 @@ async fn deliver_inner(
                 key: uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes()),
                 owner: crate::mailstore::FilingOwner::Queue(attempt.source),
             });
-            Ok(ms.append_delivery(id, target, message, filing)?.0)
+            Ok(ms
+                .append_delivery(id, target, message, filing, verified_from.as_ref())?
+                .0)
         })
         .await?;
         match item {
@@ -533,6 +539,7 @@ async fn deliver_inner(
                         remaining,
                         hops + 1,
                         redirect,
+                        submitter,
                     ))
                     .await?;
                 } else {

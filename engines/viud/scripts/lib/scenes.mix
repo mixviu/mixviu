@@ -2103,7 +2103,7 @@ fn drive_popups_inner($s)
     $h = $s.holds[$edge]
     -- A remount can move the open scene before the next panel snapshot.
     if $h.name != $s.open or $s.scenes[$h.name].edge != $edge then
-      $s = hold_command($s, $edge, false, nil)
+      $s = hold_command($s, $edge, false, nil, nil, $s.open != nil)
       $s.holds = delete($s.holds, $edge)
     end
   end
@@ -2172,8 +2172,9 @@ fn popup_args($s, $event)
   return $args
 end
 
-fn hold_command($s, $edge, $held, $page, $anchor = nil)
+fn hold_command($s, $edge, $held, $page, $anchor = nil, $successor = false)
   $args = {edge:$edge,owner:$s.me,held:$held}
+  if not $held and $successor then $args.successor = true end
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
   if $held and $s.open_autofocus != nil and $s.open_autofocus.name == $s.open then $args.autofocus = $s.open_autofocus.citizen end

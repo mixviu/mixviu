@@ -22,6 +22,7 @@ $loss = {hold:false,drop:false,dropped:0,edge:nil,final_mapped:false}
 $holds = {}
 for each $edge in $EDGES
   $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
+  if env("FAKE_SHELL_MANAGED") == "1" then $st.panels[$edge].settings_owner = $edge end
 end
 
 fn note($command)

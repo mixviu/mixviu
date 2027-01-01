@@ -7,17 +7,40 @@
 /// The seat of the person at the desk: `PRIMARY_SEAT` in viud's dispatcher.
 pub(super) const HUMAN_SEAT: &str = "seat0";
 
+/// Set the surface's human keyboard focus before presentation.
+pub fn set_human_keyboard(ctx: &egui::Context, focused: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit-human-keyboard"), focused));
+}
+
+/// Whether the person at the desk owns the keyboard focus on this surface.
+pub fn has_human_keyboard(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(egui::Id::unique("toolkit-human-keyboard")))
+        .unwrap_or(false)
+}
+
 /// One surface's record of it, from queued events to finished passes.
 #[derive(Default)]
 pub(super) struct Origin {
     pending: bool,
     held: bool,
+    press: Option<u32>,
+    released: bool,
 }
 
 impl Origin {
     /// An event was queued for the next pass, from the seat of this name.
     pub(super) fn queued(&mut self, seat: Option<&str>) {
         self.pending |= seat != Some(HUMAN_SEAT);
+    }
+
+    /// A button press was queued, with its Wayland serial. Behind a release in
+    /// the same pass, that pass can't tell which press a click came from.
+    pub(super) fn pressed(&mut self, serial: u32) {
+        self.press = (!self.released).then_some(serial);
+    }
+
+    pub(super) fn released(&mut self) {
+        self.released = true;
     }
 
     /// The queued events were thrown away, as a hidden surface does. A press
@@ -30,6 +53,9 @@ impl Origin {
     pub(super) fn begin(&mut self, ctx: &egui::Context) {
         self.held |= std::mem::take(&mut self.pending);
         set_other_seat_input(ctx, self.held);
+        self.released = false;
+        let press = self.press;
+        ctx.data_mut(|data| data.insert_temp(press_key(), press));
     }
 
     /// Just after it. Another seat's press marks every pass until no button
@@ -41,6 +67,16 @@ impl Origin {
 
 fn key() -> egui::Id {
     egui::Id::new("toolkit-other-seat-input")
+}
+
+fn press_key() -> egui::Id {
+    egui::Id::new("toolkit-press-serial")
+}
+
+/// The Wayland serial of this surface's last button press, if this pass can
+/// only be about that one.
+pub fn press_serial(ctx: &egui::Context) -> Option<u32> {
+    ctx.data(|data| data.get_temp(press_key())).flatten()
 }
 
 /// Mark the passes that follow. The layer host does this; a program needs it
@@ -128,6 +164,29 @@ mod tests {
         origin.dropped();
         let release = vec![(Some(HUMAN_SEAT), button(false))];
         assert!(pass(&ctx, &mut origin, release));
+    }
+
+    #[test]
+    fn a_pass_names_its_press_unless_two_clicks_share_it() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        let serial = |origin: &mut Origin| {
+            pass(&ctx, origin, vec![]);
+            press_serial(&ctx)
+        };
+        assert_eq!(serial(&mut origin), None);
+        origin.pressed(7);
+        assert_eq!(serial(&mut origin), Some(7));
+        origin.released();
+        assert_eq!(serial(&mut origin), Some(7));
+        origin.pressed(8);
+        origin.released();
+        assert_eq!(serial(&mut origin), Some(8));
+        origin.released();
+        origin.pressed(9);
+        assert_eq!(serial(&mut origin), None);
+        origin.pressed(10);
+        assert_eq!(serial(&mut origin), Some(10));
     }
 
     #[test]

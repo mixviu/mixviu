@@ -5,8 +5,8 @@ citizen: gallery
 ---
 ```mix
 -- Root and tabs
-"root": {"children":["motion-pages","widget-grid","motion-page","colours-page","icons-page"],"fill":true,"gap":12,"padding_x":"design.space_lg","padding_y":"design.space_lg","scroll":true,"widget":"column"}
-"motion-pages": {"definition":{"id":"motion-pages","initial":"Widgets","kind":"tabs","label":"Gallery pages","properties":{"choices":["Widgets","Motion","Colours","Icons"]}},"on_intent":"gallery.motion","shrink":0,"widget":"control"}
+"root": {"children":["motion-pages","widget-grid","motion-page","colours-page","icons-page","video-page"],"fill":true,"gap":12,"padding_x":"design.space_lg","padding_y":"design.space_lg","scroll":true,"widget":"column"}
+"motion-pages": {"definition":{"id":"motion-pages","initial":"Widgets","kind":"tabs","label":"Gallery pages","properties":{"choices":["Widgets","Motion","Colours","Icons","Video"]}},"on_intent":"gallery.motion","shrink":0,"widget":"control"}
 
 -- Widgets (tiles in number order)
 "widget-grid": {"children":["label.tile","button.tile","field.tile","multiline.tile","checkbox.tile","toggle.tile","radio.tile","tabs.tile","slider.tile","number.tile","progress.tile","combo.tile","list.tile","table.tile","tree.tile","collapse.tile","menu.tile","dialog.tile","split.tile","colour.tile","canvas.tile","link.tile","tooltip.tile","separator.tile","icon.tile","toolbar.tile"],"column_gap":12,"columns":"auto","hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Widgets'","identity":"viu-widget-gallery","min_column_width":200,"row_gap":3,"shrink":0,"widget":"grid"}
@@ -143,4 +143,15 @@ citizen: gallery
 "icons-grid": {"fill":true,"flow":"wrap","gap":"design.space_md","row":"icons-tile","row_height":"design.control","rows":"= $model.icons.rows","scroll":false,"widget":"list"}
 "icons-tile": {"children":["icons-button"],"widget":"column"}
 "icons-button": {"definition":"= {id: 'icons-button', kind: 'button', label: $item.tooltip, initial: '', properties: {style: 'icon', icon: $item.name}}","widget":"control"}
+
+-- Video
+"video-page": {"children":["video-heading","video-picker","video-status","video-stage"],"fill":true,"gap":"design.space_sm","hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Video'","widget":"column"}
+"video-heading": {"bold":true,"text":"Video · local playback via av-play","widget":"text"}
+"video-picker": {"children":["video-path","video-open","video-choose"],"gap":"design.space_sm","shrink":0,"widget":"row"}
+"video-path": {"definition":{"id":"video-path","initial":"","kind":"field","label":"Clip path","properties":{"placeholder":"/home/user/clip.webm"}},"grow":1,"on_intent":"gallery.video","widget":"control"}
+"video-open": {"label":"Open","on_click":"gallery.video","widget":"button"}
+"video-choose": {"label":"Choose…","on_click":"gallery.video","widget":"button"}
+"video-status": {"text":"= $model.video_status ?? 'Choose a WebM clip or enter an absolute path.'","widget":"text","wrap":true}
+"video-stage": {"children":["video-player"],"fill":true,"widget":"column"}
+"video-player": {"definition":{"id":"video-player","initial":{"autoplay":true,"colour":"design.base","controls":true,"empty_text":"Choose a WebM clip or enter an absolute path above.","enabled":true,"fit":"fit","source":"","token":0},"kind":"video","label":"Video player"},"on_intent":"gallery.video","widget":"control"}
 ```

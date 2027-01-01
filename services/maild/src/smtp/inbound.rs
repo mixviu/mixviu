@@ -23,7 +23,7 @@ use mds::{Mds, Tags};
 use super::SmtpState;
 use crate::bus::verdict::{self, VerdictEvent};
 use crate::db;
-use crate::mailstore::{MailStore, MailboxRole};
+use crate::mailstore::{MailStore, MailboxRole, VerificationMethod, VerifiedFrom};
 
 /// How the SMTP session authenticated the message's sender.
 ///
@@ -1118,22 +1118,156 @@ fn vacation_sender_verified(verify_result: &VerifyResult, mail_from: &str) -> bo
 /// pass or sender-provided header. DKIM uses strict (exact-domain) alignment;
 /// this avoids depending on the known DMARC/organisational-domain defects.
 pub(crate) fn reply_sender_verified(verify: &VerifyResult, from: &str) -> bool {
-    let Some(domain) = from.rsplit_once('@').and_then(|(_, d)| spf_domain(d)) else {
-        return false;
-    };
+    strict_verification(verify, from, |_| true).is_some()
+}
+
+fn strict_verification(
+    verify: &VerifyResult,
+    from: &str,
+    covers_headers: impl Fn(&maild_auth::DkimSignatureResult) -> bool,
+) -> Option<VerificationMethod> {
+    let domain = spf_domain(from.rsplit_once('@')?.1)?;
+    if verify.dkim.overall == DkimOutcome::Pass
+        && verify.dkim.signatures.iter().any(|signature| {
+            signature.result == maild_auth::DkimSignatureOutcome::Pass
+                && spf_domain(&signature.d).as_ref() == Some(&domain)
+                && covers_headers(signature)
+        })
+    {
+        return Some(VerificationMethod::Dkim);
+    }
     if let SpfCheck::MailFrom {
         result: SpfResult::Pass,
         domain: spf,
     } = &verify.spf
         && spf_domain(spf).as_ref() == Some(&domain)
     {
-        return true;
+        return Some(VerificationMethod::Spf);
     }
-    verify.dkim.overall == DkimOutcome::Pass
-        && verify.dkim.signatures.iter().any(|signature| {
-            signature.result == maild_auth::DkimSignatureOutcome::Pass
-                && spf_domain(&signature.d).as_ref() == Some(&domain)
+    None
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LocalSubmitter<'a> {
+    pub email: &'a str,
+    pub aliases: &'a Arc<::props::Runtime>,
+}
+
+enum FromEvidence<'a> {
+    Mx {
+        verify: &'a VerifyResult,
+        raw_data: &'a [u8],
+        /// When the mail arrived, in seconds.
+        arrived: i64,
+    },
+    Local(LocalSubmitter<'a>),
+}
+
+/// Only the authenticated submitter or the original MX verification can
+/// establish provenance. Re-evaluate it on each local Sieve redirect.
+pub(crate) async fn verified_from(
+    delivery: &crate::sieve::delivery::Delivery<'_>,
+    submitter: Option<LocalSubmitter<'_>>,
+) -> Option<VerifiedFrom> {
+    let evidence = match delivery.routing {
+        Some(route) => match route.ingress {
+            IngressAuth::ExternalUnverified => FromEvidence::Mx {
+                verify: route.verify,
+                raw_data: route.raw_data,
+                // Outside mail is judged in its own SMTP session, never later.
+                arrived: datetime::Utc::now().timestamp(),
+            },
+            IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
+                email,
+                aliases: &route.state.aliases_runtime,
+            }),
+        },
+        None => FromEvidence::Local(submitter?),
+    };
+    evidence.verify(delivery.from, delivery.data).await
+}
+
+impl FromEvidence<'_> {
+    async fn verify(&self, mail_from: &str, data: &[u8]) -> Option<VerifiedFrom> {
+        // A null reverse-path marks automatic mail, even with valid DKIM.
+        if mail_from.is_empty() {
+            return None;
+        }
+        let message = MessageParser::default().parse_headers(data)?;
+        let address = canonical_single_from(&message)?;
+        let (local_part, domain) = address.rsplit_once('@')?;
+        let address = format!("{local_part}@{}", spf_domain(domain)?);
+        let how = match self {
+            Self::Mx {
+                verify,
+                raw_data,
+                arrived,
+            } => external_method(verify, &address, raw_data, *arrived)?,
+            Self::Local(local) => {
+                crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
+                    .await
+                    .then_some(VerificationMethod::Local)?
+            }
+        };
+        Some(VerifiedFrom { address, how })
+    }
+}
+
+/// A signature is believed for this long after the mail's Date.
+const SIGNED_FOR: i64 = 7 * 86_400;
+const CLOCKS_APART: i64 = 86_400;
+
+fn external_method(
+    verify: &VerifyResult,
+    address: &str,
+    raw_data: &[u8],
+    arrived: i64,
+) -> Option<VerificationMethod> {
+    let required = if verify.dkim.overall == DkimOutcome::Pass {
+        super::headers::unambiguous_dkim_headers(raw_data)
+            .filter(|raw| {
+                MessageParser::default()
+                    .parse_headers(raw_data)
+                    .is_some_and(|message| {
+                        raw.matches_parser(message.headers())
+                            && message.date().is_some_and(|date| {
+                                let age = arrived.saturating_sub(date.to_timestamp());
+                                (-CLOCKS_APART..=SIGNED_FOR).contains(&age)
+                            })
+                    })
+            })
+            .map(|raw| {
+                let shown = ["From", "To", "Cc", "Subject", "Date"]
+                    .map(|name| (name, raw.count(name).max(1)));
+                // The first three decide how the signed body is read, the others
+                // are shown as people. Absent, they say nothing.
+                let read = [
+                    "Content-Type",
+                    "Content-Transfer-Encoding",
+                    "Content-Disposition",
+                    "Sender",
+                    "Bcc",
+                ]
+                .map(|name| (name, raw.count(name)));
+                shown.into_iter().chain(read).collect::<Vec<_>>()
+            })
+    } else {
+        None
+    };
+    strict_verification(verify, address, |signature| {
+        // Each h= occurrence covers one field, from the bottom up. Require
+        // absent fields too, so an unsigned recipient cannot be added later.
+        required.as_ref().is_some_and(|fields| {
+            fields.iter().all(|&(name, count)| {
+                signature
+                    .signed_headers
+                    .iter()
+                    .filter(|h| h.eq_ignore_ascii_case(name))
+                    .count()
+                    >= count
+            })
         })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1311,6 +1445,346 @@ pub(crate) async fn local_filter_target(
 #[cfg(test)]
 mod doorway_tests {
     use super::*;
+
+    /// Fri, 1 Jan 2027 10:00:00 +0000
+    const ARRIVED: i64 = 1_798_797_600;
+
+    #[tokio::test]
+    async fn empty_envelope_sender_excludes_verified_from_even_with_passing_dkim() {
+        let data = b"From: alice@example.com\r\nTo: bob@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.org",
+            "192.0.2.1".parse().unwrap(),
+            "",
+            "example.com",
+        );
+        verify.dkim.overall = DkimOutcome::Pass;
+        verify
+            .dkim
+            .signatures
+            .push(maild_auth::DkimSignatureResult {
+                d: "example.com".into(),
+                s: "test".into(),
+                result: maild_auth::DkimSignatureOutcome::Pass,
+                signed_headers: ["From", "To", "Cc", "Subject", "Date"]
+                    .map(String::from)
+                    .to_vec(),
+            });
+        let mx = FromEvidence::Mx {
+            verify: &verify,
+            raw_data: data,
+            arrived: ARRIVED,
+        };
+        assert_eq!(
+            mx.verify("alice@example.com", data).await,
+            Some(VerifiedFrom {
+                address: "alice@example.com".into(),
+                how: VerificationMethod::Dkim,
+            })
+        );
+        assert_eq!(mx.verify("", data).await, None);
+    }
+
+    #[test]
+    fn verified_from_requires_exact_domain_and_one_covering_signature() {
+        use VerificationMethod::{Dkim, Spf};
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.com",
+            "192.0.2.1".parse().unwrap(),
+            "bounce@example.com",
+            "example.com",
+        );
+        let data = b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
+        let message = MessageParser::default().parse_headers(data).unwrap();
+        let from = canonical_single_from(&message).unwrap();
+        assert_eq!(from, "user@news.example.com");
+        let method = |result: &VerifyResult| external_method(result, &from, data, ARRIVED);
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "example.com".into(),
+        };
+        assert_eq!(method(&verify), None);
+        verify.dkim.overall = DkimOutcome::Pass;
+        let signature = |domain: &str, headers: &str| maild_auth::DkimSignatureResult {
+            d: domain.into(),
+            s: "test".into(),
+            result: maild_auth::DkimSignatureOutcome::Pass,
+            signed_headers: headers.split(':').map(String::from).collect(),
+        };
+        let domain = "news.example.com";
+        verify.dkim.signatures = vec![
+            signature("example.com", "from:to:cc:subject:date"),
+            signature("sub.news.example.com", "from:to:cc:subject:date"),
+            signature(domain, "from:cc:subject:date"),
+            signature(domain, "from:to:subject:date"),
+            signature(domain, "to:cc:subject:date"),
+            signature(domain, "from:to:cc:date"),
+            signature(domain, "from:to:cc:subject"),
+        ];
+        assert_eq!(method(&verify), None);
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: domain.into(),
+        };
+        assert_eq!(method(&verify), Some(Spf));
+        verify
+            .dkim
+            .signatures
+            .push(signature(domain, "FROM:to:Cc:SUBJECT:Date"));
+        assert_eq!(method(&verify), Some(Dkim));
+        let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
+        assert_eq!(external_method(&verify, &from, extra, ARRIVED), Some(Spf));
+
+        // What decides how the body is read must be signed, each line of it.
+        let mail = |lines: &str| {
+            format!(
+                "From: user@news.example.com\r\nTo: one@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n{lines}\r\nBody"
+            )
+        };
+        let read = |verify: &VerifyResult, lines: &str| {
+            external_method(verify, &from, mail(lines).as_bytes(), ARRIVED)
+        };
+        assert_eq!(read(&verify, ""), Some(Dkim));
+        for (line, name) in [
+            ("Content-Type: text/html\r\n", "content-type"),
+            (
+                "Content-Transfer-Encoding: base64\r\n",
+                "content-transfer-encoding",
+            ),
+            (
+                "Content-Disposition: attachment; filename=\"note\"\r\n",
+                "content-disposition",
+            ),
+            ("Sender: Boss <boss@example.org>\r\n", "sender"),
+            ("Bcc: three@example.org\r\n", "bcc"),
+        ] {
+            assert_eq!(read(&verify, line), Some(Spf), "{name}");
+            let covers = format!("from:to:cc:subject:date:{name}");
+            let mut covered = verify.clone();
+            covered.dkim.signatures = vec![signature(domain, &covers)];
+            assert_eq!(read(&covered, line), Some(Dkim), "{name}");
+            assert_eq!(read(&covered, &line.repeat(2)), Some(Spf), "{name}");
+            // One signature alone covers all of it, not two together.
+            covered.dkim.signatures = vec![
+                signature(domain, "from:to:cc:subject:date"),
+                signature(domain, &format!("from:date:{name}")),
+            ];
+            assert_eq!(read(&covered, line), Some(Spf), "{name}");
+        }
+        assert_eq!(read(&verify, "MIME-Version: 1.0\r\n"), Some(Dkim));
+
+        // A signature is believed for a week.
+        let sent = ARRIVED - 60;
+        for (arrived, how) in [
+            (sent + 7 * 86_400, Dkim),
+            (sent + 7 * 86_400 + 1, Spf),
+            (sent - 86_400, Dkim),
+            (sent - 86_401, Spf),
+        ] {
+            assert_eq!(
+                external_method(&verify, &from, data, arrived),
+                Some(how),
+                "{arrived}"
+            );
+        }
+        for date in ["", "Date: soon\r\n"] {
+            let undated =
+                format!("From: user@news.example.com\r\nTo: one@example.org\r\n{date}\r\nBody");
+            let how = external_method(&verify, &from, undated.as_bytes(), ARRIVED);
+            assert_eq!(how, Some(Spf), "{date}");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_dkim_requires_unambiguous_headers_and_signed_subject() {
+        use maild_auth::{
+            Canon, DkimAlgorithm, DkimSignerConfig, Domain, HeaderSpec, MailAuthSigner, Signer,
+        };
+
+        enum FixtureDkim {
+            Pass,
+            NoHeaders,
+            Any,
+        }
+        use FixtureDkim::{Any, NoHeaders, Pass};
+
+        let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
+        let domain = Domain::new("example.org");
+        for sign_subject in [false, true] {
+            let mut headers = vec![
+                HeaderSpec::Single("From".into()),
+                HeaderSpec::Single("To".into()),
+                HeaderSpec::Single("Cc".into()),
+                HeaderSpec::Single("Date".into()),
+            ];
+            if sign_subject {
+                headers.push(HeaderSpec::Single("Subject".into()));
+            }
+            let signer = MailAuthSigner::new(vec![DkimSignerConfig {
+                domain: domain.clone(),
+                selector: "2026a".into(),
+                algorithm: DkimAlgorithm::RsaSha256,
+                private_key_pem: zeroize::Zeroizing::new(
+                    include_bytes!(
+                        "../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt"
+                    )
+                    .to_vec(),
+                ),
+                canonicalization: (Canon::Relaxed, Canon::Relaxed),
+                headers_to_sign: headers,
+                active_for_signing: true,
+                allow_body_length_tag: false,
+            }]);
+            let mut signed = raw.to_vec();
+            signer.sign_dkim(&mut signed, &domain).await.unwrap();
+            let end = signed.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
+            let insert_at =
+                |offset: usize, line: &[u8]| [&signed[..offset], line, &signed[offset..]].concat();
+            let variants = if sign_subject {
+                let prepend = |line: &[u8]| insert_at(0, line);
+                let append = |line: &[u8]| insert_at(end, line);
+                let hidden_fields =
+                    String::from_utf8(prepend(b"Subject: Other\r\nTo: other@example.org\r\n"))
+                        .unwrap()
+                        .replace("\r\nTo: bob@", "\r\nResent-Date: -Z\r\nTo: bob@")
+                        .replace(
+                            "\r\nSubject: Example",
+                            "\r\nResent-Date: -Z\r\nSubject: Example",
+                        )
+                        .into_bytes();
+                let trace = b"Received: from mail.example.org by mx.example.org; Fri, 1 Jan 2027 10:00:00 +0000\r\n"
+                    .repeat(32);
+                vec![
+                    ("untouched", signed.clone(), Pass),
+                    ("folded with trace fields", append(&trace), Pass),
+                    (
+                        "a second date",
+                        append(b"Date: Fri, 1 Jan 2027 09:59:00 +0000\r\n"),
+                        Any,
+                    ),
+                    (
+                        "a file name from somebody else",
+                        append(b"Content-Disposition: attachment; filename=\"note\"\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "another reading of the body",
+                        append(b"Content-Type: multipart/mixed; boundary=inner\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "Cc before-colon space",
+                        append(b"Cc : bob@example.org\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "To before-colon tab",
+                        append(b"To\t: bob@example.org\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "Subject before-colon space",
+                        append(b"Subject : Example\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "other before-colon space",
+                        append(b"X-Note : example\r\n"),
+                        Any,
+                    ),
+                    ("folded first line", prepend(b"\tExample\r\n"), NoHeaders),
+                    ("missing colon", append(b"Example\r\n"), Any),
+                    ("bare CR", append(b"X-Note: one\rtwo\r\n"), Any),
+                    ("bare LF", append(b"X-Note: one\n"), Any),
+                    ("non-ASCII name", append(b"X-\xff: example\r\n"), Any),
+                    ("non-ASCII value", append(b"X-Note: \xff\r\n"), Any),
+                    ("empty name", append(b": Example\r\n"), Any),
+                    (
+                        "mbox separator",
+                        prepend(b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
+                        Any,
+                    ),
+                    ("CR before line end", append(b"X-Note: example\r\r\n"), Any),
+                    (
+                        "whitespace within name",
+                        append(b"X-No te: example\r\n"),
+                        Any,
+                    ),
+                    ("duplicate fields after obsolete zones", hidden_fields, Pass),
+                ]
+            } else {
+                vec![("unsigned subject", signed, Pass)]
+            };
+            for (label, data, expected) in variants {
+                let envelope = "alice@example.org";
+                let mut verify = synthesize_temperror_verify(
+                    "mail.example.org",
+                    "192.0.2.1".parse().unwrap(),
+                    envelope,
+                    "example.org",
+                );
+                let dkim = maild_auth::verify_dkim_fixture(
+                    &data,
+                    "2026a._domainkey.example.org.",
+                    include_bytes!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt"),
+                )
+                .await;
+                match expected {
+                    NoHeaders => assert!(
+                        matches!(dkim, Err(maild_auth::Error::Internal(ref error))
+                            if error == "DKIM fixture has no headers"),
+                        "{label}: {dkim:?}"
+                    ),
+                    Pass | Any => {
+                        verify.dkim = dkim.unwrap_or_else(|error| panic!("{label}: {error}"));
+                        if matches!(expected, Pass) {
+                            assert_eq!(verify.dkim.overall, DkimOutcome::Pass, "{label}");
+                        }
+                    }
+                }
+                let mx = FromEvidence::Mx {
+                    verify: &verify,
+                    raw_data: &data,
+                    arrived: ARRIVED,
+                };
+                assert_eq!(
+                    mx.verify(envelope, &data).await.map(|proof| proof.how),
+                    matches!(label, "untouched" | "folded with trace fields")
+                        .then_some(VerificationMethod::Dkim),
+                    "{label}",
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_from_uses_an_a_label_for_an_idn_sender() {
+        let envelope = "alice@xn--bcher-kva.example";
+        let data = "From: ALICE@BÜCHER.example\r\nTo: bob@example.org\r\n\r\nBody".as_bytes();
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.org",
+            "192.0.2.1".parse().unwrap(),
+            envelope,
+            "example.org",
+        );
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "xn--bcher-kva.example".into(),
+        };
+        let mx = FromEvidence::Mx {
+            verify: &verify,
+            raw_data: data,
+            arrived: ARRIVED,
+        };
+        assert_eq!(
+            mx.verify(envelope, data).await,
+            Some(VerifiedFrom {
+                address: envelope.into(),
+                how: VerificationMethod::Spf,
+            })
+        );
+    }
+
     #[test]
     fn guarded_reply_proof_binds_spf_and_dkim_to_envelope_domain() {
         let from = "mc@example.com";
@@ -1338,6 +1812,7 @@ mod doorway_tests {
         assert!(!reply_sender_verified(&verify, from));
         verify.dkim.overall = DkimOutcome::Pass;
         verify.dkim.signatures = vec![maild_auth::DkimSignatureResult {
+            signed_headers: vec![],
             d: "attacker.example".into(),
             s: "test".into(),
             result: maild_auth::DkimSignatureOutcome::Pass,

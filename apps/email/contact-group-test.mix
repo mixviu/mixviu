@@ -69,6 +69,11 @@ equal(len($wire_waiting),$before)
 equal(group_dialog_open("delete").rc,0)
 equal(group_dialog_intent({action:"answer",value:{choice:"delete"}}).rc,0)
 equal(last_job().command,"email.group.delete")
+$mode="contacts"
+equal(group_dialog_open("create").rc,0)
+$dialog=group_scene({native_overlays:[]}).native_overlays[-1].definition.initial
+equal([$dialog.title,$dialog.fields[0].value],["New group",""])
+equal(group_dialog_intent({action:"answer",value:{choice:"cancel"}}).rc,0)
 print("Group counts, limits, unavailable contacts, own address, CRUD, menu and confirmation pass")
 $team=merge($family,{id:"team-a",name:{full:"Team 1"}})
 $wire_data.one.contact_cards=concat($wire_data.one.contact_cards,[$team])

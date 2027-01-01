@@ -27,7 +27,7 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
-use crate::native_events::is_native_event;
+use crate::native_events::{is_connection_event, is_native_event};
 #[cfg(feature = "native-workers")]
 use crate::native_workers::is_worker_event as is_native_worker_event;
 
@@ -39,7 +39,15 @@ fn is_native_worker_event(_: &str) -> bool {
 /// Whether a service handles `command` itself though the script has an `on` for
 /// it. Such a name is no command of the service, so no list of them holds it.
 fn is_local_event(command: &str, native_workers: bool) -> bool {
-    is_native_event(command) || native_workers && is_native_worker_event(command)
+    is_native_event(command)
+        || is_connection_event(command)
+        || native_workers && is_native_worker_event(command)
+}
+
+/// A Bus message with the name of an event that this process makes itself.
+fn claims_native_name(event: &IncomingEvent) -> bool {
+    is_native_event(&event.command)
+        || is_connection_event(&event.command) && !event.headers.is_empty()
 }
 
 /// The broker's word that it dropped records of a topic.
@@ -1327,6 +1335,23 @@ pub(crate) enum ReplyState {
 /// the supervised client's shutdown gate. Other failures retain their errors.
 pub const REPLY_SHUTTING_DOWN_CODE: &str = "BUS_REPLY_SHUTTING_DOWN";
 
+/// A host that closes while a `finally` runs displaces the error already on
+/// its way out, and `finally` keeps that one as the cause. It is the outcome:
+/// the close must not hide it.
+fn displaced_by_shutdown(error: MixError) -> MixError {
+    match error {
+        MixError::Structured(mut info) => {
+            while info.shutdown_interrupt
+                && let Some(cause) = info.cause.take()
+            {
+                info = cause;
+            }
+            MixError::Structured(info)
+        }
+        other => other,
+    }
+}
+
 fn is_reply_shutting_down(error: &MixError) -> bool {
     error
         .info()
@@ -2508,6 +2533,11 @@ pub trait ServeRuntime {
         handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome>;
+
+    /// Whether the host is stopping and interrupting active handlers.
+    fn is_stopping(&self) -> bool {
+        false
+    }
 
     /// Record an isolated handler fault (error or panic) so the citizen's
     /// health surface can report it (`lifecycle.health` → `degraded`,
@@ -5674,6 +5704,9 @@ pub(crate) struct EvaluatorGlobals {
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
     handlers_published: bool,
+    /// Set by a host that never runs the event pump (the interactive
+    /// prompt): an `on` typed there is refused, for it would never fire.
+    typed_handlers_refused: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5759,6 +5792,7 @@ impl EvaluatorGlobals {
             stats: None,
             handlers: HashMap::new(),
             handlers_published: false,
+            typed_handlers_refused: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -6332,6 +6366,14 @@ impl Evaluator {
     /// release the shared-globals borrow before each `.await`.
     pub fn set_bus_handler(&mut self, handler: Rc<dyn BusHandler>) {
         self.globals.borrow_mut().bus_handler = Some(handler);
+    }
+
+    /// Refuse an `on` handler that stands in no file. For the interactive
+    /// prompt, which never runs [`Self::run_event_pump`]: the handler would be
+    /// taken without a word and never fire. A sourced file still registers its
+    /// handlers, so that a service's functions can be tried at the prompt.
+    pub fn refuse_typed_handlers(&mut self) {
+        self.globals.borrow_mut().typed_handlers_refused = true;
     }
 
     /// Install the host database seam consulted by `db_query`/`db_exec`.
@@ -7167,11 +7209,11 @@ impl Evaluator {
 
     /// Refuse a Bus message that has the name of an event this process makes
     /// itself, such as `timer.tick`. A handler for it acts on its own timer,
-    /// watch or child, and can't tell a message with that name apart.
+    /// watch, child or connection, and can't tell a message with that name apart.
     /// A drop marker goes on: it speaks of the whole topic, and only its
     /// command is that of a lost record. The dispatch keeps it from the handler.
     async fn refuse_native_name(&self, event: &IncomingEvent) -> bool {
-        if !is_native_event(&event.command) || is_drop_marker(event) {
+        if !claims_native_name(event) || is_drop_marker(event) {
             return false;
         }
         tracing::debug!(command = %event.command, "a Bus message named like a native event");
@@ -7497,7 +7539,7 @@ impl Evaluator {
                     handlers
                         .get(&event.command)
                         .filter(|_| event.command != TOPIC_FALLBACK)
-                        .filter(|_| !(is_drop_marker && is_native_event(&event.command)))
+                        .filter(|_| !(is_drop_marker && claims_native_name(&event)))
                 })
                 .or_else(|| {
                     (is_topic || is_drop_marker)
@@ -8060,7 +8102,7 @@ impl Evaluator {
                 .await;
 
             let mut requested_exit = false;
-            match outcome {
+            match outcome.map(|done| done.map_err(displaced_by_shutdown)) {
                 Ok(Ok(_)) => {
                     self.scope.leave_handler_frame();
                 }
@@ -8082,14 +8124,29 @@ impl Evaluator {
                         "Handler reply deferred to shutdown drain"
                     );
                 }
+                Ok(Err(e)) if e.info().is_some_and(|info| info.shutdown_interrupt) => {
+                    self.scope.leave_handler_frame();
+                    // Nothing to record, but the body did not complete: a
+                    // waiting caller gets HANDLER_FAULT, not NO_REPLY.
+                    faulted = true;
+                    tracing::debug!(
+                        command = %event.command,
+                        handler_index = idx,
+                        error = %e,
+                        "Handler interrupted by host shutdown"
+                    );
+                }
                 Ok(Err(e)) => {
                     self.scope.leave_handler_frame();
                     faulted = true;
+                    let detail = e.to_string();
                     tracing::error!(
                         command = %event.command,
                         handler_index = idx,
                         error = %e,
-                        "Handler body errored; handler remains registered"
+                        "Handler {}[{idx}] errored: {} (handler remains registered)",
+                        builtins::sanitize_for_diag(&event.command),
+                        builtins::sanitize_for_diag(&detail)
                     );
                     // 0.63.0 — a swallowed fault must still be OBSERVABLE:
                     // tracing alone can be routed nowhere in a plain
@@ -8098,7 +8155,7 @@ impl Evaluator {
                     // delivered=1 while the handler's side effects never
                     // happen). One line to the evaluator's stderr sink +
                     // the serve runtime's health surface.
-                    self.record_handler_fault(&event.command, idx, &e.to_string());
+                    self.record_handler_fault(&event.command, idx, &detail);
                     // Continue with subsequent handlers. Do not propagate.
                 }
                 Err(panic_payload) => {
@@ -8108,19 +8165,16 @@ impl Evaluator {
                         .map(|s| (*s).to_string())
                         .or_else(|| panic_payload.downcast_ref::<String>().cloned())
                         .unwrap_or_else(|| "<non-string panic payload>".to_string());
+                    let msg = builtins::sanitize_for_diag(&msg);
                     tracing::error!(
                         command = %event.command,
                         handler_index = idx,
-                        panic = %builtins::sanitize_for_diag(&msg),
-                        "Handler body PANICKED; isolated, handler remains \
-                         registered (SPEC 18 §3.4)"
+                        panic = %msg,
+                        "Handler {}[{idx}] PANICKED: {msg} (handler remains registered)",
+                        builtins::sanitize_for_diag(&event.command)
                     );
                     // Same observability rule as the error arm (0.63.0).
-                    self.record_handler_fault(
-                        &event.command,
-                        idx,
-                        &format!("panic: {}", builtins::sanitize_for_diag(&msg)),
-                    );
+                    self.record_handler_fault(&event.command, idx, &format!("panic: {msg}"));
                     // The unwound `execute` left scope frames, function
                     // floors, the function-depth counter, the var-slot
                     // caches, the `address` target stack and the
@@ -8790,6 +8844,25 @@ impl Evaluator {
                 ))
             }
         }
+    }
+
+    /// Tag only an actual interrupt at delivery. The tag follows the error
+    /// through function calls, and disappears if a handler catches it.
+    fn interrupt_error(&self) -> MixError {
+        if self.current_reply.is_some()
+            && self
+                .globals
+                .borrow()
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|rt| rt.is_stopping())
+        {
+            let mut info = crate::error::ErrorInfo::new("RUNTIME_ERROR", "interrupted");
+            info.span = self.current_span();
+            info.shutdown_interrupt = true;
+            return MixError::Structured(Box::new(info));
+        }
+        self.runtime_err("interrupted")
     }
 
     /// Create a RuntimeError with the current source location.
@@ -9502,7 +9575,7 @@ impl Evaluator {
                         // cannot resume it.
                         crate::cancel::note_delivery();
                         crate::cancel::reassert();
-                        return Err(self.runtime_err("interrupted"));
+                        return Err(self.interrupt_error());
                     }
                 }
                 // Knob C: wall-clock deadline. Armed lazily on the first
@@ -11457,6 +11530,19 @@ impl Evaluator {
                     body,
                 } => {
                     self.refuse_inside_provide("on", "register the handler")?;
+                    if self.ctx.current_file.is_none()
+                        && self.globals.borrow().typed_handlers_refused
+                    {
+                        return Err(MixError::structured(
+                            "HANDLER_AT_PROMPT",
+                            format!(
+                                "on {command}: a handler never runs at the prompt, which waits \
+                                 for your next line and not for messages; save it in a file and \
+                                 run `mix FILE`, or `mix --serve FILE --name NAME` to answer \
+                                 requests (see: mix man serve)"
+                            ),
+                        ));
+                    }
                     if self.globals.borrow().handlers_published {
                         return Err(MixError::structured(
                             "MANIFEST_SEALED",
@@ -16233,6 +16319,14 @@ impl Evaluator {
                             {
                                 msg.push_str(" — Python's `sys.argv`: ");
                                 msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            } else if matches!(field.as_str(), "stdout" | "exit_code")
+                                && matches!(obj, Value::String(_))
+                                && matches!(&**object, Expr::FunctionCall { name, .. } if name == "run_argv_must")
+                            {
+                                msg.push_str(
+                                    " — `run_argv_must` returns stdout directly. \
+                                     For a map with `stdout` and `exit_code`, use `run_argv`.",
+                                );
                             } else if let Some(example) =
                                 crate::analyzer::value_method_example(field)
                             {
@@ -16980,7 +17074,7 @@ impl Evaluator {
         if interrupted {
             crate::cancel::note_delivery();
             crate::cancel::reassert();
-            return Err(self.runtime_err("interrupted"));
+            return Err(self.interrupt_error());
         }
         if let Some(lim) = self.ctx.time_limit {
             let dl = *self
@@ -20843,12 +20937,13 @@ mod invocation_reply_tests {
         assert_eq!(bus.incoming_polls.get(), open_polls);
     }
 
-    /// The names of `native_events::is_native_event`, sent over the Bus: once
-    /// while the script sleeps and once while it waits for events.
+    /// The names of `native_events`, sent over the Bus: once while the script
+    /// sleeps and once while it waits for events. What the process itself says
+    /// of its connection has no headers, and runs the handler.
     #[cfg(all(feature = "tokio-sleep", target_os = "linux"))]
     #[tokio::test]
     async fn a_bus_message_never_runs_the_handler_of_a_native_event() {
-        const NAMES: [&str; 9] = [
+        const NAMES: [&str; 11] = [
             "timer.tick",
             "fs.changed",
             "proc.exited",
@@ -20858,6 +20953,8 @@ mod invocation_reply_tests {
             "net.changed",
             "uevent.received",
             "audio.changed",
+            "bus.connected",
+            "bus.disconnected",
         ];
         let (send, receive) = tokio::sync::mpsc::unbounded_channel();
         let mut bus = RecordingReplyHandler::new();
@@ -20881,6 +20978,12 @@ mod invocation_reply_tests {
             marker.headers.insert("topic".into(), "other.news".into());
             marker.headers.insert("gap".into(), "true".into());
             marker
+        };
+        let connection = |command: &str| {
+            let mut own = message(command, "event");
+            own.headers.clear();
+            own.body = r#"{"tag":"link"}"#.into();
+            own
         };
         struct Published(RefCell<Vec<String>>);
         impl super::ServeRuntime for Published {
@@ -20921,6 +21024,7 @@ mod invocation_reply_tests {
             send.send(message(name, "event")).unwrap();
         }
         send.send(marker()).unwrap();
+        send.send(connection("bus.connected")).unwrap();
         eval.execute_script_source("sleep(0.5)").await.unwrap();
         assert_eq!(bus.calls.borrow().len(), NAMES.len(), "asked in a sleep");
         eval.execute_script_source("$slept = join($ran, \" \")")
@@ -20928,7 +21032,7 @@ mod invocation_reply_tests {
             .unwrap();
         let slept = eval.get_global("slept");
         assert!(
-            matches!(&slept, Some(super::Value::String(s)) if s == "gap"),
+            matches!(&slept, Some(super::Value::String(s)) if s == "gap link"),
             "{slept:?}"
         );
 
@@ -20937,6 +21041,7 @@ mod invocation_reply_tests {
             send.send(message(name, "event")).unwrap();
         }
         send.send(marker()).unwrap();
+        send.send(connection("bus.disconnected")).unwrap();
         // The real tick of the timer that this command starts still arrives.
         send.send(message("own.command", "event")).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), eval.run_event_pump())
@@ -20948,7 +21053,7 @@ mod invocation_reply_tests {
             .unwrap();
         let seen = eval.get_global("seen");
         assert!(
-            matches!(&seen, Some(super::Value::String(s)) if s == "gap gap command own"),
+            matches!(&seen, Some(super::Value::String(s)) if s == "gap link gap link command own"),
             "{seen:?}"
         );
         let mut names = published.0.borrow().clone();
