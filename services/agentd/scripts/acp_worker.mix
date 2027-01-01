@@ -48,9 +48,7 @@ fn update($sid, $u)
 end
 
 fn attach($sid, $id, $new)
-  $s = $S.sessions[$sid]
-  $setting = any(keys($S.sets), fn($k) = $S.sets[$k].session == $sid)
-  if $s != nil and ($s.prompt != nil or $s.setup != nil or $setting) then raise("ACP_BUSY", "a request is still attached") end
+  if $S.sessions[$sid] != nil and ($S.sessions[$sid].prompt != nil or $S.sessions[$sid].setup != nil) then raise("ACP_BUSY", "a request is still attached") end
   $S.sessions[$sid] = {seq: 0, setup: $id, new: $new, replay: not $new, prompt: nil,
     meta: {}, reopen: nil, request: nil}
   $S.exited = delete($S.exited, $sid)
@@ -177,11 +175,13 @@ fn load_session($m)
   $ref = $m.params.mcp_ref
   $changed = not deep_eq($a.read_mcp($v.mcp_ref), $a.read_mcp($ref))
   if contains(["ended", "waiting"], $v.status) then
+    fail_settings($sid, "native agent exited")
     resume($sid, $ref)
   elif $changed then
     if $v.status != "ready" then raise("ACP_BUSY", "cannot replace MCP attachments during a native turn") end
     $S.sessions[$sid].reopen = $ref
     $r = native("agent.session.close", {session: $sid, id: effect_id($m.id) .. ":close"})
+    fail_settings($sid, "the agent closes to change its MCP servers")
   elif contains(["ready", "running"], $v.status) then
     if $ref != $v.mcp_ref then $a.remove_mcp($ref) end
     setup_done($sid)
@@ -281,6 +281,11 @@ fn session_failed($sid, $message)
   for $key in keys($S.permissions)
     if $S.permissions[$key].session == $sid then retire_permission($key) end
   end
+  fail_settings($sid, $message)
+end
+
+-- A setting ends with the agent that it was given to.
+fn fail_settings($sid, $message)
   for $request in keys($S.sets)
     if $S.sets[$request].session == $sid then
       fail($S.sets[$request].id, $message)

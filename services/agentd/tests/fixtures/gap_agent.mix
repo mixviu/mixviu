@@ -3,6 +3,7 @@
 $dir = env("GAP_TEST_DIR")
 $requests = {}
 $held = false
+$mcp_ref = nil
 
 on agent.session.new
   reply(0, {session: "acp"})
@@ -51,6 +52,7 @@ on agent.session.read
   if is_file($dir .. "/resumed") then push($events, {session: $sid, seq: 4, kind: "resumed"}) end
   -- Another client resumed the session after the worker's second close.
   if is_file($dir .. "/other") then push($events, {session: $sid, seq: 5, kind: "resumed"}) end
+  if is_file($dir .. "/mcp_ref") then $mcp_ref = read_file($dir .. "/mcp_ref") end
   $status = if $finished then "ready" else "running" end
-  reply(0, {session: {session: $sid, status: $status}, events: filter($events, fn($e) = $e.seq > $since), more: false})
+  reply(0, {session: {session: $sid, status: $status, mcp_ref: $mcp_ref}, events: filter($events, fn($e) = $e.seq > $since), more: false})
 end

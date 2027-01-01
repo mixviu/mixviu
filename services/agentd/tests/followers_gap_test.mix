@@ -210,18 +210,32 @@ try
     $id = $id + 1
   end
   print("PASS ACP answers a waiting prompt when the read after a permission or a suspend is refused")
-  -- A load with other MCP servers closes the agent. A setting that the agent has
-  -- not answered yet would then stay open for good, so the load is refused.
+  -- A setting ends with the agent that it was given to. A load with the same MCP
+  -- servers keeps the agent, and the setting stays open; one with others closes it.
   remove($tmp .. "/closed")
+  $same = [{type: "http", name: "third", url: "http://127.0.0.1:9/", headers: []}]
+  fn load_with($id, $servers)
+    global $tmp, $ref
+    write_file($tmp .. "/mcp/" .. $ref, json_encode($servers))
+    chmod($tmp .. "/mcp/" .. $ref, 0o600)
+    call("gap-acp", "acp.input", {operation: "load", request: $id, args: {session: "acp", cwd: $tmp, mcp_ref: $ref}})
+  end
+  write_file($tmp .. "/mcp/acp-gap-proof-held.json", json_encode($same))
+  chmod($tmp .. "/mcp/acp-gap-proof-held.json", 0o600)
+  write_file($tmp .. "/mcp_ref", "acp-gap-proof-held.json")
   call("gap-acp", "acp.input", {operation: "mode", request: 8, args: {session: "acp", mode: "plan"}})
-  write_file($tmp .. "/mcp/" .. $ref, json_encode([{type: "http", name: "third", url: "http://127.0.0.1:9/", headers: []}]))
-  chmod($tmp .. "/mcp/" .. $ref, 0o600)
-  call("gap-acp", "acp.input", {operation: "load", request: 9, args: {session: "acp", cwd: $tmp, mcp_ref: $ref}})
-  check(not is_file($tmp .. "/closed"), "ACP closed the agent while a setting was open")
-  check(wait_file($tmp .. "/gap-acp.out", '"id":9'), "ACP did not answer the load beside an open setting")
+  load_with(9, $same)
+  check(wait_file($tmp .. "/gap-acp.out", '"id":9'), "ACP did not answer a load beside an open setting")
   $answer = filter(split(read_file($tmp .. "/gap-acp.out"), "\n"), fn($l) = contains($l, '"id":9'))[0]
-  check(contains($answer, "a request is still attached"), "the load was not refused as busy: " .. $answer)
-  print("PASS ACP refuses a load while a setting is open")
+  check(contains($answer, '"result"'), "the load beside an open setting was refused: " .. $answer)
+  check(not is_file($tmp .. "/closed"), "a load with the same MCP servers closed the agent")
+  check(not contains(read_file($tmp .. "/gap-acp.out"), '"id":8'), "a load that keeps the agent ended the open setting")
+  load_with(10, [{type: "http", name: "fourth", url: "http://127.0.0.1:9/", headers: []}])
+  check(wait_file($tmp .. "/closed"), "ACP did not close the agent to change its MCP servers")
+  check(wait_file($tmp .. "/gap-acp.out", '"id":8'), "ACP left a setting open when it closed the agent")
+  $answer = filter(split(read_file($tmp .. "/gap-acp.out"), "\n"), fn($l) = contains($l, '"id":8'))[0]
+  check(contains($answer, "the agent closes to change its MCP servers"), "the setting's answer does not say why: " .. $answer)
+  print("PASS ACP answers an open setting when a load closes its agent, and only then")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   for $err in [nil, "/dev/full"]
     remove($tmp .. "/full.prompt")
