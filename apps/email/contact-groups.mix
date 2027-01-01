@@ -1,0 +1,201 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode pane wire_data wire_sessions wire_entry wire_start wire_refuse
+-- lint: globals contact_cache contact_args contact_owner contacts_home contacts_index contacts_show
+-- lint: globals chat_state message_new message_check message_submit message_intent status
+-- lint: globals composer_group_verified
+-- lint: globals message_drafts message_key form_open mail_form
+$group_sending=require("sending.mix")
+$group_routes=require("chat-groups.mix")
+$group_modes={}
+$group_shown=nil
+
+fn group_find($ref)
+  if type($ref)!="string" or $ref=="" then return nil end
+  if $contacts_index.groups[$ref]!=nil then return $contacts_index.groups[$ref] end
+  $rows=filter(values($contacts_index.groups),fn($g)=$g.id==$ref)
+  return if len($rows)==1 then $rows[0] else nil end
+end
+fn group_name($group)
+  $name=$contact_cache.display_name(($group ?? {}).name ?? "","Unnamed group")
+  -- Group names never double as addresses or command IDs.
+  $safe=trim(re_replace($name,"[@<>·]",""))
+  return if $safe=="" then "Unnamed group" else $safe end
+end
+fn group_member($uid,$account)
+  $rows=($contacts_index.uids ?? {})[$uid] ?? []
+  $local=filter($rows,fn($card)=$card.account==$account)
+  if len($local)==1 then return $local[0] end
+  return if len($rows)==1 then $rows[0] else nil end
+end
+fn group_card_signature($raw)
+  return if $raw.kind=="group" then {id:$raw.id,uid:$raw.uid,kind:$raw.kind,name:$raw.name,members:$raw.members ?? {}}
+    else {id:$raw.id,uid:$raw.uid,kind:$raw.kind,name:$raw.name,emails:$contact_cache.address_list($raw)} end
+end
+fn group_plan($key,$entry)
+  $group=group_find($key)
+  if $group==nil then return {error:"This group is no longer available.",members:[],emails:[],missing:[]} end
+  $own=map($group_sending.senders($entry),fn($s)=lower($s.address))
+  $own=concat($own,[lower($entry.user ?? $entry.email ?? "")])
+  $members=[];$emails=[];$seen={};$expected={};$missing=[]
+  $expected[$group.account]={}
+  $expected[$group.account][$group.id]=group_card_signature($group.data)
+  $error=nil
+  for $uid in sort(keys($group.data.members ?? {}))
+    if $group.data.members[$uid]!=true then continue end
+    $card=group_member($uid,$group.account)
+    if $card==nil then $error="A group contact is no longer available.";push($missing,$uid);continue end
+    push($members,$card)
+    if $expected[$card.account]==nil then $expected[$card.account]={} end
+    $expected[$card.account][$card.id]=group_card_signature($card.data)
+    $email=($card.emails ?? [])[0]
+    if $email==nil then $error="A group contact has no email address.";continue end
+    $address=lower($email)
+    if not contains($own,$address) and $seen[$address]==nil then
+      $seen[$address]=true
+      push($emails,$email)
+    end
+  end
+  if $error==nil and len($emails)==0 then $error="The group has no recipients." end
+  if len($emails)>50 then $error="A group can send to up to 50 addresses." end
+  return {key:$group.key,name:group_name($group),members:$members,missing:$missing,emails:$emails,error:$error,expected:$expected,
+    stamp:hash_blake3(json_encode([$group.key,$expected,$emails]))}
+end
+fn group_completions()
+  $out=[]
+  $names={}
+  for $group in sort_by(values($contacts_index.groups),fn($g)=$g.key)
+    $name=group_name($group)
+    $label=$group_routes.looks_like($name)
+    $n=len(filter(values($group.data.members ?? {}),fn($v)=$v==true))
+    $names[$label]=($names[$label] ?? 0)+1
+    push($out,{name:$name,match_name:$group.name,email:"",detail:to_string($n)..(if $n==1 then " contact" else " contacts" end),group:$group.key,source:"group"})
+  end
+  $ordinal={}
+  for $i=0 to len($out)-1
+    $label=$group_routes.looks_like($out[$i].name)
+    if $names[$label]==1 then continue end
+    $group=$contacts_index.groups[$out[$i].group]
+    $entry=wire_entry($group.account) ?? {}
+    $account=$contact_cache.display_name($entry.name ?? $entry.label,$group.account)
+    $book=filter(($wire_data[$group.account] ?? {}).books ?? [],fn($b)=$b.id==$group.book)[0]
+    $ordinal[$label]=($ordinal[$label] ?? 0)+1
+    $out[$i].detail=$out[$i].detail.." · "..$account..
+      (if $book!=nil then " / "..$contact_cache.display_name($book.name,"Contacts") else "" end)..
+      " · "..to_string($ordinal[$label])
+  end
+  return $out
+end
+fn group_display_form($f)
+  if ($f ?? {}).group==nil then return $f end
+  $plan=group_plan($f.group,wire_entry($f.account))
+  return merge($f,{group_stamp:$plan.stamp,group_count:len($plan.emails),group_error:$plan.error,
+    group_line:join(map($plan.members,fn($m)=$m.emails[0] ?? "No address"),", "),
+    group_ready:$plan.error==nil and ($f.way!="chat" or $f.group_route==$plan.stamp),
+    to:$plan.name ?? $f.to})
+end
+fn group_choose($key)
+  global $chat_state
+  $plan=group_plan($key,wire_entry($active))
+  if $plan.key==nil then return wire_refuse("NOT_FOUND",$plan.error) end
+  $f=$chat_state.form
+  $chat_state.form=merge($f,{group:$plan.key,to:$plan.name,private:$group_modes[$plan.key]!=false,complete:true})
+  message_check()
+  return {rc:0,body:{}}
+end
+fn group_privacy($private)
+  global $chat_state,$group_modes
+  $chat_state.form.private=$private
+  $group_modes[$chat_state.form.group]=$private
+end
+fn group_show($account,$key)
+  global $group_shown,$mode,$group_selected
+  $g=group_find($key)
+  if $g==nil then return wire_refuse("NOT_FOUND","Group unavailable.") end
+  $r=contacts_show($account)
+  if $r.rc!=0 then return $r end
+  $group_shown=$g.key
+  $group_selected=nil
+  $mode="group"
+  $r=message_new({group:$g.key})
+  return $r
+end
+fn group_command($command,$args,$event=nil,$purpose="query")
+  try
+    if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply group arguments.") end
+    $create=$command=="email.group.create"
+    $group=if $create then nil else group_find($args.id ?? $args.group) end
+    if not $create and $group==nil then return wire_refuse("NOT_FOUND","Group unavailable.") end
+    if $command=="email.group.get" then return {rc:0,body:$group} end
+    if $command=="email.group.delete" and $args.confirm!=true then return wire_refuse("CONFIRM","Delete this group? Its contacts are kept. Send confirm=true to continue.") end
+    $account=if $create then contacts_home() else $group.account end
+    if $account==nil then return wire_refuse("DISABLED","Set a home account for contacts.") end
+    $data=$wire_data[$account] ?? {}
+    $book=$data.book ?? (($data.books ?? [])[0] ?? {}).id
+    $a={account:$account,id:($group ?? {}).id,book:$book,name:$contact_args.text($args,"name")}
+    if $create and ($book==nil or trim($a.name ?? "")=="") then return wire_refuse("INVALID_ARGUMENT","A home contact folder and a group name are required.") end
+    $items=$contact_args.list($args,"members")
+    if $items!=nil then
+      $a.members={}
+      for $uid in $items
+        if group_member($uid,$account)==nil and ((($group ?? {}).data ?? {}).members ?? {})[$uid]!=true then return wire_refuse("INVALID_ARGUMENT","Choose a contact by UID.") end
+        $a.members[$uid]=true
+      end
+    end
+    return wire_start($command,$a,$event,$purpose)
+  catch $bad
+    return wire_refuse("INVALID_ARGUMENT",$bad)
+  end
+end
+fn group_check_matches($job,$answer,$plan,$sender)
+  if $answer.rc!=0 then return false end
+  $seen={}
+  for $card in $answer.body.cards $seen[$card.id]=group_card_signature($card) end
+  $current=group_plan($plan.key,wire_entry($sender))
+  return $current.stamp==$plan.stamp and deep_eq($seen,$plan.expected[$job.account])
+end
+-- Read the precise cards again before acting on a group. This includes cards
+-- held by other accounts and catches a change before its event is delivered.
+fn group_prepare($form,$full)
+  global $chat_state
+  $plan=group_plan($form.group,wire_entry($form.account))
+  if $plan.error!=nil then return wire_refuse("DISABLED",$plan.error) end
+  $ticket=uuid()
+  $chat_state.form.busy=true
+  $chat_state.form.note="Checking the group…"
+  $chat_state.form.group_send={ticket:$ticket,plan:$plan,full:$full,waiting:keys($plan.expected)}
+  for $id in keys($plan.expected)
+    $r=wire_start("contacts.check",{account:$id,ids:keys($plan.expected[$id]),ticket:$ticket,form_key:$form.key},nil,"group-check")
+    if $r.rc!=0 then
+      group_verified({account:$id,args:{ticket:$ticket,form_key:$form.key}},$r)
+      return $r
+    end
+  end
+  return {rc:0,body:{accepted:true}}
+end
+fn group_verified($job,$answer)
+  if $job.args.window!=nil then composer_group_verified($job,$answer);return end
+  global $chat_state,$message_drafts
+  $key=$job.args.form_key
+  $here=($chat_state.form ?? {}).key==$key
+  $f=if $here then $chat_state.form else $message_drafts[$key] end
+  $check=($f ?? {}).group_send
+  if $check==nil or $check.ticket!=$job.args.ticket or not contains($check.waiting,$job.account) then return end
+  $valid=$here and group_check_matches($job,$answer,$check.plan,$f.account)
+  if not $valid then
+    $f=merge($f,{busy:false,group_send:nil,group_route:nil,route:nil,note:"The group changed or could not be checked. Check its contacts before sending."})
+  else
+    $check.waiting=filter($check.waiting,fn($id)=$id!=$job.account)
+    $f.group_send=$check
+  end
+  if not $here then $message_drafts[$key]=$f;return end
+  $chat_state.form=$f
+  if not $valid then return end
+  if len($check.waiting)>0 then return end
+  $chat_state.form.busy=false
+  $chat_state.form.group_send=nil
+  $form=merge($chat_state.form,{group_targets:$check.plan.emails})
+  if $check.full and $form.way=="chat" then $form.private=true end
+  $r=message_submit($form,$check.full)
+  if $r.rc!=0 and $chat_state.form!=nil then $chat_state.form.note=$r.body.message end
+end

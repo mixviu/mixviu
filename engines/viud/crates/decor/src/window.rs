@@ -96,9 +96,11 @@ pub fn title_band(window: &Window) -> Option<f64> {
 }
 
 type MenuEmit = Rc<dyn Fn(&str, Option<&str>, design::MenuSide, f32) -> bool>;
-type ActionEmit = Rc<dyn Fn(&str, Option<&str>, &str) -> bool>;
+/// Service, viewport, action id, and the program that asked. No program means
+/// the person at the desk.
+type ActionEmit = Rc<dyn Fn(&str, Option<&str>, &str, Option<&str>) -> bool>;
 
-pub fn action_emitter(emit: impl Fn(&str, Option<&str>, &str) -> bool + 'static) {
+pub fn action_emitter(emit: impl Fn(&str, Option<&str>, &str, Option<&str>) -> bool + 'static) {
     ACTION_EMIT.with_borrow_mut(|slot| *slot = Some(Rc::new(emit)));
 }
 
@@ -133,7 +135,7 @@ pub fn actions(window: &Window) -> icons::Bar {
         .unwrap_or_default()
 }
 
-pub fn execute_action(window: &Window, command: &str) -> bool {
+pub fn execute_action(window: &Window, command: &str, caller: Option<&str>) -> bool {
     let Some(service) = action_service(window) else {
         return false;
     };
@@ -146,14 +148,19 @@ pub fn execute_action(window: &Window, command: &str) -> bool {
         return false;
     }
     let app = app_id(window).unwrap_or_default();
-    emit_action(&service, menu_viewport(&app), command)
+    emit_action(&service, menu_viewport(&app), command, caller)
 }
 
 /// Queue an action after the placement menu has checked the target.
-pub fn emit_action(service: &str, viewport: Option<&str>, command: &str) -> bool {
+pub fn emit_action(
+    service: &str,
+    viewport: Option<&str>,
+    command: &str,
+    caller: Option<&str>,
+) -> bool {
     ACTION_EMIT.with_borrow(|emit| {
         emit.as_ref()
-            .is_some_and(|emit| emit(service, viewport, command))
+            .is_some_and(|emit| emit(service, viewport, command, caller))
     })
 }
 
@@ -164,7 +171,7 @@ pub fn click_action(window: &Window, revision: u64, index: usize) -> bool {
     }
     bar.items
         .get(index)
-        .is_some_and(|item| execute_action(window, &item.command))
+        .is_some_and(|item| execute_action(window, &item.command, None))
 }
 
 pub fn layout(window: &Window, size: Vec2) -> Option<Rc<crate::layout::ChromeLayout>> {

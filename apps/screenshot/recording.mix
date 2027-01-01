@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A take and its receipt live in one private, Screenshot-owned directory.
+fn directory($raw,$id)
+  if type($id)!="string" or not re_match($id,"^[0-9a-f-]{36}$") then raise("FAILED","Invalid recording identity") end
+  return path_join($raw,"recording-"..$id)
+end
+fn receipt($take)
+  write_atomic(path_join($take.dir,"recording.json"),json_encode($take),{mode:0o600,durability:"full"})
+end
+fn kept($take)
+  try return json_parse(read_file(path_join($take.dir,"recording.json")))
+  catch $message
+    eprint("Screenshot recording receipt: "..$message)
+    return $take
+  end
+end
+-- The request goes out again after a restart, so it must be this take's own.
+fn own_request($take)
+  return $take.request==nil or ($take.request.request_id==$take.id and $take.request.path==path_join($take.dir,"take.vfl"))
+end
+fn recover($raw,$comp)
+  $found=[]
+  for $name in ls($raw)
+    if not re_match($name,"^recording-[0-9a-f-]{36}$") then continue end
+    $dir=path_join($raw,$name)
+    try
+      $meta=stat($dir,{follow_symlinks:false})
+      if not $meta.is_dir or $meta.uid!=uid() then continue end
+      $take=json_parse(read_file(path_join($dir,"recording.json")))
+      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp and contains(["webm","mp4"],$take.format) and own_request($take) then push($found,$take) end
+    catch $message
+      eprint("Screenshot recording recovery: "..$message)
+    end
+  end
+  return reverse(sort_by($found,fn($take)=$take.started_at))
+end
+fn cleanup($raw,$take)
+  $dir=directory($raw,$take.id)
+  if $dir!=$take.dir then raise("FAILED","Recording directory does not match its receipt") end
+  $meta=stat($dir,{follow_symlinks:false})
+  if not $meta.is_dir or $meta.uid!=uid() then raise("FAILED","Recording directory is no longer owned by Screenshot") end
+  run_argv_must(["rm","-r","--",$dir])
+end
+fn owned_take_dir($path)
+  try
+    $m=stat($path,{follow_symlinks:false})
+    return $m.is_dir and $m.uid==uid()
+  catch $message
+    return false
+  end
+end
+fn take_source($take)
+  for $name in ["take.vfl",basename($take.recovery_path ?? "")]
+    if ($name=="take.vfl" or re_match($name,"^take\\.vfl\\.[0-9a-f]{64}\\.part$")) and owned_take_dir(path_join($take.dir,$name)) then return $name end
+  end
+  for $name in ls($take.dir)
+    if re_match($name,"^take\\.vfl\\.[0-9a-f]{64}\\.part$") and owned_take_dir(path_join($take.dir,$name)) then return $name end
+  end
+  return nil
+end
+fn reason($error)
+  if $error==nil then return "The recording reached its time limit, so it ended there." end
+  if contains($error,"dimensions changed") and not contains($error,"output") then return "The window changed size, so the recording ended there." end
+  if contains($error,"window target gone") then return "The window closed, so the recording ended there." end
+  if contains($error,"output") then return "The display changed, so the recording ended there." end
+  if contains($error,"space") or contains($error,"byte") then return "The recording ran out of storage space, so it ended there." end
+  return "The recording ended early."
+end
+fn timeline($probe,$name,$full)
+  $scale=if $full then 1 else min(1,1920/max($probe.width,$probe.height)) end
+  $width=max(2,2*floor($probe.width*$scale/2))
+  $height=max(2,2*floor($probe.height*$scale/2))
+  return {version:1,duration_s:$probe.frames/30,video:{width:$width,height:$height,fps:30,segments:[{path:$name,from_slot:0,to_slot:$probe.frames,at_s:0,interrupted:not $probe.complete}]},
+    encode:{qp:100,keyint_s:10,chunks:1,threads:4,speed:10,tile_cols:2,tile_rows:2,hold_identical:true}}
+end
+-- What the top bar has not been told yet, or nil. The first state is always told: a Screenshot that
+-- ended without a word may have left a Stop button there.
+fn untold($s)
+  $now=state_view($s)
+  return if deep_eq($s.record_published,$now) then nil else $now end
+end
+-- With a known session a stop is worth trying until one has its receipt, also when the compositor did not say
+-- how the recording is.
+fn can_stop($s) = $s.record_phase=="recording" or ($s.record_phase=="checking" and $s.take?.session!=nil and not ($s.take.stopped ?? false))
+fn state_view($s)
+  -- As long as a known recording may still run, the top bar keeps its Stop.
+  $active=can_stop($s)
+  return {recording:$active,started_at:if $active then $s.take.started_at else nil end}
+end

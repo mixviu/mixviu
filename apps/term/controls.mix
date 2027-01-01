@@ -4,16 +4,17 @@ fn about_text($s,$version)
   return "Terminal\n"..($s.build_line ?? $version).."\nThe MixViu terminal.\nMIT OR Apache-2.0\nSettings source: settingsd "..(if $s.settings_connected then "connected" else "not connected" end)
 end
 fn overlays($s,$version)
-  $out=[{definition:{id:"term-macros",kind:"macro-menu",label:"Macros",initial:{app:"term",open:$s.macros_open ?? false},properties:{}},command:"term.overlay"},{definition:{id:"term-search",kind:"command-search",label:"Search menus",initial:{open:$s.search_open ?? false,items:$actions.registry($s)},properties:{}},command:"term.overlay"}]
+  $commands=[]
+  for $a in $actions.registry($s)
+    $binding=$s.bindings[$a.id] ?? {}
+    $a.keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
+    push($commands,$a)
+  end
+  $out=[{definition:{id:"term-macros",kind:"macro-menu",label:"Macros",initial:{app:"term",open:$s.macros_open ?? false},properties:{}},command:"term.overlay"},{definition:{id:"term-search",kind:"command-search",label:"Search menus",initial:{open:$s.search_open ?? false,items:$commands},properties:{}},command:"term.overlay"}]
   if $s.dialog!=nil then
     $dialog={open:true,instance:$s.dialog,title:if $s.dialog=="keys" then "Keyboard Shortcuts" else "About Terminal" end,body:if $s.dialog=="keys" then "" else about_text($s,$version) end,choices:[{id:"done",label:"Close",enabled:true,default:true}]}
     if $s.dialog=="keys" then
-      $grid=[]
-      for $a in $actions.registry($s)
-        $binding=$s.bindings[$a.id] ?? {}; $a.keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
-        if len($a.keys)>0 then push($grid,$a) end
-      end
-      $dialog.grid=$grid
+      $dialog.grid=filter($commands,fn($a)=len($a.keys)>0)
       $dialog.grid_striped=true;$dialog.grid_monospace=true
     end
     push($out,{definition:{id:"term-dialog",kind:"dialog-form",label:$dialog.title,initial:$dialog,properties:{style:"gold"}},command:"term.overlay"})

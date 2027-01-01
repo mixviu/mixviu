@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$suggest=require("suggest.mix")
+
+fn row($key,$subject,$sender,$date,$unread,$markers)
+  return {key:$key,depth:0,branch:false,expanded:false,selected:false,focused:false,
+    cells:[$subject,$sender,$date],strong:$unread,weak_cells:[false,false,not $unread],markers:[$markers,[],[]]}
+end
+fn action($id,$caption,$icon,$enabled=true)
+  return {id:$id,label:$caption,icon:$icon,enabled:$enabled}
+end
+fn reader_head($title,$person,$recipients,$date,$across)
+  return {title:$title,person:$person,recipients:$recipients,date:$date,across:$across}
+end
+fn control($id,$kind,$label,$value,$properties={})
+  return {id:$id,kind:$kind,label:$label,initial:$value,properties:$properties}
+end
+fn button($action)
+  $properties={enabled:$action.enabled}
+  if $action.icon!=nil then
+    $properties.style="icon"
+    $properties.icon=$action.icon
+  else
+    $properties.style="secondary"
+    $properties.text=$action.label
+  end
+  return control($action.id,"button",$action.label,"",$properties)
+end
+fn recipient_field($id,$label,$text,$match=nil,$visible=true)
+  $field={id:$id,label:$label,value:$text,visible:$visible,actions:[]}
+  if $match!=nil then
+    $field.suggestions=$suggest.display_items($match.items ?? [])
+    $field.query=$match.query ?? ""
+    $field.cursor=$match.cursor ?? 0
+  end
+  return $field
+end
+-- Compose displays the same Send descriptor in its menu and toolbar. The
+-- in-pane form and open chat translate it into their existing button styles.
+fn send_row($id,$caption,$enabled,$icon=nil,$alternate=nil)
+  return {send:action($id,$caption,$icon,$enabled),alternate:$alternate}
+end

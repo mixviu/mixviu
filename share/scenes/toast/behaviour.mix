@@ -111,12 +111,15 @@ fn model_of($note, $more)
     end
     $i = $i + 1
   end
-  $body = $p.plain($note.body ?? "")
-  $summary = $p.plain($note.summary ?? "")
+  -- A literal note (an agent's request) shows its text as it is, and all of it:
+  -- the host scrolls what doesn't fit. 1024 is the most lines a scene takes.
+  $literal = $note.literal == true
+  $body = if $literal then $note.body ?? "" else $p.plain($note.body ?? "") end
+  $summary = if $literal then $note.summary ?? "" else $p.plain($note.summary ?? "") end
   $app = $note.app ?? ""
   if $app == "" then $app = "Notification" end
   if $note.read != true then $app = $app .. " · New" end
-  return {id: $note.id, app: $app, summary: $summary, body: $body,
+  return {id: $note.id, app: $app, summary: $summary, body: $body, lines: if $literal then 1024 else 3 end,
     labels: $labels, shown: $shown,
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
 end

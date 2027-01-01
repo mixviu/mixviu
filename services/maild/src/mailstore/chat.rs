@@ -1077,7 +1077,7 @@ impl SqliteMailStore {
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
-            let (item, _) = self.append_in_tx(tx, account, mailbox, message, false)?;
+            let (item, _) = self.append_in_tx(tx, account, mailbox, message, false, None)?;
             let seq = tx.tx().query_row(
                 "UPDATE mail_chats SET last_seq=last_seq+1 WHERE chat_id=?1 RETURNING last_seq",
                 [&chat.id],

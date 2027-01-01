@@ -3,8 +3,8 @@
 $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
-$groups=require("chat-groups.mix")
 $shape=require("chat-shape.mix")
+$item_key=require("item-key.mix")
 
 fn availability($session)
   return $chat_wire.support($session)
@@ -28,16 +28,13 @@ fn remember($known,$account,$mixed)
   for $id in keys(($mixed ?? {}).chats ?? {})
     $known[$id]=true
     $known[$chat.key($account,$mixed.chats[$id].id)]=true
+    $known[$item_key.legacy_chat($account,$mixed.chats[$id].id)]=true
   end
   return $known
 end
 fn mail_targets($known,$ids)
   $mail=filter($ids,fn($id)=$known[$id]!=true)
   return {ids:$mail,skipped:len($ids)-len($mail)}
-end
-fn guarded($command)
-  return contains(["email.open","email.get","email.attachments","email.attachment.save","email.attachment.open",
-    "email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command)
 end
 fn refusal()
   return {rc:10,body:{error_code:"CHAT_TARGET",message:"That ID belongs to a chat.",hint:"Use email.chat.open to open the chat."}}
@@ -89,15 +86,10 @@ fn list_position($base,$sort,$offset,$query)
 end
 fn restart_page($old,$previous,$args,$page)
   if $old==nil or $page==nil or ($args.offset ?? 0)==0 or $old.queryState==$page.queryState then return false end
-  for $key in ["mailbox","query","sort","ascending","chat_show","limit"]
-    if $previous[$key]!=$args[$key] then return false end
+  for $key in ["mailbox","query","sort","ascending","chat_show","person","limit"]
+    if not deep_eq($previous[$key],$args[$key]) then return false end
   end
   return true
-end
-fn focus_index($rows,$key)
-  if $key==nil then return nil end
-  $index=index_of(map($rows,fn($r)=$r.key),$key)
-  return if $index<0 then nil else $index end
 end
 fn selected_chat($mixed,$account,$key)
   if $mixed==nil then return nil end
@@ -119,44 +111,29 @@ fn public_rows($account,$mixed)
   $rows=[]
   for $id in $mixed.ids
     $r=$mixed.chats[$id]
-    if $r!=nil then
-      $public={key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
-        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
-      if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
-      push($rows,$public)
-    end
+    if $r!=nil then push($rows,public_row($account,$r)) end
   end
   return $rows
 end
-fn mail_ids($page)
+fn public_row($account,$r)
+  $public={kind:"chat",key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+    newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
+  if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
+  return $public
+end
+fn email_refs($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)
 end
-fn fetch_list($entry,$session,$args)
+fn fetch_list($entry,$session,$args,$transport=nil)
   $query=$protocol.list_query($session,$args)
-  $query[$chat_wire.capability()]={show:$args.chat_show}
-  $result=$chat_wire.execute($entry,$session,"query",$query)
+  $extra={show:$args.chat_show}
+  if $args.person!=nil then
+    if not availability($session).people then return {rc:10,body:{error_code:"CAPABILITY_CHANGED"}} end
+    $extra.person=$args.person
+  end
+  $query[$chat_wire.capability()]=$extra
+  $result=$chat_wire.execute($entry,$session,"query",$query,$transport)
   if $result.rc!=0 then return $result end
   $r=visible_page($result.body,$session)
-  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
-end
-fn chat_row($account,$r,$date)
-  $topic=$groups.clean($r.topic)
-  if $topic=="" then $topic="Chat" end
-  $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
-  -- maild names nobody to a person who has left.
-  $peer=if $r.left==true then "You’re out" elif $r.kind=="group" then $groups.names($r.members) else $groups.clean($peer) end
-  $markers=["message-square"]
-  -- maild goes on trying a line for another machine. Only an operator can end a refusal.
-  if $r.stuck!=nil and (not $shape.waits($r.stuck) or $r.stuck.reason.code=="notAllowed") then push($markers,"circle-alert") end
-  return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
-    cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
-end
--- A chat’s date is when it started, though its newest line decides its place.
-fn rows($account,$mixed,$mail_rows,$date)
-  if $mixed==nil then return $mail_rows end
-  $by={}
-  for $r in $mail_rows
-    $by[$r.key]=$r
-  end
-  return map($mixed.ids,fn($id)=if $mixed.chats[$id]==nil then $by[$id] else chat_row($account,$mixed.chats[$id],$date($mixed.chats[$id].startedAt ?? $mixed.chats[$id].newestAt)) end)
+  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,email_refs($r),$transport),total:$r.total,offset:$r.position,mixed:$r}}
 end
