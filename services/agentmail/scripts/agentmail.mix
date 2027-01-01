@@ -22,7 +22,7 @@ $DIR = env("MIX_AGENTMAIL_STATE", mix_path("var", "agentmail"))
 $KEPT = $DIR .. "/state.json"
 $KEEP_DAYS = 30
 -- lint: globals S
-$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}}
+$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}, notices: {}, start_error: {}}
 
 if not is_dir($DIR) then mkdir($DIR, {parents: true}) end
 chmod($DIR, 0o700)
@@ -86,8 +86,9 @@ fn day_left($a) = $CONF.day - (if $a.day == today() then $a.today else 0 end)
 
 -- The cache is process-local. Check the server state on every use, including
 -- after resolving a write destination. Nothing in this cache goes to disk.
-fn current_contacts($address)
+fn current_contacts($address, $deadline = nil)
   $box = $S.box[$address]
+  $box.deadline = $deadline
   $book = $M.contact_book($box, $box.book)
   $S.box[$address].book = $book
   if len($R.missing($CONF.persons,$book.addresses)) > 0 then
@@ -118,22 +119,41 @@ end
 fn outcome($address, $op)
   $a = $S.a[$address]
   if $a == nil then return {op: $op, state: "unknown"} end
-  if $a.op != $op or $a.paused != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  retry_notices($address)
+  if $a.op != $op or $S.box[$address] == nil then return {op: $op, state: "running"} end
   $w = nil
   try
+    $deadline = monotonic() + 20
     $box = $S.box[$address]
-    $contacts = current_contacts($address)
+    $box.deadline = $deadline
+    if $box.probe == true then
+      $box = $M.refresh_verification($box)
+      $S.box[$address].verification = $box.verification
+      $S.box[$address].probe = false
+    end
+    $notice = $R.verification_notice($box.verification)
+    if $notice != nil then tell($address,"verify",$notice) end
+    if $a.paused != nil then return {op:$op,state:"running"} end
+    $contacts = current_contacts($address,$deadline)
     $skipped = $a.skipped ?? {}
     $lines = $M.unread($box, $R.judged($a.given,$skipped), $skipped)
     $chat = $R.judge_lines($lines, $contacts, $skipped)
-    $fresh = $chat.items
+    $topics = $M.wake_topics($box,$chat.items,$contacts)
+    $S.box[$address].topic_authors = $topics.authors
+    $fresh = $topics.items
     if not deep_eq($skipped, $chat.skipped) then
       $S.a[$address].skipped = $chat.skipped
       save()
     end
+    $mail = nil
     if $box.verification then
       $book = $S.box[$address].book
       $mail = $M.fresh_mail($box, $a, $book, $box.mail_changed == true, $box.ready ?? [])
+      $fresh = concat($fresh, $mail.items)
+    end
+    $w = $R.next_wake($CONF.persons, $address, $fresh, {wakes: $a.wakes, today: day_left($a)}, $contacts, $a.recent ?? [])
+    if monotonic() >= $deadline then raise("LOOK_TIMEOUT","mailbox/scan: lookTimeout") end
+    if $mail != nil then
       if $a.email_state != $mail.state or $a.mail_contacts != $mail.contact_state or not deep_eq($a.pending, $mail.pending) or not deep_eq($a.mail_retry, $mail.retry) then
         $S.a[$address].email_state = $mail.state
         $S.a[$address].pending = $mail.pending
@@ -146,15 +166,13 @@ fn outcome($address, $op)
       if len(keys($mail.retry)) > 0 then later(10,"mail-fetch",$address) end
       for $error in $mail.errors
         $why = diagnose($address,$error.why)
-        task_start("agentmail.tell", json_encode({summary: $why .. " left out " .. $error.id .. " for " .. $address}))
+        tell($address,"fetch/" .. $error.id,$why .. " left out " .. $error.id,false)
       end
-      $fresh = concat($fresh, $mail.items)
     end
-    $w = $R.next_wake($CONF.persons, $address, $fresh, {wakes: $a.wakes, today: day_left($a)}, $contacts, $a.recent ?? [])
   catch $m
     $why = diagnose($address,$m)
     $S.a[$address].failures = ($a.failures ?? 0) + 1
-    if $R.alert_scan($S.a[$address].failures) then tell($address,"scan",$why .. " after three failed looks") end
+    if $S.a[$address].failures >= 3 then tell($address,"scan",$why .. " after three failed looks") end
     save()
     $S.wait[$address] = min(($S.wait[$address] ?? 5) * 2, 300)
     later($S.wait[$address], "retry", $address)
@@ -189,13 +207,37 @@ fn look($address)
   if $out.state == "done" then publish("agentmail.op.done", json_encode($out), {command: "agentmail.op.done"}) end
 end
 
--- The operator is told once for each reason, until it is over.
-fn tell($address, $why, $text)
-  if $S.a[$address].told[$why] == true then return nil end
-  $S.a[$address].told[$why] = true
-  save()
-  note("told", $address, {why: $why})
-  task_start("agentmail.tell", json_encode({summary: $address .. " " .. $text}))
+fn send_notice($key)
+  $n = $S.notices[$key]
+  if $n.running == true then return nil end
+  $n.ticket = uuid()
+  $n.running = true
+  $S.notices[$key] = $n
+  task_start("agentmail.tell",json_encode(merge($n,{key:$key})))
+end
+
+fn tell($address, $why, $text, $remember = true)
+  $key = $address .. "#" .. $why
+  $told = (($S.a[$address] ?? {}).told ?? {})
+  if $told[$why] == true then return nil end
+  if $S.notices[$key] == nil then
+    $S.notices[$key] = {address:$address,why:$why,summary:$text,remember:$remember}
+  end
+  send_notice($key)
+end
+
+fn retry_notices($address)
+  for $key in keys($S.notices)
+    if $S.notices[$key].address == $address then send_notice($key) end
+  end
+end
+
+fn forget_notice($address,$why)
+  $S.notices = delete($S.notices,$address .. "#" .. $why)
+  if $S.a[$address] != nil and $S.a[$address].told[$why] == true then
+    $S.a[$address].told = delete($S.a[$address].told,$why)
+    save()
+  end
 end
 -- For each task the async half waits, and the plain half after it changes the state.
 on agentmail.tell async
@@ -203,11 +245,28 @@ on agentmail.tell async
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
-  $b = json_encode({summary: slice(body().summary, 0, 120), app: "agentmail"})
+  $n = body()
+  $b = json_encode({summary: slice($n.summary,0,120),body:$n.address,app:"agentmail"})
   send notify notify.send body=$b timeout=5
-  if $rc != 0 then eprint("agentmail: not shown, no notify: " .. body().summary) end
+  $S.out[$n.ticket] = $R.notice_accepted($rc,$result)
 end
 on agentmail.tell
+  if not is_task() then return end
+  $n = body()
+  $accepted = $S.out[$n.ticket]
+  $S.out = delete($S.out,$n.ticket)
+  if ($S.notices[$n.key] ?? {}).ticket != $n.ticket then return end
+  if not $accepted then
+    $S.notices[$n.key].running = false
+    eprint("agentmail: notify.send: notConfirmed")
+    return
+  end
+  $S.notices = delete($S.notices,$n.key)
+  if $n.remember and $S.a[$n.address] != nil then
+    $S.a[$n.address].told = $R.notice_marks($S.a[$n.address].told,$n,$accepted)
+    save()
+  end
+  note("told",$n.address,{why:$n.why})
 end
 
 -- agentd's side of a wait --------------------------------------------------------
@@ -270,7 +329,7 @@ fn taken($address, $await, $out)
   $S.a[$address].pending = $R.pending($S.a[$address].pending ?? [], $S.a[$address].given)
   $S.a[$address].recent = $R.remember($S.a[$address].recent ?? [], $out.lines ?? [])
   $S.a[$address].skipped = $R.retire_skips($S.a[$address].skipped ?? {}, $marks)
-  $S.a[$address].sent[$await] = {marks: $marks, by: {}, at: time()}
+  $S.a[$address].sent[$await] = {marks:$marks,items:$R.answer_items($out.lines ?? []),by:{},at:time()}
   if $S.a[$address].day != today() then
     $S.a[$address].day = today()
     $S.a[$address].today = 0
@@ -294,6 +353,7 @@ fn went_well($address, $await)
   try
     $r = $M.mark_read($S.box[$address], $R.read_after($s, $S.a[$address]))
     $S.a[$address].given = $R.retire_given($S.a[$address].given, $r.confirmed)
+    $S.a[$address].answers = $R.retire_answers($S.a[$address].answers ?? [],$r.confirmed)
     for $why in $r.errors diagnose($address,$why) end
   catch $m
     diagnose($address,$m)
@@ -419,6 +479,9 @@ on bus.gap
 end
 on noded.props.changed
   if $event.args.path == "services.registered" and contains($event.args.new ?? [], "agent") and not contains($event.args.old ?? [], "agent") then check_all() end
+  if $event.args.path == "services.registered" and contains($event.args.new ?? [], "notify") and not contains($event.args.old ?? [], "notify") then
+    for $key in keys($S.notices) send_notice($key) end
+  end
 end
 
 -- Owners and mailboxes -----------------------------------------------------------
@@ -432,6 +495,8 @@ end
 fn open($address)
   try
     $S.box[$address] = $M.open($address, $CONF.mailboxes[$address])
+    $notice = $R.verification_notice($S.box[$address].verification)
+    if $notice != nil then tell($address,"verify",$notice) end
     listen($address)
   catch $m
     diagnose($address,$m)
@@ -442,7 +507,16 @@ on proc.line
   $address = $event.args.tag
   if $S.box[$address] == nil then return end
   $line = $event.args.line
+  if starts_with($line,"stream ") then
+    stream_lost($address,substr($line,7))
+    return
+  end
   if $line == "mail" or starts_with($line,"mail ") then
+    if $line == "mail" then
+      $S.box[$address].probe = true
+      $S.box[$address].stream_down = nil
+      forget_notice($address,"stream")
+    end
     if $line == "mail" or substr($line,5) != $S.a[$address].email_state then
       $S.box[$address].mail_changed = true
     end
@@ -453,8 +527,19 @@ on proc.line
     look($address)
   end
 end
+
+fn stream_lost($address,$kind)
+  if $S.box[$address] == nil then return nil end
+  if $S.box[$address].stream_down == nil then
+    $S.box[$address].stream_down = monotonic()
+    later(300,"stream",$address)
+  end
+  $S.box[$address].stream_error = $R.error_type($kind)
+end
+
 on proc.watch_exited
   $S.listening[$event.args.tag] = false
+  stream_lost($event.args.tag,"listenerExited")
   later(1, "listen", $event.args.tag)
 end
 on timer.tick
@@ -462,7 +547,20 @@ on timer.tick
   if $t == nil then return end
   $S.timers = delete($S.timers, $event.args.id)
   if $S.a[$t.address] == nil then return end
-  if $t.why != "listen" then
+  if $t.why == "stream" then
+    $box = $S.box[$t.address]
+    $delay = $R.stream_delay($box.stream_down,monotonic())
+    if $delay == nil then return end
+    if $delay > 0 then
+      later($delay,"stream",$t.address)
+      return
+    end
+    tell($t.address,"stream","EventSource has been unavailable for five minutes (" .. $box.stream_error .. "). Checking every five minutes.")
+    $S.box[$t.address].mail_changed = true
+    $S.box[$t.address].probe = true
+    later(300,"stream",$t.address)
+    look($t.address)
+  elif $t.why != "listen" then
     look($t.address)
   elif $S.box[$t.address] == nil then
     open($t.address)
@@ -477,7 +575,7 @@ if is_file($KEPT) then
       eprint("agentmail: " .. $address .. " is no longer in the settings; its state is dropped")
       continue
     end
-    $S.a[$address] = $was[$address]
+    $S.a[$address] = $R.restore_answers($was[$address])
     $S.a[$address].stranger = $R.exposed($was[$address])
     $S.session[$was[$address].session] = $address
     open($address)
@@ -488,14 +586,17 @@ fn take_over($address, $session)
   $new = $S.a[$address] == nil
   $previous = $S.a[$address] ?? {}
   if not $new then $S.session = delete($S.session, $S.a[$address].session) end
+  forget_notice($address,"stranger")
   -- What an earlier session did not finish is unread, and offered to this one. A
   -- pause that was asked for stays until resume.
   $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
   $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes,
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? [], limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry,
+    answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
-    day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused, told: {}}
+    day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused,
+    told: if ($previous.told ?? {}).verify then {verify:true} else {} end}
   -- Nothing is open yet, so there is nothing to compare with agentd.
   $S.synced[$address] = true
   $S.session[$session] = $address
@@ -555,22 +656,21 @@ on agentmail.starting async
   end
   $b = body()
   $new = json_encode({agent: $b.agent, cwd: $b.cwd})
-  $got = {}
+  $got = {stage:"new"}
   send agent agent.session.new body=$new timeout=20
-  $ok = $rc == 0
-  $why = text($result)
-  if $ok then
-    $session = json_parse($why).session
-    $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
-    send agent agent.session.prompt body=$first timeout=20
-    if $rc == 0 then
-      $got.session = $session
-    else
-      $why = text($result)
+  if $rc == 0 then
+    try
+      $session = json_parse(text($result)).session
+      if not re_match($session ?? "", "^[a-z0-9]{4,12}$") then raise("AGENT","missing session") end
+      $got.stage = "prompt"
       $got.drop = $session
+      $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
+      send agent agent.session.prompt body=$first timeout=20
+      if $rc == 0 then $got.session = $session end
+    catch $err
+      $got.session = nil
     end
   end
-  $got.why = slice($why, 0, 300)
   $S.out["start " .. $b.address] = $got
 end
 on agentmail.starting
@@ -580,12 +680,17 @@ on agentmail.starting
   $S.out = delete($S.out, "start " .. $address)
   $S.starting[$address] = false
   if $got.session != nil then
+    $S.start_error = delete($S.start_error,$address)
+    forget_notice($address,"start")
     -- Closed only after that: the end of its waits is no news about the new one.
     take_over($address, $got.session)
     $got.drop = body().old
   else
-    eprint("agentmail: no session")
-    note("not started", $address)
+    $cause = $R.start_failure($got.stage)
+    $S.start_error[$address] = $cause
+    eprint("agentmail: " .. $cause)
+    note("not started", $address,{cause:$cause})
+    tell($address,"start",$cause,false)
   end
   if $got.drop != nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
 end
@@ -638,23 +743,35 @@ end
 on agentmail.status desc "each mailbox: whether it is paused, the wakes it has left, and its session for a local operator"
   $out = {}
   $all = is_operator()
-  for each $address in keys($CONF.mailboxes)
+  $scope = $R.mailbox_access($all,caller())
+  if not $scope.allowed then
+    refuse("NOT_ALLOWED","Only a local operator or a bound session can see mailbox status.")
+    return
+  end
+  for each $address in (if $all then keys($CONF.mailboxes) else [$scope.address] end)
     $a = $S.a[$address]
     $out[$address] = if $a == nil then {bound: false} else {bound: true, connected: $S.box[$address] != nil, session: if $all then $a.session else nil end, paused: $a.paused, wakes_left: $a.wakes, today: $CONF.day - day_left($a), open: len(keys($a.sent)), told: keys($a.told)} end
     if $a != nil then
       $out[$address].mails_left = $CONF.mails - $R.mail_count($a, today())
+      $out[$address].unconfirmed = len(keys($a.unconfirmed ?? {}))
       $out[$address].stranger = $R.exposed($a)
       $out[$address].last_error = $a.last_error
       if ($S.box[$address] ?? {}).verification != true then
         $out[$address].mail = "No verifiedFrom from maild. Mail wakes and replies disabled."
       end
     end
+    if $S.start_error[$address] != nil then $out[$address].start_error = $S.start_error[$address] end
   end
   reply(0, json_encode({mailboxes: $out}))
 end
 on agentmail.history desc "{address?, limit?}: what happened, newest first, without text"
+  $scope = $R.mailbox_access(is_operator(),caller(),body().address)
+  if not $scope.allowed then
+    refuse("NOT_ALLOWED","This caller cannot see that mailbox's history.")
+    return
+  end
   $limit = min(max(1, body().limit ?? 50), 500)
-  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, body().address, body().address, $limit])
+  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, $scope.address, $scope.address, $limit])
   reply(0, json_encode({rows: map($rows, fn($r) = {seq: $r.seq, at: $r.at, address: $r.address, what: $r.what, detail: json_parse($r.detail ?? "{}")})}))
 end
 
@@ -685,6 +802,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   $address = $me.address
+  retry_notices($address)
   $a = $S.a[$address]
   if $a.paused == "asked" then
     check_anew($address)
@@ -693,7 +811,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   end
   $turn = $R.oldest($a)
   $goal = $R.goal($b)
-  $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
+  $was = if $turn != nil then $R.prior_answer($a,$a.sent[$turn],$goal) else nil end
   $first = $was == nil or $was.who != $me.who
   if $first and len(keys($a.sent)) > 1 and $S.sure[$address] != $b.line_id then
     $S.sure[$address] = $b.line_id
@@ -708,9 +826,12 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     refuse("NO_TURN","Wait for a mailbox turn before writing.")
     return
   end
-  if $R.needs_warning($was, $me.who, $b.line_id) then
-    $S.a[$address].sent[$turn].by[$goal].warned = $me.who
-    $S.a[$address].sent[$turn].by[$goal].warned_line = $b.line_id
+  if $R.mail_attempt_blocked($a,$b) then
+    refuse("ALREADY_ANSWERED","Nobody confirmed the earlier mail. Do not send it again.")
+    return
+  end
+  if $R.answer_warning($was, $me.who, $b.line_id) then
+    $S.a[$address].sent[$turn].by[$goal] = merge(delete($was,"reoffered"),{warned:$me.who,warned_line:$b.line_id})
     save()
     note("held", $address)
     refuse("ALREADY_ANSWERED", $R.already($was), {your_line: $was.text})
@@ -745,8 +866,11 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   if $mail then
     $S.a[$address].mailed = $R.mail_count($a,today()) + 1
     $S.a[$address].mail_day = today()
+    $S.a[$address].unconfirmed = $R.mail_attempts($a.unconfirmed,$goal,true)
   end
-  $S.a[$address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text ?? $b.title ?? $b.act, 0, 1000), sent: false, act: $b.act}
+  $attempt = {who:$me.who,text:slice($b.text ?? $b.title ?? $b.act,0,1000),sent:false,act:$b.act}
+  $S.a[$address].sent[$turn].by[$goal] = $attempt
+  $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   save()
   try
     $r = $M.perform($box, $b, $dest)
@@ -762,12 +886,17 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   if $r.refused != nil then
-    if $was == nil then
+    $previous_attempt = $a.sent[$turn].by[$goal]
+    if $previous_attempt == nil then
       $S.a[$address].sent[$turn].by = delete($S.a[$address].sent[$turn].by, $goal)
     else
-      $S.a[$address].sent[$turn].by[$goal] = $was
+      $S.a[$address].sent[$turn].by[$goal] = $previous_attempt
     end
-    if $mail then $S.a[$address].mailed = $R.charged_mails($S.a[$address].mailed,$r) end
+    $S.a[$address].answers = $a.answers
+    if $mail then
+      $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false)
+      $S.a[$address].mailed = $R.charged_mails($S.a[$address].mailed,$r)
+    end
     $why = diagnose($address,$r.why)
     if $r.cleanup != nil then tell($address,"draft",diagnose($address,$r.cleanup) .. " could not remove a refused draft") end
     save()
@@ -776,6 +905,9 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   $S.a[$address].sent[$turn].by[$goal].sent = true
+  $attempt.sent = true
+  $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
+  if $mail then $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false) end
   save()
   note("sent", $address, {act: $b.act})
   if $b.act == "chat.send" then $r = {chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state} end
@@ -795,6 +927,7 @@ on agentmail.read desc "for an agent's session: one list page, one key or contac
     $address = $me.address
     $contacts = current_contacts($address)
     $r = $M.read_item($S.box[$address], $b, $contacts)
+    if $r.authors != nil then $S.box[$address].topic_authors = $r.authors end
     if $r.stranger == true then
       $S.a[$address].stranger = $R.after_read($S.a[$address],$r.stranger)
       save()

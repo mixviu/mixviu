@@ -82,7 +82,9 @@ lacks `verifiedFrom`, status explains why mail wakes and replies are disabled.
 One wake holds up to 20 items and 16 KiB of text across both kinds, including
 subjects, topics and attachment names. `left` counts waiting items and
 `shortened` flags a cut. Mail includes attachment names and sizes only.
-A group topic comes with a wake only if all other members are contacts.
+A topic appears in wakes, lists and reads only when all other members are
+contacts and the first line came from the agent or a contact. This applies
+to pairs and groups, including groups whose starter has left.
 `left_out` counts earlier lines from strangers that the chat read mark will
 pass when the turn succeeds.
 
@@ -117,8 +119,8 @@ strangers' mail, unverified mail and mail addressed elsewhere. The agent's
 own mail filed solely in Sent or Drafts is exempt.
 
 Opening hidden mail or reading a stranger's chat line limits the whole
-session. Reading a group topic with a stranger in the group or an event with
-a stranger as organiser or guest has the same effect, including in lists.
+session. Reading an event with a stranger as organiser or guest has the
+same effect, including in lists.
 From then on the agent may write only to `persons` and cannot add or remove
 events. `agentmail.status` reports `stranger: true`. The operator hears once.
 The limit survives retries, resume, binding the same session and restarts.
@@ -136,7 +138,7 @@ So never give an agent with a mailbox a shell or other Bus tools.
 | What | What happens |
 | --- | --- |
 | a turn fails before it answered | agentd gives the lines again, up to its limit |
-| a turn fails after it answered | the next try's first matching `do` returns `ALREADY_ANSWERED` and the earlier answer or action |
+| a turn fails after it answered | the next matching try returns `ALREADY_ANSWERED` and the earlier answer or action, including after resume or a new session |
 | the turn keeps failing | the mailbox is paused, its lines stay unread, the operator is told |
 | agentmail restarts | state is on disk; it asks agentd what became of its waits |
 | agentd restarts | the waits are on agentd's disk; agentmail compares them |
@@ -161,7 +163,15 @@ unchanged. Three consecutive failed scans, a missing person in Contacts,
 a paging limit (200 pages) and the first
 daily mail refusal at the cap also notify the operator. Status gives the last
 error's method and type. A definite submission refusal releases the slot and
-agentmail asks maild to remove the draft. A lost answer keeps both.
+agentmail asks maild to remove the draft. A lost or ambiguous answer keeps
+both and blocks another mail to the same goal. This block lasts across
+sessions and restarts.
+
+Each look has a 20-second budget across all requests. If the event stream
+is unavailable for five minutes, agentmail tells the operator and checks
+the mailbox every five minutes until it returns. Agentmail reports a failed
+session start and the absence of `verifiedFrom`. It checks mail verification
+support again when the stream opens.
 
 ## Bus actions
 
@@ -177,12 +187,11 @@ agentmail asks maild to remove the draft. A lost answer keeps both.
   of its chat since then, also lines that came while that turn ran and that the agent has answered
   since. The agent takes each as not answered, so a person may get such an answer twice; no line is
   left out.
-- `agentmail.status`, and `agentmail.history {address?, limit?}` for 30 days. The
-  history holds what happened and when, never a line's text. The state file keeps the start of
-  an agent's own answer until that turn is over, for `ALREADY_ANSWERED`.
-
-Everything but `status`, `history` and an agent's own two tools is refused to
-agents' sessions and to callers on other nodes.
+- `agentmail.status` and `agentmail.history {address?, limit?}` for 30 days.
+  A bound session can see its own mailbox and a local operator can see all
+  mailboxes. History records what happened and when. The private state
+  keeps the start of the agent's own answer for up to 200 unread items
+  so agentmail can return `ALREADY_ANSWERED` when an item comes back.
 
 ## Tests
 

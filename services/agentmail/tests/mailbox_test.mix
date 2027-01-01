@@ -31,7 +31,9 @@ fn answer($name,$a)
   end
   if $name == "Item/query" then
     check($a.limit == 50 and $a.sides[0] == "past","page")
-    return {past:{rows:[{kind:"mail",id:"1",title:"hello"},{kind:"mail",id:"2",preview:"private"}],cursor:"next"}}
+    return {accountId:"acct",now:1735689600000,past:{rows:[
+      {kind:"mail",id:"1",at:1735689599000,title:"hello",who:[{email:$ann}],unread:true,preview:"hi",attachments:[]},
+      {kind:"mail",id:"2",at:1735689598000,title:"private",who:[{email:"outside@example.test"}],unread:true,preview:"private",attachments:[]}],cursor:"next",total:2}}
   end
   if $name == "Thread/get" then return {list:[{id:"t",emailIds:["1","2"]}]} end
   if $name == "Chat/lines" then return {lines:[{mine:false,text:"hello"}]} end
@@ -73,10 +75,14 @@ fn fixture($body)
   end
   return {status:200,body:json_encode({methodResponses:$rows})}
 end
-$box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body) = fixture($body)}
+$box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body)}
 check($M.supports_verification($box),"probe")
-$old = merge($box,{post:fn($body) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
+$old = merge($box,{post:fn($body,$timeout) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
 check(not $M.supports_verification($old),"old maild")
+$refused = $M.refresh_verification(merge($old,{probe:true}))
+check(not $refused.verification and not $refused.probe,"probe at stream open reports unsupported property")
+$upgraded = $M.refresh_verification(merge($refused,{probe:true,post:$box.post}))
+check($upgraded.verification and not $upgraded.probe,"reconnect discovers upgraded maild")
 $book = $M.contact_book($box)
 $contacts = $book.addresses
 $first = $M.fresh_mail($box,{email_state:"old",mail_contacts:$book.state,given:{}},$book,true)

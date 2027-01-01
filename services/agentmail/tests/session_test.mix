@@ -45,7 +45,7 @@ check("mixed topic withheld",not has_key($w.lines[0],"topic") and not contains(j
 check("earlier gaps counted", $w.left_out == 2 and len($w.lines) == 2 and $R.marks($w.lines).g == 4)
 check("only trailing skips remain",$R.retire_skips($chat.skipped,$R.marks($w.lines)).g.through == 5)
 check("skips retire on take",len(keys($R.retire_skips($chat.skipped,{g:6}))) == 0)
-$known = $R.next_wake($persons,$me,[merge($contact,{members:[$me,$ann,$bob]})],$plenty,$book)
+$known = $R.next_wake($persons,$me,[merge($contact,{members:[$me,$ann,$bob],topic_author:$ann})],$plenty,$book)
 check("contact group topic", $known.lines[0].topic == "private topic")
 check("unknown group fail closed",not $R.known_group([],$me,$book))
 
@@ -90,4 +90,47 @@ check("one daily notice",$R.alert_limit({},1) and not $R.alert_limit({limit_told
 check("newer mark retained",deep_eq($R.retire_given({g:8,"mail:a":true,"mail:b":true},{g:4,"mail:a":true}),{g:8,"mail:b":true}))
 check("confirmed mark gone",deep_eq($R.retire_given({g:8},{g:8}),{}))
 check("opaque server sentence",$R.cause("Email/get: secret@example.test") == "mailbox/scan: invalidResponse")
+
+$send = {act:"mail.send",to:$ann,subject:"Hi",text:"yes"}
+$goal = $R.goal($send)
+$item = {key:"mail:original",mail:"original"}
+$turn = {items:$R.answer_items([$item,{chat:"g",seq:7}]),by:{},marks:{"mail:original":true,g:7}}
+$done = {act:"mail.send",sent:true,who:"old",text:"yes"}
+$answers = $R.record_answer([],$turn,$goal,$done)
+$persisted = {session:"first",sent:{w:$turn},answers:$answers,unconfirmed:{}}
+$persisted.unconfirmed = $R.mail_attempts($persisted.unconfirmed,$goal,true)
+$persisted = json_parse(json_encode($persisted))
+for $who in ["old","new"]
+  -- Fences do not consult the run ID, the turn or the warning.
+  $persisted.sent.w.by[$goal] = {who:$who,sent:false,warned:$who}
+  check("unconfirmed goal stays blocked after a warning",$R.mail_attempt_blocked($persisted,$send))
+end
+$persisted.sent = {}
+$persisted = $R.resumed($persisted,12)
+$persisted.session = "replacement"
+$reoffered = {by:{},items:$R.answer_items([$item])}
+$was = $R.prior_answer($persisted,$reoffered,$goal)
+check("failed/resumed/rebound item was already answered",$was.sent and $R.answer_warning($was,"old","new-id"))
+check("new item may get a new confirmed answer",$R.prior_answer($persisted,{by:{},items:[{key:"mail:new"}]},$goal) == nil)
+check("confirmed read retires only its items",len($R.retire_answers($answers,{"mail:original":true,g:6})) == 1)
+check("ambiguous goal survives mark retirement",$R.mail_attempt_blocked({unconfirmed:$persisted.unconfirmed,answers:[]},$send))
+check("confirmed answer releases the goal",not $R.mail_attempt_blocked({unconfirmed:$R.mail_attempts($persisted.unconfirmed,$goal,false)},$send))
+$full = $R.record_answer([],{items:map(range(1,201),fn($i) = {key:"g",seq:$i})},$goal,$done)
+check("answer history cap",len($full) == 200 and $full[0].seq == 2)
+$old_turn = {marks:{"mail:original":true},by:{}}
+$old_turn.by[$goal] = {act:"mail.send",sent:false,who:"old"}
+$legacy = $R.restore_answers({sent:{w:$old_turn}})
+check("legacy open attempt survives",$R.mail_attempt_blocked($legacy,$send) and len($legacy.answers) == 1)
+
+check("stream refused for five minutes",$R.stream_delay(1,300) == 1 and $R.stream_delay(1,301) == 0 and $R.stream_delay(nil,301) == nil)
+check("failed start names stage",starts_with($R.start_failure("new"),"agent.session.new") and starts_with($R.start_failure("prompt"),"agent.session.prompt"))
+check("unsupported verification tells once when accepted",$R.verification_notice(false) != nil and $R.verification_notice(true) == nil)
+$notice = {why:"verify",remember:true}
+$told = $R.notice_marks({},$notice,$R.notice_accepted(10,{status:"open",id:1}))
+check("failed notification can be tried again",$told.verify != true and not $R.notice_accepted(0,{status:"open"}))
+$told = $R.notice_marks($told,$notice,$R.notice_accepted(0,'{"id":1,"status":"open"}'))
+check("confirmed notification counts",$told.verify == true)
+check("session sees own mailbox only",$R.mailbox_access(false,{address:$me}).address == $me and not $R.mailbox_access(false,{address:$me},$ann).allowed)
+check("operator can see all mailboxes",$R.mailbox_access(true,nil).allowed and $R.mailbox_access(true,nil).address == nil)
+check("unbound or remote gets no status or history",not $R.mailbox_access(false,nil).allowed)
 print("session policy passed")

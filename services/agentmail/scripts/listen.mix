@@ -32,7 +32,10 @@ $opts.on_open = fn($r) if $r.status == 200 then print("mail") end end
 while true
   $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Chat,EmailDelivery,Email,ContactCard&closeafter=no&ping=30", fn($l) = heard($l), nil,
     merge($M.headers($address, $conf), {Accept: "text/event-stream"}), $opts)
-  if $r.status != 200 and $r.status != 0 then eprint("agentmail: the stream of " .. $address .. " gave status " .. to_string($r.status)) end
+  if $r.status != 200 then
+    $kind = if $r.status == 0 then $R.error_type($r.error_code ?? "noResponse") else "HTTP" .. to_string($r.status) end
+    print("stream " .. $kind)
+  end
   sleep($wait)
   $wait = min($wait * 2, 30)
 end

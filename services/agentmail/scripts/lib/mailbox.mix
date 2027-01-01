@@ -35,12 +35,19 @@ end
 
 fn call($box, $calls)
   $name = $calls[0][0]
-  try $r = $box.post(json_encode({using: $USING, methodCalls: $calls})) catch $err
+  $clock = $box.clock ?? fn() = monotonic()
+  $timeout = $R.look_timeout($box.deadline,$clock())
+  if $timeout == 0 then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
+  try $r = $box.post(json_encode({using: $USING, methodCalls: $calls}),$timeout) catch $err
     raise("TRANSPORT", $name .. ": connectionFailed")
   end
+  if $box.deadline != nil and $clock() >= $box.deadline then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
   if $r.status != 200 then
-    if $r.status == 0 then raise("TRANSPORT", $name .. ": " .. $R.error_type($r.error_code ?? "noResponse")) end
-    raise("MAILD_NO", $name .. ": HTTP" .. to_string($r.status))
+    if $r.status == 0 then
+      if $box.deadline != nil and $timeout < 8 and $r.error_code == "HTTP_TIMEOUT" then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
+      raise("TRANSPORT", $name .. ": " .. $R.error_type($r.error_code ?? "noResponse"))
+    end
+    raise(if $r.status >= 400 and $r.status < 500 then "MAILD_NO" else "TRANSPORT" end, $name .. ": HTTP" .. to_string($r.status))
   end
   try $out = json_parse($r.body).methodResponses catch $err
     raise("TRANSPORT", $name .. ": invalidResponse")
@@ -49,8 +56,12 @@ fn call($box, $calls)
   $i = 0
   for $m in $out
     $name = $calls[$i][0]
-    if $m[0] == "error" then raise("MAILD_NO", $name .. ": " .. $R.error_type($m[1].type)) end
-    if $m[0] != $name or $m[2] != $calls[$i][2] then raise("TRANSPORT", $name .. ": invalidResponse") end
+    if $m[2] != $calls[$i][2] then raise("TRANSPORT", $name .. ": invalidResponse") end
+    if $m[0] == "error" then
+      $kind = $R.error_type($m[1].type)
+      raise(if $kind == "invalidResponse" then "TRANSPORT" else "MAILD_NO" end,$name .. ": " .. $kind)
+    end
+    if $m[0] != $name then raise("TRANSPORT", $name .. ": invalidResponse") end
     $i = $i + 1
   end
   return map($out, fn($m) = $m[1])
@@ -65,8 +76,8 @@ fn open($address, $conf)
   $box.account = $s.primaryAccounts["urn:ietf:params:jmap:mail"]
   $url = $box.url .. "/jmap"
   $headers = $box.headers
-  $opts = options($box, 8)
-  $box.post = fn($body) = http_request("POST", $url, $body, $headers, $opts)
+  $transport = $box
+  $box.post = fn($body,$timeout) = http_request("POST", $url, $body, $headers, options($transport,$timeout))
   $boxes = call($box, [["Mailbox/get", {accountId: $box.account}, "a"]])[0].list
   for $b in $boxes
     if contains(["inbox","junk","drafts","sent"], $b.role) then $box[$b.role] = $b.id end
@@ -163,8 +174,9 @@ fn unread($box, $given, $skipped = {})
           continue
         end
         if $l.seq > ($given[$c.id] ?? 0) then
+          $members = if $c.kind == "group" then map($c.members ?? [], fn($m) = if $m.me == true then $box.address else $m.email end) else [($c.peer ?? {}).email] end
           push($out, {chat: $c.id, topic: $c.topic, group: $c.kind == "group", from: ($l.from ?? $c.peer).email, seq: $l.seq, at: $l.at, text: $l.text,
-            members: map($c.members ?? [], fn($m) = $m.email)})
+            members: $members})
         end
       end
     end
@@ -225,7 +237,7 @@ fn last_lines($box, $chat, $limit)
   $r = call($box, [["Chat/lines", {accountId: $box.account, chatId: $chat, limit: $limit}, "a"]])[0]
   $c = one($box, "Chat/get", $chat)
   $peer = ($c.peer ?? {}).email
-  return {more: $r.more, topic: $c.topic, kind: $c.kind, members: $c.members,
+  return {id:$chat, more: $r.more, topic: $c.topic, kind: $c.kind, members: $c.members, peer: $c.peer,
     lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
 end
 
@@ -276,6 +288,12 @@ fn supports_verification($box)
   return true
 end
 
+fn refresh_verification($box)
+  $box.verification = supports_verification($box)
+  $box.probe = false
+  return $box
+end
+
 fn emails($box, $ids, $props, $body = false)
   return email_rows($box,$ids,$props,$body).list
 end
@@ -306,7 +324,8 @@ fn arrivals($box, $state)
     $pages = page_number($pages, "Email/changes")
     try
       $page = method($box, "Email/changes", {sinceState: $state})
-    catch $m
+    catch $m, $err
+      if $err.code == "LOOK_TIMEOUT" then raise($err.code,$m) end
       if contains($m,"cannotCalculateChanges") then return inbox($box) end
       raise("MAILD",$R.cause($m))
     end
@@ -407,7 +426,7 @@ fn mail_page($box, $ids, $own, $contacts, $attempts)
   try
     $batch = email_rows($box,$ids,$props,false)
   catch $msg, $err
-    if $err.code == "TRANSPORT" and $msg != "Email/get: HTTP_BODY_LIMIT" then raise($err.code,$msg) end
+    if $err.code == "LOOK_TIMEOUT" or ($err.code == "TRANSPORT" and $msg != "Email/get: HTTP_BODY_LIMIT") then raise($err.code,$msg) end
     if len($ids) == 1 then $batch = {error: $msg} end
   end
   for $id in $ids
@@ -416,12 +435,13 @@ fn mail_page($box, $ids, $own, $contacts, $attempts)
       $e = if $batch == nil then email_one($box,$id,$props) else email_row($batch,$id) end
       if not has_key($e, $R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
       if not $R.mail_wakes($e, $box, $own, $contacts) then continue end
-      $body = email_one($box, $id, $BODY, true)
+      $body = email_one($box, $id, unique(concat($BODY,$props)), true)
       if not has_key($body,$R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
       if not deep_eq($body[$R.VERIFIED],$e[$R.VERIFIED]) then raise("MAILD","Email/get: senderChanged") end
-      $body.messageId = $e.messageId
+      if not $R.mail_wakes($body,$box,$own,$contacts) then continue end
       push($items, $R.wake_mail($body))
-    catch $msg
+    catch $msg, $err
+      if $err.code == "LOOK_TIMEOUT" then raise($err.code,$msg) end
       $count = ($attempts[$id] ?? 0) + 1
       if $count >= 3 or contains(["Email/get: notFound","Email/get: HTTP_BODY_LIMIT"],$msg) then
         push($errors, {id: $id, why: $R.cause($msg)})
@@ -471,6 +491,38 @@ fn fresh_mail($box, $a, $book, $mail_changed, $ready = [])
   return {items: $out, state: $delta.state, contact_state: $book.state, pending: $pending, retry: $retry, errors: $errors}
 end
 
+fn topic_author($box, $chat, $contacts, $authors)
+  if ($chat.topic ?? "") == "" or not $R.topic_members($chat,$box.address,$contacts) then return $authors end
+  $id = $chat.id ?? $chat.chat
+  if has_key($authors,$id) then return $authors end
+  try
+    $r = method($box,"Chat/lines",{chatId:$id,after:0,limit:1})
+  catch $msg, $err
+    if $err.code == "LOOK_TIMEOUT" then raise($err.code,$msg) end
+    return $authors
+  end
+  $line = ($r.lines ?? [])[0]
+  if $r.chatId != $id or $line == nil or $line.seq != 1 then return $authors end
+  $from = if $line.mine == true then $box.address else ($line.from ?? {}).email end
+  -- Unaliased pairs omit from. The peer on the owning chat row is the sender.
+  if $from == nil and ($chat.chatKind ?? $chat.kind ?? (if $chat.group then "group" else "pair" end)) == "pair" then
+    $from = ($chat.peer ?? {}).email ?? ($chat.members ?? [])[0]
+  end
+  if $from != nil then $authors[$id] = $from end
+  return $authors
+end
+
+fn wake_topics($box, $lines, $contacts)
+  $authors = $box.topic_authors ?? {}
+  $out = []
+  for $line in $lines
+    $authors = topic_author($box,$line,$contacts,$authors)
+    $line.topic_author = $authors[$line.chat]
+    push($out,$line)
+  end
+  return {items:$out, authors:$authors}
+end
+
 fn read_page($box, $b, $contacts)
   $r = method($box, "Item/query", $R.page_args($b))
   $side = if $r.past != nil then "past" else "ahead" end
@@ -485,12 +537,17 @@ fn read_page($box, $b, $contacts)
   end
   $rows = []
   $stranger = false
+  $authors = $box.topic_authors ?? {}
   for $row in $page.rows
-    if $row.kind == "chat" and $R.stranger_topic($row,$box.address,$contacts) then $stranger = true end
+    if $row.kind == "chat" then
+      $authors = topic_author($box,$row,$contacts,$authors)
+      $row.topic_author = $authors[$row.id]
+      if $R.stranger_topic($row,$box.address,$contacts) then $row = $R.hide_topic($row) end
+    end
     if $row.kind == "event" and $R.stranger_event($row,$contacts) then $stranger = true end
     push($rows, $R.list_row($row,$trusted))
   end
-  return {stranger: $stranger, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
+  return {stranger: $stranger, authors:$authors, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
 end
 
 fn read_item($box, $b, $contacts)
@@ -500,7 +557,11 @@ fn read_item($box, $b, $contacts)
   $id = $R.key_id($b.key)
   if starts_with($b.key,"chat:") then
     $chat = last_lines($box, $id, 50)
-    return {value: delete($chat,"members"), stranger: $R.stranger_chat($chat.lines, $contacts) or $R.stranger_topic($chat,$box.address,$contacts)}
+    $authors = topic_author($box,$chat,$contacts,$box.topic_authors ?? {})
+    $chat.topic_author = $authors[$id]
+    if $R.stranger_topic($chat,$box.address,$contacts) then $chat = $R.hide_topic($chat) end
+    return {value: delete(delete(delete($chat,"members"),"peer"),"topic_author"), authors:$authors,
+      stranger: $R.stranger_chat($chat.lines,$contacts)}
   elif starts_with($b.key,"event:") then
     $event = one($box, "CalendarEvent/get", $id)
     return {value: $event.item, stranger: $R.stranger_event($event.item,$contacts)}
