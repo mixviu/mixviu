@@ -569,7 +569,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 if p.name == "TRIGGER"
                     && let Some(related) = p.parameter("RELATED")
                 {
-                    alarm.insert("related".to_owned(), json!(related));
+                    alarm.insert("related".to_owned(), json!(related.to_ascii_uppercase()));
                 }
             } else {
                 more = true;
@@ -1036,7 +1036,8 @@ fn patch_changes(
     }
 
     let mut seen = HashSet::new();
-    let mut appended = Vec::new();
+    let mut appended = Vec::<String>::new();
+    let mut size = 0;
     for (key, change) in changes {
         let original = if matches!(start, WrittenTime::Date(_)) {
             WrittenTime::Date(key.parse()?)
@@ -1124,6 +1125,7 @@ fn patch_changes(
                 &mut edits,
             )?;
         }
+        let from = appended.len();
         appended.extend([
             format!("BEGIN:{}", master.kind),
             format!("UID:{uid}"),
@@ -1145,6 +1147,9 @@ fn patch_changes(
             appended.extend_from_slice(alarms);
         }
         appended.push(format!("END:{}", master.kind));
+        // Each new date copies the alarms: stop before they fill the memory.
+        size += appended[from..].iter().map(String::len).sum::<usize>();
+        super::check_size(size)?;
     }
     if !appended.is_empty() {
         Document::append_lines(&doc.components[0], appended, spans);

@@ -357,9 +357,8 @@ pub(crate) fn acknowledge(
     due: i64,
     now: i64,
 ) -> Result<Option<String>> {
-    let at = due.max(now);
-    let seconds = at.div_euclid(1000) + i64::from(at.rem_euclid(1000) > 0);
-    acknowledge_alarm(raw, zone, alarm, seconds)
+    // Alarms are due on whole seconds: what comes after `now` still rings.
+    acknowledge_alarm(raw, zone, alarm, due.max(now).div_euclid(1000))
 }
 
 #[cfg(test)]

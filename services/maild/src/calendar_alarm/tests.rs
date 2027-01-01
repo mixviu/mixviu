@@ -439,7 +439,7 @@ fn alarm_acknowledged_changes_one_line() {
         seen,
         raw.replace(
             "folded\nEND",
-            "folded\nACKNOWLEDGED:20270105T000001Z\r\nEND"
+            "folded\nACKNOWLEDGED:20270105T000000Z\r\nEND"
         )
     );
     let left = look(&seen, "2027-01-05T00:00:02Z");
@@ -449,8 +449,24 @@ fn alarm_acknowledged_changes_one_line() {
     let earlier = acknowledge(&seen, None, &one.alarm, one.due, one.due).unwrap();
     assert_eq!(earlier.as_deref(), Some(seen.as_str()));
     let later = acknowledge(&seen, None, &one.alarm, one.due, now + 60_000).unwrap();
-    assert!(later.unwrap().contains("ACKNOWLEDGED:20270105T000101Z\r\n"));
+    assert!(later.unwrap().contains("ACKNOWLEDGED:20270105T000100Z\r\n"));
     assert_eq!(acknowledge(&raw, None, "/none", 0, now).unwrap(), None);
+}
+
+#[test]
+fn alarm_due_a_second_later_still_rings() {
+    let raw = file(&event(&format!(
+        "{MEETING}{}{}",
+        alarm("UID:bell\r\nTRIGGER:-PT10M\r\n"),
+        alarm("UID:bell\r\nTRIGGER:-PT9M59S\r\n")
+    )));
+    let now = "2027-01-04T23:50:00.250Z";
+    let found = look(&raw, now);
+    let one = &found.ringing[0];
+    assert_eq!(found.ringing.len(), 1);
+    let seen = acknowledge(&raw, None, &one.alarm, one.due, ms(now)).unwrap();
+    let left = times(&seen.unwrap(), "2027-01-04T23:50:01Z");
+    assert_eq!(left.0, [ms("2027-01-04T23:50:01Z")]);
 }
 
 #[test]
