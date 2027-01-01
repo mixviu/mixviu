@@ -18,6 +18,29 @@ fn lose_answer($kind)
   return true
 end
 
+-- Only the fixture knows the id from a lost reply. Wait until scoutd
+-- has handled its event before probing the broker on the same connection.
+$lost_id = nil
+$delivered = false
+fn lost_start($id)
+  global $lost_id, $delivered
+  $lost_id = $id
+  $delivered = false
+end
+
+on noded.observe.event
+  if $event.headers.subscription_id == $lost_id then $delivered = true end
+end
+
+on fixture.delivered
+  reply(0, json_encode({seen: $delivered}))
+end
+
+on fixture.probe_stop
+  send noded noded.observe.stop body={subscription_id: $lost_id}
+  reply($rc, json_encode($reply))
+end
+
 fn clock_once($seconds, $tag)
   global $active
   $token = uuid()

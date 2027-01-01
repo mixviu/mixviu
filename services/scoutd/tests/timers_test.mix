@@ -12,10 +12,12 @@ fn test_copy($ctx, $driven)
     $src = replace_must($src, "monotonic()", "clock_time()")
     $src = replace_must($src, "interval(", "clock_interval(")
     $src = replace_must($src, "timer_once(", "clock_once(")
-    -- Leave the broker without a subscription during the outage.
+    -- A refusal creates nothing. A timeout can follow a successful start or stop.
     $observe = filter(lines($src), fn($line) = contains($line, "send noded noded.observe.start"))[0]
-    $src = replace_must($src, $observe, "    if lose_answer(\"observe\") then $rc = -2 elif lose_answer(\"refusal\") then $rc = 10 else\n" ..
-      $observe .. "\n    end")
+    $src = replace_must($src, $observe, "    if lose_answer(\"refusal\") then $rc = 10 else\n" .. $observe ..
+      "\n      if lose_answer(\"observe\") then lost_start($reply.subscription_id); $rc = -2; $reply = nil end\n    end")
+    $stop = filter(lines($src), fn($line) = contains($line, "send noded noded.observe.stop"))[0]
+    $src = replace_must($src, $stop, $stop .. "\n    if lose_answer(\"stop\") then $rc = -2; $reply = nil end")
     -- Drop selected replies after the real Bus calls, as a send timeout would.
     for $send in ["send noded noded.commands.owner body={command: $verb} timeout=3", "send $target HELP timeout=3"]
       $kind = if contains($send, "HELP") then "HELP" else "owner" end
@@ -32,25 +34,47 @@ fn test_copy($ctx, $driven)
   return $t.serve_copy($ctx, $src)
 end
 
-fn observation()
+fn lost_stop()
+  $t.change({"scouts.mail.actions.read": ["example.disk"]})
+  $t.until(fn() = advance().token != nil, "initial observation")
+  $t.call("scout", "fixture.lose", {replies: ["stop"]})
+  $t.change({"scouts.mail.actions.read": []})
+  $t.until(fn() = advance().token == nil, "last read removed")
   $t.change({"scouts.mail.actions.read": ["example.disk"], "scouts.old.actions.read": ["fixture.seen"]})
-  $t.until(fn() = advance().token != nil, "both commands routed")
+  $t.until(fn() = advance().token != nil, "read restored")
+  $t.call("meter", "fixture.declare", {names: ["fixture.declare"]})
+  $t.until(fn() = $t.summary("mail").state == "invalid", "withdrawal seen after a lost stop reply")
+  $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk", "fixture.seen"]})
+  $t.until(fn() = $t.summary("mail").state == "watching" and $t.summary("old").state == "watching", "commands restored")
+end
+
+fn orphan_stopped($when)
+  $t.until(fn() = $t.call("scout", "fixture.delivered").seen, "unacknowledged subscription delivered " .. $when)
+  $t.check($t.call("scout", "fixture.probe_stop").stopped == false, "broker already removed the subscription " .. $when)
+end
+
+fn observation()
   $token = advance().token
   $t.call("scout", "fixture.lose", {replies: ["observe", "observe"]})
   $t.call("scout", "fixture.reobserve")
   $first = advance()
   $t.check($t.summary("mail").state == "invalid" and len($first.active) == 1 and values($first.active)[0].delay == 2,
     "unanswered observation start schedules a retry")
+  -- The first orphan delivers before recovery, the second alongside the new watch.
+  $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk"]})
+  orphan_stopped("before recovery")
   $second = advance(2)
   $t.check(len($second.active) == 1 and values($second.active)[0].delay == 4 and $second.token == nil,
     "observation backs off with no cached token")
-  $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk"]})
   $t.check(deep_eq(advance(3), $second), "no early observation retry")
   $recovered = advance(1)
   $t.check(len($recovered.active) == 0 and $t.summary("mail").state == "watching" and
     $recovered.token != nil and $recovered.token != $token, "recovery retires even the unchanged command's token")
   $t.check($t.summary("old").state == "invalid" and contains(json_encode($t.summary("old").errors), "fixture.seen"),
     "recovery detects a command withdrawn while unobserved")
+  $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk", "fixture.seen"]})
+  orphan_stopped("after recovery")
+  $t.until(fn() = $t.summary("old").state == "watching", "the current watch still reports changes")
   $t.call("scout", "fixture.lose", {replies: ["refusal"]})
   $t.call("scout", "fixture.reobserve")
   $t.change({"scouts.mail.title": "Refused"})
@@ -146,7 +170,7 @@ fn timers($ctx)
   $t.stop_scout($ctx.scout)
   $pid = test_copy($ctx, true)
   try
-    $t.with_meter($ctx, fn($c) edges($c); discovery(); observation() end)
+    $t.with_meter($ctx, fn($c) edges($c); discovery(); lost_stop(); observation() end)
   finally
     $t.stop_scout($pid)
   end

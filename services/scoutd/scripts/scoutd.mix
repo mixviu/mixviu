@@ -117,6 +117,10 @@ fn save_state($id, $last_trigger, $stored)
     [$id, $last_trigger, json_encode($stored), basis($scouts[$id].definition)])
 end
 
+fn stop_manifest_watch($id)
+  send noded noded.observe.stop body={subscription_id: $id} timeout=3
+end
+
 -- Registration announces a name with an empty manifest. The service
 -- declares its commands later, without a second services.registered.
 -- Observe just that broker operation, after it runs, with no body.
@@ -125,8 +129,9 @@ fn watch_manifests($needed)
   if not $needed then
     $manifest_failure = nil
     if $manifests == nil then return end
-    send noded noded.observe.stop body={subscription_id: $manifests} timeout=3
-    if $rc == 0 then $manifests = nil end
+    stop_manifest_watch($manifests)
+    -- The broker may have stopped it even if the answer never came.
+    $manifests = nil
   elif $manifests == nil and $manifest_failure == nil then
     send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
     if $rc == 0 then
@@ -566,8 +571,12 @@ end
 on noded.observe.event
   $h = $event.headers
   if $h.topic != nil then publication($event); return end
-  if ($manifests != nil and $h.type == "event" and $h.from == "noded" and $h.subscription_id == $manifests and
-    ($event.args.outcome == "broker_handled" or $event.args.dropped_count > 0)) then
+  if $h.type != "event" or $h.from != "noded" or type($h.subscription_id) != "string" or $h.subscription_id == "" then return end
+  -- A lost start reply can leave a live watch. Both start and this handler
+  -- are serial, so an event cannot overtake installation of a new id.
+  if $h.subscription_id != $manifests then
+    stop_manifest_watch($h.subscription_id)
+  elif $event.args.outcome == "broker_handled" or $event.args.dropped_count > 0 then
     arm(nil, if $event.args.dropped_count > 0 then nil else [] end)
   end
 end
