@@ -774,6 +774,7 @@ fn edit_fields(
                     {
                         let entry = entry.as_str().context("expected calendar string")?;
                         ensure!(!entry.is_empty(), "empty calendar property");
+                        ensure!(!entry.contains('\0'), "invalid calendar property");
                         if key == "contacts" {
                             ensure!(
                                 contact_address(entry).is_some() || saved_contacts.contains(entry),
@@ -781,7 +782,7 @@ fn edit_fields(
                             );
                         }
                         if key == "links" {
-                            ensure!(!entry.contains(['\r', '\n', '\0']), "invalid calendar URI");
+                            ensure!(!entry.contains(['\r', '\n']), "invalid calendar URI");
                             lines.push(format!("LINK;VALUE=URI:{entry}"));
                         } else {
                             lines.push(format!("{property}:{}", esc_text(entry)));

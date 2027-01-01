@@ -301,7 +301,7 @@ impl Drop for Stop {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-// cargo test --release --locked -p maild combined_list_release_proof -- --nocapture
+// cargo test --release --locked -p maild --lib combined_list_release_proof -- --nocapture
 async fn combined_list_release_proof() {
     let filling = Instant::now();
     let dir = tempfile::tempdir().unwrap();

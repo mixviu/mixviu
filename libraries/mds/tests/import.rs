@@ -182,7 +182,7 @@ fn manifest_bytes(set_uuid: uuid::Uuid, item_count: u64, blob_count: u64) -> Vec
         "format_version": 1,
         "set_id": set_uuid.to_string(),
         // Matches a fresh export's user_version.
-        "schema_version": 11,
+        "schema_version": 12,
         "exported_at": "2026-05-03T00:00:00Z",
         "item_count": item_count,
         "blob_count": blob_count,
