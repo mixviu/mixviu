@@ -71,6 +71,7 @@ try
   $asking=merge($s,{ui:merge($s.ui,{dialog:"save_as",path:"/tmp/shot one.png"}),dialog_serial:4})
   $request=$chooser.body($asking,"c")
   if $request.mode!="save" or $request.current_folder!="/tmp" or $request.current_name!="shot one.png" then raise("CHOOSER","Save As must start at the suggested file") end
+  if has_key($request,"parent_window") or $chooser.body($asking,"c","wayland:fixture").parent_window!="wayland:fixture" then raise("CHOOSER","Send only an available window handle") end
   if not $model.dialog_form($asking).open then raise("CHOOSER","without a requester the app's own dialog must show") end
   $asking.chooser={id:"r1",kind:"save_as",serial:4}
   if $model.dialog_form($asking).open then raise("CHOOSER","two file dialogs at once") end

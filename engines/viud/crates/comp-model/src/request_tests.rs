@@ -755,8 +755,20 @@ fn menu_serial_binds_the_extended_action_id_to_a_popup() {
             generation: 3,
             command: command.clone(),
             menu_serial: Some(8),
+            asked_by: ActionSender::default(),
         }))
     );
+    let mut driven = args.clone();
+    driven["driver"] = json!("local:example");
+    assert!(matches!(
+        parse_window_command("comp.window.action", &driven),
+        Ok(WindowCommand::Op(WindowOp::Action { asked_by, .. }))
+            if asked_by.driver.as_deref() == Some("local:example")
+    ));
+    for invalid in [json!(7), json!(""), json!("a\nb"), json!("x".repeat(257))] {
+        driven["driver"] = invalid;
+        assert!(parse_window_command("comp.window.action", &driven).is_err());
+    }
     let mut without_serial = args.clone();
     without_serial
         .as_object_mut()
@@ -782,6 +794,7 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
             generation: 3,
             command: "file.save".into(),
             menu_serial: None,
+            asked_by: ActionSender::default(),
         }))
     );
     for args in [
@@ -2271,4 +2284,43 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
         panic!("restore flags")
     };
     assert!(spec.keep_above && spec.all_workspaces);
+}
+#[test]
+fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
+    use crate::catalogue::{CommandClass, command_class};
+
+    let verb = "comp.launch.token";
+    assert_eq!(command_class(verb), Some(CommandClass::Window));
+    let args = json!({"output":"DP-1","edge":"left","surface":"viu-panel-left","generation":2});
+    let Ok(Request::Panel(panel)) = classify(verb, &args, false) else {
+        panic!("launch token request did not route");
+    };
+    assert!(panel.launch && !panel.keyboard);
+    assert_eq!(panel.generation, Some(2));
+    assert!(panel.sender.is_empty() && panel.sender_connection.is_none());
+    for (field, value) in [
+        ("output", Value::Null),
+        ("edge", json!("centre")),
+        ("surface", json!("")),
+        ("generation", Value::Null),
+        ("seat", json!("human")),
+        ("sender", json!("shell")),
+        ("acquire", json!(false)),
+        ("release_serial", json!(-1)),
+        ("release_serial", json!(1_u64 << 32)),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        let reply = refused_body(classify(verb, &bad, false).unwrap_err());
+        assert_eq!(reply["field"], field, "{bad}: {reply}");
+    }
+    let mut release = args.clone();
+    release["release_serial"] = json!(u32::MAX);
+    let Ok(Request::Panel(panel)) = classify(verb, &release, false) else {
+        panic!("a launch that names its press did not route");
+    };
+    assert_eq!(panel.release_serial, Some(u32::MAX));
+    // No other panel command takes it.
+    release["mode"] = json!("docked");
+    assert!(classify("comp.panel.mode", &release, false).is_err());
 }

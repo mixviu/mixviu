@@ -477,6 +477,11 @@ fn diff_surface_row(
         ),
         ("parent", prop_opt_u64(old.parent), prop_opt_u64(new.parent)),
         (
+            "transient_for",
+            prop_opt_u64(old.transient_for),
+            prop_opt_u64(new.transient_for),
+        ),
+        (
             "output",
             prop_opt_string(old.output.as_deref()),
             prop_opt_string(new.output.as_deref()),
@@ -811,6 +816,11 @@ fn diff_window_row(
             PropValue::Bool(new.square_corners),
         ),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
+        (
+            "transient_for",
+            prop_opt_u64(old.transient_for),
+            prop_opt_u64(new.transient_for),
+        ),
         (
             "workspace",
             PropValue::U32(old.workspace),

@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Coming back down to the end of a chat while a refresh is under way.
 -- lint: ignore MIX-W2401
-include "tests/fixtures/chat-fixture.mix"
 include "tests/fixtures/chat-limits-fixture.mix"
 
 -- My line waits without a receipt, and the refresh that will find it is under way. Coming down lets the refresh
