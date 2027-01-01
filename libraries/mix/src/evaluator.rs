@@ -16238,7 +16238,8 @@ impl Evaluator {
                                 && matches!(&**object, Expr::FunctionCall { name, .. } if name == "run_argv_must")
                             {
                                 msg.push_str(
-                                    " — `run_argv_must` returns stdout directly. +                                     For a map with `stdout` and `exit_code`, use `run_argv`.",
+                                    " — `run_argv_must` returns stdout directly. \
+                                     For a map with `stdout` and `exit_code`, use `run_argv`.",
                                 );
                             } else if let Some(example) =
                                 crate::analyzer::value_method_example(field)

@@ -451,11 +451,10 @@ fn run_argv_must_field_access_explains_the_return_value() {
     let (code, out, err) = run(&["-c", r#"print(run_argv_must(["echo","a"]).stdout)"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(
-        err.contains("`run_argv_must` returns stdout directly"),
-        "{err}"
-    );
-    assert!(
-        err.contains("For a map with `stdout` and `exit_code`, use `run_argv`"),
+        err.contains(
+            "`run_argv_must` returns stdout directly. For a map with `stdout` and `exit_code`, \
+             use `run_argv`."
+        ),
         "{err}"
     );
     let (code, out, err) = run(&["-c", r#"print(trim(run_argv_must(["echo","a"])))"#]);
