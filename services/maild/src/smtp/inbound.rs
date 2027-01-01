@@ -1391,7 +1391,7 @@ mod doorway_tests {
             .unwrap();
         let from = canonical_single_from(&message).unwrap();
         assert_eq!(from, "user@news.example.com");
-        let method = |result| external_method(result, &from, &message);
+        let method = |result: &VerifyResult| external_method(result, &from, &message);
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.com".into(),
