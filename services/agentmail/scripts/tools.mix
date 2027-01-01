@@ -42,6 +42,7 @@ fn ask($command, $args)
     if $command == "agentmail.do" and $R.is_mail($args.act) then
       return {text: $R.mail_failure($error,$text) ?? $text, bad: true}
     end
+    if $command == "agentmail.do" and $error == nil and $R.look_first($args.act) then return {text: $R.LOOK_FIRST, bad: true} end
     $fast = $error == "TOO_FAST"
     if contains($text, "error_code") and (not $fast or monotonic() > $end) then return {text: $text, bad: true} end
     if not $fast then $tries = $tries + 1 end

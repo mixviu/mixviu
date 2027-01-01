@@ -159,7 +159,7 @@ fn already($was,$show_excerpt = true)
     return "An earlier turn already took this action for an item that came back. Check what remains to be answered."
   end
   if starts_with($was.act ?? "", "event.") then return if $was.sent == false then "An earlier try may have changed the calendar. Check with read." else "An earlier try already changed the calendar." end end
-  if $was.act == "mail.stop" then return "An earlier try asked to stop this mail. It is safe to repeat the stop." end
+  if $was.act == "mail.stop" then return "An earlier try asked to stop this mail. Look with read whether it is still held, and whether a person gave it a new time, before you stop it again." end
   if not $show_excerpt then return if $was.sent == false then "An earlier try may have sent a reply. Check with read." else "An earlier try already sent a reply. Check what remains to be answered." end end
   if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
   return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
@@ -522,6 +522,11 @@ fn mail_failure($code, $message)
   if contains(["USAGE","CONTACTS","STRANGER","REFUSED","UNVERIFIED","NO_TURN","LIMIT","PAUSED","ALREADY_ANSWERED","NO_MAILBOX","NOT_CONNECTED","UNCONFIRMED","PENDING"], $code) then return $message end
   return "Nobody confirmed this mail. Do not send it again."
 end
+
+-- A person may have set a new time or edited the event since the try whose answer
+-- is missing. A blind repeat would undo that.
+$LOOK_FIRST = "Nobody confirmed this. Look with read whether it happened. Try again only if it did not and is still wanted."
+fn look_first($act) = contains(["mail.stop","event.change"],$act)
 
 fn reply_to($e,$own = nil)
   $from = verified($e)
