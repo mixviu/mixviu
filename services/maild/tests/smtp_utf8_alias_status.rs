@@ -355,7 +355,9 @@ async fn verified_from_checks_smtp_author_and_survives_redirect_copy_and_move() 
 #[tokio::test]
 async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let (built, _) = fixture(&tmp, None).await?;
+    // A test MX enables the queue worker, including its local retry pass.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (built, _) = fixture(&tmp, Some(listener.local_addr()?)).await?;
     let alice = account(&built, "alice@example.com").await?;
     let bob = account(&built, "bob@example.com").await?;
     // Without an inbox the delivery fails with an internal error.
