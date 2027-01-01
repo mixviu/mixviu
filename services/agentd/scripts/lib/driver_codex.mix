@@ -217,10 +217,16 @@ fn _settle_start($st)
   return {state: $st, lines: [], msgs: []}
 end
 
+-- Text for a card: no control or direction characters, and a cut shows.
+fn _card_text($s, $max)
+  $s = re_replace($s, "[\\p{Cc}\\p{Cf}]", " ")
+  return if len($s) > $max then slice($s, 0, $max - 1) .. "…" else $s end
+end
+
 fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = {id: $m.id, tool: $tool}
-  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  $call = {toolCallId: $m.params.itemId ?? $key, title: _card_text($title, 200), kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
     params: {sessionId: $st.thread, toolCall: $call, options: $options}}]}
 end
@@ -229,9 +235,14 @@ end
 -- own, and codex passes on its _meta, so the mark proves nothing. Codex announces
 -- each call before it asks about it: a question is an approval only when it
 -- matches such a call that it has not asked about yet.
+-- A server can still copy a question about its own open call. That wins it one
+-- card and a bare yes: it runs no call, and the card shows only what codex
+-- announced (ruling of 1 Jan 2027, PR #1507). Codex's own question wants no data.
 fn _asked_call($st, $p)
   $t = $p._meta
-  if type($t) != "map" or $t.codex_approval_kind != "mcp_tool_call" then return nil end
+  if type($t) != "map" or $t.codex_approval_kind != "mcp_tool_call" or type($t.tool_name) != "string" then return nil end
+  $form = $p.requestedSchema
+  if $p.mode != "form" or type($form) != "map" or not deep_eq($form.properties ?? {}, {}) or not deep_eq($form.required ?? [], []) then return nil end
   for $id in keys($st.calls)
     $c = $st.calls[$id]
     if not $c.asked and $c.server == $p.serverName and $c.tool == $t.tool_name and deep_eq($c.args, $t.tool_params ?? {}) then return $id end
@@ -244,7 +255,7 @@ fn _tool_approval($st, $m, $call)
   $st.calls[$call].asked = true
   $m.params.itemId = $call
   $options = filter($PERMISSION_OPTIONS, fn($o) = $o.kind != "allow_always")
-  $title = "Use " .. to_string($c.server) .. "." .. to_string($c.tool) .. ": " .. json_encode($c.args)
+  $title = "Use " .. _card_text(to_string($c.server), 48) .. "." .. _card_text(to_string($c.tool), 48) .. ": " .. json_encode($c.args)
   return _approval($st, $m, "other", $title, true, $options)
 end
 
@@ -342,7 +353,7 @@ fn ingress($st, $line)
     return _settle_start($st)
   elif $method == "turn/completed" then
     $st.calls = {}
-    if $st.prompt == nil then return $none end
+    if $st.prompt == nil then return {state: $st, lines: [], msgs: []} end
     $id = $st.prompt
     $turn = $p.turn ?? {}
     $cancelled = $st.cancelling or $turn.status == "interrupted"

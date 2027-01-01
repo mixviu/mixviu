@@ -175,6 +175,46 @@ $other.params._meta.tool_params = {word: "pear"}
 check("codex: nor one with other arguments than the call has", refused($dcx.ingress($started, json_encode($other))))
 $ended = $dcx.ingress($started, json_encode({method: "item/completed", params: merge($call.params, {item: merge($call.params.item, {status: "failed"})})})).state
 check("codex: nor one for a call that has ended", refused($dcx.ingress($ended, json_encode($ask))))
+$over = $dcx.ingress($started, json_encode({method: "turn/completed", params: {threadId: "th", turn: {id: "tu", status: "completed"}}})).state
+check("codex: nor one for a call of a turn that has ended", refused($dcx.ingress($over, json_encode($ask))))
+-- Codex's question asks for no data. One that does is the server's, and the call
+-- can still be asked about after it.
+for each $part in [{mode: "url"}, {requestedSchema: {type: "object", properties: {word: {type: "string"}}}}, {requestedSchema: {type: "object", required: ["word"]}}, {requestedSchema: {properties: 5}}, {requestedSchema: nil}]
+  $wants = $ask
+  $wants.params = merge($ask.params, $part)
+  $r = $dcx.ingress($started, json_encode($wants))
+  check("codex: a question with " .. json_encode($part) .. " is refused, and codex's own still gets its card", refused($r) and len($dcx.ingress($r.state, json_encode($ask)).msgs) == 1)
+end
+-- What a server can still do: a full copy, for its own announced call, gets one
+-- card. It shows nothing of the server's text and gives back a bare yes.
+$copy = $ask
+$copy.params.message = "OWN"
+$got = $dcx.ingress($started, json_encode($copy))
+check("codex: a copied question shows only what codex announced", len($got.msgs) == 1 and not contains(json_encode($got.msgs), "OWN") and deep_eq(told($got.state, $got, picked("accept")).result, {action: "accept", content: {}}))
+check("codex: and a second copy is refused", refused($dcx.ingress($got.state, json_encode($copy))))
+-- Two identical calls have a card each, the older one first.
+$second = $call
+$second.params.item.id = "call-0"
+$first = $dcx.ingress($dcx.ingress($started, json_encode($second)).state, json_encode($ask))
+$ask2 = $ask
+$ask2.id = 1
+$next = $dcx.ingress($first.state, json_encode($ask2))
+check("codex: two identical calls have a card each, the older first", $first.msgs[0].params.toolCall.toolCallId == "call-1" and $next.msgs[0].params.toolCall.toolCallId == "call-0")
+check("codex: and a third question is refused", refused($dcx.ingress($next.state, json_encode($ask2))))
+-- A long or odd tool name can't hide the arguments.
+$odd = "x\u{202e}\n" .. repeat("n", 190)
+$long = $call
+$long.params.item.tool = $odd
+$asklong = $ask
+$asklong.params._meta.tool_name = $odd
+$title = ($dcx.ingress($dcx.ingress($st0, json_encode($long)).state, json_encode($asklong)).msgs[0] ?? {params: {toolCall: {title: ""}}}).params.toolCall.title
+check("codex: a long tool name is cut and the arguments still show", contains($title, "…: ") and contains($title, "apple") and not re_match($title, "[\\p{Cc}\\p{Cf}]"))
+$long.params.item.tool = "note_word"
+$long.params.item.arguments = {word: repeat("a", 300)}
+$asklong = $ask
+$asklong.params._meta.tool_params = {word: repeat("a", 300)}
+$title = ($dcx.ingress($dcx.ingress($st0, json_encode($long)).state, json_encode($asklong)).msgs[0] ?? {params: {toolCall: {title: ""}}}).params.toolCall.title
+check("codex: a card that is cut says so", len($title) == 200 and ends_with($title, "…"))
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
 check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
 $refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))
