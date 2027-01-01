@@ -72,15 +72,14 @@ end
 
 $NOTES_PAGE_SIZE = 50
 
--- The service returns one page in creation order, newest first, plus a lookahead.
-fn notes($notes, $armed = nil, $offset = 0, $page = nil)
+-- A page with lookahead needs the open count from the whole history.
+fn notes($notes, $armed = nil, $offset = 0, $page = nil, $open = nil)
   $rows = []
-  $count = 0
+  if $open == nil then $open = len(filter($notes, fn($n) = $n.outcome == nil)) end
   for each $n in $page ?? slice($notes, 0, $NOTES_PAGE_SIZE)
     $app = $n.app ?? ""
     if $app == "" then $app = "Notification" end
     if $n.outcome == nil then
-      $count = $count + 1
       if $n.read != true then $app = $app .. " · New" end
     else
       $outcome = $n.outcome.kind
@@ -94,7 +93,7 @@ fn notes($notes, $armed = nil, $offset = 0, $page = nil)
     end
     push($rows, note_row($n, $app, $armed))
   end
-  return {rows: $rows, count: $count, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
+  return {rows: $rows, open: $open, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
 end
 
 fn note_row($n, $app, $armed)
@@ -111,7 +110,7 @@ fn note_row($n, $app, $armed)
     end
   end
   return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
-    labels: $labels, shown: $shown}
+    labels: $labels, shown: $shown, open: $n.outcome == nil}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither
@@ -203,7 +202,7 @@ $TEXT = {
   workspace: "Workspace {n}", windows_none: "No windows", windows_one: "1 window", windows_many: "{n} windows",
   current: "current", more: "{n} more", window: "Window", minimised: "Minimised", on_workspace: "On workspace {n}",
   status_item: "Status item",
-  notes_title: "Notifications", notes_none: "No new notifications", notes_one: "1 notification", notes_many: "{n} notifications",
+  notes_title: "Notifications", notes_none: "No open notifications", notes_one: "1 open notification", notes_many: "{n} open notifications",
   volume_title: "Volume", muted: "Muted", level: "{n}%", volume_hint: "Click for audio controls",
   vol_output: "Output", vol_input: "Input", vol_apps: "Applications", vol_default: "Default",
   vol_mute: "Mute", vol_unmute: "Unmute", vol_down: "−", vol_up: "+",

@@ -16,6 +16,11 @@ $functions = before(after($source, "fn read_notifications("), "\non refresh asyn
 $input = before(after($source, "fn disarm("), "\nfn close_note")
 $clear = before(after($source, "on notes_clear async\n"), "\nend")
 $events = before(after($source, "fn notification_event("), "\non \"topic.*\"")
+$panel = read_file($dir .. "/../panel/behaviour.mix")
+$snapshot = before(after($panel, "fn snapshot()"), "\nend")
+$status = before(after($source, "on notes.state\n"), "\nend")
+$toggle = before(after($source, "on notes.filter\n") ?? "\nend", "\nend")
+$feature = before(after($source, "on notes.feature\n"), "  reply(")
 $fixture = '$m = require(' .. data_encode(realpath($dir .. "/../lib/models.mix")) .. ')
 $notifications = require(' .. data_encode(realpath($dir .. "/../lib/notify-cache.mix")) .. ')
 $n = require(' .. data_encode(realpath($dir .. "/../../../services/notifyd/scripts/lib/notify.mix")) .. ')
@@ -28,14 +33,15 @@ $calls = []
 $r = {
   ensure_ready: fn($ctx, $ready) = true,
   publish_model: fn($ctx, $model) = {ok: true},
-  failure: fn($code, $message) = {ok: false, code: $code},
+  failure: fn($code, $message) = $runtime.failure($code, $message),
+  event_args: fn($event) = $event.args,
   respond: fn($out) = nil,
   arrived: fn($a, $name) = $runtime.arrived($a, $name),
   call: fn($target, $verb, $args) = bus($verb, $args)
 }
 fn bus($verb, $args)
   push($calls, {verb: $verb, args: $args})
-  if $verb == "shell.panel.state" then return {ok: true, value: {visible: true, page: "scene-notes"}} end
+  if $verb == "shell.panel.state" then return {ok: true, value: {visible: not $db.hidden, page: "scene-notes"}} end
   if $verb == "notify.list" then return {ok: true, value: $n.list($db.store, $args)} end
   if $verb == "notify.action" then
     $out = $n.settle($db.store, $args.id, "action", $args.action, "now")
@@ -73,6 +79,8 @@ end
 fn read_notifications(' .. $functions .. '
 fn disarm(' .. $input .. '
 fn notification_event(' .. $events .. '
+'
+$history = '
 check("empty panel has no pager", refresh().ok and $state.model.empty and not $state.model.older and not $state.model.newer)
 check("initial read seeds the retained history", lists() == 1 and deep_eq($calls[1].args, {all: true}))
 for $i = 1 to 105
@@ -138,6 +146,89 @@ check("a loss straight after notifyd comes back still shows", refresh().ok and n
 clear_panel()
 check("Clear all closes and forgets through one call", $calls[len($calls) - 1].verb == "notify.close_all" and $calls[len($calls) - 1].args.forget)
 '
-$out = run_argv([realpath("/proc/self/exe"), "-c", $fixture], {timeout: 10})
-print($out.stdout)
-if not $out.ok then raise("NOTES_TEST", $out.stderr) end
+$six = '
+fn status()
+' .. replace($status, "reply(0, ", "return json_parse(") .. '
+end
+fn bell($state)
+' .. $snapshot .. '
+end
+$places = [10, 85, 101, 102, 103, 147]
+for $i = 1 to 148
+  $db.store = $n.add($db.store, {summary: "Notice", actions: [{id: "default", label: "Answer"}]}, $i, "now").state
+  if not contains($places, 149 - $i) then $db.store = $n.settle($db.store, $i, "closed", nil, "now").state end
+end
+check("load 148 notices", refresh().ok)
+'
+$marks = $six .. '
+$cache = $notifications.finish_read($notifications.empty(), 0, $n.list($db.store, {}))
+$count = bell({notify: $cache, clock: {}}).notes_count
+$marked = []
+for $offset in [0, 50, 100]
+  if $offset > 0 then check("page forward", change_page(1).ok and refresh().ok) end
+  $s = status()
+  check("six open like the bell at offset " .. to_string($offset) .. ", got " .. json_encode($s),
+    $count == 6 and $s.open == $count and $s.total == 148 and $s.only_open == false and $s.offset == $offset and
+    $state.model.filter_label == "6 open")
+  for $row in $state.model.rows
+    if $row.open then push($marked, 149 - to_number($row.id)) end
+  end
+end
+check("only the six open captions are marked", deep_eq($marked, $places))
+'
+$filtered = $six .. '
+check("header offers an open filter", ' .. data_encode(contains($nodes.nh.children, "nh_filter")) .. ')
+fn set_filter($event)
+' .. replace($toggle, "$r.respond(", "return (") .. '
+end
+fn show_open($on) = set_filter({args: {open: $on}})
+fn feature($event)
+' .. $feature .. '
+end
+check("start on an older page", change_page(1).ok and refresh().ok)
+$state.armed = {id: "64", index: 0}
+$state.settle_until = 0
+check("filter disarms and blocks input", show_open(true).ok and $state.armed == nil and not $state.live)
+$ids = ["139", "64", "48", "47", "46", "2"]
+check("six open from the top without pager", refresh().ok and status().only_open and status().offset == 0 and
+  deep_eq(ids(), $ids) and not $state.model.newer and not $state.model.older and $state.model.filter_label == "Show all")
+$place = $state.model.place
+check("moving cards ignore a stray click", $state.settle_until > 0 and read_note("64", $state.settle_until - 1).value.ignored == "settling")
+check("answer stays in place without its mark", read_note("64", time() + 2).ok and refresh().ok and
+  status().open == 5 and status().total == 148 and deep_eq(ids(), $ids) and $state.model.rows[1].open == false and $state.model.place == $place)
+$state.settle_until = 0
+check("show all restores page one at the top", show_open(false).ok and not $state.live and refresh().ok and
+  $state.settle_until > 0 and not status().only_open and
+  status().offset == 0 and ids()[0] == "148" and $state.model.older and $state.model.place != $place)
+check("a fresh filter drops previous answers", show_open(true).ok and refresh().ok and len(ids()) == 5)
+feature({headers: {from: "scene-toast"}, args: {id: 64}})
+check("a toast clears the filter and features its card", refresh().ok and not status().only_open and ids()[0] == "64")
+check("the featured answer stays out of the filter", show_open(true).ok and refresh().ok and len(ids()) == 5)
+$db.hidden = true
+check("closing the panel clears the filter", refresh().ok and not status().only_open)
+$db.hidden = false
+check("reopen on the full list", refresh().ok and ids()[0] == "148" and show_open(true).ok and refresh().ok)
+$out = $n.add($db.store, {summary: "New", actions: [{id: "default", label: "Answer"}]}, 149, "now")
+$db.store = $out.state
+deliver("notification.created", $n.view($out.record))
+check("new cards join at the top", refresh().ok and ids()[0] == "149" and status().open == 6)
+for $id in ids()
+  check("answer " .. $id, read_note($id, time() + 2).ok and refresh().ok)
+end
+check("first refresh with no open cards restores the full list", status().open == 0 and not status().only_open and
+  status().offset == 0 and len(ids()) == 50 and $state.model.older)
+$refused = show_open(true)
+check("zero open refuses with a hint", not $refused.ok and len($refused.value.hint) > 0)
+check("filtering never relists", lists() == 1)
+'
+$errors = []
+for $case in [$history, $marks, $filtered]
+  $out = run_argv([realpath("/proc/self/exe"), "-c", $fixture .. $case], {timeout: 10})
+  print($out.stdout)
+  if not $out.ok then push($errors, $out.stderr) end
+end
+if len($errors) > 0 then raise("NOTES_TEST", join($errors, "\n")) end
+check("open mark precedes the app name", deep_eq(slice($nodes.n_head.children, 0, 3), ["n_dot", "n_open", "n_app"]) and
+  $nodes.n_dot.src == "icon:dot" and $nodes.n_open.text == "Open" and
+  $nodes.n_dot.hidden == '= not $item.open' and $nodes.n_open.hidden == '= not $item.open')
+check("filter hides at zero", $nodes.nh_filter.hidden == '= $model.open == 0' and $nodes.nh_filter.on_click == "notes_toggle")

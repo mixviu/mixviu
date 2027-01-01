@@ -44,7 +44,10 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $visible = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
   $offset = $visible ? $state.offset : 0
-  if not $visible then $state.featured = nil end
+  if not $visible then
+    $state.featured = nil
+    $state.filter_ids = nil
+  end
   $out = read_notifications()
   if not $out.ok then return $out end
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
@@ -57,12 +60,28 @@ fn refresh()
     $state.arrivals = $state.arrivals + 1
   end
   $state.newest = $newest
+  $total = len($rows)
+  $open = len(filter($rows, fn($n) = $n.outcome == nil))
+  if $state.filter_ids != nil then
+    if $open == 0 then
+      disarm()
+      $state.filter_ids = nil
+      $offset = 0
+    else
+      -- Admit arrivals, keeping answered cards in creation order until Show all.
+      $rows = filter($rows, fn($n) = $n.outcome == nil or $state.filter_ids[to_string($n.id)] == true)
+      $state.filter_ids = {}
+      for $n in $rows
+        $state.filter_ids[to_string($n.id)] = true
+      end
+    end
+  end
   while $offset > 0 and $offset >= len($rows)
     $offset = $offset - $m.NOTES_PAGE_SIZE
   end
   $window = slice($rows, $offset, $offset + $m.NOTES_PAGE_SIZE + 1)
   $page = slice($window, 0, $m.NOTES_PAGE_SIZE)
-  if $visible and $offset == 0 and $state.featured != nil then
+  if $visible and $offset == 0 and $state.filter_ids == nil and $state.featured != nil then
     -- Later means later than every card known by now and than the card itself,
     -- which may not have been read yet.
     if $state.featured.newest == nil then $state.featured.newest = max($newest, $state.featured.id) end
@@ -79,11 +98,14 @@ fn refresh()
   $state.panel_visible = $visible
   $state.offset = $offset
   $state.notes = $page
-  $state.model = $m.notes($window, $state.armed, $offset, $page)
+  $state.model = $m.notes($window, $state.armed, $offset, $page, $open)
+  $state.model.total = $total
+  $state.model.only_open = $state.filter_ids != nil
+  $state.model.filter_label = $state.model.only_open ? "Show all" : to_string($open) .. " open"
   -- The panel starts at its top whenever this changes: for another page, a new
   -- card, or the card of a toast. On the same page, a card that goes or is
   -- read leaves it alone.
-  $state.model.place = to_string($offset) .. "/" .. to_string($state.arrivals)
+  $state.model.place = to_string($offset) .. "/" .. to_string($state.arrivals) .. ($state.model.only_open ? "/open" : "")
   $rendered = json_encode($state.model)
   $changed = $snapshot != $state.snapshot or $rendered != $state.rendered
   $state.live = false
@@ -162,9 +184,26 @@ fn change_page($step)
   if not $state.live or ($step > 0 and not $state.model.older) or ($step < 0 and not $state.model.newer) then
     return $r.failure("not_shown", "No page in that direction")
   end
+  return show_page($state.offset + $step * $m.NOTES_PAGE_SIZE)
+end
+
+fn change_filter($open)
+  if type($open) != "bool" then return $r.failure("invalid_filter", "Supply open as true or false") end
+  if $state.model.open == 0 then
+    $out = $r.failure("no_open", "No open notifications")
+    $out.value.hint = "Wait for an open notification before filtering."
+    return $out
+  end
+  if not $state.live then return $r.failure("not_shown", "No list showing") end
+  if $open == $state.model.only_open then return {ok: true, rc: 0, value: {}} end
+  $state.filter_ids = $open ? {} : nil
+  return show_page(0)
+end
+
+fn show_page($offset)
   disarm()
   $state.live = false
-  $state.offset = $state.offset + $step * $m.NOTES_PAGE_SIZE
+  $state.offset = $offset
   schedule()
   return {ok: true, rc: 0, value: {}}
 end
@@ -207,6 +246,12 @@ end
 on notes_newer
   $r.respond(change_page(-1))
 end
+on notes_toggle
+  $r.respond(change_filter(not $state.model.only_open))
+end
+on notes.filter
+  $r.respond(change_filter($r.event_args($event).open))
+end
 on notes.press0 async
   $r.respond(press($r.item_id($event), 0, time(), $r.scene_input($ctx, $event)))
 end
@@ -231,6 +276,8 @@ end
 on notes.feature
   $id = $r.event_args($event).id
   if $event.headers.from == "scene-toast" and type($id) == "number" and $id > 0 then
+    disarm()
+    $state.filter_ids = nil
     $state.featured = {id: $id}
     $state.offset = 0
     $state.arrivals = $state.arrivals + 1
@@ -246,7 +293,8 @@ on notes
   $r.respond($r.popup($ctx, "toggle"))
 end
 on notes.state
-  reply(0, json_encode({count: $state.model.count}))
+  reply(0, json_encode({open: $state.model.open, total: $state.model.total ?? 0,
+    only_open: $state.model.only_open ?? false, offset: $state.offset}))
 end
 fn notification_event($event)
   if $event.headers.topic != $NOTIFY .. ".changed" then return end
