@@ -250,6 +250,13 @@ fn trusted_mail($e, $box, $identities, $contacts)
   return addressed($e, $identities) and is_person($contacts, verified($e))
 end
 
+-- The addresses that a mail of its own went to, nil for any other mail.
+fn sent_to($e, $box, $identities)
+  if $box.sent == nil or ($e.mailboxIds ?? {})[$box.sent] != true then return nil end
+  if len($e.from ?? []) != 1 or not is_person($identities, $e.from[0].email) then return nil end
+  return slice(filter(other_recipients($e,$identities,""),fn($p) = plain_address($p)),0,20)
+end
+
 fn mail_wakes($e, $box, $identities, $contacts)
   $from = verified($e)
   if $from == nil or not is_person($contacts, $from) then return false end
@@ -618,7 +625,7 @@ end
 
 fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9._+-]+$")
 
-fn list_row($row, $trusted)
+fn list_row($row, $trusted, $sent = {})
   $key = $row.kind .. ":" .. $row.id
   if not contains(["mail","chat","event"], $row.kind) then return {key: $key, kind: $row.kind, at: $row.at} end
   if $row.kind == "mail" and $row.held != nil then
@@ -629,9 +636,9 @@ fn list_row($row, $trusted)
     $from = if len($row.who ?? []) > 0 then $row.who[0].email else nil end
     if plain_address($from) then
       $address = slice($from,0,80)
-      if plain_address($address) then return {key: $key, address: $address, at: $row.at} end
+      if $sent[$row.id] == nil and plain_address($address) then return {key: $key, address: $address, at: $row.at} end
     end
-    return {key: $key, at: $row.at}
+    return if $sent[$row.id] != nil then {key: $key, sent: true, at: $row.at} else {key: $key, at: $row.at} end
   end
   if $row.kind == "chat" then
     -- The summary doesn't establish who wrote the last line.
@@ -640,6 +647,7 @@ fn list_row($row, $trusted)
     if $row.topic != nil then $chat.topic = $row.topic end
     return $chat
   end
+  if $sent[$row.id] != nil then return merge($row, {key: $key, sent: true, to: $sent[$row.id]}) end
   return merge($row, {key: $key})
 end
 

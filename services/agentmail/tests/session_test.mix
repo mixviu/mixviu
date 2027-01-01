@@ -84,6 +84,15 @@ check("an event with only an organiser isn't private", $R.private_event({title:"
   and not $R.private_event({changes:{"2027-01-05T09:00:00":{patch:{organiser:{address:$ann}}}}}))
 check("known people", not $R.stranger_event({organiser:{address:"MAILTO:" .. $ann},guests:[{address:$bob}]},$book))
 check("own identity in occurrence", not $R.stranger_event({changes:{a:{patch:{who:[{email:$me}]}}}},$book,[$me]))
+$own_mail = {id:"m",from:[{email:"me@example.test"}],to:[{email:"Ann@example.test"},{email:"me@example.test"}],cc:[{email:"bob@example.test"}],mailboxIds:{s:true}}
+$places = {drafts:"d",sent:"s",inbox:"i"}
+$to = $R.sent_to($own_mail,$places,["me@example.test"])
+check("a sent mail names its recipients",deep_eq($to,["ann@example.test","bob@example.test"]))
+check("not one that came, a draft, or somebody else's in Sent",$R.sent_to(merge($own_mail,{mailboxIds:{i:true}}),$places,["me@example.test"]) == nil and
+  $R.sent_to(merge($own_mail,{mailboxIds:{d:true}}),$places,["me@example.test"]) == nil and $R.sent_to($own_mail,$places,["ann@example.test"]) == nil and $R.sent_to($own_mail,{inbox:"i"},["me@example.test"]) == nil)
+$sent_row = {kind:"mail",id:"m",at:1,title:"hidden",preview:"hidden",who:[{email:"me@example.test"}]}
+check("sent and to in the row",deep_eq($R.list_row($sent_row,{m:true},{m:$to}),merge($sent_row,{key:"mail:m",sent:true,to:$to})))
+check("written while limited: key, time and that it was sent",deep_eq($R.list_row($sent_row,{m:false},{m:$to}),{key:"mail:m",sent:true,at:1}))
 check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
 for $addr in ["\"do this\"@example.test","a@b@c","a#b@example.test","<a@example.test>","a@example.test\n",nil]
   check("hidden unsafe address",not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$addr}]},{}),"address"))
