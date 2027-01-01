@@ -507,9 +507,6 @@ impl<'a> DataTable<'a> {
                     data.remove::<String>(viewport_id.with("range"));
                 });
             }
-            if !inline {
-                ui.data_mut(|data| data.remove::<String>(viewport_id.with("range")));
-            }
             let focused = ui.memory(|m| m.has_focus(focus));
             // The table takes the keyboard from under its rows (registered
             // first, so a row's click wins and hands the focus here).
@@ -544,11 +541,6 @@ impl<'a> DataTable<'a> {
                         },
                     )
                 });
-                let mut range_state = self.state.clone();
-                if inline {
-                    range_state.anchor = ui.data(|data| data.get_temp(viewport_id.with("range")))
-                        .or_else(|| self.state.anchor.clone());
-                }
                 for (key, press) in KEYS {
                     // Shift with a moving key extends the selection. Taken
                     // first: egui's match for a key with no modifiers
@@ -557,17 +549,12 @@ impl<'a> DataTable<'a> {
                         && press != TableKey::Enter
                         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key))
                     {
+                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state, &keys);
                         let event = if inline {
-                            if range_state.anchor.is_none() {
-                                range_state.anchor = self.state.focus.and_then(|i| keys.get(i).cloned());
-                                if let Some(anchor) = &range_state.anchor {
-                                    ui.data_mut(|data| data.insert_temp(viewport_id.with("range"), anchor.clone()));
-                                }
-                            }
                             inline_move(press, self.state.focus, visible, &forms, true)
-                                .and_then(|index| range_state.range_to(index, &keys))
+                                .and_then(|index| from.range_to(index, &keys))
                         } else {
-                            self.state.extend(press, &keys, visible)
+                            from.extend(press, &keys, visible)
                         };
                         if let Some(event) = event {
                             if let TableEvent::SelectionChanged { focus, .. } = &event {
@@ -595,10 +582,7 @@ impl<'a> DataTable<'a> {
                                     ui.data_mut(|data| data.insert_temp(action_id, keys[index].clone()));
                                 } else {
                                     action_focus = None;
-                                    ui.data_mut(|data| {
-                                        data.remove::<String>(action_id);
-                                        data.insert_temp(viewport_id.with("range"), keys[index].clone());
-                                    });
+                                    ui.data_mut(|data| data.remove::<String>(action_id));
                                     events.push(TableEvent::Selected { index, key: keys[index].clone(), pick: Pick::Only });
                                 }
                             }
@@ -652,6 +636,10 @@ impl<'a> DataTable<'a> {
             }
             if inline {
                 events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
+            }
+            // A row picked by itself starts the next range.
+            if events.iter().any(|event| matches!(event, TableEvent::Selected { .. })) {
+                ui.data_mut(|data| data.remove::<String>(viewport_id.with("range")));
             }
             if let Some((key, _, near_end)) = self.viewport
                 && !ui.is_sizing_pass()
@@ -890,25 +878,13 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            let mut state = self.state.clone();
-                            if forms.iter().any(|form| *form != RowForm::Item) {
-                                state.anchor = header_ui
-                                    .ctx()
-                                    .data(|data| data.get_temp(viewport_id.with("range")))
-                                    .or(state.anchor);
-                                if state.anchor.is_none() {
-                                    state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
-                                    if let Some(anchor) = &state.anchor {
-                                        header_ui.ctx().data_mut(|data| {
-                                            data.insert_temp(
-                                                viewport_id.with("range"),
-                                                anchor.clone(),
-                                            )
-                                        });
-                                    }
-                                }
-                            }
-                            events.extend(state.range_to(index, keys));
+                            let from = range_start(
+                                &response.ctx,
+                                viewport_id.with("range"),
+                                self.state,
+                                keys,
+                            );
+                            events.extend(from.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
                             events.push(TableEvent::Selected {
@@ -973,13 +949,9 @@ impl<'a> DataTable<'a> {
                         || response.secondary_clicked()
                     {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
-                        let shift = response.ctx.input(|input| input.modifiers.shift);
-                        response.ctx.data_mut(|data| {
-                            data.remove::<String>(viewport_id.with("action"));
-                            if !shift && forms.iter().any(|form| *form != RowForm::Item) {
-                                data.insert_temp(viewport_id.with("range"), key.clone());
-                            }
-                        });
+                        response
+                            .ctx
+                            .data_mut(|data| data.remove::<String>(viewport_id.with("action")));
                     }
                     if focused && action_focus.is_none() && self.state.focus == Some(index) {
                         let painter = response
@@ -1206,6 +1178,25 @@ impl<'a> DataTable<'a> {
         });
         events.extend(noted);
     }
+}
+
+/// `state` with the row a Shift range starts from: its own anchor, else the
+/// row remembered under `id` from the last range, else the focus. An app that
+/// passes its state in anew each pass has no anchor, and the focus moves with
+/// the range. The remembered row counts only while it is selected: any other
+/// selection, by the person or the app, ends that range.
+fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String]) -> TableState {
+    let mut state = state.clone();
+    if !state.anchor.as_ref().is_some_and(|key| keys.contains(key)) {
+        state.anchor = ctx
+            .data(|data| data.get_temp::<String>(id))
+            .filter(|key| state.is_selected(key) && keys.contains(key))
+            .or_else(|| state.focus.and_then(|index| keys.get(index).cloned()));
+    }
+    if let Some(anchor) = &state.anchor {
+        ctx.data_mut(|data| data.insert_temp(id, anchor.clone()));
+    }
+    state
 }
 
 fn inline_move(
