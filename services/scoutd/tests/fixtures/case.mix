@@ -54,6 +54,25 @@ fn record($id)
   return $m
 end
 
+fn disk($verb = "example.disk")
+  return {"scouts.disk.title": "Disk", "scouts.disk.schedule.every_s": 60, "scouts.disk.actions.read": [$verb],
+    "scouts.disk.check": {kind: "match", read: {verb: $verb, params: {path: "/"}}, when: [{path: "used", op: "gt", value: 90}]}}
+end
+
+fn manual()
+  return request("scout", "scout.execute", {id: "scout.run_now", params: {scout: "disk"}})
+end
+
+fn with_meter($ctx, $test)
+  $pid = serve($ctx, "meter", "fixtures/meter.mix")
+  try
+    until(fn() = contains(call("observer", "fixture.registered").services, "meter"), "broker reported the meter")
+    $test($ctx)
+  finally
+    if process_alive($pid) then kill($pid, 9) end
+  end
+end
+
 -- One without a cooldown, for its own topics and check.
 fn scout($id, $topics, $check = nil)
   $m = record($id)

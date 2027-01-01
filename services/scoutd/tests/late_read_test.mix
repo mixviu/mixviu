@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn seen() = $t.call("meter", "fixture.seen")
+
+fn hold_read()
+  $t.call("meter", "fixture.set", {hold: true})
+  $t.event("example.tick", {})
+  $t.until(fn() = seen().waiting == 1, "one read in flight")
+end
+
+fn release_read($label)
+  $t.call("meter", "fixture.set")
+  $t.until(fn() = seen().waiting == 0, "the reply was sent")
+  $t.check(len($t.rows("disk")) == 0 and len($t.published("disk")) == 0, $label)
+end
+
+fn late($ctx)
+  $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
+  hold_read()
+  $t.execute("scout.pause", {scout: "disk"})
+  $t.check($t.manual().value.error_code == "PAUSED", "manual wake refused while paused")
+  release_read("a reply after pause is dropped")
+  $t.execute("scout.resume", {scout: "disk"})
+  $t.until(fn() = $t.summary("disk").state == "watching", "resumed")
+  hold_read()
+  for $title in ["Changed", "Disk"]
+    $t.change({"scouts.disk.title": $title})
+    $t.until(fn() = $t.summary("disk").title == $title, "title " .. $title)
+  end
+  release_read("a reply after an edit and undo is dropped")
+  hold_read()
+  $t.execute("scout.delete", {scout: "disk"})
+  $t.until(fn() = len($t.execute("scout.list").scouts) == 2, "deleted")
+  release_read("a reply after delete is dropped")
+  $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
+  hold_read()
+  $t.event("example.tick", {})
+  $t.call("meter", "fixture.set")
+  $t.check($t.manual().value.fired and seen().peak == 1 and len(seen().calls) == 6, "one read at a time, each wake served")
+  $t.check(len($t.rows("disk")) == 2 and $t.rows("disk")[0].data.cause == "topic", "only the new Scout triggered")
+end
+
+$t.run_case(fn($ctx) $t.with_meter($ctx, fn($c) late($c) end) end)

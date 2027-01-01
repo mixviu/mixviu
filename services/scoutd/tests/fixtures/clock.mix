@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Prepended only to the test copy. Drive the same handler as a real interval.
+$clock = 1800000000
+$active = {}
+fn clock_time() = $clock
+
+fn clock_interval($seconds, $tag)
+  global $active
+  $token = interval($seconds, $tag)
+  $active[$token] = {tag: $tag, period: $seconds, due: $clock + $seconds}
+  return $token
+end
+
+fn clock_cancel($token)
+  global $active
+  if not cancel_timer($token) then raise("TIMER", "cancelled a dead interval") end
+  $active = delete($active, $token)
+end
+
+fn advance_clock($seconds, $deliver)
+  global $clock, $active
+  $clock = $clock + $seconds
+  for $token in keys($active)
+    $a = $active[$token]
+    if $a.due <= $clock then
+      $deliver({tag: $a.tag, id: $token, due_at: $a.due, now: $clock})
+      $active[$token].due = $a.due + (1 + floor(($clock - $a.due) / $a.period)) * $a.period
+    end
+  end
+end
