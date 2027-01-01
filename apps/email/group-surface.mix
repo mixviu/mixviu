@@ -8,7 +8,7 @@ $group_dialog_serial=0
 
 fn group_dialog_open($kind)
   global $group_dialog,$group_dialog_serial
-  $group=group_find($group_shown)
+  $group=if $kind=="create" then nil else group_find($group_shown) end
   if $kind!="create" and ($mode!="group" or $group==nil) then return wire_refuse("DISABLED","Open a group.") end
   $group_dialog_serial=$group_dialog_serial+1
   $group_dialog={kind:$kind,key:($group ?? {}).key,instance:$group_dialog_serial,error:nil,member:if $kind=="take_out" then $group_selected else nil end}
