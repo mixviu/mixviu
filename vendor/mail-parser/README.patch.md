@@ -1,4 +1,4 @@
-# mail-parser 0.11.5: bounded message nesting
+# mail-parser 0.11.5: local patches
 
 Source: the published crates.io mail-parser 0.11.5 package, upstream commit
 `67a53e3ded665d68d9fc66cb41d89b3ded559d0e`, registry checksum
@@ -10,8 +10,8 @@ The core workspace uses `[patch.crates-io]` and excludes `vendor` from its
 members, following the separate desktop workspace's convention. Desktop has
 no mail-parser dependency and its lockfile is unchanged.
 
-See [PATCHES.md](PATCHES.md) for the current limits and parser tests.
-Only `src/parsers/message.rs` differs from upstream code.
+See [PATCHES.md](PATCHES.md) for the current changes and parser tests.
+`src/parsers/message.rs` and `src/parsers/fields/date.rs` differ from upstream code.
 
 Exact upstream-relative patch against the checksum-verified package.
 
@@ -196,4 +196,61 @@ Exact upstream-relative patch against the checksum-verified package.
          }
      }
  }
+```
+
+```diff
+--- a/vendor/mail-parser/src/parsers/fields/date.rs
++++ b/vendor/mail-parser/src/parsers/fields/date.rs
+@@ -443,13 +443,13 @@ impl<'x> MessageStream<'x> {
+     }
+     // 4.3 obsolete date and time
+     fn obs_zone(&mut self, buf: &mut [u8; 3]) -> i32 {
+-        let mut i = 1;
+-        for &b in self.by_ref() {
+-            buf[i] = b;
+-            i += 1;
+-            if i == 3 {
++        // Read only the zone letters and leave line breaks to parse_date.
++        for byte in &mut buf[1..] {
++            let Some(&&ch) = self.peek().filter(|ch| ch.is_ascii_alphabetic()) else {
+                 break;
+-            }
++            };
++            *byte = ch;
++            self.next();
+         }
+
+         hashify::tiny_map! { buf.as_ref(),
+@@ -489,10 +489,30 @@ mod tests {
+     use chrono::{FixedOffset, LocalResult, SecondsFormat, TimeZone, Utc};
+
+     use crate::{
+-        DateTime,
++        DateTime, MessageParser,
+         parsers::{MessageStream, fields::load_tests},
+     };
+
++    #[test]
++    fn obsolete_zones_keep_the_following_header() {
++        for (zone, hours, west) in [
++            ("Z", 0, false),
++            ("-Z", 0, false),
++            ("UT", 0, false),
++            ("EST", 5, true),
++        ] {
++            let raw = format!("Date: Fri, 1 Jan 2027 10:00:00 {zone}\r\nSubject: kept\r\n\r\n");
++            let message = MessageParser::default().parse_headers(&raw).unwrap();
++            let date = message.date().unwrap();
++            assert_eq!(
++                (date.tz_hour, date.tz_minute, date.tz_before_gmt),
++                (hours, 0, west),
++                "{zone}"
++            );
++            assert_eq!(message.subject(), Some("kept"), "{zone}");
++        }
++    }
++
+     #[test]
+     fn parse_dates() {
+         for test in load_tests("date.json") {
 ```

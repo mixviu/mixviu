@@ -680,8 +680,8 @@ fn insert(
     let id = hold.id.to_string();
     let send_at = utc_date(hold.due);
     tx.execute(
-        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending')",
+        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status,authenticated)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',1)",
         params![id, account, hold.email.to_string(), hold.identity, hold.from,
             serde_json::to_string(&hold.recipients)?, send_at],
     )?;
