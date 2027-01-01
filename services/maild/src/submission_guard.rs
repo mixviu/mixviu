@@ -362,7 +362,9 @@ mod tests {
         let db = Db::connect(path.to_str().unwrap(), root.path().to_str().unwrap()).await?;
         db.migrate().await?;
         let addresses = |conn: &rusqlite::Connection| {
-            conn.query_row("SELECT count(*) FROM contact_emails", [], |r| r.get::<_, i64>(0))
+            conn.query_row("SELECT count(*) FROM contact_emails", [], |r| {
+                r.get::<_, i64>(0)
+            })
         };
         db.conn.lock().unwrap().execute_batch(
             r#"INSERT INTO accounts(id,email,password) VALUES(1,'me@example.com','x');
