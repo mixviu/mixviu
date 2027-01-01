@@ -478,24 +478,24 @@ pub(crate) fn paint(
                         } else if clickable && response.clicked() && !suppress {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }
+                        // A child can own the click while its parent remains hovered.
+                        let over = response.contains_pointer();
                         let was = ui.ctx().data_mut(|d| {
                             let key = id.with("hover-enter");
                             let was = d.get_temp::<bool>(key).unwrap_or(false);
-                            d.insert_temp(key, response.hovered());
+                            d.insert_temp(key, over);
                             was
                         });
                         // Drag-over is remembered; release alone is not a new visit.
-                        if response.hovered() && !was && !ui.input(|i| i.pointer.any_down()) {
+                        if over && !was && !ui.input(|i| i.pointer.any_down()) {
                             emit.extend(routed(scene, item, &node, "on_hover", "hover", false));
                         }
-                        if was && !response.hovered() {
+                        if was && !over {
                             emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
                         }
                         // In a list row the route (and its on_context) is the list's.
                         emit.extend(secondary(scene, item, &node, &response));
-                        // Descendant list targets may own the click while the
-                        // enclosing row must keep its hover fill and ink.
-                        response.contains_pointer()
+                        over
                     } else {
                         false
                     };
