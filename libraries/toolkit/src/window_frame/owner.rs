@@ -673,13 +673,18 @@ async fn follow(
                 if let BoundedIncomingEvent::Command(command) = &event
                     && !command.is_topic_delivery() && command.id.is_some()
                 {
-                    answer(client, command).await;
+                    // A stalled socket must not hold up the window frame.
+                    let _ = tokio::time::timeout(deadline, answer(client, command)).await;
                     continue;
                 }
                 if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
-                    for request in drain_stale(incoming) {
-                        answer(client, &request).await;
-                    }
+                    let requests = drain_stale(incoming);
+                    let _ = tokio::time::timeout(deadline, async {
+                        for request in &requests {
+                            answer(client, request).await;
+                        }
+                    })
+                    .await;
                     run = Run::default();
                 } else {
                     run.record();
