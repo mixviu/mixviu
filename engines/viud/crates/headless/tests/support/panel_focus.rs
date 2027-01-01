@@ -244,6 +244,49 @@ fn a_fresh_sibling_press_grants_the_same_mapped_edge_again() {
 
 #[test]
 #[ignore = "requires the native compositor and private Bus fixtures"]
+fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
+    let mut fixture = SiblingFocus::new();
+    let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+    fixture.report_bottom(&reporter);
+    fixture.press();
+    let mut left = fixture.map_left();
+    fixture.report_left(&reporter);
+    fixture.acquire(&reporter, 0);
+    roundtrip(&mut left);
+    let first_enter = left.state.keyboard_enter_serial.unwrap();
+
+    fixture.press();
+    let enters = fixture.prior.state.keyboard_enters;
+    fixture.release(&reporter);
+    wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
+    assert_eq!(
+        fixture.prior.state.keyboard_focus.as_ref(),
+        Some(&fixture.prior.surface)
+    );
+    // The bar can also have queued a release before it saw the keyboard leave.
+    let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
+    args["acquire"] = json!(false);
+    reporter.call(&fixture.bus, "comp.panel.focus", args, 0);
+    fixture.prior.unmap();
+    fixture.prior.roundtrip();
+
+    fixture.press();
+    fixture.acquire(&reporter, 0);
+    for key in ["c", "a"] {
+        fixture
+            .bus
+            .call("comp.input.key", json!({"seat":"human","key":key}));
+    }
+    roundtrip(&mut left);
+    assert_ne!(left.state.keyboard_enter_serial.unwrap(), first_enter);
+    assert_eq!(
+        left.state.keys,
+        [(46, true), (46, false), (30, true), (30, false)]
+    );
+}
+
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
 fn hover_on_sibling_layer_grants_nothing() {
     let mut fixture = SiblingFocus::new();
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
