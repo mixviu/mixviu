@@ -10,6 +10,9 @@ const MISSED: &str = "Release time missed by more than 24 hours. Cancel or choos
 const LOCKED: &str =
     "Account was locked at release time. Cancel or choose another time after unlocking.";
 
+#[cfg(test)]
+mod alarm_tests;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Released,

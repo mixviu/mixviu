@@ -38,6 +38,31 @@ page includes `nextChange` in Unix milliseconds so the client can refresh
 when the earliest ahead event ends.
 Set the account's default calendar zone through `Account/set` with an IANA
 name or `null` to inherit the server zone.
+
+### Calendar alarms
+
+Subscribe to `Alarm` and call `Alarm/get` with `accountId` and `ids: null`
+on connection and after a push. The reply lists up to 200 ringing alarms,
+latest due first. `more` means there are others. Pass an array of IDs to
+check particular alarms. While the index rebuilds, `pending` is true and
+maild pushes again when it is ready. The state only tracks pushes. An
+alarm can expire quietly between reads.
+
+Visible calendars ring for display and sound alarms, even on declined
+invitations. Maild keeps email alarms without sending them. An event alarm
+stops an hour after the event ends or an hour after the alarm falls due,
+whichever is later. A to-do keeps ringing until seen or done. Repeats of
+the same reminder are ignored. Compare both `id` and `due` across pushes.
+The due time is UTC. A reminder set for a fixed moment in a series can
+have no occurrence dates, as can an undated to-do.
+
+Use `Alarm/set` with `accountId` and `update: {ID: {acknowledged: true}}`
+to mark a reminder seen. Maild writes `ACKNOWLEDGED` into the calendar
+document so other devices see it too. Add or remove reminders by editing
+the item with `CalendarEvent/set`.
+
+### Held sends and mail
+
 Held sends use the source Email id for the row and the submission id for
 `held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
 new Email id.

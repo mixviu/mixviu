@@ -19,6 +19,9 @@ use crate::db::{Db, calendar, calendar::alarm, changelog};
 
 const PAGE: usize = 200;
 
+#[cfg(test)]
+mod tests;
+
 fn invalid(message: &str) -> JmapMethodError {
     JmapMethodError {
         error_type: "invalidArguments".into(),
