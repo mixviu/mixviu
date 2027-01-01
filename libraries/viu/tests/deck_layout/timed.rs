@@ -144,6 +144,9 @@ fn a_card_that_grows_past_its_cell_keeps_its_sides() {
         r#"cards:{widget:"row",align:"stretch",fill:true,gap:28,children:["a","b"]}"#,
         r#"cards:{widget:"grid",columns:2,column_gap:28,equal_height:true,children:["a","b"]}"#,
         r#"cards:{widget:"column",height:200,gap:28,children:["a","b"]}"#,
+        r#"cards:{widget:"column",height:200,scroll:true,children:["page"]},
+page:{widget:"column",padding_left:20,padding_right:20,padding_top:20,children:["line"]},
+line:{widget:"row",align:"stretch",fill:true,gap:28,children:["a","b"]}"#,
     ] {
         let source = format!(
             r##"---
