@@ -404,7 +404,8 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
-    missing_images: std::collections::BTreeSet<crate::images::ImageKey>,
+    missing_images: BTreeMap<crate::images::ImageKey, (f64, crate::images::RowStamp)>,
+    image_view: (std::sync::Weak<SceneLayout>, BTreeMap<String, f32>),
     /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
     /// Catalogue sizes use the shared bounded half-point buckets.
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
@@ -458,6 +459,7 @@ impl SceneUi {
             hover: tip::Hover::default(),
             images: Default::default(),
             missing_images: Default::default(),
+            image_view: Default::default(),
             content: authored.clone(),
             lengths: None,
             text: text::Text::default(),

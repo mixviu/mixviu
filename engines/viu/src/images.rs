@@ -99,6 +99,26 @@ pub(crate) fn rasterise_at(
 pub(crate) type ImageKey = (String, String, String);
 pub(crate) type Prepared = BTreeMap<ImageKey, Asset>;
 type FileStamp = (Option<SystemTime>, u64);
+#[derive(PartialEq)]
+pub(crate) enum RowStamp {
+    File(Option<FileStamp>),
+    Theme(u64),
+}
+
+pub(crate) fn row_stamp(source: &str, failed: bool) -> Option<RowStamp> {
+    let source = crate::freedesktop::normalise(source);
+    let path = Path::new(source);
+    let stamp = if path.is_absolute() {
+        file_stamp(path)
+    } else if source.starts_with("mix:") {
+        paths::resolve(source).ok().and_then(|p| file_stamp(&p))
+    } else {
+        return failed.then(|| RowStamp::Theme(crate::icons::with_resolver(|_, g| g)));
+    };
+    // A missing file can still have a successful theme fallback.
+    (failed || stamp.is_none()).then_some(RowStamp::File(stamp))
+}
+
 type AssetCache = crate::cache::Cache<
     (String, u32, Option<String>, Option<u32>),
     (Asset, Option<(PathBuf, FileStamp)>),

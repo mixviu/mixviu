@@ -255,6 +255,13 @@ pub(crate) fn paint(
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
     viu::list_cells::scroll(&scene.layout, &mut scene.scroll, full, pointer, wheel);
     let layout = scene.layout.clone();
+    // Only a layout or scroll change can change the set of clipped pictures.
+    let moved = !scene.image_view.0.ptr_eq(&Arc::downgrade(&layout.0))
+        || scene.image_view.1 != scene.scroll;
+    if moved {
+        scene.image_view = (Arc::downgrade(&layout.0), scene.scroll.clone());
+    }
+    let mut visible_images = std::collections::BTreeSet::new();
     let placed = &layout.placed;
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
@@ -383,7 +390,10 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
-        if !item.cell && item.source != Source::Tree && node.family == "list" {
+        if !item.cell
+            && node.family == "list"
+            && (item.source != Source::Tree || scene.content.lists[&item.id].shield)
+        {
             // Behind inner cells and above the outer row, including gaps.
             ui.interact(
                 visible,
@@ -396,10 +406,10 @@ pub(crate) fn paint(
             let Source::Row { list, item: row } = &item.source else {
                 continue;
             };
-            // Flat cells retain their native focus order and accessibility
-            // identity. Their child containers have separate press actions.
+            // The cell owns the list action. Controls inside it may also
+            // have actions of their own.
             let data = &scene.content.lists[list];
-            let response = cell.interact(ui, id, None);
+            let response = cell.interact(ui, id, None, viu::list_cells::Cell::sense(&node));
             if data.parent.is_some() && node.ports.contains_key("on_click") {
                 let nodes = &data.instances[row];
                 let root = &nodes[crate::templates::text(&node, "row")];
@@ -445,7 +455,7 @@ pub(crate) fn paint(
                         .and_then(super::tip::Tip::from_port);
                     let hovered = if clickable || selected || hover != normal || tip.is_some() {
                         let response = if clickable {
-                            cell.interact(ui, id, None)
+                            cell.interact(ui, id, None, viu::list_cells::Cell::sense(&node))
                         } else {
                             ui.interact(visible, id, Sense::hover())
                         };
@@ -683,7 +693,12 @@ pub(crate) fn paint(
                         ));
                     }
                 }
-                "image" => drawn.extend(paint_image(scene, ui, &painter, item, &node, rect, ink)),
+                "image" => {
+                    if moved && let Source::Row { list, item: row } = &item.source {
+                        visible_images.insert((list.clone(), row.clone(), item.id.clone()));
+                    }
+                    drawn.extend(paint_image(scene, ui, &painter, item, &node, rect, ink));
+                }
                 _ => {}
             }
         })();
@@ -851,6 +866,14 @@ pub(crate) fn paint(
         motion.end(ui);
     }
     scene.motion = motion;
+    if moved {
+        scene
+            .images
+            .retain(|key, _| key.0.is_empty() || visible_images.contains(key));
+        scene
+            .missing_images
+            .retain(|key, _| visible_images.contains(key));
+    }
     scene.textures.retain(|key, _| drawn.contains(key));
     tip_pass(scene, ui, tip_candidate, emit);
     if framed {
@@ -989,11 +1012,23 @@ fn paint_image(
         Source::Tree => (String::new(), String::new(), item.id.clone()),
         Source::Row { list, item: row } => (list.clone(), row.clone(), item.id.clone()),
     };
+    // Recheck misses at most once a second on existing paints. Never wake
+    // the surface or decode again unless the source changed.
+    let stamp = |failed| crate::images::row_stamp(port_text(node, "src"), failed);
+    if let Some((next, old)) = scene.missing_images.get_mut(&key) {
+        let now = ui.input(|i| i.time);
+        if now >= *next && stamp(true).as_ref() != Some(&*old) {
+            scene.missing_images.remove(&key);
+            scene.images.remove(&key);
+        } else if now >= *next {
+            *next = now + 1.;
+        }
+    }
     // Only document pictures can affect layout (panel substitutions).
-    // Resolve row assets after clipping, once per content or look change.
+    // Resolve row assets on their first visible paint.
     if let Source::Row { list, item: row } = &item.source
         && !scene.images.contains_key(&key)
-        && !scene.missing_images.contains(&key)
+        && !scene.missing_images.contains_key(&key)
     {
         let tree = &scene.content.tree;
         let lists = &scene.content.lists;
@@ -1013,8 +1048,9 @@ fn paint_image(
             Some(image),
             toolkit::icons::stroke_width(&scene.panel.theme),
         );
-        if assets.is_empty() {
-            scene.missing_images.insert(key.clone());
+        if let Some(old) = stamp(assets.is_empty()) {
+            let next = ui.input(|i| i.time) + 1.;
+            scene.missing_images.insert(key.clone(), (next, old));
         }
         scene.images.extend(assets);
     }

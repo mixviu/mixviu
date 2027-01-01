@@ -1423,6 +1423,7 @@ impl SceneView {
         }
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        let sense = Cell::sense(route.map_or(&**node, |(_, list, _)| list));
         let row_target = row_context.map(|(list, _, item)| {
             Cell::id(
                 ui,
@@ -1898,7 +1899,7 @@ impl SceneView {
                         } else { None };
                         // Register the viewport below its children but above the
                         // enclosing row, without creating an extra tab stop.
-                        let shield = nested.as_ref().map(|_| {
+                        let shield = (nested.is_some() || data.shield).then(|| {
                             let target = ui.make_persistent_id(("viewport", list_id, self.cell_scope));
                             Cell::reserve(ui, target, Sense::click() - Sense::focusable_noninteractive())
                         });
@@ -2024,8 +2025,10 @@ impl SceneView {
                             return;
                         }
                         let is_list_row = row_target.is_some();
-                        let list_row_hit = row_target.filter(|_| has_button(node, nodes, 0))
-                            .map(|target| Cell::reserve(ui, target, Sense::click()));
+                        let reserve = (is_list_row || node.ports.contains_key("on_click"))
+                            && needs_reservation(node, nodes, is_list_row, 0);
+                        let target = row_target.or_else(|| reserve.then(|| ui.make_persistent_id("list-parent")));
+                        let list_row_hit = target.filter(|_| reserve).map(|target| Cell::reserve(ui, target, sense));
                         let has_row_button = list_row_hit.is_some();
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
@@ -2427,7 +2430,7 @@ impl SceneView {
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = if let Some(target) = row_target {
+                            let hit = if let Some(target) = target {
                                 // The node scope owns min_height. Its padded
                                 // content can be shorter than the reported row.
                                 let mut rect = response.rect;
@@ -2435,9 +2438,9 @@ impl SceneView {
                                     rect.max.y = rect.bottom().max(ui.min_rect().bottom());
                                 }
                                 let cell = Cell { rect, clip: ui.clip_rect() };
-                                cell.interact(ui, target, list_row_hit)
+                                cell.interact(ui, target, list_row_hit, sense)
                             } else {
-                                ui.interact(response.rect, response.id.with("click"), Sense::click())
+                                ui.interact(response.rect, response.id.with("click"), sense)
                             };
                             if (hit.hovered() || has_row_button && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
@@ -2513,7 +2516,7 @@ impl SceneView {
                 rect: response.rect,
                 clip: ui.clip_rect(),
             };
-            let hit = cell.interact(ui, target, None);
+            let hit = cell.interact(ui, target, None, sense);
             activate(ui, &self.tree.name, &hit, response.rect, events);
             row_hit = Some(hit);
         }
@@ -4709,12 +4712,18 @@ mod scene_button_tests {
     }
 }
 
-fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
+fn needs_reservation(
+    node: &Node,
+    nodes: &BTreeMap<String, Node>,
+    buttons: bool,
+    depth: usize,
+) -> bool {
     depth < 128
-        && (matches!(node.family.as_str(), "button" | "list")
+        && (node.family == "list"
+            || buttons && node.family == "button"
             || children(node)
                 .filter_map(|child| nodes.get(child))
-                .any(|child| has_button(child, nodes, depth + 1)))
+                .any(|child| needs_reservation(child, nodes, buttons, depth + 1)))
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {

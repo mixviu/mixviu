@@ -126,10 +126,10 @@ EXTRA
             };
             draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
             draw(&mut view, vec![press(true)]);
-            assert_eq!(
-                draw(&mut view, vec![press(false)]).1[0].body["item"]["id"],
-                "Alpha"
-            );
+            let clicked = draw(&mut view, vec![press(false)]).1;
+            assert_eq!(clicked.len(), 1);
+            assert_eq!(clicked[0].command, expected_command(button));
+            assert_eq!(clicked[0].body["item"]["id"], "Alpha");
             draw(&mut view, vec![press(true)]);
             view.apply_model(model(&["Delta", "Beta"])).unwrap();
             let release = draw(&mut view, vec![press(false)]).1;
@@ -196,6 +196,14 @@ EXTRA
     assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
 }
 
+fn expected_command(button: egui::PointerButton) -> &'static str {
+    match button {
+        egui::PointerButton::Primary => "pick",
+        egui::PointerButton::Secondary => "menu",
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn reserved_row_clips_both_buttons() {
     let source = r#"---
@@ -243,6 +251,7 @@ child: {widget:button, label:Go, on_click:child}
             draw(&mut view, vec![click(true)]);
             let result = draw(&mut view, vec![click(false)]);
             if let Some(event) = result.first() {
+                assert_eq!(event.command, expected_command(button));
                 assert_eq!(event.body["item"]["id"], "one");
                 assert_eq!(event.body["node"], "root");
             }
@@ -320,9 +329,6 @@ tile: {widget:LEAF}
         draw(vec![]);
         draw(vec![key(egui::Key::Tab)]);
         let (pos, _) = draw(vec![]);
-        // Tab from the enclosing row to its inner item.
-        draw(vec![key(egui::Key::Tab)]);
-        draw(vec![]);
         let enter = draw(vec![key(egui::Key::Enter)]).1;
         let click = |pressed| egui::Event::PointerButton {
             pos,
