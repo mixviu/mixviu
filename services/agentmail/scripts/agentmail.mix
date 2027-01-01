@@ -172,7 +172,7 @@ fn settle_submission($address,$box,$id,$force = false)
     later(max(1,$p.next - time()),"submission/" .. $id,$address)
     return nil
   end
-  if not $p.fault and not $R.overdue_attempt($p,time()) then
+  if $R.repeats($p,time()) then
     -- Saved before the create leaves, so that the quiet minute holds after a crash.
     $S.a[$address].unconfirmed[$id].tried = time()
     save()
@@ -200,7 +200,9 @@ fn dispatch_mail($address,$box,$id,$b,$dest)
   $p = merge($S.a[$address].unconfirmed[$id],{email:$draft.email,at:time()})
   $S.a[$address].unconfirmed[$id] = $p
   save()
-  return finish_mail($address,$box,$id,$M.submit_mail($box,$p),false)
+  $r = $M.submit_mail($box,$p)
+  if $r.pending then $S.a[$address].unconfirmed[$id].tried = time() end
+  return finish_mail($address,$box,$id,$r,false)
 end
 
 fn outcome($address, $op, $deadline = nil)

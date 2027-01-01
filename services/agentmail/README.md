@@ -201,7 +201,9 @@ and text is refused within the same turn.
 Agentmail saves one submission key and the draft ID before asking maild
 to send. If the answer is lost, it repeats the same request once if time
 allows, then at increasing intervals for up to 15 minutes. Maild returns
-the first receipt for that key. A key conflict stops repeats.
+the first receipt for that key. A key conflict stops repeats. So does a
+refused repeat: the first request may still be under way, so agentmail asks
+a minute later, as below, before it reports the refusal.
 `PENDING` means confirmation is still outstanding. `UNCONFIRMED` means
 the action ran out of time. In either case leave the retries to agentmail.
 

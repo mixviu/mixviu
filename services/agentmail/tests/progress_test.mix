@@ -233,8 +233,8 @@ for $case in ["after","before","offline","conflict"]
   check("growing pauses and identical create",$p.next == 131 and deep_eq($creates[2],$creates[0]))
   $mode = "unreachable"
   $why = ""
-  $last = $R.deferred($p,{},995)
-  check("a quiet minute before the last question",$last.next == 1055 and $R.deferred($p,{},850).next == 890 and $R.deferred($p,{},910).next == 1000)
+  $last = $R.deferred(merge($p,{tried:995}),{},995)
+  check("a quiet minute before the last question",$last.next == 1055 and $R.deferred($p,{},850).next == 890 and $R.deferred(merge($p,{tried:910}),{},910).next == 1000)
   $before = $submissions
   check("nothing is decided or sent in that minute",$M.settle_mail($box,$last,1001).pending and $submissions == $before)
   try $M.settle_mail($box,$p,1000) catch $msg_text $why = $msg_text end
@@ -270,7 +270,18 @@ for $case in ["denied","busy","refused"]
   $p = {email:"draft-1",key:"k",at:100}
   $first = $M.submit_mail($box,$p)
   $later = $M.settle_mail($box,$p,200)
-  check("a repeat: " .. $case,$submissions == 3 and ($first.pending == true) == ($case != "refused") and ($later.pending == true) == ($case != "refused"))
+  check("a repeat: " .. $case,$submissions == 3 and $first.pending == true and $later.pending == true and ($first.refusal != nil) == ($case == "refused"))
+end
+-- The refusal stops the repeats. A minute later the question decides.
+for $found in [true,false]
+  $receipt = $found
+  $removed = false
+  $p = $R.deferred({email:"draft-1",key:"k",at:100,tried:110},$first,110)
+  check("a refused repeat asks after a minute",$p.next == 170 and not $R.repeats($p,120))
+  check("and sends nothing before",$M.settle_mail($box,$p,150).pending and $R.deferred($p,{pending:true},150).next == 170 and $submissions == 3)
+  $r = $M.settle_mail($box,$p,170)
+  check("the first create counts if it came through",$submissions == 3 and ($r.key == "mail:draft-1") == $found and $removed != $found)
+  if not $found then check("else the refusal stands",$r.refused == "forbiddenFrom" and $r.removed) end
 end
 $submissions = 1
 $mode = "denied"

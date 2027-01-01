@@ -781,6 +781,9 @@ fn overdue_attempt($attempt,$now) = $attempt.email != nil and $now >= $attempt.a
 -- A create that maild still works on must not be taken for one that never came.
 fn settling($attempt,$now) = $now < ($attempt.tried ?? 0) + 60
 
+-- After a refused repeat, a conflict or 15 minutes only the question is left.
+fn repeats($attempt,$now) = not $attempt.fault and $attempt.refusal == nil and not overdue_attempt($attempt,$now)
+
 fn submission_due($a,$attempt,$now)
   return $a.paused != "asked" and ($attempt.email == nil or $now >= ($attempt.next ?? 0))
 end
@@ -788,13 +791,13 @@ end
 fn deferred($attempt,$result,$now)
   $attempt.delay = min(300,($attempt.delay ?? 5) * 2)
   $attempt.fault = $attempt.fault or $result.fault
-  $end = $attempt.at + 900
+  $attempt.refusal = $attempt.refusal ?? $result.refusal
   $attempt.next = $now + $attempt.delay
-  if $now < $end then
-    $attempt.tried = $now
-    -- The question after the end comes a quiet minute after the last create.
-    if $attempt.fault or $attempt.next > $end - 60 then $attempt.next = max($end,$now + 60) end
-  end
+  -- The question comes a quiet minute after the last create.
+  $ask = ($attempt.tried ?? $attempt.at) + 60
+  $end = $attempt.at + 900
+  if $attempt.refusal == nil then $ask = max($ask,$end) end
+  if $now < $ask and ($attempt.fault or $attempt.refusal != nil or $attempt.next > $end - 60) then $attempt.next = $ask end
   return $attempt
 end
 

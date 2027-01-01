@@ -793,9 +793,9 @@ fn draft_mail($box,$b,$dest)
   return {email:$id}
 end
 
--- maild looks at the key before it refuses a create, so a refusal settles a
--- repeat too. An error of the whole call comes before that look: on a repeat
--- it says nothing about the earlier create, whose answer was lost.
+-- Only a receipt settles a repeat at once. A refusal says that maild had not
+-- accepted the earlier create when it looked; that one may still be under way.
+-- An error of the whole call says nothing about it at all.
 fn submit_once($box,$attempt,$minimum,$repeat)
   $create = {emailId:$attempt.email}
   $create["https://mixviu.ai/jmap/mail:key"] = $attempt.key
@@ -811,6 +811,7 @@ fn submit_once($box,$attempt,$minimum,$repeat)
   if contains(["serverFail","invalidResponse","alreadyExists"],$no.refused) then
     return {pending:true,why:$no.why,fault:$no.refused == "alreadyExists"}
   end
+  if $repeat then return {pending:true,why:$no.why,refusal:$no} end
   return $no
 end
 
@@ -830,10 +831,8 @@ fn has_submission($box,$email)
 end
 
 fn settle_mail($box,$attempt,$now)
-  if not $R.overdue_attempt($attempt,$now) then
-    if $attempt.fault then return {pending:true,fault:true} end
-    return submit_once($box,$attempt,0,true)
-  end
+  if $R.repeats($attempt,$now) then return submit_once($box,$attempt,0,true) end
+  if $attempt.refusal == nil and not $R.overdue_attempt($attempt,$now) then return {pending:true} end
   if $R.settling($attempt,$now) then return {pending:true} end
   -- A move to Sent between the query and destroy invalidates the destroy.
   $state = method($box,"Email/get",{ids:[]}).state
@@ -842,5 +841,5 @@ fn settle_mail($box,$attempt,$now)
   discard_draft($box,$attempt.email,$state)
   -- Acceptance commits before filing. Check again with the draft gone.
   if has_submission($box,$attempt.email) then return {key:"mail:" .. $attempt.email} end
-  return {refused:"notSent",why:"EmailSubmission/query: notSent",removed:true}
+  return merge($attempt.refusal ?? {refused:"notSent",why:"EmailSubmission/query: notSent"},{removed:true})
 end
