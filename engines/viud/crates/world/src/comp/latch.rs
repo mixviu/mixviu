@@ -67,9 +67,9 @@ pub fn blocks_window_focus(lp: &Loop) -> bool {
     candidate(lp).is_some()
 }
 
-/// Activate the receiver without raising it. The releasing owner sets focus.
+/// The releasing panel sets focus. Only activate the confirmed receiver.
 pub fn fallback(lp: &mut Loop) -> Option<WlSurface> {
-    super::focus_return::pick(lp)
+    super::focus_return::panel_return(lp)
 }
 
 /// One loop pass (beside `session_lock::service`): latch, hold or release.
@@ -98,9 +98,7 @@ pub fn service(lp: &mut Loop) {
             }
         }
         None if was.is_some() && !super::session_lock::active(lp) => {
-            let back = fallback(lp);
-            lp.state
-                .focus_keyboard_guarded(&keyboard, back, SERIAL_COUNTER.next_serial());
+            super::focus_return::give_back(lp, None);
         }
         None => {}
     }

@@ -5,7 +5,9 @@ use dispatcher::wire::trait_::{surface_event::SurfaceHandle, wire_trait::WireTra
 use smithay::desktop::{PopupKeyboardGrab, Window};
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
 use smithay::utils::SERIAL_COUNTER;
+use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::input_method::InputMethodSeat as _;
+use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
 use surfaces::{SurfaceId, SurfaceRole};
 
 use super::CompState;
@@ -17,11 +19,23 @@ pub(super) struct Return {
     // Keep the lender while a menu, popup, layer or lock owns the keyboard.
     lender: Option<SurfaceId>,
     pending: Option<Loss>,
+    panel_return: Option<Pick>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Loss {
     parent: Option<(SurfaceId, u64)>,
+}
+
+impl Loss {
+    fn of(comp: &CompState, id: SurfaceId) -> Self {
+        let parent = comp.registry.placement_chain(id).get(1).and_then(|&id| {
+            comp.registry
+                .get(id)
+                .map(|record| (id, record.generation()))
+        });
+        Self { parent }
+    }
 }
 
 impl CompState {
@@ -45,13 +59,9 @@ impl CompState {
         {
             return;
         }
-        let parent = self.registry.placement_chain(id).get(1).and_then(|&id| {
-            self.registry
-                .get(id)
-                .map(|record| (id, record.generation()))
-        });
         self.focus_return.lender = None;
-        self.focus_return.pending = Some(Loss { parent });
+        self.focus_return.panel_return = None;
+        self.focus_return.pending = Some(Loss::of(self, id));
         if self.focused == Some(id) {
             self.focused = None;
             let _ = self.registry.set_focused(id, false);
@@ -66,29 +76,46 @@ fn shown(comp: &CompState, id: SurfaceId) -> bool {
     })
 }
 
-/// A subsurface may have no registry row. Its live root must still be
-/// shown. A panel which lent its keyboard to the lock retains its own return.
-pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
+/// An unregistered subsurface follows its root. A known unmapped one
+/// cannot receive the keyboard even when the root is still shown.
+fn root_of(comp: &CompState, surface: &WlSurface) -> Option<(SurfaceId, WlSurface)> {
     if !surface.is_alive() {
-        return false;
+        return None;
     }
-    let comp = &lp.inner.comp;
     let mut root = surface.clone();
-    while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+    while let Some(parent) = get_parent(&root) {
         if comp
             .id_for_surface(&root)
             .is_some_and(|id| comp.registry.get(id).is_none_or(|r| !r.mapped()))
         {
-            return false;
+            return None;
         }
         root = parent;
     }
-    comp.id_for_surface(&root).is_some_and(|id| {
-        shown(comp, id)
-            || comp.registry.get(id).is_some_and(|r| {
-                r.role() == SurfaceRole::Layer && r.mapped() && !super::panels::concealed(&root)
-            })
-    })
+    Some((comp.id_for_surface(&root)?, root))
+}
+
+/// A panel can retain its on-demand focus. Exclusive layers must win
+/// the live latch arbitration, even when their surface is still mapped.
+pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
+    let comp = &lp.inner.comp;
+    let Some((id, root)) = root_of(comp, surface) else {
+        return false;
+    };
+    shown(comp, id)
+        || comp.registry.get(id).is_some_and(|r| {
+            r.role() == SurfaceRole::Layer
+                && r.mapped()
+                && !super::panels::concealed(&root)
+                && with_states(&root, |states| {
+                    states
+                        .cached_state
+                        .get::<LayerSurfaceCachedState>()
+                        .current()
+                        .keyboard_interactivity
+                        == KeyboardInteractivity::OnDemand
+                })
+        })
 }
 
 fn under_pointer(lp: &Loop) -> Option<SurfaceId> {
@@ -108,11 +135,33 @@ fn under_pointer(lp: &Loop) -> Option<SurfaceId> {
     id(hit.window()?)
 }
 
+#[derive(Debug)]
+struct Pick(Option<(Window, WlSurface)>);
+
+impl Pick {
+    fn surface(&self) -> Option<WlSurface> {
+        self.0.as_ref().map(|(_, surface)| surface.clone())
+    }
+
+    fn confirm(self, lp: &mut Loop) {
+        let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+            return;
+        };
+        if keyboard.current_focus() == self.surface() {
+            lp.inner
+                .set_activated_exclusive(self.0.as_ref().map(|(window, _)| window));
+            lp.inner.comp.focus_return.pending = None;
+        }
+    }
+}
+
 /// Resolve the surface *inside* the search: X11 association can lag mapping.
-pub(super) fn pick(lp: &mut Loop) -> Option<WlSurface> {
-    let loss = lp.inner.comp.focus_return.pending.take();
+fn pick(lp: &Loop) -> Pick {
     let comp = &lp.inner.comp;
-    let parent = loss
+    let parent = comp
+        .focus_return
+        .pending
+        .as_ref()
         .and_then(|loss| loss.parent)
         .and_then(|(id, generation)| {
             (comp.registry.get(id)?.generation() == generation).then_some(id)
@@ -136,21 +185,66 @@ pub(super) fn pick(lp: &mut Loop) -> Option<WlSurface> {
             let surface = protocols::window::ident::surface(&window)?;
             surface.is_alive().then_some((window, surface))
         });
-    lp.inner
-        .set_activated_exclusive(target.as_ref().map(|(window, _)| window));
-    target.map(|(_, surface)| surface)
+    Pick(target)
+}
+
+/// A panel installs the returned focus itself. Confirm it on the next pass.
+pub(super) fn panel_return(lp: &mut Loop) -> Option<WlSurface> {
+    let target = pick(lp);
+    let surface = target.surface();
+    lp.inner.comp.focus_return.panel_return = Some(target);
+    surface
+}
+
+/// A live prior window can have lost workspace visibility without unmapping.
+/// Prefer an existing loss, whose parent was saved before teardown.
+pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
+    let comp = &mut lp.inner.comp;
+    if comp.focus_return.pending.is_none() {
+        let loss = prior
+            .as_ref()
+            .and_then(|surface| root_of(comp, surface))
+            .filter(|(id, _)| {
+                comp.registry
+                    .get(*id)
+                    .is_some_and(|r| r.role().managed_toplevel())
+            })
+            .map(|(id, _)| Loss::of(comp, id));
+        comp.focus_return.pending = Some(loss.unwrap_or_default());
+    }
+    if guarded(lp) {
+        return;
+    }
+    install(lp);
+}
+
+fn guarded(lp: &mut Loop) -> bool {
+    lp.inner.comp.window_menu.is_some()
+        || lp.inner.comp.region.suspended()
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+        || lp.state.in_popup_grab()
+}
+
+fn install(lp: &mut Loop) {
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return;
+    };
+    let target = pick(lp);
+    lp.state
+        .focus_keyboard_guarded(&keyboard, target.surface(), SERIAL_COUNTER.next_serial());
+    target.confirm(lp);
 }
 
 /// Run after lock and latch arbitration. A newer focus (including a launch
 /// mapped in the same dispatch) wins even before its registry event drains.
 pub(super) fn service(lp: &mut Loop) {
+    if let Some(target) = lp.inner.comp.focus_return.panel_return.take() {
+        target.confirm(lp);
+    }
     if lp.inner.comp.focus_return.pending.is_none()
         || super::session_lock::active(lp)
         || super::latch::active(lp)
-        || lp.inner.comp.window_menu.is_some()
-        || lp.inner.comp.region.suspended()
-        || lp.state.seat.seat.input_method().keyboard_grabbed()
-        || lp.state.in_popup_grab()
+        || guarded(lp)
     {
         return;
     }
@@ -186,7 +280,5 @@ pub(super) fn service(lp: &mut Loop) {
         }
         return;
     }
-    let target = pick(lp);
-    lp.state
-        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+    install(lp);
 }

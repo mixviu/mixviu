@@ -38,6 +38,7 @@ pub struct LockPolicy {
     seen: Phase,
     /// The keyboard focus at lock entry, restored at unlock.
     prior_focus: Option<WlSurface>,
+    prior_latched: bool,
 }
 
 thread_local! {
@@ -121,6 +122,8 @@ fn enter(lp: &mut Loop) {
     // The seats were released when the lock was accepted (the dispatcher kept
     // the keyboard's focus from then); release them again in case.
     lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
+    lp.inner.comp.lock.prior_latched = lp.state.exclusive_latch.is_some()
+        && lp.state.exclusive_latch == lp.inner.comp.lock.prior_focus;
     lp.state.release_seats(time);
     // The lock tears down what the unlocked session had open.
     dismiss_popups(lp);
@@ -161,15 +164,16 @@ fn leave(lp: &mut Loop) {
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
-    let focus = prior.and_then(|surface| {
-        if super::focus_return::can_restore(lp, &surface) {
-            Some(surface)
-        } else {
-            super::focus_return::pick(lp)
-        }
-    });
+    // A prior latch that did not win above has relinquished the keyboard,
+    // even if the layer now accepts on-demand focus.
+    if let Some(surface) = &prior
+        && (lp.inner.comp.lock.prior_latched || !super::focus_return::can_restore(lp, surface))
+    {
+        super::focus_return::give_back(lp, prior);
+        return;
+    }
     lp.state
-        .focus_keyboard_guarded(&keyboard, focus, SERIAL_COUNTER.next_serial());
+        .focus_keyboard_guarded(&keyboard, prior, SERIAL_COUNTER.next_serial());
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
