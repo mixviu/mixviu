@@ -65,3 +65,16 @@ equal(chat_owner_command("email.chat.open",{key:$chat}).rc,0)
 equal(chat_owner_command("email.chat.open",{id:$group.id}).body.chatId,$group.id)
 $wire_sessions.one={account:"server",raw:{}}
 equal(wire_start("email.open",{key:$chat}).body.error_code,"DISABLED")
+
+-- Make room in the queue. This test has no job host, so an admitted request
+-- reports SERVER. A raw ID that becomes a chat alias while waiting is refused.
+$wire_waiting=[]
+$wire_sessions.one=$session
+$wire_data.one.chat_ids={}
+equal(wire_start("email.get",{id:"same"},$call).rc,0)
+equal(wire_start("email.get",{key:$mail},$call).rc,0)
+$wire_data.one.chat_ids.same=true
+$wire_running={}
+$start=len($receipts)-2
+wire_pump()
+equal(map(filter(slice($receipts,$start),fn($r)=$r.step=="finish"),fn($r)=$r.answer.body.error_code),["CHAT_TARGET","SERVER"])

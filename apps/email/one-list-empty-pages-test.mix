@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$scene=require("one-list-scene.mix")
+$wire_sessions.one=one_list_offer($session)
+$first=one_list_fixture("server","mail",$group)
+
+for $side in ["past","ahead"]
+  $list=$first
+  $list.past.cursor=nil
+  $list[$side]={rows:[],total:0,cursor:"0",filtered:true}
+  wire_start("email.list",{mailbox:"in"},nil,"list")
+  finish_job(last_job(),$one.project($list,[]))
+  $page={accountId:"server",now:$first.now,states:$first.states}
+  for $i=1 to 20
+    $pending=last_job()
+    equal([$pending.args.item_side,$pending.args.cursor],[$side,to_string($i-1)])
+    $page[$side]={rows:[],cursor:to_string($i),filtered:true}
+    finish_job($pending,$one.project($page,[]))
+  end
+  equal(last_job(),nil)
+  equal($wire_data.one.one_list[$side].cursor,"20")
+  $action=$side.."-more"
+  $shown=$scene.display_rows($rows,$wire_data.one)
+  equal(any($shown,fn($row)=$row.action==$action),true)
+  table_event({event:"action",id:$action})
+  equal(last_job().args.cursor,"20")
+  $page[$side]={rows:[],cursor:"21",filtered:true}
+  finish_job(last_job(),$one.project($page,[]))
+  equal(last_job().args.cursor,"21")
+  $page[$side]={rows:[$first[$side].rows[-1]],cursor:nil}
+  finish_job(last_job(),$one.project($page,[]))
+  equal([len($wire_data.one.one_list[$side].rows),$wire_data.one.one_empty_pages[$side]],[1,0])
+  equal(last_job(),nil)
+end

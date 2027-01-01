@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
+include "items-fixture.mix"
+$page=require("one-list-page.mix")
+fn equal($a,$b)
+  if not deep_eq($a,$b) then raise("TEST",json_encode({actual:$a,expected:$b})) end
+end
+$before=one_list_fixture("server","mail",{id:"chat"})
+$fresh=merge($before,{states:{Email:"next"}})
+$delta={removed:{waiting:true,mail:true},patches:{waiting:{title:"Draft changed"}}}
+$next=$page.refresh($before,$fresh,$delta,true)
+equal($next.ahead.rows[0],$fresh.ahead.rows[0])
+equal(any($next.past.rows,fn($row)=$row.id=="mail"),false)
+-- An incomplete first page leaves the held send beyond its frontier.
+$held=$before.ahead.rows[0]
+$before.ahead.rows=[$before.ahead.rows[1],merge($held,{at:$before.now+7200000})]
+$fresh.ahead={rows:[$before.ahead.rows[0]],cursor:"later",total:2}
+$next=$page.refresh($before,$fresh,$delta,true)
+equal($next.ahead.rows[-1].held.id,"submission-1")

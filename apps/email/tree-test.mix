@@ -140,3 +140,19 @@ equal([$config_save_allowed,$tree_open],[true,[]],"an older file starts folded")
 load_saved({"a":true,"a/calendars":false})
 equal($tree_open,["a"],"a newer one opens what was open")
 print("email tree: folded start, highlight, saved rows and address to inbox pass")
+for $bad in [
+  {ui:{people_seen:[]},cache:{}},
+  {ui:{group_modes:"wrong"},cache:{}},
+  {ui:{},cache:{contacts_home:{id:"a"}}}
+]
+  $config_save_allowed=true
+  $before=[$people_seen,$group_modes,$mail_settings,$active]
+  try
+    write_file($config_path,json_encode(merge({schema_version:2},$bad)))
+    config_load()
+    equal([$config_save_allowed,$people_seen,$group_modes,$mail_settings,$active],
+      concat([false],$before),"invalid saved display state keeps defaults")
+  finally
+    remove($config_path)
+  end
+end

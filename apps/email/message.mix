@@ -15,8 +15,8 @@ $message_addresses=require("addresses.mix")
 $message_suggest=require("suggest.mix")
 $message_reasons=require("chat-reason.mix")
 
-fn message_key($account)
-  return json_encode([$account,if $mode=="group" then $group_shown else ($wire_data[$account] ?? {}).person end])
+fn message_key($account,$view_mode=nil)
+  return json_encode([$account,if ($view_mode ?? $mode)=="group" then $group_shown else ($wire_data[$account] ?? {}).person end])
 end
 fn message_keep()
   global $message_drafts
@@ -38,12 +38,16 @@ fn message_restore($account,$defer=false)
     else message_check() end
   end
 end
+fn message_own_addresses($entry)
+  return map(concat([$entry.user ?? "",$entry.email ?? ""],map($entry.identities ?? [],fn($i)=$i.address ?? "")),fn($address)=lower($address))
+end
 fn message_mine($entry,$mail)
-  $own=concat([$entry.user ?? $entry.email ?? ""],map($entry.identities ?? [],fn($i)=$i.address))
-  return any($mail.from ?? [],fn($from)=any($own,fn($email)=$email!="" and lower($email)==lower($from.email ?? "")))
+  $own=message_own_addresses($entry)
+  return any($mail.from ?? [],fn($from)=($from.email ?? "")!="" and contains($own,lower($from.email)))
 end
 fn message_peer($entry,$mail)
-  $list=if message_mine($entry,$mail) then $mail.to else $mail.from end
+  $own=message_own_addresses($entry)
+  $list=if message_mine($entry,$mail) then filter($mail.to ?? [],fn($to)=not contains($own,lower($to.email ?? ""))) else $mail.from end
   return (($list ?? [])[0] ?? {}).email ?? ""
 end
 fn message_contact_choices($entry,$mail)
@@ -82,29 +86,32 @@ fn message_new($args,$defer=false)
   if type($to)!="string" or byte_length($to)>4096 or type($args.subject ?? "")!="string" or byte_length($args.subject ?? "")>4096 or type($args.text ?? "")!="string" or byte_length($args.text ?? "")>65536 then
     return wire_refuse("INVALID_ARGUMENT","Check the addresses, subject and text.")
   end
-  if $mode!="group" or $group==nil then $mode="mail" end
+  $view_mode=if $mode=="group" and $group!=nil then "group" else "mail" end
+  $key=message_key($active,$view_mode)
+  $existing=(if ($chat_state.form ?? {}).key==$key then $chat_state.form else $message_drafts[$key] end) ?? {}
+  if $existing.busy then return wire_refuse("BUSY","Sending…") end
+  $reuse=$existing.key==$key and ($group==nil or $existing.group==$group.key) and $args.to==nil and $args.subject==nil and $args.text==nil
+  $draft=$existing.key==$key and (($existing.text ?? "")!="" or ($existing.topic ?? "")!="" or len(keys($existing.attempt ?? {}))>0)
+  if $draft and not $reuse and not (($group==nil or $group.key==$existing.group) and $to==$existing.to and $args.subject==nil and $args.text==nil) then
+    return wire_refuse("BUSY","Finish the open message first.")
+  end
+  $mode=$view_mode
   $pane="reader"
   $wire_open_targets=delete($wire_open_targets,$active)
   $mail_selection=[];$mail_focus=nil;$mail_everything=false
   selection_cancel($active)
-  $key=message_key($active)
   if ($chat_state.form ?? {}).key!=$key then
     chat_owner_close()
     message_restore($active,$defer)
   end
-  $old=$chat_state.form ?? {}
-  if $old.busy then return wire_refuse("BUSY","Sending…") end
-  if $old.key==$key and ($group==nil or $old.group==$group.key) and $args.to==nil and $args.subject==nil and $args.text==nil then
+  if $reuse then
     if $way!=nil then message_way($way) end
-    if not $defer and $old.deferred then message_check() end
+    if not $defer and ($chat_state.form ?? {}).deferred then message_check() end
     return {rc:0,body:{accepted:true}}
   end
-  if $old.key==$key and (($old.text ?? "")!="" or ($old.topic ?? "")!="" or len(keys($old.attempt ?? {}))>0) then
-    if $to==$old.to and $args.subject==nil and $args.text==nil then
-      if $way!=nil then message_way($way) end
-      return {rc:0,body:{accepted:true}}
-    end
-    return wire_refuse("BUSY","Finish the open message first.")
+  if $draft then
+    if $way!=nil then message_way($way) end
+    return {rc:0,body:{accepted:true}}
   end
   chat_owner_update({kind:"new",account:$active,to:$to,topic:$args.subject ?? ""})
   chat_owner_session($active)
