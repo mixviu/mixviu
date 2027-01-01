@@ -11,7 +11,7 @@ nh: {"align":"center","children":["nh_t","nh_fill","nh_filter","nh_clear"],"gap"
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","widget":"text"}
 nh_fill: {"widget":"spacer"}
 nh_filter: {widget:"row",align:"center",justify:"center",background:"= if $model.only_open then 'panel.selected' else 'panel.raised' end",hover:"panel.hover",children:["nh_filter_t"],height:"design.notes_header_height",hidden:"= $model.open == 0",on_click:"notes_toggle",padding:"design.menu_row_padding_x"}
-nh_filter_t: {widget:"text",color:"= if $model.only_open then 'panel.selected-foreground' else 'panel.foreground' end",size:12,text:"= $model.filter_label"}
+nh_filter_t: {widget:"text",color:"= if $model.only_open then 'panel.selected-foreground' else 'panel.foreground' end",size:"design.notes_pager_label",text:"= $model.filter_label"}
 nh_clear: {"align":"center","background":"panel.raised","children":["nh_clear_t"],"height":"design.notes_header_height","hover":"panel.hover","justify":"center","on_click":"notes_clear","context_menu":[{"label":"Clear all","id":"notes_clear"}],"padding":"design.menu_row_padding_x","widget":"row"}
 nh_clear_t: {"color":"panel.foreground","size":12,"text":"Clear all","widget":"text"}
 n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"note_body","scroll":false,"row":"n_row","row_fit":true,"rows":"= $model.rows","widget":"list"}
