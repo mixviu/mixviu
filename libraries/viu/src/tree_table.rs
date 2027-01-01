@@ -323,19 +323,36 @@ mod focus_ring_tests {
                     },
                     |ui| {
                         edge = ui.available_rect_before_wrap().right();
-                        crate::settings_browser::sidebar_section(ui, "items", false, Some("Items"), |ui| {
-                            ui.label("Filter");
-                            draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
-                        });
+                        crate::settings_browser::sidebar_section(
+                            ui,
+                            "items",
+                            false,
+                            Some("Items"),
+                            |ui| {
+                                ui.label("Filter");
+                                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                            },
+                        );
                     },
                 );
                 output.textures_delta.clear();
                 if pass == 3 {
-                    let right = output.shapes.iter().filter_map(|s| match &s.shape {
-                        egui::Shape::Rect(r) if r.rect.height() > r.rect.width() && r.rect.width() > 0. => Some(r.rect.right()),
-                        _ => None,
-                    }).fold(0.0, f32::max);
-                    assert!((edge - right).abs() <= 0.5, "saved {saved} edge {edge} bar {right}");
+                    let right = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.height() > r.rect.width() && r.rect.width() > 0. =>
+                            {
+                                Some(r.rect.right())
+                            }
+                            _ => None,
+                        })
+                        .fold(0.0, f32::max);
+                    assert!(
+                        (edge - right).abs() <= 0.5,
+                        "saved {saved} edge {edge} bar {right}"
+                    );
                 }
             }
         }
@@ -683,7 +700,12 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
         widget.properties = table["properties"].clone();
         let value = &table["initial"];
         let ctx = egui::Context::default();
-        for text_scale in [1.0, 1.5, 2.0] {
+        let scales: &[f64] = if app == "bustap" {
+            &[0.5, 1.0, 1.5, 2.0, 3.0]
+        } else {
+            &[1.0, 1.5, 2.0]
+        };
+        for &text_scale in scales {
             let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
                 text_scale,
                 ..Default::default()
@@ -702,12 +724,10 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             output.textures_delta.clear();
             let columns = value["columns"].as_array().unwrap();
             let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
-            if app == "bustap" {
-                eprintln!("scale {text_scale}, command {:?}, kind {:?}, outcome {:?}", rect(&columns[4]), rect(&columns[5]), rect(&columns[7]));
-            }
-            if text_scale == 1.0 && app == "monitor" {
-                // Header rectangles recorded at the default widths on 801db8129.
-                let baseline: &[(f32, f32)] = &[
+            if text_scale == 1.0 {
+                // Default header rectangles, including the measured vocabulary.
+                let baseline: &[(f32, f32)] = if app == "monitor" {
+                    &[
                         (0., 240.),
                         (248., 318.),
                         (326., 426.),
@@ -715,7 +735,21 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                         (512., 602.),
                         (610., 700.),
                         (708., 974.),
-                ];
+                    ]
+                } else {
+                    &[
+                        (0., 112.),
+                        (120., 196.),
+                        (204., 304.),
+                        (312., 412.),
+                        (420., 768.),
+                        (776., 846.),
+                        (854., 894.),
+                        (902., 1028.),
+                        (1036., 1096.),
+                        (1104., 1174.),
+                    ]
+                };
                 assert_eq!(columns.len(), baseline.len());
                 for (column, &(left, right)) in columns.iter().zip(baseline) {
                     let bounds = rect(column);
@@ -2422,7 +2456,11 @@ fn draw_grid(
         // The table normally compresses even fixed columns below their minimum
         // in a narrow pane. Fit the other columns in the space the words leave.
         let mut fitted = datatable::column_widths(&sizes, &state, available, gap);
-        if sizes.iter().zip(&fitted).any(|(c, w)| matches!(c.width, Width::Fixed(size) if size > *w)) {
+        if sizes
+            .iter()
+            .zip(&fitted)
+            .any(|(c, w)| matches!(c.width, Width::Fixed(size) if size > *w))
+        {
             let mut room = available;
             let mut flexible = Vec::new();
             for column in &sizes {

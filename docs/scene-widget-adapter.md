@@ -121,6 +121,11 @@ The Dopus comparison extends the same dispatch with virtual `tree-table`,
 remain in the application controller. Native controls emit typed intents and
 expose current subwidget geometry for Bus input automation.
 
+For a grid column with a closed vocabulary, put the possible strings in
+`samples` and set `fixed_samples: true`. The grid measures the header and
+those words at the current text size, independent of which rows are visible.
+A column with `remainder: true` takes the space left over.
+
 ### Dragging files out of a window
 
 A `tree-table` row can offer local files through `drag_paths`. For example,

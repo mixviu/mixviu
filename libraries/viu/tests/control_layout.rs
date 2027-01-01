@@ -53,7 +53,10 @@ fn volume(ui: &mut Ui, prefix: &str) -> Vec<Rect> {
     buttons(
         ui,
         VOLUME,
-        &["down", "up", "mute"].map(|action| format!("{prefix}_{action}")).each_ref().map(String::as_str),
+        &["down", "up", "mute"]
+            .map(|action| format!("{prefix}_{action}"))
+            .each_ref()
+            .map(String::as_str),
     )
 }
 
@@ -87,13 +90,20 @@ fn wrapped_hint_has_centred_lines_and_pane_insets() {
             },
         );
         out.textures_delta.clear();
-        let text = out.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) => Some(t),
-            _ => None,
-        }).unwrap();
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
         let g = &text.galley;
         let rect = g.rect.translate(text.pos.to_vec2());
-        eprintln!("scale {scale} {pane:?} {rect:?} justify {} inset {inset}", g.job.justify);
+        eprintln!(
+            "scale {scale} {pane:?} {rect:?} justify {} inset {inset}",
+            g.job.justify
+        );
         assert!(g.rows.len() > 1 && !g.job.justify);
         assert_eq!(g.job.halign, egui::Align::Center);
         assert!(rect.center().distance(pane.center()) <= 1.);
@@ -111,21 +121,40 @@ fn selected_document_is_at_least_as_legible_as_its_neighbour() {
             for contrast in design::Contrast::ALL {
                 let ctx = egui::Context::default();
                 let theme = toolkit::Theme::for_context(design::DesignContext {
-                    scheme, mode, contrast, ..Default::default()
+                    scheme,
+                    mode,
+                    contrast,
+                    ..Default::default()
                 });
                 toolkit::install(&ctx, &theme);
                 let mut out = ctx.run_ui(Default::default(), documents);
                 out.textures_delta.clear();
                 let contrast_at = |name: &str| {
-                    let text = out.shapes.iter().find_map(|s| match &s.shape {
-                        Shape::Text(t) if t.galley.text() == name => Some(t),
-                        _ => None,
-                    }).unwrap();
-                    let fill = out.shapes.iter().rev().find_map(|s| match &s.shape {
-                        Shape::Rect(r) if r.rect.contains(text.pos) && r.fill != Color32::TRANSPARENT => Some(r.fill),
-                        _ => None,
-                    }).unwrap();
-                    ratio(from_bytes(text.fallback_color.to_array()), from_bytes(fill.to_array()))
+                    let text = out
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == name => Some(t),
+                            _ => None,
+                        })
+                        .unwrap();
+                    let fill = out
+                        .shapes
+                        .iter()
+                        .rev()
+                        .find_map(|s| match &s.shape {
+                            Shape::Rect(r)
+                                if r.rect.contains(text.pos) && r.fill != Color32::TRANSPARENT =>
+                            {
+                                Some(r.fill)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    ratio(
+                        from_bytes(text.fallback_color.to_array()),
+                        from_bytes(fill.to_array()),
+                    )
                 };
                 let active = contrast_at("Notes");
                 let other = contrast_at("Plan");
@@ -135,7 +164,10 @@ fn selected_document_is_at_least_as_legible_as_its_neighbour() {
             }
         }
     }
-    assert!(minimum >= 7. && weaker == 0, "minimum {minimum}, weaker {weaker}");
+    assert!(
+        minimum >= 7. && weaker == 0,
+        "minimum {minimum}, weaker {weaker}"
+    );
 }
 
 fn faces(draw: impl Fn(&mut Ui) -> Vec<Rect>) -> Vec<Option<u8>> {
@@ -144,12 +176,17 @@ fn faces(draw: impl Fn(&mut Ui) -> Vec<Rect>) -> Vec<Option<u8>> {
     let mut rects = Vec::new();
     let mut out = ctx.run_ui(Default::default(), |ui| rects = draw(ui));
     out.textures_delta.clear();
-    rects.iter().map(|rect| {
-        out.shapes.iter().find_map(|shape| match &shape.shape {
-            Shape::Rect(r) if r.rect == *rect && r.fill != Color32::TRANSPARENT => Some(r.corner_radius.nw),
-            _ => None,
+    rects
+        .iter()
+        .map(|rect| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Rect(r) if r.rect == *rect && r.fill != Color32::TRANSPARENT => {
+                    Some(r.corner_radius.nw)
+                }
+                _ => None,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 #[test]
@@ -162,7 +199,10 @@ fn launcher_fills_only_the_current_choice_at_rest() {
 fn volume_rows_use_one_button_shape() {
     for prefix in ["vo", "vi", "vs"] {
         let radii = faces(|ui| volume(ui, prefix));
-        assert!(radii[0].is_some() && radii.iter().all(|r| *r == radii[0]), "{prefix} {radii:?}");
+        assert!(
+            radii[0].is_some() && radii.iter().all(|r| *r == radii[0]),
+            "{prefix} {radii:?}"
+        );
     }
 }
 
@@ -173,7 +213,12 @@ fn render_control_examples() {
     std::fs::create_dir_all(&dir).unwrap();
     for mode in design::Mode::ALL {
         for scale in [1., 1.5] {
-            for (part, height) in [("hint", 220.), ("tabs", 80.), ("chips", 80.), ("volume", 80.)] {
+            for (part, height) in [
+                ("hint", 220.),
+                ("tabs", 80.),
+                ("chips", 80.),
+                ("volume", 80.),
+            ] {
                 let mut harness = egui_kittest::Harness::builder()
                     .with_size(vec2(340., height))
                     .with_accessibility_check(false)
@@ -182,11 +227,19 @@ fn render_control_examples() {
                     .build_ui(move |ui| match part {
                         "hint" => hint(ui),
                         "tabs" => documents(ui),
-                        "chips" => { chips(ui); }
-                        _ => { volume(ui, "vo"); }
+                        "chips" => {
+                            chips(ui);
+                        }
+                        _ => {
+                            volume(ui, "vo");
+                        }
                     });
                 harness.run_steps(3);
-                harness.render().unwrap().save(dir.join(format!("{part}-{mode:?}-{scale}.png"))).unwrap();
+                harness
+                    .render()
+                    .unwrap()
+                    .save(dir.join(format!("{part}-{mode:?}-{scale}.png")))
+                    .unwrap();
             }
         }
     }

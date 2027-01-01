@@ -40,12 +40,9 @@ fn project($s,$rows=nil)
     if $words[$id]!=nil then
       $column.samples=$words[$id]
       $column.fixed_samples=true
-    elif $id=="command" then
-      $column.remainder=true
-      $column.min_width=144
     else
-      $column.width=$pair[2]
-      $column.min_width={time:96,direction:44,from:50,to:50}[$id] ?? 35
+      $column.min_width={time:96,direction:44,from:50,to:50,command:144}[$id] ?? 35
+      if $id=="command" then $column.remainder=true else $column.width=$pair[2] end
       if contains(["rc","latency","size"],$id) then $column.align="right" end
     end
     push($columns,$column)

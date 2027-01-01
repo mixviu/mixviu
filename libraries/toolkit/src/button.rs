@@ -47,11 +47,7 @@ pub struct Face {
 }
 
 impl Face {
-    fn for_scene(
-        chrome: &Chrome,
-        cell: &ResolvedButtonCell,
-        panel: bool,
-    ) -> Self {
+    fn for_scene(chrome: &Chrome, cell: &ResolvedButtonCell, panel: bool) -> Self {
         use crate::style::colour;
         let style = &chrome.style;
         let radius = if panel {
@@ -65,11 +61,10 @@ impl Face {
             } else {
                 style.hairline_width as f32
             };
-            cell.border
-                .map_or_else(
-                    || Stroke::new(line, chrome.palette.field_border),
-                    |ink| Stroke::new(line, colour(ink)),
-                )
+            cell.border.map_or_else(
+                || Stroke::new(line, chrome.palette.field_border),
+                |ink| Stroke::new(line, colour(ink)),
+            )
         } else {
             Stroke::NONE
         };
@@ -601,7 +596,8 @@ impl SceneButton {
             }
         } else if interaction == InteractionState::Resting && self.exclusive {
             face.fill = None;
-        } else if interaction == InteractionState::Resting && self.variant == ButtonVariant::Default {
+        } else if interaction == InteractionState::Resting && self.variant == ButtonVariant::Default
+        {
             face.fill = Some(if style.house {
                 chrome.palette.well()
             } else {
@@ -1399,7 +1395,10 @@ mod tests {
                         .cell(SceneButton::parse(|_| None).key(InteractionState::Resting));
                     let rest_before = ratio(cell.pair.foreground, cell.pair.surface);
                     let rest = |surface: Color32| {
-                        score(crate::style::colour(cell.pair.foreground), surface.blend(well))
+                        score(
+                            crate::style::colour(cell.pair.foreground),
+                            surface.blend(well),
+                        )
                     };
                     let page = crate::style::colour(colour("surface"));
                     let raised = crate::style::colour(colour("raised"));
