@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals held_request publish_email
+fn held_bus($command,$call)
+  $out=held_request($command,$call.args,$call)
+  publish_email()
+  reply($out.rc,json_encode($out.body))
+end
+on email.held.stop
+  held_bus("held.stop",$event)
+end
+on email.held.change_time
+  held_bus("held.change-time",$event)
+end

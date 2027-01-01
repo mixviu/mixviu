@@ -318,6 +318,7 @@ if $state.syncs != 5 then raise("TEST","an answered inventory is not asked again
   write_file($probe, '
 $APPS = "apps"
 $ICON_THEME = ""
+$ctx = {host:"test-shell"}
 $LAUNCH_WAIT_S = 30
 $models = {LAUNCHER_ICON_SIZE:24}
 $LAUNCH = {term:{app:"mix.term"}, files:{app:"mix.dopus"}}
@@ -348,7 +349,7 @@ fn answer($c, $a)
   if $bus.reply == nil then return {ok:true, rc:0, value:{path:$bus.path}} end
   return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{rc:$bus.rc, reply:$bus.reply}}}
 end
-$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args}
+$r = {call:fn($t,$c,$a) = answer($c,$a), launch:fn($ctx,$t,$id) = answer("apps.launch",{id:$id}), event_args:fn($e) = $e.args}
 fn waiting($event)
   for $key in keys($state.waiting) waiting_one(merge($event, {args:{key:$key}})) end
 end

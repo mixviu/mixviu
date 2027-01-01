@@ -35,6 +35,8 @@ pub struct Services {
     pub test_cpu_probe: bool,
     #[cfg(test)]
     pub(crate) registry_observer: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) handler_faults: Arc<AtomicUsize>,
     /// A caller-owned applications parent, chiefly for isolated embedded runs.
     /// None uses the native environment contract; it never mutates the process.
     pub application_roots: Option<std::path::PathBuf>,
@@ -47,10 +49,13 @@ pub struct Services {
     pub documents: Option<crate::documents::Documents>,
     pub rasters: Option<crate::raster::Rasters>,
     pub terminals: Option<crate::terminal::sessions::Sessions>,
+    pub videos: Option<crate::video::play::Videos>,
     pub macros: Option<macros::Session>,
     pub chooser: Option<crate::chooser::Service>,
     pub annotations: crate::annotation::Documents,
     pub clipboard: Option<crate::clipboard::Clipboard>,
+    /// The root toplevel's private export, shared with its job evaluators.
+    pub window_handle: Arc<std::sync::Mutex<Option<String>>>,
     pub options: Json,
 }
 
@@ -306,7 +311,10 @@ impl Runtime {
                     Request::Load(generation, program) => {
                         if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
                         // A fresh evaluator never retains old closures or module state.
-                        let local = Rc::new(Local { #[cfg(feature = "test-support")] publications:RefCell::new(Vec::new()), incremental_models:services.incremental_models, model_revision:RefCell::new(None), model_patch:RefCell::new(None), generation, model: RefCell::new(None), error: RefCell::new(None), reply: RefCell::new(None), backend: backend.clone(), requests: RefCell::new(BTreeMap::new()), active: RefCell::new(None), deferred: Cell::new(false), answers: RefCell::new(Vec::new()), identity: NEXT_RUNTIME.fetch_add(1,Ordering::Relaxed), prefs_deferred: RefCell::new(None), prefs_answers: RefCell::new(Vec::new()), is_request: Cell::new(false) });
+                        let local = Rc::new(Local {
+                            stop: worker_stop.clone(),
+                            #[cfg(test)] handler_faults: services.handler_faults.clone(),
+                            #[cfg(feature = "test-support")] publications:RefCell::new(Vec::new()), incremental_models:services.incremental_models, model_revision:RefCell::new(None), model_patch:RefCell::new(None), generation, model: RefCell::new(None), error: RefCell::new(None), reply: RefCell::new(None), backend: backend.clone(), requests: RefCell::new(BTreeMap::new()), active: RefCell::new(None), deferred: Cell::new(false), answers: RefCell::new(Vec::new()), identity: NEXT_RUNTIME.fetch_add(1,Ordering::Relaxed), prefs_deferred: RefCell::new(None), prefs_answers: RefCell::new(Vec::new()), is_request: Cell::new(false) });
                         let stdout = SharedBuf::new();
                         let stderr = SharedBuf::new();
                         let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
@@ -367,9 +375,11 @@ impl Runtime {
                         if let Some(chooser)=services.chooser.clone(){eval.register("viu_chooser",chooser.binding());}
                         eval.register("viu_settings",crate::native_primitives::settings_values());
                         eval.register("viu_token",crate::native_primitives::token());
+                        eval.register("viu_window_handle",crate::native_primitives::window_handle(services.window_handle.clone()));
                         eval.register("viu_fonts",crate::native_primitives::installed_fonts());
                         if let Some(documents)=services.documents.clone(){eval.register("viu_text_document",documents.binding());}
                         if let Some(terminals)=services.terminals.clone(){eval.register("viu_terminal",terminals.binding());}
+                        if let Some(videos)=services.videos.clone(){eval.register("viu_video",videos.binding());}
                         if let Some(timers)=services.timers.clone(){eval.register("viu_timer",timers.binding());}
                         if let Some(state)=services.ui_state.clone(){eval.register("viu_ui_state",state.binding());eval.register("viu_exit",state.exit_binding());}
                         if let Some(rasters)=services.rasters.clone(){eval.register("viu_raster",rasters.binding());}
@@ -383,7 +393,7 @@ impl Runtime {
                         #[cfg(test)]
                         if let Some(observe) = &services.registry_observer { observe(eval.extension_names()); }
                         let outcome = rt.block_on(bounded(&worker_stop, deadline, async {
-                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.path))
+                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.source, &program.path))
                         }));
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
@@ -688,16 +698,38 @@ impl Drop for Runtime {
 }
 
 /// The parser reads text and does not know its file, so its errors name none.
-fn in_file(mut error: MixError, path: &std::path::Path) -> MixError {
+/// The host puts its own statements in front of the file's first line; a column
+/// on that line then counts them too, and here they are taken off again.
+pub(crate) fn in_file(mut error: MixError, source: &str, path: &std::path::Path) -> MixError {
     if let MixError::LexerError { span, .. }
     | MixError::ParseError { span, .. }
     | MixError::IncompleteInput { span, .. }
     | MixError::AssignmentChainParseError { span, .. } = &mut error
+        && span.file.is_none()
     {
-        span.file
-            .get_or_insert_with(|| path.to_string_lossy().into_owned());
+        if span.line == 1 {
+            let host = host_columns(source, path);
+            if span.column > host {
+                span.column -= host;
+            }
+        }
+        span.file = Some(path.to_string_lossy().into_owned());
     }
     error
+}
+
+/// How many characters of the first line of `source` are the host's: its
+/// `$app_… = json_parse(…); ` statements in front of the file's first line. None
+/// for a source without them, or when the file's first line is another by now.
+fn host_columns(source: &str, path: &std::path::Path) -> usize {
+    let first = |text: &str| text.lines().next().unwrap_or_default().to_owned();
+    let Ok(file) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    first(source)
+        .strip_suffix(&first(&file))
+        .filter(|host| host.starts_with("$app_") && host.ends_with("); "))
+        .map_or(0, |host| host.chars().count())
 }
 
 async fn bounded<T>(
@@ -724,6 +756,9 @@ pub fn to_json(value: &Value) -> MixResult<Json> {
 }
 
 struct Local {
+    stop: Arc<AtomicBool>,
+    #[cfg(test)]
+    handler_faults: Arc<AtomicUsize>,
     #[cfg(feature = "test-support")]
     publications: RefCell<Vec<(String, Json)>>,
     incremental_models: bool,
@@ -809,6 +844,10 @@ impl Local {
 }
 
 impl ServeRuntime for Local {
+    fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     fn handle_reserved(
         &self,
         _: &str,
@@ -820,6 +859,8 @@ impl ServeRuntime for Local {
         None
     }
     fn record_handler_fault(&self, summary: &str) {
+        #[cfg(test)]
+        self.handler_faults.fetch_add(1, Ordering::Relaxed);
         *self.error.borrow_mut() = Some(summary.into());
     }
 }
@@ -925,15 +966,52 @@ impl BusHandler for Local {
                     let source = body["source"]
                         .as_str()
                         .ok_or_else(|| failure("source required"))?;
-                    crate::view::SceneView::with_model(
-                        source,
-                        body["model"]
-                            .as_object()
-                            .map(|_| body["model"].clone())
-                            .unwrap_or_else(|| json!({})),
-                    )
-                    .map_err(|e| failure(&e))?;
-                    json!({"valid":true})
+                    let model = body["model"]
+                        .as_object()
+                        .map(|_| body["model"].clone())
+                        .unwrap_or_else(|| json!({}));
+                    if body["draw"] == true {
+                        let mut view =
+                            crate::gold_frame::mount(source, model).map_err(|e| failure(&e))?;
+                        let ctx = egui::Context::default();
+                        crate::appearance::install(&ctx);
+                        crate::icons::install(&ctx);
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1200.0, 740.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let expected = body["paint_text"].as_str();
+                        let mut painted = false;
+                        for _ in 0..3 {
+                            let mut output = ctx.run_ui(input.clone(), |ui| {
+                                view.show(ui);
+                            });
+                            painted |= expected.is_some_and(|label| {
+                                output.shapes.iter().any(|shape| {
+                                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+                                })
+                            });
+                            ctx.tessellate(
+                                std::mem::take(&mut output.shapes),
+                                output.pixels_per_point,
+                            );
+                            output.drop_without_applying_deltas();
+                            if view.current_revision_drawn() {
+                                break;
+                            }
+                        }
+                        if !view.current_revision_drawn() {
+                            return Err(failure("scene did not finish drawing"));
+                        }
+                        json!({"valid":true,"drawn":true,"painted":painted})
+                    } else {
+                        crate::view::SceneView::with_model(source, model)
+                            .map_err(|e| failure(&e))?;
+                        json!({"valid":true})
+                    }
                 }
                 "motion.seek" => {
                     let name = body["preset"]
@@ -1110,14 +1188,18 @@ mod tests {
                 "-- first line\n$args = $app_args\n$startup = $app_startup\n",
                 None,
             ),
-            ("$x = [1 2]\n", Some(1)),
-            ("-- first line\n\n$x = [1 2]\n", Some(3)),
-            ("-- first line\n$x = \"never closed\n", Some(2)),
+            ("$x = [1 2]\n", Some("1:9:")),
+            ("#!/opt/mix/bin/mix\n$x = [1 2]\n", Some("2:9:")),
+            ("-- first line\n\n$x = [1 2]\n", Some("3:9:")),
+            ("-- first line\n$x = \"never closed\n", Some("2:")),
         ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("app.mix"), behaviour).unwrap();
             std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
-            let bundle = crate::bundle::Bundle::load(dir.path(), &["a\"b".into()]).unwrap();
+            // As an app starts, with the state that its startup program gave.
+            let mut bundle = crate::launch::load(dir.path(), &["a\"b".into()]).unwrap();
+            assert!(bundle.program.source.contains("$app_launch = "));
+            bundle.startup_context(&json!({"note": "\u{e9}\n${x} \"]"}));
             let file = bundle.program.path.display().to_string();
             let (tx, wakes) = mpsc::channel();
             let mut runtime = Runtime::with_deadline(
@@ -1136,15 +1218,60 @@ mod tests {
             let error = runtime.try_completion().expect("a completion").error;
             match fault {
                 None => assert_eq!(error, None, "{behaviour}"),
-                Some(line) => {
+                Some(place) => {
                     let error = error.expect("a mistake is an error");
                     assert!(
-                        error.contains(&format!(" error at {file}:{line}:")),
+                        error.contains(&format!(" error at {file}:{place}")),
                         "{behaviour}: {error}"
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn handler_interrupt_on_runtime_drop_records_no_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("running");
+        let services = Services {
+            options: json!({"marker": marker}),
+            ..Default::default()
+        };
+        let faults = services.handler_faults.clone();
+        let (tx, wakes) = mpsc::channel();
+        let mut runtime =
+            Runtime::with_services(2, Arc::new(move || tx.send(()).unwrap()), None, services);
+        runtime
+            .load(Program {
+                path: dir.path().join("test.mix"),
+                source: r#"
+fn spin()
+  $n = 0
+  while true
+    if $n == 0 then write_file(viu_context().options.marker, "running") end
+    $n = $n + 1
+  end
+end
+on refresh
+  spin()
+end
+"#
+                .into(),
+                scene: "test".into(),
+                citizen: "scene-test".into(),
+            })
+            .unwrap();
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let loaded = runtime.try_completion().unwrap();
+        assert!(loaded.error.is_none(), "{:?}", loaded.error);
+        runtime.event("refresh".into(), json!({})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "handler never entered its loop");
+            std::thread::yield_now();
+        }
+        drop(runtime);
+        assert_eq!(faults.load(Ordering::Relaxed), 0);
     }
 
     #[test]

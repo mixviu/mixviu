@@ -11,6 +11,11 @@
   event is dropped, and `HELP` and the list of commands leave these names out.
   A broker's drop marker still reaches `on bus.gap` or `topic.*`.
 
+- The same goes for a Bus message named `bus.connected` or `bus.disconnected`.
+  Any client could make a service believe that its connection was lost or new.
+  What `mix --serve` itself says of the connection arrives as before, and the
+  two names are no longer listed as commands.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
@@ -30,10 +35,21 @@
 
 ### Fixed
 
+- `mix -c 'nosuchcmd && print(1)'` says that the program is missing and exits
+  127. It printed 1 and exited 0, because a bare word is a text in Mix and
+  counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
+  `mix -c` and at the prompt, a text that begins the line in front of `&&` or
+  `||` needs its quotes. A missing name after Mix code is still not reported.
+
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
   or a list.
+
+- `run_parallel` and `ssh_mix_many` go on when the system refuses them a worker
+  thread: the workers that did start take every job, or the calling thread does
+  when none did. A job that then lacks threads of its own says so in its own
+  result. Mix panicked and every result was lost.
 
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
@@ -45,6 +61,19 @@
   each line of the text ran as a command. At the prompt only its first line is
   refused.
 
+- Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
+
+- `print("x") |` with nothing behind it is an error, and the program may stand on
+  the next line. Mix threw the output away and exited 0, also when the program
+  followed on the next line. At the prompt, Mix now waits for that line.
+
+- An apostrophe inside double quotes no longer hides the pipe behind it:
+  `echo "it's" | wc -c` printed `it's | wc -c`.
+
+- A shell command line in `mix -c` goes on after a line that ends in `|`, `&&` or
+  `||`, as in any shell. It was refused with "empty command segment" or "empty
+  command in list".
+
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
@@ -55,8 +84,14 @@
 
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
+
+- `mix health` goes on when one service is busy: it waits at most 500 ms for
+  each, shows `busy (socket queue full)` and checks the next. It could stop at
+  the first busy one. `mix doctor` says `busy` instead of `unreachable`.
+
 - `run_parallel` refuses `cwd`, `env` and other options of a job on the batch
   with the form that works: `{argv: [...], cwd: ...}` for each job.
+
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
   read whole using the target-name rule, including keyword heads and
   leading-zero/multi-dot numeric segments. Expression-form `send` uses the
@@ -67,6 +102,17 @@
   `git status; if $n > 0 then … end`, is refused with the program and its form
   in Mix, `sh 'git status'`. The refusal called the `if` bash and told the
   author to write the `if … then … end` that was there.
+
+- At the prompt, `for`, `while`, `loop` and `try` can be typed over several
+  lines, as `if` could. They were refused at their first line, and the rest ran
+  line by line. In a script or `mix -c`, a loop or an `on` handler without its
+  `end` is named with the line it was opened on.
+
+- An `on` handler typed at the prompt is read up to its `end` and refused,
+  with the way to run it: the prompt never waits for messages, so it could not
+  fire. Its lines used to run one by one as programs, and a handler behind a
+  `;` was taken without a word. `mix -c` takes a source that begins with `on`.
+  A program of that name still runs by its path.
 
 ### Added
 

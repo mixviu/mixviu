@@ -624,7 +624,9 @@ when a matching Bus message arrives. The handler body uses newline- or
 `;`-separated statements closed by `end` — **no `do` keyword**. The
 `<command>` matches the *inner command* of the inbound message (the command the
 publisher sent), **not** the topic/target name — check the publisher to know
-what to match. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
+what to match. A handler typed at the interactive prompt is refused when it
+runs, and one from a sourced file never fires there: the prompt never waits for
+messages. Use `mix FILE`, `mix -c` or `mix --serve`. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
 metadata: a serve citizen surfaces it as the command's `description` in its
 `HELP` reply. The optional `kind` (mix ≥ 0.119.0) declares whether the handler
 changes nothing (`"query"`) or something (`"intent"`): a serve citizen marks
@@ -829,6 +831,15 @@ end
 -- … then enter serve mode / the event pump to actually receive them
 ```
 
+#### An event from before you subscribed
+
+The broker keeps the last event of a topic when its publisher asked for that
+(`{retain: true}`), and sends it to each new subscriber, also when the runtime
+subscribes again after a lost connection. Such an event has
+`$event.headers.topic_replay` set to `"true"`; one that has just happened does
+not have the header. Use it for state you want to know at once, and skip it when
+only a new event may set something off.
+
 #### Lost records: `on bus.gap`
 
 A broker that had to drop records for a slow subscriber says so with one
@@ -897,10 +908,11 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
-**No Bus message can stand in for a timer, watch or child event.** Nine names
-belong to those of the process itself: `timer.tick`, `fs.changed`,
+**No Bus message can stand in for a timer, watch, child or connection event.**
+Eleven names belong to those of the process itself: `timer.tick`, `fs.changed`,
 `proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
-`net.changed`, `uevent.received` and `audio.changed`. When a message with one
+`net.changed`, `uevent.received`, `audio.changed`, `bus.connected` and
+`bus.disconnected`. When a message with one
 of them comes over the Bus, its handler never runs: a request gets
 `UNKNOWN_COMMAND` (`rc 10`) and an ordinary event is dropped. `HELP` does not
 list these names. A [drop marker](#lost-records-on-busgap) still reaches

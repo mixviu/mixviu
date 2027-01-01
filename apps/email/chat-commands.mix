@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode chat_state owned_chat owned_chat_view owned_groups owned_chat_files
+-- lint: globals wire_sessions wire_refuse wire_start person_show message_new surface_list_show
+-- lint: globals chat_owner_new chat_owner_open chat_owner_pane chat_owner_membership chat_owner_update item_open_key
+$chat_targets=require("item-arguments.mix")
+$chat_target_kinds=require("item-kinds.mix")
+$chat_target_shape=require("chat-shape.mix")
+
+fn chat_file_index($index,$files)
+  return type($index)=="number" and $index>=0 and $index<len($files ?? []) and floor($index)==$index
+end
+
+fn chat_owner_command($command,$args)
+  global $mail_selection,$mail_focus,$mode
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
+  if starts_with($command,"email.chat.") and ($args.key!=nil or $args.keys!=nil) then
+    return chat_command_keyed($command,$args)
+  end
+  if $args.account!=nil and (type($args.account)!="string" or $args.account!=$active) then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
+  if $command=="email.person.show" then
+    if not contains(keys($args),"email") then return wire_refuse("INVALID_ARGUMENT","Supply an address or null for Inbox.") end
+    return person_show($active,$args.email)
+  end
+  if $command=="email.message.new" then return message_new($args) end
+  if $command=="email.list.show" then return surface_list_show($args.show) end
+  if $command=="email.chat.new" then return chat_owner_new($args) end
+  if $command=="email.chat.open" then
+    if not $chat_target_shape.id_ok($args.id) then return wire_refuse("INVALID_ARGUMENT","Supply a chat ID.") end
+    if $args.matchSeq!=nil and (type($args.matchSeq)!="number" or $args.matchSeq<1 or floor($args.matchSeq)!=$args.matchSeq) then
+      return wire_refuse("INVALID_ARGUMENT","The match sequence must be a positive integer.")
+    end
+    $answer=chat_owner_open($args.id,$args.matchSeq)
+    if $answer.rc==0 then
+      $mode="mail"
+      $mail_focus=$owned_chat.key($active,$args.id)
+      $mail_selection=[$mail_focus]
+    end
+    return $answer
+  end
+  $pane=chat_owner_pane()
+  if $pane==nil then return wire_refuse("DISABLED","Open a chat first.") end
+  if contains(["email.chat.add","email.chat.remove","email.chat.leave"],$command) then
+    return chat_owner_membership($command,$args,$pane)
+  end
+  if $pane.left and $command=="email.chat.attach" then return wire_refuse("DISABLED",$owned_groups.left_note($pane)) end
+  if $command=="email.chat.send" then
+    $text=$args.text
+    $files=len($pane.files)>0
+    if type($text)!="string" or (trim($text)=="" and not $files) then return wire_refuse("INVALID_ARGUMENT","Write a line to send.") end
+    $why=$owned_chat.blocked($pane,$chat_state.files_enabled,$text)
+    if $why!="" then return wire_refuse("DISABLED",$why) end
+    chat_owner_update({kind:"submit",text:$text,lineId:uuid()})
+  elif contains(["email.chat.attach","email.chat.detach","email.chat.file.open","email.chat.file.save"],$command) then
+    if not $chat_state.files_enabled and $command!="email.chat.detach" then return wire_refuse("DISABLED","This account can’t use files in chats.") end
+    if $command=="email.chat.attach" then
+      if type($args.paths)!="list" or len($args.paths)==0 or any($args.paths,fn($path)=type($path)!="string" or not starts_with($path,"/")) then
+        return wire_refuse("INVALID_ARGUMENT","Supply paths, a list of absolute paths.")
+      end
+      if len($args.paths)+len($pane.files)>10 then return wire_refuse("INVALID_ARGUMENT","A line can have up to 10 files.") end
+      chat_owner_update({kind:"add_files",paths:$args.paths})
+    elif $command=="email.chat.detach" then
+      if not chat_file_index($args.index,$pane.files) then return wire_refuse("INVALID_ARGUMENT","Supply index, counted from 0 in the unsent files.") end
+      $file=$pane.files[$args.index]
+      chat_owner_update({kind:"remove_file",id:$file.id})
+    else
+      $line=filter($pane.lines,fn($line)=$line.seq==$args.seq)[0]
+      if $line==nil or not chat_file_index($args.index,$line.files) then
+        return wire_refuse("INVALID_ARGUMENT","Supply seq, a line in the open chat, and index, counted from 0 in its files.")
+      end
+      if $args.dir!=nil and (type($args.dir)!="string" or not starts_with($args.dir,"/")) then return wire_refuse("INVALID_ARGUMENT","dir must be an absolute path.") end
+      chat_owner_update({kind:if $command=="email.chat.file.open" then "file_open" else "file_save" end,lineId:$line.lineId,mine:$line.mine,index:$args.index,dir:$args.dir})
+    end
+  elif contains(["email.chat.retry","email.chat.discard"],$command) then
+    if not $owned_chat.ready($pane.pending) or $pane.mutation!=nil then return wire_refuse("DISABLED","There’s no line ready for this action.") end
+    if $command=="email.chat.retry" and not $pane.available and not $pane.pending.membership then return wire_refuse("DISABLED","You can’t reach this person by chat.") end
+    chat_owner_update({kind:if $command=="email.chat.retry" then "retry" else "discard" end})
+  else return wire_refuse("INVALID_ARGUMENT","Unknown chat command.") end
+  return {rc:0,body:{accepted:true}}
+end
+fn chat_command_keyed($command,$args)
+  try
+    $values=$chat_targets.target_keys($args,false)
+    $target=$chat_targets.resolve($args,$values)
+    $item=$target.items[0]
+    if $item.kind!="chat" then return wire_refuse("INVALID_ARGUMENT","Supply a chat key from email.list.") end
+    if $command=="email.chat.open" then return wire_start("email.open",$args,nil,"open") end
+    if not any($chat_target_kinds.actions($values),fn($action)=$action.id==$command) then
+      return wire_refuse("INVALID_ARGUMENT","This action has no chat target. Omit the key or choose an action for an open chat.")
+    end
+    if $target.account!=$active or item_open_key()!=$values[0] then
+      return wire_refuse("STALE","Open this chat with email.open and the same key first.")
+    end
+    return chat_owner_command($command,merge($target.args,{id:$item.id}))
+  catch $message
+    return wire_refuse("INVALID_ARGUMENT",$message)
+  end
+end

@@ -298,10 +298,10 @@ equal($wire_views.local.state,"failed","the connect failed")
 wire_refresh("local")
 equal(asked(),["email.account.connect"],"so the next refresh tries again")
 wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:0,body:{rc:0,body:$answer_boxes,session:{account:"a",raw:{accounts:{a:{name:"Local"}},capabilities:{}}}}})
-equal(sort(asked()),["email.books","email.calendars"],"connecting asks for the rest")
+equal(sort(asked()),["contacts.books","email.calendars"],"connecting asks for the rest")
 $wire_pending={};$wire_waiting=[]
 wire_refresh("local")
-equal(sort(asked()),["email.books","email.calendars","email.mailboxes"],"a connected account is asked for its lists")
+equal(sort(asked()),["contacts.books","email.calendars","email.mailboxes"],"a connected account is asked for its lists")
 $wire_pending={};$wire_waiting=[];$active="local"
 -- On screen, a search in a folder is asked for again, not the inbox.
 fn connected($id)

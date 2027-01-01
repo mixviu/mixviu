@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+$packets=[]
+$reply_people={accountId:"server",people:[$person],more:false}
+$stand_in=fn($packet)
+  global $packets
+  push($packets,$packet.methodCalls)
+  $call=$packet.methodCalls[0]
+  $body={accountId:"server"}
+  if $call[0]=="Chat/people" then $body=$reply_people
+  elif $call[0]=="Email/query" then
+    $body=merge($body,{ids:["mine","line"],position:0,total:2,queryState:"q"})
+    $body[$cap]={chats:{line:$group}}
+  elif $call[0]=="Email/get" then $body.list=[{id:"mine",from:[$me],subject:"Hi"}] end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
+end
+people_read("one",time())
+$q=last_job().args.request
+$r=$server.execute({},$session,$q.op,$q.args,$stand_in)
+equal($packets,[[["Chat/people",{accountId:"server",limit:20},"chat-0"]]])
+equal($r.body,$reply_people)
+finish_job(last_job(),$r.body)
+$packets=[]
+tree_click("one/person/a@example.com")
+equal(len($wire_waiting),1)
+$j=last_job()
+$r=$chat_view.fetch_list({},$j.session,$j.args,$stand_in)
+equal($r.rc,0)
+equal(len($packets),2)
+equal($packets[0][0][0],"Email/query")
+equal($packets[0][0][1][$cap],{show:"all",person:$ann.email})
+equal($packets[0][0][1].filter,{inMailbox:"in"})
+equal($packets[1],[[ "Email/get",{accountId:"server",ids:["mine"]},"c0"]])
+finish_job($j,$r.body)
+equal($rows[0].cells[1],"You")
+equal($wire_waiting,[])
+-- Only the last of several quick clicks is looked up.
+equal(map($timers,fn($t)=[$t.kind,$t.to,$t.delay]),[["message-check",$ann.email,250]])
+tree_click("one/person/a@example.com")
+message_timer($timers[0])
+equal(len(filter($wire_waiting,fn($id)=$wire_pending[$id].command=="chat.pane")),0)
+message_timer($timers[len($timers)-1])
+$ask=last_job().args.request
+equal([$ask.op,$ask.args],["lookup",{to:$ann.email}])
+equal($chat_state.form.way,"email")
+message_route({rc:0,body:{available:true,chatId:nil}})
+equal($chat_state.form.way,"chat")
+$session.raw.accounts.server.accountCapabilities[$cap].people=false
+equal($server.execute({},$session,"people",{limit:20},$stand_in).rc,10)
+equal($chat_view.fetch_list({},$session,$j.args,$stand_in).rc,10)
+equal(len($packets),2)
+print("Chat/people, one query, one page of mail, no implicit open or read")

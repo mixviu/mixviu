@@ -783,10 +783,21 @@ fn project_surface(
         placements.by_handle.get(record.handle()).cloned()
     }
     .unwrap_or_default();
-    let window_row = record.mapped() && record.role().managed_toplevel();
+    let window_row = record.is_window_row();
     // Under a session lock an ordinary
     // surface reads invisible and nameless; the lock's own rows do not.
     let redact = world::comp::session_lock::active(lp) && record.role() != SurfaceRole::Lock;
+    let registry = &lp.inner.comp.registry;
+    let transient_for = if window_row && !redact {
+        record
+            .transient_for()
+            .and_then(|handle| registry.id_for_handle(handle))
+            .and_then(|id| registry.get(id))
+            .filter(|parent| parent.is_window_row())
+            .map(|parent| parent.id().0)
+    } else {
+        None
+    };
     let (window_x, window_y, window_width, window_height) = placement.window.unwrap_or_default();
     let occlusion = occlusion_of(lp, record);
     SurfaceSnapshot {
@@ -819,6 +830,7 @@ fn project_surface(
             .and_then(|surface| protocols::window::ident::tree_index(&surface))
             .unwrap_or(0),
         parent: record.parent().map(|parent| parent.0),
+        transient_for,
         output: placement.output,
         title: record.title().filter(|_| !redact).cloned(),
         app_id: record.app_id().filter(|_| !redact).cloned(),
@@ -957,6 +969,7 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
         sequence: 0,
         tree_index: 0,
         parent: None,
+        transient_for: None,
         output: Some(input.output.clone()),
         title: None,
         app_id: None,
