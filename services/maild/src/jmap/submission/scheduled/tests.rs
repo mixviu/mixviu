@@ -1210,6 +1210,10 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
         .unwrap();
     assert_eq!(fetched["list"][0]["undoStatus"], "final");
     assert_eq!(fetched["list"][1]["undoStatus"], "pending");
+    let copy = items(state, 2, MailboxRole::Inbox)[0];
+    let proof = state.mailstore.get_email(2, copy).unwrap().verified_from.unwrap();
+    assert_eq!(proof.address, "alice@example.com");
+    assert_eq!(proof.how, crate::mailstore::VerificationMethod::Local);
 }
 
 #[tokio::test]

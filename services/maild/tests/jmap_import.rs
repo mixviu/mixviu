@@ -520,7 +520,7 @@ async fn push_imap_wire_append_copy_move_expunge() {
     command(&mut io, "SELECT INBOX").await;
     let mut events = f.events("types=*&ping=0").await;
     let body =
-        "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
+        "Authentication-Results: localhost; auth=pass smtp.auth=sender@example.org\r\nFrom: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
     io.get_mut()
         .write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes())
         .await
@@ -544,6 +544,8 @@ async fn push_imap_wire_append_copy_move_expunge() {
     );
     assert_eq!(changed["Email"], changed["EmailDelivery"]);
     events.quiet().await;
+    let appended = f.call("Email/get", json!({"properties":[VERIFIED_FROM]})).await;
+    assert_eq!(appended["list"][0].get(VERIFIED_FROM), Some(&Value::Null));
     // COPY preserves item identity; MOVE needs a destination that does not
     // already contain that item, so exercise the two commits separately.
     for cmd in ["COPY 1 Archive", "MOVE 1 Moved"] {
@@ -2285,6 +2287,57 @@ async fn email_import_validation_state_and_partial_success() {
         .await;
     assert_eq!(unknown["notCreated"]["a"]["type"], "invalidProperties");
     let _ = &f.built;
+}
+
+const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
+
+#[tokio::test]
+async fn verified_from_is_read_only_and_import_cannot_supply_evidence() {
+    let f = Fixture::new().await;
+    let blob = f.upload_message("Authentication-Results: localhost; auth=pass smtp.auth=alice@example.com\r\nFrom: alice@example.com\r\nSubject: forged\r\n\r\nBody\r\n").await;
+    let entry = json!({"blobId":blob, "mailboxIds":{&f.inbox:true}});
+    let mut forged = entry.clone();
+    forged[VERIFIED_FROM] = json!({"address":"alice@example.com","how":"local"});
+    for (method, key) in [("Email/set","create"), ("Email/import","emails")] {
+        let result = f.call(method, json!({(key):{"a":forged}})).await;
+        assert_eq!(result["notCreated"]["a"]["type"], "invalidProperties", "{result}");
+        assert_eq!(result["notCreated"]["a"]["properties"], json!([VERIFIED_FROM]));
+    }
+    let result = f.call("Email/import", json!({"emails":{"a":entry}})).await;
+    let id = &result["created"]["a"]["id"];
+    assert!(id.is_string(), "{result}");
+    assert_eq!(f.get(id).await.get(VERIFIED_FROM), Some(&Value::Null));
+    for key in [VERIFIED_FROM.to_owned(), format!("{}/address", VERIFIED_FROM.replace('/', "~1"))] {
+        let patch = json!({"update":{(id.as_str().unwrap()):{(key):null,"keywords/$seen":true}}});
+        let result = f.call("Email/set", patch).await;
+        assert_eq!(result["notUpdated"][id.as_str().unwrap()]["type"], "invalidProperties", "{result}");
+        assert!(f.get(id).await["keywords"].get("$seen").is_none());
+    }
+}
+
+#[tokio::test]
+async fn verified_from_on_immediate_jmap_delivery_uses_the_header_author() {
+    let f = Fixture::new().await;
+    for (author, expected) in [
+        ("ALICE@example.com", json!({"address":"alice@example.com","how":"local"})),
+        ("bob@example.com", Value::Null),
+    ] {
+        let raw = format!("From: {author}\r\nTo: alice@example.com\r\nSubject: {author}\r\n\r\nBody\r\n");
+        let blob = f.upload_message(raw).await;
+        let imported = f.call("Email/import", json!({"emails":{"d":{"blobId":blob,"mailboxIds":{&f.archive:true}}}})).await;
+        let id = &imported["created"]["d"]["id"];
+        let submission = f.call("EmailSubmission/set", json!({"create":{"s":{
+            "emailId":id,"identityId":"1","envelope":{"mailFrom":{"email":"alice@example.com"},
+            "rcptTo":[{"email":"alice@example.com"}]}
+        }}})).await;
+        assert!(submission["created"]["s"]["id"].is_string(), "{submission}");
+        let rows = f.call("Email/get", json!({"properties":["subject","mailboxIds",VERIFIED_FROM]})).await;
+        let copy = rows["list"].as_array().unwrap().iter().find(|row|
+            row["subject"] == author && row["mailboxIds"][&f.inbox] == true
+        ).expect("delivered to inbox");
+        assert_eq!(copy.get(VERIFIED_FROM), Some(&expected));
+        assert_eq!(f.get(&copy["id"]).await.get(VERIFIED_FROM), Some(&expected));
+    }
 }
 
 #[tokio::test]

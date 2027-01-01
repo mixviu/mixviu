@@ -1053,6 +1053,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn old_envelopes_have_no_verified_from_after_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mail_envelopes DROP COLUMN verified_from;
+             PRAGMA user_version = 10;
+             INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
+             INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.com');",
+        ).unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        let proof: Option<String> = conn.query_row(
+            "SELECT verified_from FROM mail_envelopes WHERE item_id='i1' AND from_addr='old@example.com'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(proof, None);
+    }
+
     /// v9→v10 adds a nullable `created_us`; rows queued before the
     /// migration keep NULL (read by maild as "older than any event").
     #[test]

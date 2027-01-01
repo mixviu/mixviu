@@ -1374,6 +1374,55 @@ pub(crate) async fn local_filter_target(
 mod doorway_tests {
     use super::*;
     #[test]
+    fn verified_from_requires_exact_domain_and_one_covering_signature() {
+        use VerificationMethod::{Dkim, Spf};
+        let mut verify = synthesize_temperror_verify(
+            "mail.example.com",
+            "192.0.2.1".parse().unwrap(),
+            "bounce@example.com",
+            "example.com",
+        );
+        let message = MessageParser::default()
+            .parse_headers(b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\n\r\n")
+            .unwrap();
+        let from = canonical_single_from(&message).unwrap();
+        assert_eq!(from, "user@news.example.com");
+        let method = |result| external_method(result, &from, &message);
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "example.com".into(),
+        };
+        assert_eq!(method(&verify), None);
+        verify.dkim.overall = DkimOutcome::Pass;
+        let signature = |domain: &str, headers: &str| maild_auth::DkimSignatureResult {
+            d: domain.into(),
+            s: "test".into(),
+            result: maild_auth::DkimSignatureOutcome::Pass,
+            signed_headers: headers.split(':').map(String::from).collect(),
+        };
+        let domain = "news.example.com";
+        verify.dkim.signatures = vec![
+            signature("example.com", "from:to:cc"),
+            signature("sub.news.example.com", "from:to:cc"),
+            signature(domain, "from:cc"),
+            signature(domain, "from:to"),
+            signature(domain, "to:cc"),
+        ];
+        assert_eq!(method(&verify), None);
+        verify.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: domain.into(),
+        };
+        assert_eq!(method(&verify), Some(Spf));
+        verify.dkim.signatures.push(signature(domain, "FROM:to:Cc"));
+        assert_eq!(method(&verify), Some(Dkim));
+        let extra = MessageParser::default()
+            .parse_headers(b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\n")
+            .unwrap();
+        assert_eq!(external_method(&verify, &from, &extra), Some(Spf));
+    }
+
+    #[test]
     fn guarded_reply_proof_binds_spf_and_dkim_to_envelope_domain() {
         let from = "mc@example.com";
         let mut verify = synthesize_temperror_verify(
