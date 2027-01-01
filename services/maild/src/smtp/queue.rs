@@ -820,7 +820,7 @@ pub(crate) async fn deliver_local(
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    let attempt = crate::sieve::delivery::ScheduledAttempt::new(queue_id);
+    let attempt = crate::sieve::delivery::ScheduledAttempt::of_message(queue_id, &blob_hash);
     deliver_local_bytes(
         db,
         store,

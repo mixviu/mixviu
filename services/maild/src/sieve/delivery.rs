@@ -240,6 +240,15 @@ impl ScheduledAttempt {
             key: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &source.to_be_bytes()),
         }
     }
+
+    /// Also names the message: after a restore of an older queue beside newer
+    /// mailboxes, its number may come back for another mail.
+    pub(crate) fn of_message(source: i64, message: &mds::BlobHash) -> Self {
+        Self {
+            source,
+            key: uuid::Uuid::new_v5(&Self::new(source).key, &message.0),
+        }
+    }
 }
 
 pub(crate) async fn deliver_with_key(

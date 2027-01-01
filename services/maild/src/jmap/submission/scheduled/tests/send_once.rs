@@ -373,3 +373,25 @@ async fn holds_replay_the_original_answer_after_release_and_after_cancel() {
     assert_eq!(count(state, "SELECT count(*) FROM submission_rate"), 1);
     assert_eq!(count(state, "SELECT count(*) FROM email_submissions"), 2);
 }
+
+#[tokio::test]
+async fn a_queue_number_that_comes_back_does_not_swallow_another_mail() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let first = submit(state, &immediate(draft(state))).await;
+    assert!(first["created"]["a"].is_object(), "{first}");
+    assert_eq!(copies(state), [1, 1]);
+    // An older copy of the queue database beside the newer mailboxes.
+    execute(
+        state,
+        "DELETE FROM smtp_queue; DELETE FROM smtp_delivery; DELETE FROM email_submissions;
+         UPDATE sqlite_sequence SET seq=0 WHERE name='smtp_queue'",
+    );
+    let other = draft_of(
+        state,
+        b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Another\r\n\r\nNew",
+    );
+    let second = submit(state, &immediate(other)).await;
+    assert!(second["created"]["a"].is_object(), "{second}");
+    assert_eq!(copies(state), [2, 2]);
+}
