@@ -469,13 +469,13 @@ fn lpa(v: f32) -> LengthPercentageAuto {
 
 /// Only explicit growth on a horizontal template participates. The outer
 /// cell owns its basis and bounds, so flex redistributes space at each cap.
-fn horizontal_cell(root: &Node, wrap: bool) -> Style {
+fn horizontal_cell(root: &Node, nodes: Nodes<'_>, wrap: bool) -> Style {
     let floor = width_floor(root);
     let mut style = Style {
         display: Display::Flex,
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::STRETCH,
-        flex_shrink: if wrap { 0. } else { 1. },
+        flex_shrink: 0.,
         ..Default::default()
     };
     style.min_size.width = lpa(floor);
@@ -485,6 +485,11 @@ fn horizontal_cell(root: &Node, wrap: bool) -> Style {
         if let Some(max) = number(root, "max_width") {
             style.max_size.width = lpa(max);
         }
+    }
+    // Fixed content keeps its width. A task with an eliding or wrapping
+    // label can give up space down to its minimum even without grow.
+    if !wrap && (style.flex_grow > 0. || bounded_text(nodes, root, 0)) {
+        style.flex_shrink = 1.;
     }
     style
 }
@@ -547,10 +552,9 @@ pub(crate) fn inline_widths(
     let mut styles = Vec::new();
     for (_, _, nodes) in plan.iter() {
         let root = &nodes[plan.template];
-        let mut style = horizontal_cell(root, false);
+        let mut style = horizontal_cell(root, Nodes::Row(nodes), false);
         if style.flex_grow == 0. {
             style.size.width = len(natural(root, nodes));
-            style.flex_shrink = 0.;
         }
         styles.push(style);
     }
@@ -1194,7 +1198,7 @@ impl<'a> Builder<'a> {
                 let root = &instance[template];
                 let floor = width_floor(root);
                 floors += floor;
-                cell_style = horizontal_cell(root, wrap);
+                cell_style = horizontal_cell(root, Nodes::Row(instance), wrap);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
                 if cell_style.flex_grow > 0. {

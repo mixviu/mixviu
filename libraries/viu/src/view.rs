@@ -4717,13 +4717,11 @@ impl PressTarget {
         } else {
             data.instances.get(item)?.get(&self.node)?
         };
-        if !self.cell && node.family == "list" {
-            body["ancestors"] = json!([{"list":list,"item":item}]);
-        } else {
-            body["item"] = data.item(owner, item)?.clone();
-            if let Some(parent) = &data.parent {
-                body["ancestors"] = parent.path();
-            }
+        // A gap belongs to the list node in the outer row. Only the
+        // inner cells have an inner item and a path to its parent.
+        body["item"] = data.item(owner, item)?.clone();
+        if let Some(parent) = &data.parent {
+            body["ancestors"] = parent.path();
         }
         Some((node, body))
     }
