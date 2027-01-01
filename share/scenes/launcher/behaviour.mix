@@ -1,4 +1,4 @@
--- version: 0.4.3
+-- version: 0.4.4
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -10,6 +10,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", asked: 0, asks: 0, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
+  silent: false, other: {app: "", until: 0},
   listed: false, shown: false, unread: "reading", open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
@@ -109,7 +110,7 @@ fn collect()
     $missed = $missed or $icon.missed
     push($resolved, $e)
   end
-  return {ok: true, rc: 0, value: {entries: $resolved, note: $note, missed: $missed}}
+  return {ok: true, rc: 0, value: {entries: $resolved, note: $note, silent: not $good and $rel.rc == 20, missed: $missed}}
 end
 
 fn matching_entry($id)
@@ -190,7 +191,7 @@ fn model()
   $status = if $state.busy != "" then
     $state.op .. " " .. $state.busy .. ($phase != "" ? ": " .. $phase : "") .. "…"
   elif $state.checking then "Checking for updates…"
-  elif $state.note != "" then $state.note
+  elif $state.note != "" then outage_text()
   elif $state.result != "" then $state.result
   else unchecked_text() end
   $empty_text = if not $state.listed then unread_text() elif $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
@@ -269,9 +270,21 @@ fn refresh()
   $here = checkable()
   $state.unchecked = filter($state.unchecked, fn($app) = contains($here, $app))
   $state.fresh = $sequence
-  if $state.busy == "" then $state.note = $got.value.note end
+  if $state.busy == "" then
+    $state.note = $got.value.note
+    $state.silent = $got.value.silent
+  end
+  -- An answered list: nobody is at work, also when their work failed.
+  if $got.value.note == "" then $state.other = {app: "", until: 0} end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
   return publish_view()
+end
+
+-- No answer while another program has releasesd install something is no outage.
+-- Worked out when shown: the progress can arrive after the read that failed.
+fn outage_text()
+  if not $state.silent or $state.other.app == "" or monotonic() >= $state.other.until then return $state.note end
+  return "Another program is installing or updating " .. $state.other.app .. "…"
 end
 
 fn checkable()
@@ -642,14 +655,20 @@ on releases.changed
   -- Somebody else may have settled what the last check missed, so ask again.
   -- A check announces nothing itself, so this can't go round.
   if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
+  $state.other = {app: "", until: 0}
   schedule()
 end
 on releases.progress
   heard($event)
   $a = $r.event_args($event)
-  if type($a.app) == "string" and $a.app == $state.busy then
+  if type($a.app) != "string" or $a.app == "" then return end
+  if $a.app == $state.busy then
     $state.phase = to_string($a.phase ?? "")
     publish_view()
+  else
+    -- Work that fails announces no end, and one download can take minutes.
+    $state.other = {app: $a.app, until: monotonic() + 600}
+    if $state.open and $state.note != "" then publish_view() end
   end
 end
 on apps.exited

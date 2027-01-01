@@ -187,5 +187,44 @@ check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcr
 $r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:true,rc:0,value:{}} : rpc($t,$c,$a)
 $kept=collect().value
 check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft" and $kept.note!="","an unreadable catalogue keeps the last one and says so")
+-- Another program has releasesd install something: no answer, but no outage.
+$outage="App catalogue unavailable: releasesd is not answering"
+$silence=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:20,value:{}} : rpc($t,$c,$a)
+$busy="Another program is installing or updating vectorcraft…"
+fn others_work($app)
+  ui_releases_progress({args:{app:$app,phase:"download"}})
+end
+$state.result=""
+$state.unchecked=[]
+-- The fixture sends progress for a check too, which releasesd does not.
+$r.call=fn($t,$c,$a)=rpc($t,$c,$a)
+refresh()
+$r.call=$silence
+refresh()
+check(model().status==$outage,"silence with nobody at work is an outage ")
+$state.open=true
+$published=len($calls.models)
+others_work("vectorcraft")
+check(len($calls.models)>$published and model().status==$busy,"progress that arrives after the read corrects an open panel")
+refresh()
+check(model().status==$busy,"and it holds for the next read")
+$state.other.until=monotonic()-1
+check(model().status==$outage,"work that was last heard of long ago explains nothing")
+others_work("vectorcraft")
+$r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:21,value:{}} : rpc($t,$c,$a)
+refresh()
+check(model().status==$outage,"a refusal or an absent service is no silence")
+$r.call=fn($t,$c,$a)=rpc($t,$c,$a)
+refresh()
+check(model().status=="","the next answer takes the message away")
+$r.call=$silence
+refresh()
+check(model().status==$outage,"an answered list ends the work, also when it failed without a word")
+others_work("vectorcraft")
+ui_releases_changed({args:{op:"install"}})
+check(model().status==$outage,"finished work explains no silence after it")
+$published=len($calls.models)
+others_work("")
+check(len($calls.models)==$published and model().status==$outage,"progress without a name is ignored")
 print("PASS Update all, partial failure, batch guard, release checks and kept catalogue")
 ')
