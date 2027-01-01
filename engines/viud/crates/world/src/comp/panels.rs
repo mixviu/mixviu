@@ -68,8 +68,10 @@ pub struct Panels {
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.
     pub protected_returns: BTreeSet<SurfaceId>,
-    /// Authenticated releases awaiting an unguarded return to panel focus.
-    pub released_returns: BTreeSet<SurfaceId>,
+    /// One mapped layer can open repeatedly without changing role generation.
+    pub keyboard_openings: BTreeMap<SurfaceId, u64>,
+    /// Opening number at the time the release was accepted.
+    pub released_returns: BTreeMap<SurfaceId, u64>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
     /// An opened layer and the layer that supplied its press.
@@ -249,9 +251,20 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
     note_panel_input(comp, surface, serial, false);
 }
 
-/// Confirm an ungrabbed button/key press or touch down delivered to a layer.
+/// Keys can authorise a sibling grant, but never reopen a released layer.
+pub fn note_key_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    note_panel_input(comp, surface, serial, true);
+}
+
+/// Confirm an ungrabbed button press or touch down delivered to a layer.
 pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_panel_input(comp, surface, serial, true);
+    if !comp.panels.released_returns.is_empty()
+        && let Some(id) = comp.id_for_surface(surface)
+        && comp.panels.input_authority.get(&id).and_then(|a| a.press) == Some(serial)
+    {
+        comp.panels.note_click(id, comp.focused() == Some(id));
+    }
 }
 
 fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial, press: bool) {
@@ -319,6 +332,7 @@ pub fn note_corner_delivery(comp: &mut super::CompState, surface: &WlSurface, se
 
 /// A fresh grant supersedes an older deferred release, never a later release.
 pub fn consume_grant(comp: &mut super::CompState, id: SurfaceId) {
+    comp.panels.begin_opening(id);
     comp.panels.released_returns.remove(&id);
     consume_input(comp, id);
 }
@@ -327,17 +341,31 @@ pub fn consume_grant(comp: &mut super::CompState, id: SurfaceId) {
 fn grant_supersedes_only_an_earlier_release() {
     let mut comp = super::CompState::default();
     let (a, b) = (SurfaceId(1), SurfaceId(2));
-    comp.panels.released_returns.extend([a, b]);
+    comp.panels.defer_release(a);
+    comp.panels.defer_release(b);
     consume_grant(&mut comp, a);
     assert!(
-        !comp.panels.released_returns.contains(&a),
+        !comp.panels.released_returns.contains_key(&a),
         "grant retained older release"
     );
-    assert!(comp.panels.released_returns.contains(&b));
-    comp.panels.released_returns.insert(a);
+    assert!(comp.panels.released_returns.contains_key(&b));
+    comp.panels.defer_release(a);
     assert!(
-        comp.panels.released_returns.contains(&a),
+        comp.panels.released_returns.contains_key(&a),
         "grant cancelled later release"
+    );
+}
+
+#[test]
+fn another_button_before_drain_cannot_end_the_same_opening_twice() {
+    let mut panels = Panels::default();
+    let id = SurfaceId(1);
+    panels.defer_release(id);
+    panels.note_click(id, false);
+    panels.note_click(id, true);
+    assert_eq!(
+        panels.keyboard_openings[&id],
+        panels.released_returns[&id] + 1
     );
 }
 
@@ -620,6 +648,31 @@ fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
 }
 
 impl Panels {
+    fn begin_opening(&mut self, id: SurfaceId) {
+        let opening = self.keyboard_openings.entry(id).or_default();
+        *opening = opening.wrapping_add(1);
+    }
+
+    fn note_click(&mut self, id: SurfaceId, focused: bool) {
+        if let Some(opening) = self.released_returns.get(&id)
+            && self.keyboard_openings.get(&id) == Some(opening)
+        {
+            self.begin_opening(id);
+            if !focused {
+                self.keyboard_returns.remove(&id);
+            }
+            self.sibling_grants.remove(&id);
+        }
+        // Let drain hand off the sibling's window without spending this press.
+        self.sibling_grants
+            .retain(|opened, source| *source != id || !self.released_returns.contains_key(opened));
+    }
+
+    pub fn defer_release(&mut self, id: SurfaceId) {
+        let opening = *self.keyboard_openings.entry(id).or_default();
+        self.released_returns.insert(id, opening);
+    }
+
     pub fn corner_is_current(
         &self,
         click: &CornerFocusClick,
