@@ -7,7 +7,7 @@ model: {"count":"0 apps","empty":true,"empty_text":"No MixViu apps installed","q
 ---
 ```mix
 root: {"background":"panel.background","children":["top","list_box"],"enter":"menu","exit":"menu","fill":true,"widget":"column"}
-top: {"children":["head","search","tabs","status_box","empty"],"gap":"design.space_mid","padding":"design.space_lg","padding_bottom":"design.space_mid","shrink":0,"widget":"column"}
+top: {"children":["head","search","tabs","status_box","empty"],"gap":"design.space_mid","padding":"design.space_lg","padding_bottom":"design.space_mid","padding_right":"design.popup_page_trailing_inset","shrink":0,"widget":"column"}
 list_box: {"children":["list"],"fill":true,"padding_x":"design.space_lg","padding_bottom":"design.space_lg","scroll":true,"scroll_key":"= $model.tab .. \"/\" .. $model.query","widget":"column"}
 head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":"design.space_md","widget":"row"}
 head_t: {"bold":true,"color":"panel.foreground","size":"design.text_heading","text":"Applications","widget":"text"}
@@ -17,7 +17,7 @@ search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Searchâ€
 status_box: {"children":["status"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
 status: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $model.status","widget":"text"}
 list: {"fill":true,"gap":"design.space_snug","on_click":"pick","on_context":"details","row":"app_row","row_fit":true,"row_height":"design.row_double","rows":"= $model.rows","scroll":false,"widget":"list"}
-app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.space_md","hover":"panel.hover","min_height":"design.row_double","padding":"design.space_md","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
+app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.space_md","hover":"panel.hover","min_height":"design.row_double","padding":"design.popup_card_inset","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
 app_icon: {"h":"design.icon_large","src":"= $item.cells[2]","w":"design.icon_large","widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":"design.space_xs","widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":"design.body_size","text":"= $item.cells[0]","widget":"text"}

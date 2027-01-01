@@ -6,7 +6,7 @@ window: {"chrome":false,"h":240,"kind":"toast","title":"Notification","w":360}
 model: {"app":"","body":"","id":0,"labels":["","","",""],"more":"","shown":[false,false,false,false],"summary":""}
 ---
 ```mix
-root: {"align":"stretch","background":"panel.raised","children":["card"],"fill":true,"min_height":"design.spacing_none","on_click":"toast.open","padding":"design.space_md","radius":"design.control_radius","widget":"row"}
+root: {"align":"stretch","background":"panel.raised","children":["card"],"fill":true,"min_height":"design.spacing_none","on_click":"toast.open","padding":"design.popup_card_inset","radius":"design.control_radius","widget":"row"}
 card: {"children":["head","t_text","t_actions"],"fill":true,"gap":"design.space_snug","widget":"column"}
 head: {"align":"center","children":["t_app","t_more","head_fill","t_close"],"gap":"design.space_md","max_height":"design.control_small","min_height":"design.control_small","shrink":0,"widget":"row"}
 t_app: {"color":"panel.muted","elide":true,"max_width":220,"size":"design.text_caption","text":"= $model.app","widget":"text"}

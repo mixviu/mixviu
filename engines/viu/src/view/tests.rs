@@ -3681,7 +3681,8 @@ fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
         let root = rect_of(&rt, "root");
         assert_eq!(root.width(), width as f32);
         let left = root.left() + 16.0;
-        let right = root.right() - 16.0;
+        let gutter = toolkit::style::scroll_style(&rt.program.theme().style()).allocated_width();
+        let right = root.right() - 16.0 - gutter;
         let column_width = (right - left - 6.0 * 4.0) / 7.0;
         for col in 0..7 {
             let header = rect_of(&rt, &format!("wh_{col}"));
