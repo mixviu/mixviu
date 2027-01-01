@@ -15,10 +15,32 @@ end
 -- Past the arguments and into the host checks: a refusal, never a traceback.
 for $argv in [["plan"],["create","--dry-run"],["--id","246","status"],["--id","246","--dry-run","upgrade"]]
   $r = run_argv(concat([$static,"install","--node","example.org"],$argv),{timeout:20})
-  if $r.exit_code != 1 or contains($r.stderr,"Traceback") or not re_match($r.stderr,"^(ROOT|HOST|PREREQUISITE|LOCK|NODE|ID|CT|RECEIPT|STATE|STATUS): ") then
+  if $r.exit_code != 1 or contains($r.stderr,"Traceback") or not re_match($r.stderr,"^(ROOT|HOST): ") then
     raise("TEST","mixit install " .. join($argv," ") .. ": exit " .. to_string($r.exit_code) .. " " .. $r.stdout .. $r.stderr)
   end
 end
+-- A syntactically safe but incomplete version must reach the shared
+-- parser inside the embedded install command before any host checks.
+$pin = run_argv([$static,"install","--id","246","--version","1.0","upgrade"],{timeout:20})
+if $pin.exit_code != 1 or not starts_with($pin.stderr,"VERSION: Invalid release version.") then
+  raise("TEST","Embedded upgrade version check: " .. $pin.stdout .. $pin.stderr)
+end
+print("Embedded install upgrade version check PASS")
+-- A refusal that already gives the whole command gets no second one: that one had lost --dry-run.
+-- The build worker is root, so the binary goes where another user can run it.
+$open = trim(run_argv_must(["mktemp","-d","/tmp/mixviu-user-check.XXXXXX"]))
+try
+  run_argv_must(["cp",$static,$open .. "/mixit"])
+  run_argv_must(["chmod","755",$open,$open .. "/mixit"])
+  $as_user = if uid() == 0 then ["setpriv","--reuid","65534","--regid","65534","--clear-groups"] else [] end
+  $dry = run_argv(concat($as_user,[$open .. "/mixit","try","upgrade","--dry-run"]),{timeout:20,cwd:$open,env:{HOME:$open}})
+  if $dry.exit_code != 1 or not starts_with($dry.stderr,"ROOT: ") or not contains($dry.stderr,"--dry-run") or contains($dry.stderr,"After resolving this") then
+    raise("TEST","mixit try upgrade --dry-run as a user: " .. $dry.stdout .. $dry.stderr)
+  end
+finally
+  remove_dir($open)
+end
+print("Upgrade refusal without root names one command PASS")
 for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix","tools/try_check.mix","tools/try_download_size.mix","tools/release_static.mix","tools/release_deps.mix","tools/release_stage.mix","tools/release_stage_check.mix","tools/release_stage_test.mix","tools/install.mix","tools/bundle_units.mix",
   "engines/viud/scripts/desktop_scenes.mix","engines/viud/scripts/lib/desktop_scenes.mix","engines/viud/scripts/lib/scenes.mix","engines/viud/tests/desktop-scenes.mix",
   "engines/viud/scripts/desktop_ready.mix","engines/viud/scripts/lib/desktop_readiness.mix","engines/viud/tests/desktop-readiness.mix"]

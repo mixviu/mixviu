@@ -23,6 +23,8 @@ catch $message,$error
 end
 $entry = if $bootstrap_exe != nil then "try" else "try-mixviu.mix" end
 $trial_command = "sudo ./mixit " .. $entry
+-- Set for `upgrade --dry-run`, so that no upgrade command it prints is a real one.
+$dry_option = ""
 
 -- The guest's own `mix` user. Its home exists only inside the nspawn guest
 -- root; it is never a host or operator path.
@@ -64,13 +66,52 @@ fn remove_steps($command)
   return "run " .. $command .. " stop, copy its files with " .. copy_command() .. ", check the copy, then run " ..
     $command .. " remove (it deletes the trial and its home folder)"
 end
--- A newer mixit asks for a newer release than an existing trial has. $flags are
--- the start options the user gave, so both commands work on the same host.
-fn other_release($has,$wants,$command,$flags="")
-  return "This trial has MixViu " .. $has .. ". This mixit installs " .. $wants .. " and cannot upgrade a trial in place yet. To keep using it, run " ..
-    $command .. $flags .. " --version " .. $has .. " start. To move to " .. $wants .. ", " .. remove_steps($command) .. " and " ..
-    $command .. $flags .. " --version " .. $wants .. " start." ..
-    if $flags == "" then " On a console-only host add --headless-host before start." else "" end
+fn other_release($has,$wants,$command,$flags="",$options="")
+  $cmd = $command .. $flags
+  return "This trial has " .. $has .. "; this mixit installs " .. $wants .. ". To upgrade it and keep its home folder, run " ..
+    $cmd .. $options .. " upgrade. To keep " .. $has .. ", run " .. $cmd .. " --version " .. $has .. " start. To start clean, run " ..
+    $command .. " remove (deletes the trial and its home folder), then " .. $cmd .. $options .. " start"
+end
+
+-- Shared with install upgrade, which loads this script as its library.
+fn install_semver($version)
+  if type($version) != "string" or not re_match($version,'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') then return nil end
+  $parts = split(split($version,"+")[0],"-")
+  return {core:split($parts[0],"."),pre:if len($parts) == 1 then [] else split(join(slice($parts,1),"-"),".") end}
+end
+
+fn install_compare_number($a,$b)
+  $a = re_replace($a,'^0+',"")
+  $b = re_replace($b,'^0+',"")
+  if len($a) != len($b) then return len($a) - len($b) end
+  return if $a == $b then 0 elif $a < $b then -1 else 1 end
+end
+
+fn install_compare_version($a,$b)
+  for $i in [0,1,2]
+    $cmp = install_compare_number($a.core[$i],$b.core[$i])
+    if $cmp != 0 then return $cmp end
+  end
+  if len($a.pre) == 0 or len($b.pre) == 0 then return len($b.pre) - len($a.pre) end
+  for $i in range(0,min(len($a.pre),len($b.pre))-1)
+    $x = $a.pre[$i]
+    $y = $b.pre[$i]
+    if $x == $y then continue end
+    -- The first Alpha shipped as 1.0.0-preview.1. Semver ranks "preview" above
+    -- "alpha" and "beta", which would refuse every upgrade from it.
+    if $i == 0 and ($x == "preview" or $y == "preview") then return if $x == "preview" then -1 else 1 end end
+    $numeric_x = re_match($x,'^[0-9]+$')
+    $numeric_y = re_match($y,'^[0-9]+$')
+    if $numeric_x and $numeric_y then
+      $cmp = install_compare_number($x,$y)
+      if $cmp != 0 then return $cmp end
+    elif $numeric_x != $numeric_y then
+      return if $numeric_x then -1 else 1 end
+    else
+      return if $x < $y then -1 else 1 end
+    end
+  end
+  return len($a.pre) - len($b.pre)
 end
 
 -- 1. Small pure functions keep policy readable and testable. os-release is
@@ -268,6 +309,296 @@ fn progress($p,$action)
     refuse("STATE","Bad progress.json. To clean up, " .. remove_steps($trial_command) .. ", then start again")
   end
 end
+-- Owned trial paths only. Unlike guest_path, deletion and backup must
+-- reject even guest-relative aliases to another part of the machine.
+fn trial_path($root,$suffix)
+  $path = $root
+  for $part in split($suffix,"/")
+    if $part == "" then continue end
+    $path = $path .. "/" .. $part
+    if $part == "." or $part == ".." or (exists($path,{follow_symlinks:false}) and stat($path,{follow_symlinks:false}).is_symlink) then
+      refuse("PATH","Unsafe trial path. Inspect with sudo ls -ld -- " .. shell_quote($path))
+    end
+  end
+  return $path
+end
+fn trial_link($p)
+  return trial_path($p.root,"/opt") .. "/mix"
+end
+fn installed_target($p,$version,$target)
+  $prefix = "/opt/mix.versions/" .. $version .. "-desktop-"
+  $hint = "Inspect with sudo ls -l -- " .. shell_quote($p.root .. "/opt") .. " and " .. $trial_command .. " status"
+  if not starts_with($target,$prefix) or not re_match(substr($target,len($prefix)),'^[0-9]+$') then
+    refuse("RELEASE","Expected a desktop installation of " .. $version .. ". " .. $hint)
+  end
+  $marker = trial_path($p.root,$target .. "/.mixviu-install")
+  if not is_file($marker) then refuse("RELEASE","Missing release marker. " .. $hint) end
+  $data = load_data($marker)
+  if $data.version != $version or $data.profile != "desktop" then
+    refuse("RELEASE","The installed marker differs from the checkpoint. " .. $hint)
+  end
+  return $target
+end
+fn current_target($p,$allow_absent=false)
+  $link = trial_link($p)
+  if not exists($link,{follow_symlinks:false}) then
+    if $allow_absent then return nil end
+    refuse("RELEASE","Missing guest release link. Inspect with sudo ls -ld -- " .. shell_quote($link))
+  end
+  if not stat($link,{follow_symlinks:false}).is_symlink then
+    refuse("RELEASE","Refusing to overwrite a non-link. Inspect with sudo ls -ld -- " .. shell_quote($link))
+  end
+  return read_link($link)
+end
+
+-- Keep structured paths, never a command to execute from the checkpoint.
+fn trial_options($version,$source)
+  $options = ""
+  if $version != nil then
+    $value = if install_semver($version) != nil then $version else shell_quote($version) end
+    $options = " --version " .. $value
+  end
+  if $source != nil then
+    $options = $options .. " --release-dir " .. shell_quote($source.dir) .. " --trust-file " .. shell_quote($source.trust) .. " --revoked-file " .. shell_quote($source.revoked)
+  end
+  return $options
+end
+fn finish_trial($s,$flags,$source)
+  -- Older checkpoints recorded only the fingerprint and local flag.
+  $old = if $s.local_release then $s.release_source ?? $source else nil end
+  return $trial_command .. $flags .. trial_options($s.release_version,$old) .. " start"
+end
+fn resume_command($u,$flags,$source)
+  return $trial_command .. $flags .. trial_options($u.to,$u.source ?? $source) .. $dry_option .. " upgrade"
+end
+fn upgrade_plan($p,$s,$version,$running,$free,$retry,$flags,$source=nil)
+  $cmd = $trial_command .. $flags
+  $fresh = re_replace($retry,"( --dry-run)? upgrade$"," start")
+  if not owned($p) then refuse("STATE","No trial. Run " .. $fresh) end
+  $u = $s.upgrade
+  if $u != nil then
+    if install_semver($u.to) == nil then refuse("STATE","Invalid upgrade target. Check " .. $trial_command .. " status") end
+    $retry = resume_command($u,$flags,$source)
+    if $version != $u.to then
+      refuse("VERSION","Requested " .. $version .. " differs from the pending upgrade to " .. $u.to .. ". Resume with " .. $retry)
+    end
+  end
+  if $running then refuse("RUNNING","Save your work, run " .. $trial_command .. " stop, then " .. $retry) end
+  for $key in ["unpacked","arch","release","browser_libraries","session_packages"]
+    if $s[$key] != true or $s.vt == nil or $s.release_key == nil or $s.local_release == nil or $s.release_version == nil then
+      refuse("STATE","Finish the trial first. Run " .. finish_trial($s,$flags,$source) .. ", then " .. $trial_command .. " stop and " .. $retry)
+    end
+  end
+  $from = $s.release_version
+  $a = install_semver($from)
+  $b = install_semver($version)
+  if $a == nil or $b == nil then
+    refuse("VERSION","Check " .. $trial_command .. " status and run " .. $cmd .. trial_options(default_release(),$source) .. $dry_option .. " upgrade")
+  end
+  if $u != nil then
+    if $u.step == "cleanup" and $from == $u.to then
+      installed_target($p,$from,current_target($p))
+      version_dirs($p)
+      return $u
+    end
+    if $u.from != $from or not contains(concat(upgrade_steps(),["rollback"]),$u.step) then
+      refuse("STATE","Invalid upgrade checkpoint. Check " .. $trial_command .. " status")
+    end
+    installed_target($p,$from,$u.previous)
+    $current = current_target($p,true)
+    if $current == nil or contains(["render","boot","launch","probe","commit","rollback"],$u.step) or ($u.step == "install" and $current != $u.previous) then
+      $u.step = "rollback"
+      return $u
+    end
+    if $current != $u.previous then refuse("RELEASE","Guest release changed unexpectedly. Check " .. $trial_command .. " status") end
+    if $u.source != nil and $source == nil then refuse("RELEASE","This upgrade uses local files. Resume with " .. $retry) end
+  end
+  $current = installed_target($p,$from,current_target($p))
+  $order = install_compare_version($b,$a)
+  if $order == 0 then return {step:"equal",from:$from} end
+  if $order < 0 then
+    refuse("VERSION","Cannot downgrade from " .. $from .. " to " .. $version .. ". To replace it, " .. remove_steps($trial_command) .. ", then " .. $fresh)
+  end
+  if $free < 6291456 then refuse("DISK","Free 6 GiB for the trial. Check with df -h " .. $p.root .. ", then run " .. $retry) end
+  trial_path($p.root,"/root/release")
+  trial_path($p.root,"/var/cache/pacman/pkg")
+  $lock = trial_path($p.root,"/var/lib/pacman/db.lck")
+  if $u == nil and exists($lock) then refuse("STATE","Existing guest package lock. Inspect with sudo fuser " .. shell_quote($lock) .. " before " .. $retry) end
+  trial_path($p.root,"/etc/mix/settingsd/default")
+  trial_path($p.state,"upgrade-profile")
+  trial_path($p.state,"upgrade-profile-copies")
+  version_dirs($p)
+  if $u == nil then $u = {from:$from,to:$version,previous:$current,step:"keyring"} end
+  $u.source = $source
+  return $u
+end
+fn describe_upgrade($s,$u,$key)
+  print("Upgrade MixViu " .. $u.from .. " to " .. $u.to .. " from step " .. $u.step)
+  print("  Current signer " .. $s.release_key .. ", new signer " .. $key)
+  print("  Keep the home folder, account, device groups, VT" .. to_string($s.vt) .. ", scale " .. to_string($s.scale) .. " and installed extras")
+  print("  Update Arch and clear its package cache. Allow 6 GiB free. Arch packages stay updated on rollback.")
+  print("  Save settings and empty /root/release before installing. Start and probe the signed desktop, then prune old versions, staging and profile copies.")
+end
+fn empty_stage($p,$path="/root/release")
+  $dir = trial_path($p.root,$path)
+  if not is_dir($dir) then return end
+  for $path in walk($dir,{include_dirs:true,max_depth:1,follow_symlinks:false,strict:true})
+    if stat($path,{follow_symlinks:false}).is_dir then remove_dir($path) else remove($path) end
+  end
+end
+-- A hard interruption can leave pacman's empty exclusive-create file.
+-- Only resume transactions begun with an absent lock on a stopped guest.
+fn resume_packages($p)
+  $lock = trial_path($p.root,"/var/lib/pacman/db.lck")
+  if not exists($lock) then return end
+  $st = stat($lock,{follow_symlinks:false})
+  -- PSmisc fuser treats -- as the end of the file list. The path is absolute.
+  $holders = run_argv(["fuser","-s",$lock])
+  if not $st.is_file or $st.size != 0 or $holders.exit_code != 1 then
+    refuse("STATE","Inspect the guest package lock with sudo fuser " .. shell_quote($lock))
+  end
+  $stage = trial_path($p.root,"/root/release")
+  mkdir($stage,{parents:true})
+  rename($lock,$stage .. "/db.lck-" .. uuid())
+end
+fn version_dirs($p)
+  $dir = trial_path($p.root,"/opt/mix.versions")
+  $dirs = []
+  for $name in ls($dir)
+    if not re_match($name,'^[0-9][A-Za-z0-9.+-]*-desktop-[0-9]+$') then continue end
+    $path = $dir .. "/" .. $name
+    if stat($path,{follow_symlinks:false}).is_symlink then
+      refuse("PATH","A release entry is a symlink. Inspect with sudo readlink -- " .. shell_quote($path) .. " and remove only the link with sudo unlink -- " .. shell_quote($path))
+    end
+    if is_dir($path) then push($dirs,$path) end
+  end
+  return $dirs
+end
+fn prepare_install($p,$u)
+  empty_stage($p)
+  -- nspawn may reuse PID 1. Keep any abandoned install as a stray
+  -- until readiness, leaving the installer's PID-based name available.
+  for $dir in version_dirs($p)
+    if starts_with(basename($dir),$u.to .. "-desktop-") then
+      rename($dir,dirname($dir) .. "/" .. $u.to .. ".stray." .. uuid() .. "-desktop-0")
+    end
+  end
+  $opt = trial_path($p.root,"/opt")
+  for $name in ls($opt)
+    if not re_match($name,'^mix\.new-[0-9]+$') then continue end
+    $link = $opt .. "/" .. $name
+    if stat($link,{follow_symlinks:false}).is_symlink and starts_with(read_link($link),"/opt/mix.versions/" .. $u.to .. "-desktop-") then
+      mkdir($p.root .. "/root/release",{parents:true})
+      rename($link,$p.root .. "/root/release/" .. $name)
+    else
+      refuse("PATH","Unexpected installer link. Inspect with sudo ls -ld -- " .. shell_quote($link))
+    end
+  end
+end
+fn copy_profile($p,$restore)
+  $live = trial_path($p.root,"/etc/mix/settingsd/default")
+  $copy = trial_path($p.state,"upgrade-profile")
+  $src = if $restore then $copy else $live end
+  $dst = if $restore then $live else $copy end
+  if not is_file(trial_path($src,"desktop.conf.mix")) then refuse("PROFILE","Missing settings profile. Check with sudo ls -la -- " .. shell_quote($src)) end
+  -- Retain partial copies and the displaced migrated profile until a
+  -- successful upgrade. A retry always copies into a fresh directory.
+  if is_dir($dst) then
+    $kept = trial_path($p.state,"upgrade-profile-copies")
+    mkdir($kept,{parents:true})
+    run_argv_must(["mv","-T","--",$dst,$kept .. "/" .. uuid()])
+  end
+  run_argv_must(["cp","-aT","--",$src,$dst])
+end
+fn upgrade_cleanup($p,$s,$after=nil)
+  $keep = installed_target($p,$s.release_version,current_target($p))
+  for $dir in version_dirs($p)
+    if $dir == $p.root .. $keep then continue end
+    remove_dir($dir)
+    if $after != nil then $after(basename($dir)) end
+  end
+  empty_stage($p)
+  if $after != nil then $after("release") end
+  for $name in ["upgrade-profile-copies","upgrade-profile"]
+    $dir = trial_path($p.state,$name)
+    if is_dir($dir) then remove_dir($dir) end
+    if $after != nil then $after($name) end
+  end
+  save_progress($p,delete($s,"upgrade"))
+end
+fn upgrade_rollback($p,$s,$stop,$flags)
+  -- A missing link during packages predates the snapshot. In that case
+  -- repair the link alone, never restore a copy from a previous attempt.
+  if $s.upgrade.step != "rollback" then
+    $s.upgrade.restore_profile = contains(["install","render","boot","launch","probe","commit"],$s.upgrade.step)
+    $s.upgrade.step = "rollback"
+    save_progress($p,$s)
+  end
+  $stop()
+  $previous = installed_target($p,$s.release_version,$s.upgrade.previous)
+  $link = trial_link($p)
+  if current_target($p,true) != $previous then
+    $temp = $link .. ".rollback-" .. uuid()
+    symlink($previous,$temp)
+    rename($temp,$link)
+  end
+  if $s.upgrade.restore_profile ?? true then copy_profile($p,true) end
+  save_progress($p,delete($s,"upgrade"))
+  return "back on " .. $s.release_version .. "; start with " .. $trial_command .. $flags .. " --version " .. $s.release_version .. " start; Arch packages stay updated"
+end
+fn upgrade_steps()
+  return ["keyring","packages","needed","cache","profile","install","render","boot","launch","probe","commit"]
+end
+fn run_upgrade($p,$s,$u,$key,$local,$io,$retry,$flags)
+  $resume = false
+  try
+    for $step in upgrade_steps()
+      if $step == $u.step then $resume = true end
+      if not $resume then continue end
+      $s.upgrade = $u
+      $s.upgrade.step = $step
+      save_progress($p,$s)
+      if $io.verbose ?? false then print("Upgrade step " .. $step) end
+      if $step == $u.step and contains(["keyring","packages","needed","install"],$step) then resume_packages($p) end
+      if $step == "profile" then
+        copy_profile($p,false)
+      elif $step == "install" then
+        prepare_install($p,$u)
+        $io.install()
+        installed_target($p,$u.to,current_target($p))
+      elif $step == "commit" then
+        installed_target($p,$u.to,current_target($p))
+        $s.release_version = $u.to
+        $s.release_key = $key
+        $s.local_release = $local
+        $s.release_source = $u.source
+        $s.scale_pending = false
+        $s.upgrade.step = "cleanup"
+        save_progress($p,$s)
+      else
+        $io[$step]()
+        if $step == "render" then $s = progress($p,"upgrade") end
+      end
+    end
+    upgrade_cleanup($p,$s)
+  catch $message,$error
+    -- Preserve the initiating failure even when recovery itself fails.
+    try
+      $disk = progress($p,"upgrade")
+      $ready = $disk.release_version == $u.to
+      $result = nil
+      if not $ready and (current_target($p,true) != $u.previous or contains(["render","boot","launch","probe","commit"],$disk.upgrade.step)) then
+        $result = upgrade_rollback($p,$disk,$io.stop,$flags)
+      end
+    catch $recovery
+      refuse("UPGRADE",$message .. ". Recovery also failed: " .. $recovery .. ". Run " .. $trial_command .. " stop, then " .. $retry)
+    end
+    if $ready then refuse("CLEANUP",$message .. ". The desk is ready. Run " .. $trial_command .. " stop, then " .. $retry) end
+    if $result != nil then refuse("UPGRADE",$message .. ". " .. $result) end
+    refuse("UPGRADE",$message .. ". Still on " .. $u.from .. ". Resume with " .. $retry)
+  end
+end
+
 -- A prompt nobody can answer (no terminal, or stdin closed) must not look
 -- like success: readline returns nil at end of input, so refuse with the
 -- non-interactive command. An explicit no cancels and exits non-zero.
@@ -653,7 +984,7 @@ fn install_release($p,$version,$source,$trust,$revoked,$release_key,$metadata=ni
   end
   check_release($assets,$asset("allowed_signers"),$asset("revoked_signers"),$version,$asset)
   chmod($asset("mix-" .. $version .. "-x86_64-linux"),0o755)
-  return inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
+  return inside($p.root,["env","TMPDIR=/root/release","/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--from","/root/release","--trust","/root/release/allowed_signers","--yes"])
 end
 
 fn mask_guest_units($root,$names)
@@ -1307,6 +1638,310 @@ fn test_output_scale($base)
   end
   print("Output scale EDID, bounds and priority tests PASS")
 end
+fn upgrade_fixture($base)
+  $p = paths_for($base)
+  $old = "1.0.0-preview.1"
+  $target = "/opt/mix.versions/" .. $old .. "-desktop-1"
+  $profile = $p.root .. "/etc/mix/settingsd/default"
+  mkdir($p.state,{parents:true})
+  write_file($p.state .. "/owner","mixviu-try-v1\n")
+  mkdir($p.root .. $target,{parents:true})
+  symlink($target,trial_link($p))
+  write_file($p.root .. $target .. "/.mixviu-install",data_encode({profile:"desktop",version:$old}))
+  mkdir($profile,{parents:true})
+  chmod($profile,0o700)
+  for $name in ["desktop.conf.mix","desktop.previous.conf.mix","writer.lock","desktop.format5.registry2.migration.mx"]
+    write_file($profile .. "/" .. $name,$name)
+    chmod($profile .. "/" .. $name,0o600)
+  end
+  mkdir($p.root .. "/root/release",{parents:true})
+  write_file($p.root .. "/root/release/.old","staged")
+  mkdir($p.root .. $GUEST_HOME,{parents:true})
+  write_file($p.root .. $GUEST_HOME .. "/keep","unchanged")
+  save_progress($p,{vt:4,scale:2.5,unpacked:true,arch:true,release:true,browser_libraries:true,session_packages:true,
+    release_version:$old,release_key:"old-key",local_release:false,device_groups:{video:44}})
+  return $p
+end
+fn trial_tree($dir)
+  $tree = {}
+  for $path in walk($dir,{include_dirs:true,follow_symlinks:false,strict:true})
+    $st = stat($path,{follow_symlinks:false})
+    $value = if $st.is_symlink then read_link($path) elif $st.is_file then hash_file($path,"sha256") else "dir" end
+    $tree[substr($path,len($dir))] = [$value,$st.uid,$st.gid,$st.perm]
+  end
+  return $tree
+end
+fn test_upgrade($base,$cli)
+  $versions = ["1.0.0-preview.1","1.0.0-alpha.2","1.0.0-alpha.3","1.0.0-beta.1","1.0.0-rc.1","1.0.0"]
+  for $i in range(1,len($versions)-1)
+    if install_compare_version(install_semver($versions[$i-1]),install_semver($versions[$i])) >= 0 then raise("TEST","Release ordering") end
+  end
+  $new = $versions[2]
+  $dir = $base .. "/upgrade"
+  $p = upgrade_fixture($dir)
+  $s = progress($p,"upgrade")
+  $before = trial_tree($dir)
+  $dry = run_argv(concat($cli,["upgrade","--version",$new,"--dry-run","--test-root",$dir]),{timeout:10})
+  if not $dry.ok or not contains($dry.stdout,"Current signer old-key, new signer SHA256:") or not deep_eq($before,trial_tree($dir)) then
+    raise("TEST","Upgrade dry run changed the trial or missed its plan: " .. $dry.stdout .. $dry.stderr)
+  end
+  $plan = fn($s,$v,$busy,$free)=upgrade_plan($p,$s,$v,$busy,$free,"retry","")
+  if $plan($s,$s.release_version,false,0).step != "equal" then raise("TEST","Equal version") end
+  for $case in ["no trial","incomplete","running","older","marker","space","escape"]
+    $test = $s
+    $expected = "STATE:"
+    $owner = $p.state .. "/owner"
+    if $case == "no trial" then remove($owner)
+    elif $case == "incomplete" then $test.session_packages = false
+    elif $case == "running" then $expected = "RUNNING:"
+    elif $case == "older" then $expected = "VERSION:"
+    elif $case == "marker" then
+      $expected = "RELEASE:"
+      write_file($p.root .. current_target($p) .. "/.mixviu-install",data_encode({profile:"desktop",version:$new}))
+    elif $case == "space" then $expected = "DISK:"
+    else
+      $expected = "PATH:"
+      symlink($base,$p.state .. "/upgrade-profile")
+    end
+    try
+      $plan($test,if $case == "older" then "0.9.0" else $new end,$case == "running",if $case == "space" then 6291455 else 6291456 end)
+      raise("TEST","Accepted " .. $case)
+    catch $message,$error
+      if $error.code != "QUICKSTART_REFUSAL" or not starts_with($message,$expected) then raise("TEST",$case .. ": " .. $message) end
+    end
+    if $case == "no trial" then write_file($owner,"mixviu-try-v1\n") end
+    if $case == "marker" then write_file($p.root .. current_target($p) .. "/.mixviu-install",data_encode({profile:"desktop",version:$s.release_version})) end
+    if $case == "escape" then remove($p.state .. "/upgrade-profile") end
+  end
+  test_upgrade_resume($dir .. "-resume",$new,$cli)
+  test_cleanup_resume($dir .. "-cleanup-retry",$new)
+  for $step in concat(upgrade_steps(),["cleanup","rollback","crash","missing","missing-crash"])
+    test_upgrade_failure($dir .. "-" .. $step,$new,$step)
+  end
+  print("Upgrade ordering, refusals, dry run, resume, rollback and pruning PASS")
+end
+fn test_upgrade_resume($dir,$new,$cli)
+  $p = upgrade_fixture($dir)
+  $s = progress($p,"upgrade")
+  $s.local_release = true
+  $src = {dir:"/tmp/local release",trust:"/tmp/key",revoked:"/tmp/list"}
+  $s.release_source = $src
+  $opts = " --release-dir '/tmp/local release' --trust-file '/tmp/key' --revoked-file '/tmp/list'"
+  $cmd = $trial_command .. " --headless-host"
+  $retry = $cmd .. " --version " .. $new .. $opts .. " upgrade"
+  $plan = fn($v)=upgrade_plan($p,$s,$v,false,6291456,$retry," --headless-host",$src)
+  $u = $plan($new)
+  $s.release = false
+  try
+    upgrade_plan($p,$s,$new,false,6291456,$retry," --headless-host")
+    raise("TEST","Accepted incomplete local trial")
+  catch $msg
+    if not contains($msg,$cmd .. " --version " .. $s.release_version .. $opts .. " start") or not contains($msg,$retry) then raise("TEST",$msg) end
+  end
+  $s.release = true
+  try
+    $plan("1.0")
+    raise("TEST","Accepted invalid version")
+  catch $msg
+    if not contains($msg,$opts .. " upgrade") then raise("TEST",$msg) end
+  end
+  -- A dry run may still name the start that replaces a removed trial: that one has to be real.
+  try
+    upgrade_plan($p,$s,"0.0.1",false,6291456,re_replace($retry," upgrade$"," --dry-run upgrade")," --headless-host",$src)
+    raise("TEST","Accepted a downgrade")
+  catch $msg
+    if not contains($msg,"Cannot downgrade") or not ends_with($msg,$opts .. " start") then raise("TEST","Wrong start command: " .. $msg) end
+  end
+  $scale = run_argv(concat($cli,["upgrade","--scale","2","--dry-run","--test-root",$dir]),{timeout:5})
+  if $scale.exit_code != 1 or not contains($scale.stderr,"Upgrade keeps the saved scale") or not ends_with(trim($scale.stderr)," --dry-run upgrade") then raise("TEST","Wrong refusal of upgrade --scale: " .. $scale.stderr) end
+  $word = run_argv(concat($cli,["upgrade","--version","v1","--dry-run","--test-root",$dir]),{timeout:5})
+  if $word.exit_code != 1 or not starts_with($word.stderr,"VERSION: Use ") or not ends_with(trim($word.stderr)," --dry-run upgrade") then raise("TEST","Wrong refusal of upgrade --version v1: " .. $word.stderr) end
+  $s.upgrade = $u
+  for $step in ["packages","rollback","cleanup"]
+    $s.upgrade.step = $step
+    save_progress($p,$s)
+    $argv = concat($cli,["upgrade","--dry-run","--test-root",$dir,"--headless-host"])
+    $bad = run_argv(concat($argv,["--version","0.9.0"]),{timeout:5})
+    if $bad.exit_code != 1 or not contains($bad.stderr,"Requested 0.9.0 differs") or not contains($bad.stderr,re_replace($retry," upgrade$"," --dry-run upgrade")) then
+      raise("TEST","Wrong resume command at " .. $step .. ": " .. $bad.stderr)
+    end
+    if $step == "rollback" then
+      $implicit = run_argv($argv,{timeout:5})
+      if not $implicit.ok or not contains($implicit.stdout,"Resume rollback") then raise("TEST","Implicit recovery target: " .. $implicit.stderr) end
+    end
+  end
+  $link = $p.root .. "/opt/mix.versions/0.1.0-desktop-1"
+  symlink($dir,$link)
+  $s.upgrade.to = $s.release_version
+  save_progress($p,$s)
+  $unsafe = run_argv($argv,{timeout:5})
+  $fix = $cmd .. " --version " .. $s.release_version .. $opts .. " --dry-run upgrade"
+  if $unsafe.exit_code != 1 or not contains($unsafe.stderr,"sudo unlink -- " .. shell_quote($link)) or not contains($unsafe.stderr,$fix) then
+    raise("TEST","Missing cleanup recovery command: " .. $unsafe.stderr)
+  end
+  remove($link)
+  -- A stray link that is not a release does not stop an upgrade.
+  $stray = $p.root .. "/opt/mix.versions/notes"
+  symlink($dir,$stray)
+  $ok = run_argv($argv,{timeout:5})
+  remove($stray)
+  if not $ok.ok then raise("TEST","A stray link stopped the upgrade: " .. $ok.stderr) end
+  if which("fuser") != nil then
+    $lock = $p.root .. "/var/lib/pacman/db.lck"
+    mkdir(dirname($lock),{parents:true})
+    write_file($lock,"")
+    resume_packages($p)
+    if exists($lock) or len(glob($p.root .. "/root/release/db.lck-*")) != 1 then raise("TEST","Stale package lock was not staged") end
+    if not flock($lock) then raise("TEST","Cannot hold fixture lock") end
+    try
+      resume_packages($p)
+      raise("TEST","Moved a held package lock")
+    catch $msg
+      if not contains($msg,"sudo fuser ") or not exists($lock) then raise("TEST",$msg) end
+    end
+  end
+end
+
+fn test_cleanup_resume($base,$new)
+  for $cut in ["1.0.0-preview.1-desktop-1","0.9.0-desktop-2","release","upgrade-profile-copies","upgrade-profile"]
+    $dir = $base .. "-" .. $cut
+    $p = upgrade_fixture($dir)
+    $s = progress($p,"upgrade")
+    $s.upgrade = upgrade_plan($p,$s,$new,false,6291456,"retry","")
+    $s.release_version = $new
+    $s.upgrade.step = "cleanup"
+    $dest = "/opt/mix.versions/" .. $new .. "-desktop-1"
+    mkdir($p.root .. $dest)
+    write_file($p.root .. $dest .. "/.mixviu-install",data_encode({profile:"desktop",version:$new}))
+    remove(trial_link($p))
+    symlink($dest,trial_link($p))
+    $stray = $p.root .. "/opt/mix.versions/0.9.0-desktop-2"
+    mkdir($stray)
+    symlink($p.root .. $GUEST_HOME,$stray .. "/out")
+    copy_profile($p,false)
+    copy_profile($p,false)
+    save_progress($p,$s)
+    $interrupt = fn($point)
+      if $point == $cut then raise("INTERRUPT",$point) end
+    end
+    try
+      upgrade_cleanup($p,$s,$interrupt)
+      raise("TEST","Missed cleanup cut " .. $cut)
+    catch $msg,$err
+      if $err.code != "INTERRUPT" then raise($err.code,$msg) end
+    end
+    $disk = progress($p,"upgrade")
+    if not deep_eq($s,$disk) or upgrade_plan($p,$disk,$new,false,0,"retry","").step != "cleanup" then raise("TEST","Lost cleanup checkpoint") end
+    upgrade_cleanup($p,$disk)
+    $done = progress($p,"upgrade")
+    if $done.upgrade != nil or current_target($p) != $dest or len(version_dirs($p)) != 1 or len(ls($p.root .. "/root/release")) != 0 then
+      raise("TEST","Incomplete cleanup after " .. $cut)
+    end
+    if exists($p.state .. "/upgrade-profile") or exists($p.state .. "/upgrade-profile-copies") or read_file($p.root .. $GUEST_HOME .. "/keep") != "unchanged" then
+      raise("TEST","Profile or linked tree changed after " .. $cut)
+    end
+  end
+end
+
+fn test_upgrade_failure($dir,$new,$fail)
+  $p = upgrade_fixture($dir)
+  $s = progress($p,"upgrade")
+  $u = upgrade_plan($p,$s,$new,false,6291456,"retry","")
+  $profile = $p.root .. "/etc/mix/settingsd/default"
+  $before = trial_tree($profile)
+  $dest = "/opt/mix.versions/" .. $new .. "-desktop-1"
+  $trace = $p.state .. "/trace"
+  write_file($trace,"")
+  $record = fn($name)
+    $disk = progress($p,"upgrade")
+    if $disk.upgrade.step != $name or $disk.release_version != $s.release_version then raise("TEST","Checkpoint " .. $name) end
+    write_file($trace,read_file($trace) .. $name .. "\n")
+    if $name == $fail and not is_file($trace .. ".failed") then
+      write_file($trace .. ".failed","")
+      raise("INJECT","fail " .. $name)
+    end
+  end
+  $install = fn()
+    mkdir($p.root .. $dest)
+    write_file($p.root .. $dest .. "/.mixviu-install",data_encode({version:$new,profile:"desktop"}))
+    $record("install")
+    symlink($dest,$p.root .. "/opt/new")
+    rename($p.root .. "/opt/new",trial_link($p))
+    write_file($profile .. "/desktop.conf.mix","migrated")
+    remove($profile .. "/desktop.previous.conf.mix")
+    write_file($profile .. "/new","new")
+    write_file($p.root .. "/root/release/staged","payload")
+    if contains(["missing","missing-crash"],$fail) then remove(trial_link($p)) end
+    if $fail == "missing" then raise("INSTALL","installer interrupted") end
+  end
+  $cache = fn()
+    $record("cache")
+    if $fail == "profile" then rename($profile,$profile .. ".hidden") end
+  end
+  $probe = fn()
+    $record("probe")
+    if $fail == "commit" then remove($p.root .. $dest .. "/.mixviu-install") end
+    if $fail == "cleanup" then symlink($dir,$p.root .. "/opt/mix.versions/0.1.0-desktop-1") end
+    if $fail == "rollback" then raise("INJECT","probe") end
+  end
+  $noop = fn()=nil
+  $io = {keyring:fn()=$record("keyring"),packages:fn()=$record("packages"),needed:fn()=$record("needed"),
+    cache:$cache,install:$install,render:fn()=$record("render"),boot:fn()=$record("boot"),launch:fn()=$record("launch"),
+    probe:$probe,stop:$noop}
+  if $fail == "rollback" then $io.stop = fn()=raise("INJECT","stop") end
+  if contains(["crash","missing-crash"],$fail) then
+    $s.upgrade = $u
+    $s.upgrade.step = "install"
+    save_progress($p,$s)
+    copy_profile($p,false)
+    $install()
+  else
+    try
+      run_upgrade($p,$s,$u,"new-key",true,$io,"retry","")
+      raise("TEST","Missed failure at " .. $fail)
+    catch $message,$error
+      if $error.code != "QUICKSTART_REFUSAL" and $error.code != "INJECT" then raise($error.code,$message) end
+      if contains($message,"Checkpoint") then raise("TEST",$message) end
+      if $fail == "missing" and not contains($message,"installer interrupted. back on") then raise("TEST",$message) end
+      if $fail == "rollback" and not contains($message,"probe. Recovery also failed: stop") then raise("TEST",$message) end
+      if $fail == "cleanup" and (not contains($message,"symlink") or not contains($message,"sudo unlink --")) then raise("TEST",$message) end
+    end
+  end
+  $disk = progress($p,"upgrade")
+  $pre = contains(["keyring","packages","needed","cache","profile","install"],$fail)
+  if $fail == "cleanup" then
+    if $disk.release_version != $new or $disk.upgrade.step != "cleanup" then raise("TEST","Cleanup rolled back a ready desk") end
+    remove($p.root .. "/opt/mix.versions/0.1.0-desktop-1")
+    upgrade_cleanup($p,$disk)
+  elif $pre then
+    if $disk.upgrade.step != $fail or $disk.release_version != $s.release_version or current_target($p) != $u.previous then raise("TEST","Lost OLD at " .. $fail) end
+    if $fail == "profile" then rename($profile .. ".hidden",$profile) end
+    $resume = upgrade_plan($p,$disk,$new,false,6291456,"retry","")
+    write_file($trace,"")
+    run_upgrade($p,$disk,$resume,"new-key",true,$io,"retry","")
+    if lines(read_file($trace))[0] != (if $fail == "profile" then "install" else $fail end) then raise("TEST","Repeated completed work at " .. $fail) end
+  else
+    if contains(["crash","missing-crash","rollback"],$fail) then
+      if upgrade_plan($p,$disk,$new,false,0,"retry","").step != "rollback" then raise("TEST","Crash lost rollback") end
+      upgrade_rollback($p,$disk,$noop,"")
+    end
+    if not deep_eq(progress($p,"upgrade"),delete($s,"upgrade")) or current_target($p) != $u.previous or not deep_eq(trial_tree($profile),$before) then
+      raise("TEST","OLD link, profile or checkpoint lost after " .. $fail)
+    end
+    return
+  end
+  $done = progress($p,"upgrade")
+  if $done.upgrade != nil or $done.release_version != $new or $done.release_key != "new-key" or not $done.local_release then
+    raise("TEST","Wrong release identity after " .. $fail)
+  end
+  if $done.scale != 2.5 or $done.vt != 4 or not deep_eq($done.device_groups,$s.device_groups) or read_file($p.root .. $GUEST_HOME .. "/keep") != "unchanged" then
+    raise("TEST","Guest state lost after " .. $fail)
+  end
+  if current_target($p) != $dest or len(version_dirs($p)) != 1 or len(ls($p.root .. "/root/release")) != 0 or exists($p.state .. "/upgrade-profile") then
+    raise("TEST","Upgrade cleanup after " .. $fail)
+  end
+end
+
 fn test_guest_resume($base,$catalogue)
   $p = paths_for($base .. "/resume")
   mkdir($p.state,{parents:true})
@@ -1677,6 +2312,7 @@ end
 -- faults retain Mix's error reporting so they can be diagnosed.
 if not $library then
 $start_paths = nil
+$upgrade_retry = nil
 try
   -- 2. A test invocation touches only a supplied disposable root, and never
   -- calls a service manager. The app-test entry runs this on CBC.
@@ -1701,13 +2337,14 @@ try
     chmod($stamped,0o755)
     if default_release($stamped) != "1.0.0-alpha.2" or default_release($fake .. "/missing") != $published_release then raise("TEST","The default ignores the binary it asks") end
     remove($stamped)
-    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, run sudo ./mixit try stop, copy its files with sudo cp -aT /var/lib/machines/mixviu-try/home/mix " .. '~/mixviu-home && sudo chown -R "$USER:" ~/mixviu-home (use another name if you already have one)' .. ", check the copy, then run sudo ./mixit try remove (it deletes the trial and its home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start. On a console-only host add --headless-host before start." then
+    if other_release("1.0.0-preview.1","1.0.0-alpha.3","sudo ./mixit try") != "This trial has 1.0.0-preview.1; this mixit installs 1.0.0-alpha.3. To upgrade it and keep its home folder, run sudo ./mixit try upgrade. To keep 1.0.0-preview.1, run sudo ./mixit try --version 1.0.0-preview.1 start. To start clean, run sudo ./mixit try remove (deletes the trial and its home folder), then sudo ./mixit try start" then
       raise("TEST","An existing trial's refusal lost a command")
     end
-    $console = other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try"," --headless-host")
-    for $want in ["--headless-host --version 1.0.0-preview.1 start.","--headless-host --version 1.0.0-alpha.2 start."]
+    $console = other_release("1.0.0-preview.1","1.0.0-alpha.3","sudo ./mixit try"," --headless-host")
+    for $want in ["--headless-host --version 1.0.0-preview.1 start.","--headless-host upgrade.","--headless-host start"]
       if not contains($console,$want) then raise("TEST","The refusal dropped --headless-host: " .. $console) end
     end
+    test_upgrade($fake,$cli)
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
       if not contains($argv,"--property=User=mix") or not contains($argv,"--property=EnvironmentFile=/etc/mix/session/2.env") or not contains($argv,"/opt/mix/share/viud/scripts/desktop_ready.mix") then
@@ -1815,9 +2452,9 @@ try
   -- untouched and checks current revocations for a local release.
   $g = getopt(args(), {help:{}, yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true},
     "release-dir":{arg:true}, "trust-file":{arg:true}, "revoked-file":{arg:true}, "headless-host":{}, scale:{arg:true}})
-  $usage = $trial_command .. " [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE [--revoked-file FILE]] [start|stop|status|remove]"
+  $usage = $trial_command .. " [--yes] [--dry-run] [--version V] [--headless-host] [--scale N] [--release-dir DIR --trust-file FILE [--revoked-file FILE]] [start|upgrade|stop|status|remove]"
   $action = $g.rest[0] ?? "start"
-  if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then refuse("USAGE",$usage) end
+  if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","upgrade","stop","status","remove"],$action) then refuse("USAGE",$usage) end
   if $g.opts.help then
     print($usage)
     print("  --revoked-file FILE   Local revocations. Defaults to revoked_signers beside --trust-file. Also checks published revocations when reachable.")
@@ -1825,22 +2462,60 @@ try
     print("              The trial saves the scale. Changing it on start restarts the session using the existing install.")
     exit(0)
   end
+  $upgrade = $action == "upgrade"
+  $starting = $action == "start" or $upgrade
+  $headless = $g.opts["headless-host"] ?? false
+  $flags = if $headless then " --headless-host" else "" end
+  if $upgrade then $upgrade_retry = $trial_command .. " " .. join(map(args(),fn($arg)=shell_quote($arg))," ") end
+  if $upgrade and ($g.opts["dry-run"] ?? false) then $dry_option = " --dry-run" end
+  $source = release_source($g.opts,args(),$starting or $g.opts["test-root"] != nil)
+  $version = $g.opts.version ?? default_release()
+  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then
+    refuse("VERSION","Use " .. $trial_command .. $flags .. trial_options(default_release(),$source) .. $dry_option .. " " .. $action)
+  end
+  $options = trial_options($g.opts.version,$source) .. $dry_option
+  $command = $trial_command .. $flags .. $options .. " " .. $action
+  if $upgrade then $upgrade_retry = $command end
   $requested_scale = nil
   if $g.opts.scale != nil then
+    if $upgrade then refuse("SCALE","Upgrade keeps the saved scale. Run " .. $command) end
     $requested_scale = normalise_scale($g.opts.scale)
     if $requested_scale == nil or $action != "start" then
       refuse("SCALE","Use a decimal from 0.5 to 4 with start, for example " .. $trial_command .. " --scale 2.5 start")
     end
   end
-  $command = $trial_command .. " " .. $action
-  $headless = $g.opts["headless-host"] ?? false
-  $source = release_source($g.opts,args(),$action == "start" or $g.opts["test-root"] != nil)
-  $version = $g.opts.version ?? default_release()
-  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version " .. default_release()) end
   -- Fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
     if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mixit " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
-    offline_plan(fixture_root($g.opts["test-root"]),$source,$version,$headless,$requested_scale,$entry)
+    $base = fixture_root($g.opts["test-root"])
+    if $upgrade then
+      $p = paths_for($base)
+      check_paths($p)
+      $saved = progress($p,$action)
+      if $saved.upgrade != nil then
+        $version = $g.opts.version ?? $saved.upgrade.to
+        $upgrade_retry = resume_command($saved.upgrade,$flags,$source)
+      end
+      $u = upgrade_plan($p,$saved,$version,false,6291456,$command,$flags,$source)
+      if $u.step == "equal" then print("already on " .. $u.from); exit(0) end
+      if contains(["rollback","cleanup"],$u.step) then
+        print("Resume " .. $u.step .. " for " .. $u.from .. " to " .. $u.to)
+        print("Dry run: no changes made")
+        exit(0)
+      end
+      if $source != nil then verify_local_release($source,$version) end
+      if $source != nil then
+        $key = check_signer($source.trust,false)
+      elif $bootstrap_key != nil then
+        $key = check_signer("",false,$bootstrap_key)
+      else
+        $key = check_signer(dirname(dirname(dirname(realpath(script_path())))) .. "/etc/release/allowed_signers",true)
+      end
+      describe_upgrade($saved,$u,$key)
+      print("Dry run: no changes made")
+    else
+      offline_plan($base,$source,$version,$headless,$requested_scale,$entry)
+    end
     exit(0)
   end
   $p = paths_for("")
@@ -1850,9 +2525,9 @@ try
   -- Before the prerequisites, so nobody installs packages for a host that cannot run the trial.
   -- platform() is the arch mixit was built for, which a native binary shares with
   -- the host; no external program runs before the prerequisite check below.
-  if $action == "start" then require_x86_64(platform().arch,$command) end
+  if $starting then require_x86_64(platform().arch,$command) end
   $os = os_release(read_file("/etc/os-release"))
-  $tools = if $action == "start" then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
+  $tools = if $starting then ["systemd-nspawn","systemctl","systemd-run","machinectl","journalctl","loginctl","curl","gpg","ssh-keygen","tar","zstd","fgconsole","chvt","fuser","df"] else ["systemctl"] end
   if contains(["stop","remove"],$action) then $tools = concat($tools,["chvt","machinectl","rmdir"]) end
   for $tool in $tools
     if which($tool) == nil then refuse("PREREQUISITE", "Missing " .. $tool .. ". Run: " .. packages($os.ID ?? "")) end
@@ -1862,13 +2537,19 @@ try
   -- 4. Existing machines are recognised by our private marker. Never adopt a
   -- machine or overwrite configuration belonging to somebody else.
   check_paths($p)
-  if $action == "start" then $start_paths = $p end
+  if $starting then $start_paths = $p end
   if not owned($p) and $action == "start" then
     for $f in [$p.root,$p.state,$p.config,dirname($p.drop)]
       if exists($f, {follow_symlinks:false}) then refuse("COLLISION", "Refusing an unowned path. Inspect with sudo ls -ld -- " .. shell_quote($f) .. " before retrying " .. $command) end
     end
   end
   $saved = if owned($p) then progress($p,$action) else {} end
+  if $upgrade and $saved.upgrade != nil then
+    $version = $g.opts.version ?? $saved.upgrade.to
+    $options = trial_options($version,$source) .. $dry_option
+    $command = $trial_command .. $flags .. $options .. " upgrade"
+    $upgrade_retry = resume_command($saved.upgrade,$flags,$source)
+  end
   if $action == "status" then
     print($saved)
     $r = run_argv(["systemctl","status","--no-pager",$unit]); print($r.stdout .. $r.stderr); exit($r.exit_code)
@@ -1942,11 +2623,11 @@ try
   end
   fn verify_desktop($machine,$vt,$back=nil)
     $r = desktop_probe($machine,$vt,fn($argv)=run_argv($argv,{timeout:50}))
-    if desktop_probe_ready($r) then return end
+    if desktop_probe_ready($r) then return true end
     if $back != nil then report(["chvt",to_string($back)],10) end
     refuse("DESKTOP",desktop_probe_error($r,$machine,$vt))
   end
-  fn launch_session($machine,$unit,$vt,$back,$repair)
+  fn launch_session($machine,$unit,$vt,$back,$repair,$probe=true)
     $ready = false
     for $attempt in range(0,30)
       $boot = run_argv(["systemctl","-M",$machine,"is-system-running"],{timeout:5})
@@ -1967,26 +2648,69 @@ try
       $details = failed_guest_units($machine,fn($argv)=run_argv($argv,{timeout:10}))
       refuse("SESSION",trim($r.stdout .. $r.stderr) .. " " .. $details .. " Inspect with " .. session_journal($machine,$vt))
     end
+    if not $probe then return end
     verify_desktop($machine,$vt,$back)
     print("MixViu desk is ready. The top bar is visible and the full frame is rendered.")
   end
+  fn machine_busy($unit,$machine)
+    $r = run_argv(["systemctl","is-active",$unit],{timeout:10})
+    return not contains(["inactive","failed","unknown"],trim($r.stdout)) or run_argv(["machinectl","show",$machine],{timeout:10}).ok
+  end
   $running = run_argv(["systemctl","is-active","--quiet",$unit]).ok
+  $stop_guest = fn()
+    if machine_busy($unit,$machine) then report(["systemctl","stop",$unit],90) end
+    if machine_busy($unit,$machine) then refuse("STOP","Run " .. $trial_command .. " stop, then " .. $command) end
+    release_masks($p)
+  end
+  if $upgrade then
+    $free = 0
+    if owned($p) and is_dir($p.root) then
+      $space = re_split(trim(run_argv_must(["df","-Pk",$p.root])), '\s+')
+      $free = to_number($space[len($space)-3])
+    end
+    $u = upgrade_plan($p,$saved,$version,machine_busy($unit,$machine),$free,$command,$flags,$source)
+    if $u.step == "equal" then print("already on " .. $u.from); exit(0) end
+    -- Recovery needs neither the network nor a usable seat. Never boot a
+    -- partially migrated profile, even if the link already points back.
+    if contains(["rollback","cleanup"],$u.step) then
+      print("Resume " .. $u.step .. " for " .. $u.from .. " to " .. $u.to)
+      if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
+      if not ($g.opts.yes ?? false) then confirm_or_stop(trim($flags .. $options .. " upgrade")) end
+      check_paths($p)
+      if not flock($p.state .. "/lock") or not deep_eq(progress($p,$action),$saved) or machine_busy($unit,$machine) then
+        refuse("STATE","Trial changed. Check " .. $trial_command .. " status, then retry " .. $command)
+      end
+      if $u.step == "cleanup" then
+        upgrade_cleanup($p,$saved)
+        print("already on " .. $u.to)
+      else
+        print(upgrade_rollback($p,$saved,$stop_guest,$flags))
+      end
+      exit(0)
+    end
+  elif $saved.upgrade != nil then
+    refuse("STATE","Unfinished upgrade. Run " .. $trial_command .. " stop, then " .. resume_command($saved.upgrade,$flags,$source))
+  elif $saved.release_version != nil and $saved.release_version != $version then
+    if not ($saved.release ?? false) then refuse("STATE","Finish the trial first. Run " .. finish_trial($saved,$flags,$source)) end
+    refuse("RELEASE",other_release($saved.release_version,$version,$trial_command,$flags,$options))
+  end
+  -- With no source options a completed install reuses its saved identity.
+  -- A stopped start after rollback must also work without a download.
+  $reuse = not $upgrade and $source == nil and ($saved.release ?? false)
   $embedded_key = if $source == nil then $bootstrap_key else nil end
   $trust = $p.state .. "/bootstrap-allowed_signers"
   $revoked = nil
   if $source != nil then
     $trust = $source.trust
-  elif $embedded_key == nil then
+  elif not $reuse and $embedded_key == nil then
     $trust = dirname(realpath(script_path())) .. "/allowed_signers"
     $revoked = dirname($trust) .. "/revoked_signers"
     if not is_file($revoked) then refuse("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
   end
-  $fingerprint = check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key)
-  if $saved.release_version != nil and $saved.release_version != $version and $source == nil and not ($saved.local_release ?? false) then
-    refuse("RELEASE",other_release($saved.release_version,$version,$trial_command,if $headless then " --headless-host" else "" end))
-  end
-  if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
-    refuse("RELEASE","This trial uses different release options. Reuse the original start arguments. To replace the trial, " .. remove_steps($trial_command) .. ", then start this release")
+
+  $fingerprint = if $reuse then $saved.release_key else check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key) end
+  if not $upgrade and not $reuse and $saved.release_version != nil and ($saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
+    refuse("RELEASE","This trial uses different release options. Run " .. finish_trial($saved,$flags,if $saved.release then nil else $source end))
   end
   if $running and $saved.vt == nil then refuse("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. ", or run " .. $trial_command .. " stop, then start it again") end
   if $running then
@@ -2025,9 +2749,11 @@ try
   if len(glob("/dev/dri/card*")) == 0 or len(glob("/dev/dri/renderD*")) == 0 or len(glob("/dev/input/event*")) == 0 then
     refuse("DEVICES","Need a DRM card, render node and input device. Attach a keyboard and check the host GPU and input with ls -l /dev/dri /dev/input, then retry " .. $command)
   end
-  $space = re_split(trim(run_argv_must(["df","-Pk","/var/lib"])), '\s+')
-  -- df's final row ends with: blocks used available capacity mountpoint.
-  if to_number($space[len($space)-3]) < 12582912 then refuse("DISK", "Free 12 GiB under /var/lib. Check with df -h /var/lib, then retry " .. $command) end
+  if not $upgrade and not ($saved.session_packages ?? false) then
+    $space = re_split(trim(run_argv_must(["df","-Pk","/var/lib"])), '\s+')
+    -- df's final row ends with: blocks used available capacity mountpoint.
+    if to_number($space[len($space)-3]) < 12582912 then refuse("DISK", "Free 12 GiB under /var/lib. Check with df -h /var/lib, then retry " .. $command) end
+  end
   print("Host " .. ($os.PRETTY_NAME ?? "unknown"))
   $age = release_age($os,time())
   if $age == nil then
@@ -2053,6 +2779,20 @@ try
   print("Stop it from the host: " .. $trial_command .. " stop")
   print("Remove it, with its home folder: " .. $trial_command .. " remove")
   $local_revocations = if $source != nil then verify_local_release($source,$version) else nil end
+  if $upgrade then
+    if $source == nil then
+      -- Use disposable storage even for a real dry run. Recheck at install
+      -- after the (possibly long) package update.
+      if $embedded_key == nil then $embedded_key = read_file($trust) end
+      $tmp = trim(run_argv_must(["mktemp","-d"]))
+      try
+        verify_bootstrap_release({state:$tmp},$version,$embedded_key,fn($url,$path)=fetch_verification($url,$path))
+      finally
+        remove_dir($tmp)
+      end
+    end
+    describe_upgrade($saved,$u,$fingerprint)
+  end
   if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
   $target = "session@" .. to_string($vt) .. ".target"
   $compositor = "viud@" .. to_string($vt) .. ".service"
@@ -2062,7 +2802,7 @@ try
     print("MixViu is already running. Switch to it with Ctrl+Alt+F" .. to_string($vt))
     exit(0)
   end
-  if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
+  if not ($g.opts.yes ?? false) then confirm_or_stop(trim($flags .. $options .. " " .. $action)) end
 
   -- 6. Reserve our paths and checkpoint each completed phase. Downloads and
   -- partial machine setup stay here for a retry or explicit remove.
@@ -2070,18 +2810,25 @@ try
   mkdir($p.state,{parents:true}); chmod($p.state,0o700)
   if not flock($p.state .. "/lock") then refuse("STATE","A trial operation is in progress. Check with " .. $trial_command .. " status, then retry " .. $command) end
   if not deep_eq(progress($p,"start"),$saved) then refuse("STATE","The trial changed while the plan was open. Recheck with " .. $command .. " --dry-run, then retry") end
-  write_atomic($p.state .. "/owner","mixviu-try-v1\n")
-  $metadata = nil
-  if $embedded_key != nil then
-    $verification = verify_bootstrap_release($p,$version,$embedded_key,fn($url,$path)
-      fetch_verification($url,$path)
-    end)
-    $trust = $verification.trust
-    $revoked = $verification.revoked
-    $metadata = $verification.metadata
-  elif $source != nil then
-    $revoked = $p.state .. "/local-revoked_signers"
-    write_atomic($revoked,$local_revocations,{mode:0o600})
+  if $upgrade then
+    $u = upgrade_plan($p,$saved,$version,machine_busy($unit,$machine),$free,$command,$flags,$source)
+  else
+    write_atomic($p.state .. "/owner","mixviu-try-v1\n")
+  end
+  $install = fn()
+    $metadata = nil
+    if $embedded_key != nil then
+      $verification = verify_bootstrap_release($p,$version,$embedded_key,fn($url,$path)
+        fetch_verification($url,$path)
+      end)
+      $trust = $verification.trust
+      $revoked = $verification.revoked
+      $metadata = $verification.metadata
+    elif $source != nil then
+      $revoked = $p.state .. "/local-revoked_signers"
+      write_atomic($revoked,$local_revocations,{mode:0o600})
+    end
+    install_release($p,$version,$source,$trust,$revoked,$fingerprint,$metadata)
   end
   for $parent in [dirname($p.root),dirname($p.config),dirname($p.drop)]
     if not is_dir($parent) then
@@ -2091,14 +2838,19 @@ try
   end
   $saved.vt = $vt
   if $back != $vt then $saved.back = $back end
-  $saved.release_version = $version
-  $saved.release_key = $fingerprint
-  $saved.local_release = $source != nil
+  if not $upgrade then
+    $saved.release_version = $version
+    $saved.release_key = $fingerprint
+    if not $reuse then
+      $saved.local_release = $source != nil
+      $saved.release_source = $source
+    end
+  end
   $saved.scale = $scale.value
   -- Keep the restart pending across a failure or interruption between the
   -- environment write and a successful session restart.
   $saved.scale_pending = $scale_restart
-  save_progress($p,$saved)
+  if not $upgrade then save_progress($p,$saved) end
   if $running then
     if $session_active and not $scale_restart then
       verify_desktop($machine,$vt)
@@ -2117,65 +2869,93 @@ try
   end
   -- 7. Each phase checkpoints independently. A retry skips completed downloads
   -- and installs, then renders the units again from the installed release.
-  install_phases($p,$saved,{
-    unpacked:fn()=unpack_arch($p),
-    arch:fn()=install_arch_packages($p),
-    release:fn()=install_release($p,$version,$source,$trust,$revoked,$saved.release_key,$metadata),
-    browser_libraries:fn()=inside($p.root,["pacman","-S","--needed","--noconfirm","gtk3","alsa-lib"]),
-    session_packages:fn()=inside($p.root,["pacman","-S","--needed","--noconfirm","dbus","pipewire-pulse"])
-  })
+  $browser = fn()=inside($p.root,["pacman","-S","--needed","--noconfirm","gtk3","alsa-lib"])
+  $session = fn()=inside($p.root,["pacman","-S","--needed","--noconfirm","dbus","pipewire-pulse"])
+  if not $upgrade then
+    install_phases($p,$saved,{
+      unpacked:fn()=unpack_arch($p),
+      arch:fn()=install_arch_packages($p),
+      release:$install,browser_libraries:$browser,session_packages:$session
+    })
+  end
 
-  -- 8. Render the shipped native session templates. No mesh configuration or
-  -- TCP listener is enabled. The desktop user has its own home in the machine.
-  repair_guest_release($p.root,$version)
-  $account = run_argv(guest_command($p.root,["id","-u","mix"]))
-  if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
-  -- PrivateUsers=no preserves device GIDs. Register them in the guest so
-  -- systemd can resolve group names at exec. Remove deletes the guest database.
-  $graphics_gids = device_gids(["/dev/dri/*","/dev/input/*","/dev/tty0","/dev/tty" .. to_string($vt)])
-  $audio_gids = if $sound then device_gids(["/dev/snd/*"]) else [] end
-  $groups = ensure_device_groups($p.root,concat($graphics_gids,$audio_gids),
-    fn($name,$gid)=inside($p.root,["groupadd","--gid",$gid,$name]))
-  -- Device access also applies to EGL clients, app children and other units
-  -- started as mix, not only viud and audio's explicit supplementary groups.
-  $read_gids = fn()=re_split(trim(run_argv_must(guest_command($p.root,["id","-G","mix"]))),'\s+')
-  ensure_device_membership($groups,$read_gids,
-    fn($names)=inside($p.root,["usermod","--append","--groups",join($names,","),"mix"]))
-  $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
-  $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
-  render_units($p.root,$vt,$graphics_groups,$audio_groups,$scale.value)
-  $session_uid = to_number(trim(run_argv_must(guest_command($p.root,["id","-u","mix"]))))
-  $session_gid = to_number(trim(run_argv_must(guest_command($p.root,["id","-g","mix"]))))
-  prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
-  -- Same first-install seed as a desk. Automatic settingsd startup validates
-  -- the existing profile and never creates a replacement.
-  inside($p.root,settings_seed_argv("mixviu-try"))
-  $saved = progress($p,"start")
-  $saved.device_groups = $groups
-  $saved.device_membership = true
-  save_progress($p,$saved)
+  $render = fn()
+    -- 8. Render the shipped native session templates. No mesh configuration or
+    -- TCP listener is enabled. The desktop user has its own home in the machine.
+    repair_guest_release($p.root,$version)
+    $account = run_argv(guest_command($p.root,["id","-u","mix"]))
+    if not $account.ok then inside($p.root,["useradd","--create-home","--shell","/opt/mix/bin/mix","mix"]) end
+    -- PrivateUsers=no preserves device GIDs. Register them in the guest so
+    -- systemd can resolve group names at exec. Remove deletes the guest database.
+    $graphics_gids = device_gids(["/dev/dri/*","/dev/input/*","/dev/tty0","/dev/tty" .. to_string($vt)])
+    $audio_gids = if $sound then device_gids(["/dev/snd/*"]) else [] end
+    $groups = ensure_device_groups($p.root,concat($graphics_gids,$audio_gids),
+      fn($name,$gid)=inside($p.root,["groupadd","--gid",$gid,$name]))
+    -- Device access also applies to EGL clients, app children and other units
+    -- started as mix, not only viud and audio's explicit supplementary groups.
+    $read_gids = fn()=re_split(trim(run_argv_must(guest_command($p.root,["id","-G","mix"]))),'\s+')
+    ensure_device_membership($groups,$read_gids,
+      fn($names)=inside($p.root,["usermod","--append","--groups",join($names,","),"mix"]))
+    $graphics_groups = map($graphics_gids,fn($gid)=$groups[to_string($gid)])
+    $audio_groups = map($audio_gids,fn($gid)=$groups[to_string($gid)])
+    render_units($p.root,$vt,$graphics_groups,$audio_groups,$scale.value)
+    $session_uid = to_number(trim(run_argv_must(guest_command($p.root,["id","-u","mix"]))))
+    $session_gid = to_number(trim(run_argv_must(guest_command($p.root,["id","-g","mix"]))))
+    prepare_session_dirs($p.root,$vt,$session_uid,$session_gid)
+    -- Same first-install seed as a desk. Automatic settingsd startup validates
+    -- the existing profile and never creates a replacement.
+    inside($p.root,settings_seed_argv("mixviu-try"))
+    $saved = progress($p,"start")
+    $saved.device_groups = $groups
+    $saved.device_membership = true
+    save_progress($p,$saved)
 
-  -- 9. The guest can make outbound connections through the host network.
-  -- Mask services that could manage it before nspawn applies boot presets.
-  check_paths($p)
-  prepare_guest_network($p.root)
-  $drop_caps = sort(keys(denied_capabilities()))
-  $config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","DropCapability=" .. join($drop_caps," "),"ResolvConf=copy-host",
-    "[Network]","VirtualEthernet=no","Private=no","[Files]"]
-  write_file($p.config,join(concat($config,$binds),"\n") .. "\n")
-  write_file($p.drop,join(["[Service]","CapabilityBoundingSet=~" .. join($drop_caps," "),
-    "DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
-    "DeviceAllow=/dev/tty0 rwm","DeviceAllow=/dev/tty rwm","DeviceAllow=/dev/tty" .. to_string($vt) .. " rwm",""],"\n"))
-  mask_gettys($p,$vt,"",fn($argv)=run_argv($argv,{timeout:30}))
-
-  -- 10. Start only this machine, then the session. Record the return VT before
-  -- switching. Ctrl+Alt+F keys are also available if startup fails.
-  assert_guest_network($p.root)
-  if not run_argv(["systemctl","start",$unit],{timeout:120}).ok then refuse("BOOT","Could not start the machine. Inspect with sudo journalctl -u " .. $unit .. " -b --no-pager") end
-  launch_session($machine,$unit,$vt,$saved.back,false)
+    -- 9. The guest can make outbound connections through the host network.
+    -- Mask services that could manage it before nspawn applies boot presets.
+    check_paths($p)
+    prepare_guest_network($p.root)
+    $drop_caps = sort(keys(denied_capabilities()))
+    $config = ["[Exec]","Boot=yes","PrivateUsers=no","Capability=CAP_SYS_TTY_CONFIG","DropCapability=" .. join($drop_caps," "),"ResolvConf=copy-host",
+      "[Network]","VirtualEthernet=no","Private=no","[Files]"]
+    write_file($p.config,join(concat($config,$binds),"\n") .. "\n")
+    write_file($p.drop,join(["[Service]","CapabilityBoundingSet=~" .. join($drop_caps," "),
+      "DeviceAllow=char-drm rwm","DeviceAllow=char-input rwm","DeviceAllow=char-alsa rwm",
+      "DeviceAllow=/dev/tty0 rwm","DeviceAllow=/dev/tty rwm","DeviceAllow=/dev/tty" .. to_string($vt) .. " rwm",""],"\n"))
+    mask_gettys($p,$vt,"",fn($argv)=run_argv($argv,{timeout:30}))
+  end
+  $boot = fn()
+    -- 10. Start only this machine, then the session. Record the return VT before
+    -- switching. Ctrl+Alt+F keys are also available if startup fails.
+    assert_guest_network($p.root)
+    if not run_argv(["systemctl","start",$unit],{timeout:120}).ok then refuse("BOOT","Could not start the machine. Inspect with sudo journalctl -u " .. $unit .. " -b --no-pager") end
+  end
+  if $upgrade then
+    $needed = fn()
+      $browser()
+      $session()
+    end
+    run_upgrade($p,$saved,$u,$fingerprint,$source != nil,{
+      keyring:fn()=inside($p.root,["pacman","-Sy","--noconfirm","archlinux-keyring"]),
+      packages:fn()=inside($p.root,["pacman","-Syu","--noconfirm"]),
+      needed:$needed,
+      cache:fn()=empty_stage($p,"/var/cache/pacman/pkg"),verbose:true,
+      install:$install,render:$render,boot:$boot,stop:$stop_guest,
+      launch:fn()=launch_session($machine,$unit,$vt,$return_vt,false,false),
+      probe:fn()=verify_desktop($machine,$vt,$return_vt)
+    },$command,$flags)
+    print("MixViu desk is ready. The top bar is visible and the full frame is rendered.")
+  else
+    $render()
+    $boot()
+    launch_session($machine,$unit,$vt,$saved.back,false)
+  end
   print("Firefox is one click away under Applications, Other.")
 catch $message,$error
   $hint = mask_cleanup_hint($start_paths)
+  -- Failed steps arrive as refusals. Anything else is a fault and keeps its report.
+  if $error.code == "QUICKSTART_REFUSAL" and $upgrade_retry != nil and not contains($message,$upgrade_retry) and not re_match($message,'^(ROOT|CONFIRM|VERSION|RUNNING|UPGRADE|CLEANUP|DISK|SCALE):') then
+    $hint = " After resolving this, retry " .. $upgrade_retry .. "." .. $hint
+  end
   if $error.code == "QUICKSTART_REFUSAL" or $hint != "" then
     $diagnostic = if $error.code == "QUICKSTART_REFUSAL" then $message else $error.code .. ": " .. $message end
     eprint(failure_line($diagnostic,$hint))

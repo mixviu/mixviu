@@ -75,7 +75,9 @@ fn install_parse($argv)
   if ($o["release-dir"] == nil) != ($o["trust-file"] == nil) or ($o["release-dir"] == nil and $o["revoked-file"] != nil) then
     refuse("USAGE","Use --release-dir DIR --trust-file FILE [--revoked-file FILE] for a local release. For the published release, run " .. install_hint($o,$action,{"release-dir":nil,"trust-file":nil,"revoked-file":nil}))
   end
-  if not re_match($o.version ?? $install_version,'^[0-9][A-Za-z0-9.+-]*$') then
+  -- Reject malformed pins before host checks, including in embedded mixit.
+  $pin = $o.version ?? $install_version
+  if not re_match($pin,'^[0-9][A-Za-z0-9.+-]*$') or ($action == "upgrade" and install_semver($pin) == nil) then
     refuse("VERSION","Invalid release version. Run " .. install_hint($o,$action,{version:$install_version}))
   end
   for $key in ["node","bridge","storage"]
@@ -429,45 +431,6 @@ fn install_release_in_guest($in,$dir,$version,$options=[],$env=[])
   return $in(concat($env,concat($argv,$options)),1800)
 end
 
-fn install_semver($version)
-  if type($version) != "string" or not re_match($version,'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') then return nil end
-  $parts = split(split($version,"+")[0],"-")
-  return {core:split($parts[0],"."),pre:if len($parts) == 1 then [] else split(join(slice($parts,1),"-"),".") end}
-end
-
-fn install_compare_number($a,$b)
-  $a = re_replace($a,'^0+',"")
-  $b = re_replace($b,'^0+',"")
-  if len($a) != len($b) then return len($a) - len($b) end
-  return if $a == $b then 0 elif $a < $b then -1 else 1 end
-end
-
-fn install_compare_version($a,$b)
-  for $i in [0,1,2]
-    $cmp = install_compare_number($a.core[$i],$b.core[$i])
-    if $cmp != 0 then return $cmp end
-  end
-  if len($a.pre) == 0 or len($b.pre) == 0 then return len($b.pre) - len($a.pre) end
-  for $i in range(0,min(len($a.pre),len($b.pre))-1)
-    $x = $a.pre[$i]
-    $y = $b.pre[$i]
-    if $x == $y then continue end
-    -- The first Alpha shipped as 1.0.0-preview.1. Semver ranks "preview" above
-    -- "alpha" and "beta", which would refuse every upgrade from it.
-    if $i == 0 and ($x == "preview" or $y == "preview") then return if $x == "preview" then -1 else 1 end end
-    $numeric_x = re_match($x,'^[0-9]+$')
-    $numeric_y = re_match($y,'^[0-9]+$')
-    if $numeric_x and $numeric_y then
-      $cmp = install_compare_number($x,$y)
-      if $cmp != 0 then return $cmp end
-    elif $numeric_x != $numeric_y then
-      return if $numeric_x then -1 else 1 end
-    else
-      return if $x < $y then -1 else 1 end
-    end
-  end
-  return len($a.pre) - len($b.pre)
-end
 
 fn install_upgrade_session($in,$id)
   $exec = "sudo pct exec " .. $id .. " -- "
