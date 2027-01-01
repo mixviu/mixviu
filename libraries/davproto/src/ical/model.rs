@@ -614,7 +614,9 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         };
         // `links` shows a URI whole; its VALUE=URI, which we write, says nothing more.
         let extra = if name == "LINK" {
-            !p.uri_link() || p.parameters().any(|(key, _)| !key.eq_ignore_ascii_case("VALUE"))
+            !p.uri_link()
+                || p.parameters()
+                    .any(|(key, _)| !key.eq_ignore_ascii_case("VALUE"))
         } else {
             extra_parameters(p, allowed)
         };
