@@ -372,7 +372,8 @@ fn surface_intent($a)
     if $kind=="near-end" and $current.one_list!=nil then return one_list_more("past") end
     if $kind=="action" and $current.one_list!=nil then
       if $p.id=="ahead-toggle" then return one_list_toggle() end
-      if $p.id=="ahead-more" and $current.ahead_expanded==true then return one_list_more("ahead") end
+      if $p.id=="ahead-more" then return one_list_more("ahead") end
+      if $p.id=="past-more" then return one_list_more("past") end
     end
     $shown=$now_scene.display_rows($rows,$current)
     $keys=map(filter($shown,fn($r)=$r.action==nil and $r.divider==nil),fn($r)=$r.key)

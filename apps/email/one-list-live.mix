@@ -18,7 +18,7 @@ fn one_list_discard($account)
   global $wire_data
   if ($wire_data[$account] ?? {}).one_list!=nil then
     one_list_cancel_clock($account)
-    $wire_data[$account]=merge($wire_data[$account],{one_list:nil,items:nil,held_keys:{},one_list_base:nil,one_list_push:nil})
+    $wire_data[$account]=merge($wire_data[$account],{one_list:nil,items:nil,held_keys:{},one_list_base:nil,one_list_push:nil,one_empty_pages:{}})
   end
 end
 fn one_list_clock_sync($enabled,$mono=monotonic(),$wall=time())
@@ -34,7 +34,7 @@ fn one_list_clock_sync($enabled,$mono=monotonic(),$wall=time())
     return
   end
   $wake=$data.one_wake ?? {}
-  if $wake.ticket==$data.one_list_base and $wake.spent==true then return end
+  if $wake.ticket==$data.one_list_base and ($wake.spent==true or $wake.retry==true) then return end
   $elapsed=max(0,round(($mono-$data.one_clock.mono)*1000))
   $suspended=round(($wall-$data.one_clock.wall)*1000)-$elapsed
   $extra=if $wake.ticket==$data.one_list_base then $wake.extra ?? 0 else 0 end
@@ -52,12 +52,23 @@ fn one_list_timer($intent,$mono=monotonic(),$wall=time())
   if ($intent.account!=$active or $intent.ticket!=$data.one_list_base or $intent.ticket!=$wire_list_targets[$active] or
       not one_list_shown($active) or $wake.ticket!=$intent.ticket or $wake.spent==true) then return true end
   if $mono+0.005<$wake.due then
-    $wire_data[$active].one_wake=nil
-    one_list_clock_sync($wire_sessions[$active]!=nil,$mono,$wall)
+    if $wake.retry==true then
+      viu_timer("email-now",round(($wake.due-$mono)*1000),$intent)
+    else
+      $wire_data[$active].one_wake=nil
+      one_list_clock_sync($wire_sessions[$active]!=nil,$mono,$wall)
+    end
     return true
   end
-  $wire_data[$active].one_wake.spent=true
-  wire_refresh_list($active)
+  $started=wire_refresh_list($active)
+  if ($started ?? {}).rc==0 then
+    $wire_data[$active].one_wake.spent=true
+  else
+    -- Keep the list ticket and back off when the refresh cannot start.
+    $delay=5000
+    $wire_data[$active].one_wake=merge($wake,{retry:true,due:$mono+$delay/1000})
+    viu_timer("email-now",$delay,$intent)
+  end
   return true
 end
 fn one_list_state_differs($states,$change)
@@ -89,6 +100,6 @@ fn one_list_after_first($job,$answer)
   else
     one_list_fill_ahead()
     $past=$answer.body.one_list.past ?? {}
-    if $past.cursor!=nil and len($past.rows)==0 then one_list_more("past") end
+    if $past.cursor!=nil and len($past.rows)==0 then one_list_more("past",true) end
   end
 end
