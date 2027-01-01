@@ -264,7 +264,7 @@ end
 
 -- Why a tool question is refused, with the way round it where there is one.
 fn _tool_refusal($st, $p, $odd)
-  if $odd != nil then return "agentd can't show this call exactly: the number " .. $odd .. " is too large. If the tool takes it as text, send it as text." end
+  if $odd != nil then return "agentd can't show this call exactly: it can't hold the number " .. $odd .. ". If the tool takes it as text, send it as text." end
   if type($p._meta) == "map" and $p._meta.codex_approval_kind == "mcp_tool_call" and $p.serverName != $OWN_MCP then
     return "agentd asks the person only about tools of its own server, " .. $OWN_MCP .. ", not of " .. slice(_card_name($p.serverName), 0, 128) .. ". Codex runs a tool without asking when its annotations say that it only reads, or that it is neither destructive nor open-world."
   end
@@ -353,7 +353,8 @@ fn ingress($st, $line)
   elif $method == "item/started" and type($p.item) == "map" then
     $t = tool_start($p.item)
     if $t == nil then return $none end
-    if $p.item.type == "mcpToolCall" then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false} end
+    -- A call with a rounded number could stand in for another one, so no question matches it.
+    if $p.item.type == "mcpToolCall" and $exact.inexact_number($line) == nil then $st.calls[to_string($p.item.id)] = {server: $p.item.server, tool: $p.item.tool, args: $p.item.arguments ?? {}, asked: false} end
     return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call", toolCallId: $p.item.id, title: $t.title, kind: $t.kind, status: "in_progress", rawInput: $t.raw})]}
   elif $method == "item/completed" and type($p.item) == "map" then
     $item = $p.item

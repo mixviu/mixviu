@@ -258,6 +258,11 @@ end
 $near = replace(json_encode($call), "{\"word\":\"apple\"}", "{\"id\":9007199254740992}")
 $far = replace(replace(json_encode($call), "{\"word\":\"apple\"}", "{\"id\":9007199254740993}"), "call-1", "call-2")
 $both = $dcx.ingress($dcx.ingress($st1, $near).state, $far).state
+$exact_ask = replace(json_encode($ask), "{\"word\":\"apple\"}", "{\"id\":9007199254740992}")
+check("codex: nor does a rounded call stand in for a question about another", refused($dcx.ingress($dcx.ingress($st1, $far).state, $exact_ask)))
+$swapped = $dcx.ingress($dcx.ingress($dcx.ingress($st1, $far).state, $near).state, $exact_ask)
+check("codex: a card names the call that was asked about, also after a rounded one", len($swapped.msgs) == 1 and $swapped.msgs[0].params.toolCall.toolCallId == "call-1")
+check("codex: a number too small to hold is refused, and not called too large", refused(number_ask("{\"n\":1e-400}")) and not contains(number_ask("{\"n\":1e-400}").lines[0], "too large"))
 check("codex: a question about the one gets no card for the other", refused($dcx.ingress($both, replace(json_encode($ask), "{\"word\":\"apple\"}", "{\"id\":9007199254740993}"))))
 -- Params that are no map are refused; they used to raise.
 for each $method in ["mcpServer/elicitation/request", "item/commandExecution/requestApproval", "item/fileChange/requestApproval"]
