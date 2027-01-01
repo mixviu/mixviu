@@ -198,6 +198,8 @@ $theirs.params.item.server = "probe"
 $their_ask = $ask
 $their_ask.params.serverName = "probe"
 $r = $dcx.ingress($dcx.ingress($st1, json_encode($theirs)).state, json_encode($their_ask))
+$their_far = replace(json_encode($their_ask), "{\"word\":\"apple\"}", "{\"id\":9007199254740993}")
+check("codex: nor is the agent told to send another server's number as text", contains($their_far, "9007199254740993") and contains($dcx.ingress($started, $their_far).lines[0], "annotations"))
 check("codex: another server's tool question gets no card, and the refusal says what to do", refused($r) and contains($r.lines[0], "probe") and contains($r.lines[0], "annotations"))
 check("codex: nor does a question from mix for a call of that server", refused($dcx.ingress($dcx.ingress($st1, json_encode($theirs)).state, json_encode($ask))))
 for each $servers in [[], [$PROBE], [$OWN, $OWN]]

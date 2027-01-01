@@ -264,7 +264,7 @@ end
 
 -- Why a tool question is refused, with the way round it where there is one.
 fn _tool_refusal($st, $p, $odd)
-  if $odd != nil then return "agentd can't show this call exactly: it can't hold the number " .. $odd .. ". If the tool takes it as text, send it as text." end
+  if $odd != nil and $p.serverName == $OWN_MCP then return "agentd can't show this call exactly: it can't hold the number " .. $odd .. ". If the tool takes it as text, send it as text." end
   if type($p._meta) == "map" and $p._meta.codex_approval_kind == "mcp_tool_call" and $p.serverName != $OWN_MCP then
     return "agentd asks the person only about tools of its own server, " .. $OWN_MCP .. ", not of " .. slice(_card_name($p.serverName), 0, 128) .. ". Codex runs a tool without asking when its annotations say that it only reads, or that it is neither destructive nor open-world."
   end
