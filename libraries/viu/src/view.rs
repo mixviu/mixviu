@@ -4389,6 +4389,9 @@ mod scene_button_tests {
                 "Card",
                 "Ced Details",
                 "Close",
+                // Each list item also has its own labelled test.more action.
+                "Details",
+                "Details",
                 "Sound",
                 "Term Details"
             ]
@@ -4871,10 +4874,8 @@ fn column_children<'a>(
         .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
 }
 
-/// What a clickable row or column is called: the text drawn in it, else the
-/// title of its hover tip, as when it shows only an icon. A row inside it with a
-/// click of its own is left out, except in a list, where the whole row is one
-/// button.
+/// Use visible text or, for an icon, the hover tip title. A list item keeps
+/// its full label even when a child action also has a name of its own.
 pub(crate) fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
     fn collect(
         node: &Node,
