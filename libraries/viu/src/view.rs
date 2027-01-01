@@ -130,7 +130,9 @@ struct PaneShares {
 
 impl SceneView {
     fn list_part_rect(&self, key: &str) -> Option<&egui::Rect> {
-        self.geometry.get(key).or_else(|| self.widgets.geometry.get(key))
+        self.geometry
+            .get(key)
+            .or_else(|| self.widgets.geometry.get(key))
     }
 
     /// Capture geometry during the next pass only. Ordinary frames do no

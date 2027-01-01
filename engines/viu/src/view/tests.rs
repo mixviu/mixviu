@@ -1912,14 +1912,24 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
         assert_eq!(*size, wanted);
         assert!(view.layout.nodes["d_0_0"].expand(0.5).contains_rect(*ink));
         let weekday = text.iter().find(|(label, ..)| label == "Mon").unwrap();
-        assert!(view.layout.nodes["wh_0"].expand(0.5).contains_rect(weekday.2));
+        assert!(
+            view.layout.nodes["wh_0"]
+                .expand(0.5)
+                .contains_rect(weekday.2)
+        );
         assert!(!weekday.2.intersect(*ink).is_positive());
         let date = text
             .iter()
             .find(|(label, ..)| label.starts_with("Wednesday"))
             .unwrap();
-        assert!(date.0 == full || date.0.ends_with('…'), "{scale}×: {date:?}");
-        assert!(view.layout.nodes["root"].contains_rect(date.2), "{scale}×: {date:?}");
+        assert!(
+            date.0 == full || date.0.ends_with('…'),
+            "{scale}×: {date:?}"
+        );
+        assert!(
+            view.layout.nodes["root"].contains_rect(date.2),
+            "{scale}×: {date:?}"
+        );
     }
 }
 
@@ -1958,11 +1968,16 @@ fn shipped_bars_keep_large_text_inside() {
             let limit = authored_max * style.scale;
             let scaled_minimum = minimum * style.scale;
             let clock_height = rects["clock"].height()
-                - if bottom { 0. } else { 2. * look.length_style.space_snug as f32 };
+                - if bottom {
+                    0.
+                } else {
+                    2. * look.length_style.space_snug as f32
+                };
             let caption = look.length_style.text_caption as f32 * style.scale;
             // The date gives way when it and the minimum time line do not
             // fit. Only the height constraint can shrink the time further.
-            let show_date = bottom && clock_height + 0.5 >= style.line(scaled_minimum) + style.line(caption);
+            let show_date =
+                bottom && clock_height + 0.5 >= style.line(scaled_minimum) + style.line(caption);
             let time_height = clock_height - if show_date { style.line(caption) } else { 0. };
             let floor = if style.line(scaled_minimum) <= time_height + 0.5 {
                 scaled_minimum
@@ -1984,7 +1999,10 @@ fn shipped_bars_keep_large_text_inside() {
                 assert_eq!(rects.contains_key("clock_date"), show_date, "{case}: date");
                 if let Some(date) = rects.get("clock_date") {
                     assert!(rects["clock"].contains_rect(*date), "{case}");
-                    let date = text.iter().find(|(label, ..)| label == "Sun 27 Dec").unwrap();
+                    let date = text
+                        .iter()
+                        .find(|(label, ..)| label == "Sun 27 Dec")
+                        .unwrap();
                     assert_eq!(date.1, caption, "{case}: date");
                 }
                 if scale == 2.0 {
@@ -1994,7 +2012,10 @@ fn shipped_bars_keep_large_text_inside() {
                         egui::vec2(bar.x, 120.),
                         &mut readback::Readback::default(),
                     );
-                    let date = labels.iter().find(|(label, ..)| label == "Sun 27 Dec").unwrap();
+                    let date = labels
+                        .iter()
+                        .find(|(label, ..)| label == "Sun 27 Dec")
+                        .unwrap();
                     assert_eq!(date.1, caption, "{case}: date in a taller panel");
                     assert!(roomy.layout.nodes["clock"].contains_rect(date.2), "{case}");
                 }

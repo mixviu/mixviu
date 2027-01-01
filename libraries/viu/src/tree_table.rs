@@ -514,7 +514,11 @@ mod focus_ring_tests {
                     _ => None,
                 })
             });
-            assert_eq!(widths, [Some(180.), Some(143.), Some(201.), Some(157.)], "{text_scale}×");
+            assert_eq!(
+                widths,
+                [Some(180.), Some(143.), Some(201.), Some(157.)],
+                "{text_scale}×"
+            );
         }
     }
 

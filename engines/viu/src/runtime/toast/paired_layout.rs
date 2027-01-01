@@ -598,8 +598,14 @@ fn body_sized_notification_lines_fit_and_match_the_first_card() {
                 lines.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
                 assert_eq!(lines.len(), count, "{case}: {role}");
                 for (ink, clip) in lines {
-                    assert!(surface.rects[role].expand(0.5).contains_rect(ink), "{case}: {role} {ink:?}");
-                    assert!(clip.expand(0.5).contains_rect(ink), "{case}: {role} {ink:?} clipped by {clip:?}");
+                    assert!(
+                        surface.rects[role].expand(0.5).contains_rect(ink),
+                        "{case}: {role} {ink:?}"
+                    );
+                    assert!(
+                        clip.expand(0.5).contains_rect(ink),
+                        "{case}: {role} {ink:?} clipped by {clip:?}"
+                    );
                     assert!(ink.top() >= previous, "{case}: {role} lines overlap");
                     previous = ink.bottom();
                 }

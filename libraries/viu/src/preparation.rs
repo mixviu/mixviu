@@ -56,7 +56,8 @@ mod tests {
                 ports: serde_json::from_value(json!({
                     "__design_size": true, "__design_body_size": true,
                     "size": 14.0 * scale, "line_height": 18.0, "height": 20.0
-                })).unwrap(),
+                }))
+                .unwrap(),
                 line: 1,
                 is_template: false,
             };
