@@ -202,9 +202,11 @@ fn open_page($s,$name,$row)
   end
   $s.query_epoch=($s.query_epoch ?? 0)+1
   $s.nav.query="";$s.nav.searching=false;$s.nav.sidebar=false
+  -- A page ends the search, also one that has not been drawn yet.
+  $s.ui.search_focus=false
   return $s
 end
--- The last request gets the keyboard: a row opened just before, and not drawn yet, gives it up.
+-- The last request gets the keyboard, so a row that was opened before gives it up.
 fn start_search($s)
   $s.nav.searching=true;$s.nav.focus=nil
   $s.ui.search_focus=true;$s.ui.search_serial=($s.ui.search_serial ?? 0)+1

@@ -127,7 +127,9 @@ if $first.focus_row!=nil or not $first.searching or not $first.search_focus then
 $again=$pages.browser($pages.start_search($pages.start_search($state)))
 if $first.search_serial!=1 or $again.search_serial!=2 then raise("FOCUS","Each search must be a new request") end
 $back=$pages.browser($pages.open_page($pages.start_search($state),"panel","enabled"))
-if $back.focus_row!="enabled" or $back.searching then raise("FOCUS","A row opened after a search must get the keyboard") end
+if $back.focus_row!="enabled" or $back.searching or $back.search_focus then raise("FOCUS","A row opened after a search must get the keyboard") end
+$plain=$pages.browser($pages.open_page($pages.start_search($state),"panel",nil))
+if $plain.searching or $plain.search_focus then raise("FOCUS","A page opened after a search must not leave the keyboard to the search box") end
 for $p in $n.pages
   for $sec in $n.row_sections($look.page($state,$p))
     for $r in $sec.rows
