@@ -472,6 +472,8 @@ async fn a_retry_leaves_the_first_pin_held_until_its_call_expires() {
     s.stand.state.lock().unwrap().calls_left = Some(3);
     assert_eq!(f.send(f.alice, args.clone()).await["state"], "failed");
     s.stand.state.lock().unwrap().down = false;
+    // A hold of the retry would last 30 seconds longer than the first one.
+    s.files.testing.pass(Duration::from_secs(30));
     let line = f.send(f.alice, args).await;
     assert_eq!(line["state"], "delivered");
     s.files.tidy().await;
@@ -483,8 +485,12 @@ async fn a_retry_leaves_the_first_pin_held_until_its_call_expires() {
     assert_eq!(s.stand.pins(&bob), [hash]);
     s.assert_pins(f.alice, &[&file]);
 
-    // One distinct hash allows two 10-second calls and 60 seconds for a late call.
-    s.files.testing.pass(Duration::from_secs(80));
+    // One distinct hash allows two 10-second calls and 60 seconds for a late call:
+    // 80 seconds from the first send, of which 30 have passed.
+    s.files.testing.pass(Duration::from_secs(45));
+    s.files.tidy().await;
+    assert_eq!(s.stand.pins(&bob), [hash]);
+    s.files.testing.pass(Duration::from_secs(10));
     s.files.tidy().await;
     assert!(s.stand.pins(&bob).is_empty());
     s.assert_pins(f.alice, &[&file]);
