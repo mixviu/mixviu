@@ -264,7 +264,7 @@ fn control($state, $action, $p)
     end
     $state = $s.finish($state, $op, result($row))
   end
-  return {state: $state, body: $s.ticket($op)}
+  return {state: $state, body: $s.ticket($op), op_id: $op.op_id}
 end
 
 fn save_replaced_pin($state, $site)
@@ -348,5 +348,5 @@ fn overwrite_answer($state, $p, $connection)
   $state = $s.phase($state, $op, "accepted", false, $logged)
   $op.state = "running"
   $state = $s.phase($state, $op, "started")
-  return {state: $s.finish($state, $op, {challenge_id: $p.challenge_id, decision: $decision}), body: $s.ticket($op)}
+  return {state: $s.finish($state, $op, {challenge_id: $p.challenge_id, decision: $decision}), body: $s.ticket($op), op_id: $op.op_id}
 end

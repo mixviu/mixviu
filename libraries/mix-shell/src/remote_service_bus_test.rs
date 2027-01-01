@@ -868,7 +868,7 @@ async fn queue_retry_retains_an_unbound_partial_by_exact_name() {
         "source":location(&site,json!({"b64":"L3ZpZGVvL/8="})), "destination":local_operand(&target)
     }]})).await;
     let id = &admitted["item_ids"][0];
-    wait_for_transfer_fault(fixture.dir.path(), "partial_created").await;
+    wait_for_transfer_fault(&fixture.state_home(), "partial_created").await;
     fixture.stop();
     let partial = fs::read_dir(fixture.dir.path())
         .unwrap()
@@ -945,9 +945,9 @@ async fn queue_terminal_store_error_leaves_other_workers_live() {
     )
     .await;
     let ids = admitted["item_ids"].as_array().unwrap();
-    wait_for_transfer_fault(fixture.dir.path(), "first_byte").await;
+    wait_for_transfer_fault(&fixture.state_home(), "first_byte").await;
     wait_queue(client, &ids[1], "running").await;
-    let db = rusqlite::Connection::open(fixture.dir.path().join("mix/remoted/sites.db")).unwrap();
+    let db = rusqlite::Connection::open(fixture.state_home().join("mix/remoted/sites.db")).unwrap();
     db.execute_batch("CREATE TABLE refused_row (id TEXT);")
         .unwrap();
     db.execute(
@@ -961,7 +961,7 @@ async fn queue_terminal_store_error_leaves_other_workers_live() {
         BEGIN SELECT RAISE(FAIL, 'fixture'); END;",
     )
     .unwrap();
-    fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
     let row = wait_queue(client, &ids[0], "failed").await;
     assert_eq!(row["error_code"], "IO");
     wait_queue(client, &ids[1], "done").await;
@@ -1125,7 +1125,7 @@ async fn queue_scans_stop_at_the_limit_and_observe_cancel() {
         .await;
         let id = &admitted["item_ids"][0];
         if fault == "scan_child" {
-            wait_for_transfer_fault(fixture.dir.path(), fault).await;
+            wait_for_transfer_fault(&fixture.state_home(), fault).await;
             let active = queue_row(client, id).await;
             execute(
                 client,
@@ -1133,10 +1133,10 @@ async fn queue_scans_stop_at_the_limit_and_observe_cancel() {
                 json!({"request_id":req(),"item_id":id,"if_attempt":active["attempt"]}),
             )
             .await;
-            fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+            fs::write(fixture.state_home().join("fault-release"), "").unwrap();
             wait_queue(client, id, "cancelled").await;
             assert_eq!(
-                fs::read_to_string(fixture.dir.path().join("fault-hits")).unwrap(),
+                fs::read_to_string(fixture.state_home().join("fault-hits")).unwrap(),
                 "scan_child\n"
             );
         } else {
@@ -1332,7 +1332,7 @@ async fn queue_pin_replacement_requeues_bound_partial() {
     .await;
     let id = &ticket["item_ids"][0];
     let deadline = Instant::now() + Duration::from_secs(12);
-    while !fixture.dir.path().join("fault").is_file() {
+    while !fixture.state_home().join("fault").is_file() {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1434,7 +1434,7 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
         "BUSY"
     );
     let deadline = Instant::now() + Duration::from_secs(12);
-    while fs::read_to_string(fixture.dir.path().join("fault-hits"))
+    while fs::read_to_string(fixture.state_home().join("fault-hits"))
         .unwrap_or_default()
         .lines()
         .count()
@@ -1454,7 +1454,7 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
         2
     );
     let row = queue_row(client, &ids[0]).await;
-    let history = fixture.dir.path().join("mix/remoted/history");
+    let history = fixture.state_home().join("mix/remoted/history");
     let saved = history.with_extension("saved");
     fs::rename(&history, &saved).unwrap();
     fs::write(&history, "").unwrap();
@@ -1470,7 +1470,7 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
         json!({"request_id":req(),"item_id":ids[0],"if_attempt":row["attempt"]}),
     )
     .await;
-    fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
     let paused = wait_queue(client, &ids[0], "paused").await;
     let finished = wait_queue(client, &ids[1], "done").await;
     assert_eq!(
@@ -1564,7 +1564,7 @@ async fn queue_fresh_look_protects_late_target_and_changed_source() {
             execute(client, "overwrite.answer", accept(&approval)).await;
         }
         let deadline = Instant::now() + Duration::from_secs(12);
-        while !fixture.dir.path().join("fault").is_file() {
+        while !fixture.state_home().join("fault").is_file() {
             assert!(
                 Instant::now() < deadline,
                 "rename did not reach its last look: {}",
@@ -1573,7 +1573,7 @@ async fn queue_fresh_look_protects_late_target_and_changed_source() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         fs::write(&file, b"later version").unwrap();
-        fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+        fs::write(fixture.state_home().join("fault-release"), "").unwrap();
         if !changed_source {
             let waiting = wait_queue(client, id, "waiting").await;
             let approval = question(client, &waiting).await;
@@ -1659,7 +1659,7 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             let hits =
-                fs::read_to_string(fixture.dir.path().join("fault-hits")).unwrap_or_default();
+                fs::read_to_string(fixture.state_home().join("fault-hits")).unwrap_or_default();
             if hits.contains("first_byte") && hits.contains("rename_sent") {
                 break;
             }
@@ -1678,7 +1678,7 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
         if mode == "reload" {
             let quiet = async {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+                fs::write(fixture.state_home().join("fault-release"), "").unwrap();
             };
             let (reply, ()) = tokio::join!(raw(client, "RELOAD", json!({})), quiet);
             assert_eq!(reply.unwrap().0, 0);
@@ -1694,7 +1694,7 @@ async fn queue_stop_and_reload_drain_transfer_and_publication() {
             assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
             if mode != "uncooperative" {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+                fs::write(fixture.state_home().join("fault-release"), "").unwrap();
             }
             loop {
                 if fixture
@@ -1822,7 +1822,7 @@ async fn queue_publication_crash_matrix() {
             let challenge = question(client, &waiting).await;
             execute(client, "overwrite.answer", accept(&challenge)).await;
         }
-        let marker = fixture.dir.path().join("fault");
+        let marker = fixture.state_home().join("fault");
         let deadline = Instant::now() + Duration::from_secs(12);
         while !marker.is_file() {
             assert!(
@@ -2000,7 +2000,7 @@ async fn queue_real_proftpd_publication_and_recovery() {
             execute(client, "overwrite.answer", accept(&approval)).await;
         }
         if let Some(point) = point {
-            let marker = fixture.dir.path().join("fault");
+            let marker = fixture.state_home().join("fault");
             let deadline = Instant::now() + Duration::from_secs(12);
             while !marker.is_file() {
                 assert!(
@@ -2090,7 +2090,7 @@ async fn queue_real_proftpd_settles_changed_names_and_unreachable_peer() {
         .await;
         let id = &ticket["item_ids"][0];
         let deadline = Instant::now() + Duration::from_secs(12);
-        while !fixture.dir.path().join("fault").is_file() {
+        while !fixture.state_home().join("fault").is_file() {
             assert!(Instant::now() < deadline, "{evidence}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -2208,7 +2208,7 @@ async fn queue_private_openssh_resume_replace_and_move() {
     })).await;
     let id = &ticket["item_ids"][0];
     let deadline = Instant::now() + Duration::from_secs(12);
-    while !fixture.dir.path().join("fault").is_file() {
+    while !fixture.state_home().join("fault").is_file() {
         assert!(
             Instant::now() < deadline,
             "OpenSSH did not reach a durable checkpoint: {}",
