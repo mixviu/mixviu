@@ -1243,8 +1243,7 @@ pub fn run(
     } else {
         Err("invalid service name".into())
     };
-    checked
-        .map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?;
+    checked.map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?;
     let topic = format!("{service_name}.chosen");
     eframe::run_native(
         "Viu file chooser",
