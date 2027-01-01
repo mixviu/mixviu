@@ -95,3 +95,8 @@ finish_job(last_job(),{cards:[$dav_card],more:false})
 equal($tree_open,$before)
 equal($people_seen.connecting,nil)
 print("Joined cache, home, ranking, events, one letter and stale completions pass")
+$choices=$contact_cache.address_list({emails:{
+  a:{address:"ordinary@example.com"},b:{address:"second@example.com",pref:2},
+  c:{address:"first@example.com",pref:1},d:{address:"invalid-pref@example.com",pref:0}
+}})
+equal(slice($choices,0,2),["first@example.com","second@example.com"])

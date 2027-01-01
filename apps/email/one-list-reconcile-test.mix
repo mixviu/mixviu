@@ -1,141 +1,42 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: ignore MIX-W2401
-include "people-fixture.mix"
-include "items-fixture.mix"
-$one=require("one-list-wire.mix")
-$now=1798333200000
-$wire_sessions.one=one_list_offer($session)
-fn list_row($n)
-  return {id:"mail-"..to_string($n),kind:"mail",at:$now-$n*1000,title:"Bulk "..to_string($n),unread:false}
-end
-fn detail($id,$age,$mailbox="in")
-  $folders={};$folders[$mailbox]=true
-  return {id:$id,subject:"Updated "..$id,receivedAt:$one.stamp($now-$age*1000),
-    from:[{email:"a@example.com"}],hasAttachment:false,keywords:{"$flagged":true},mailboxIds:$folders}
-end
-fn detail_for($id)
-  if $details[$id]!=nil then return $details[$id] end
-  return detail($id,to_number(substr($id,5)))
-end
-fn reconcile_exchange($packet)
-  global $calls
-  $call=$packet.methodCalls[0]
-  push($calls,[$call[0],$call[1]])
-  $method=$call[0]
-  if $method=="Item/query" then $answer=$fresh
-  elif $method=="Email/changes" then
-    $answer=$changes[$call[1].sinceState]
-    if $answer==nil then return {status:503} end
-    if $answer.error!=nil then $method="error";$answer={type:$answer.error} end
-  elif $call[1].ids[0]==$failed_get then return {status:503}
-  else $answer={list:map($call[1].ids,fn($id)=detail_for($id)),notFound:[]} end
-  return {status:200,body:json_encode({methodResponses:[[$method,$answer,$call[2]]]})}
-end
-fn delta($from,$to,$more,$created=[],$updated=[],$destroyed=[])
-  return {oldState:$from,newState:$to,hasMoreChanges:$more,created:$created,updated:$updated,destroyed:$destroyed}
-end
-fn begin_case($args={mailbox:"in"},$cursor="loaded")
-  global $fresh,$calls,$details,$changes,$failed_get
-  $loaded={accountId:"server",now:$now,states:{Email:"old"},ahead:{rows:[],total:0},
-    past:{rows:map(range(1,500),fn($n)=list_row($n)),total:700,cursor:$cursor,continued:true}}
-  $prior_mail=map($loaded.past.rows,fn($r)={id:$r.id,subject:$r.title,keywords:{"$seen":true}})
-  equal(wire_start("email.list",$args,nil,"list").rc,0)
-  finish_job(last_job(),$one.project($loaded,$prior_mail))
-  $fresh=merge($loaded,{states:{Email:"new"},past:{rows:slice($loaded.past.rows,0,50),total:700,cursor:"fresh"}})
-  $calls=[];$details={};$changes={};$failed_get=nil
-end
-fn refresh_case()
-  one_list_push_state("one",{Email:"new"})
-  $job=last_job()
-  equal($job.purpose,"refresh-list")
-  $answer=$one.fetch($job.entry,$job.session,$job.args._item_query,fn($packet)=reconcile_exchange($packet),$job.args._item_refresh)
-  equal($answer.rc,0)
-  finish_job($job,$answer.body)
-end
-fn ids_read()
-  $ids=[]
-  for $call in $calls
-    if $call[0]=="Email/get" then $ids=concat($ids,$call[1].ids) end
-  end
-  return $ids
-end
-$case=args()[0]
-if $case==nil or $case=="details" then
-  for $scope in ["mailbox","person","search"]
-    $args={mailbox:"in"}
-    if $scope=="person" then $args.person=["a@example.com"] end
-    if $scope=="search" then $args.text="Bulk" end
-    begin_case($args)
-    $changes.old=delta("old","new",false,[],["mail-150","mail-51","unrelated"])
-    $details["unrelated"]=detail("unrelated",151,"archive")
-    $details["mail-51"]=detail("mail-51",51,"archive")
-    refresh_case()
-    $mail=filter($wire_data.one.emails,fn($m)=$m.id=="mail-150")[0]
-    equal([$mail.subject,$mail.keywords["$seen"]==true,$mail.keywords["$flagged"]],["Updated mail-150",false,true])
-    $item=filter($wire_data.one.items,fn($m)=$m.id=="mail-150")[0]
-    equal([$item.title,$item.unread,$item.flagged],["Updated mail-150",true,true])
-    $row=filter($rows,fn($r)=$r.id=="mail-150")[0]
-    equal([$row.cells[0],$row.strong,$row.markers[0]],["Updated mail-150",true,["flag"]])
-    equal(contains(ids_read(),"unrelated"),$scope=="mailbox")
-    equal(any($rows,fn($row)=$row.id=="mail-51"),$scope!="mailbox")
-  end
-end
-if $case==nil or $case=="pages" then
-  $ids=map(range(51,349),fn($n)="mail-"..to_string($n))
-  for $max_get in [100,500]
-    begin_case()
-    $changes.old=delta("old","next",true,[],slice($ids,0,200))
-    $changes.next=delta("next","new",false,[],slice($ids,200),["mail-500"])
-    $wire_sessions.one.raw.capabilities["urn:ietf:params:jmap:core"]={maxObjectsInGet:$max_get}
-    refresh_case()
-    equal(map(filter($calls,fn($c)=$c[0]=="Email/changes"),fn($c)=$c[1].sinceState),["old","next"])
-    equal($calls[2][1].maxChanges,200)
-    equal($calls[1][1].properties,$calls[-1][1].properties)
-    equal(map(filter($calls,fn($c)=$c[0]=="Email/get"),fn($c)=len($c[1].ids)),if $max_get==100 then [50,100,100,99] else [50,299] end)
-    equal(len($rows),499)
-    equal(any($rows,fn($row)=$row.id=="mail-500"),false)
-    equal(filter($rows,fn($row)=$row.id=="mail-349")[0].strong,true)
-  end
-  for $failure in ["limit","cannotCalculateChanges","transport","details","incomplete"]
-    begin_case()
-    if $failure=="limit" then
-      $from="old"
-      for $i=1 to 5
-        $to="state-"..to_string($i)
-        $changes[$from]=delta($from,$to,true,[],["mail-150"])
-        $from=$to
-      end
-    elif $failure=="cannotCalculateChanges" then $changes.old={error:$failure}
-    elif $failure=="details" then
-      $changes.old=delta("old","new",false,[],["mail-150"])
-      $failed_get="mail-150"
-    elif $failure=="incomplete" then
-      $changes.old=delta("old","new",false,[],["mail-150"])
-      $details["mail-150"]={id:"mail-150"}
-    end
-    refresh_case()
-    equal([len($rows),$wire_data.one.one_list.past.cursor],[50,"fresh"])
-    equal(count($calls,fn($c)=$c[0]=="Email/changes"),if $failure=="limit" then 5 else 1 end)
-  end
-end
-if $case==nil or $case=="arrival" then
-  begin_case()
-  $fresh.past.rows=concat([list_row(0)],slice($fresh.past.rows,0,49))
-  $changes.old=delta("old","new",false,["mail-0"])
+include "one-list-reconcile-fixture.mix"
+
+for $scope in ["mailbox","person","search"]
+  $args={mailbox:"in"}
+  if $scope=="person" then $args.person=["a@example.com"] end
+  if $scope=="search" then $args.text="Bulk" end
+  begin_case($args)
+  $changes.old=delta("old","new",false,[],["mail-150","mail-51","unrelated"])
+  $details["unrelated"]=detail("unrelated",151,"archive")
+  $details["mail-51"]=detail("mail-51",51,"archive")
   refresh_case()
-  equal(map($calls,fn($c)=$c[0]),["Item/query","Email/get","Email/changes"])
-  equal([$rows[0].id,len($rows)],["mail-0",501])
-  begin_case({mailbox:"in"},nil)
-  $details["returned"]=detail("returned",150)
-  $details["created"]=merge(detail("created",300),{receivedAt:replace($one.stamp($now-300000),"Z",".500Z")})
-  $details["older"]=detail("older",501)
-  $details["elsewhere"]=detail("elsewhere",200,"archive")
-  $changes.old=delta("old","new",false,["created"],["returned","older","elsewhere"])
-  refresh_case()
-  equal([len($rows),$rows[149].id,$rows[150].id,$rows[300].id,$rows[301].id],[502,"returned","mail-150","created","mail-300"])
-  equal($rows[300].at,$now-299500)
-  equal(any($rows,fn($row)=contains(["older","elsewhere"],$row.id)),false)
-  equal(filter($rows,fn($row)=$row.id=="returned")[0].cells[0],"Updated returned")
-  equal($wire_data.one.one_list.past.cursor,nil)
+  $mail=filter($wire_data.one.emails,fn($m)=$m.id=="mail-150")[0]
+  equal([$mail.subject,$mail.keywords["$seen"]==true,$mail.keywords["$flagged"]],["Updated mail-150",false,true])
+  $item=filter($wire_data.one.items,fn($m)=$m.id=="mail-150")[0]
+  equal([$item.title,$item.unread,$item.flagged],["Updated mail-150",true,true])
+  $row=filter($rows,fn($r)=$r.id=="mail-150")[0]
+  equal([$row.cells[0],$row.strong,$row.markers[0]],["Updated mail-150",true,["flag"]])
+  equal(contains(ids_read(),"unrelated"),$scope=="mailbox")
+  equal(any($rows,fn($row)=$row.id=="mail-51"),$scope!="mailbox")
 end
+
+begin_case()
+$fresh.past.rows=concat([list_row(0)],slice($fresh.past.rows,0,49))
+$changes.old=delta("old","new",false,["mail-0"])
+refresh_case()
+equal(map($calls,fn($c)=$c[0]),["Item/query","Email/get","Email/changes"])
+equal([$rows[0].id,len($rows)],["mail-0",501])
+begin_case({mailbox:"in"},nil)
+$details["returned"]=detail("returned",150)
+$details["created"]=merge(detail("created",300),{receivedAt:replace($one.stamp($now-300000),"Z",".500Z")})
+$details["older"]=detail("older",501)
+$details["elsewhere"]=detail("elsewhere",200,"archive")
+$changes.old=delta("old","new",false,["created"],["returned","older","elsewhere"])
+refresh_case()
+equal([len($rows),$rows[149].id,$rows[150].id,$rows[300].id,$rows[301].id],[502,"returned","mail-150","created","mail-300"])
+equal($rows[300].at,$now-299500)
+equal(any($rows,fn($row)=contains(["older","elsewhere"],$row.id)),false)
+equal(filter($rows,fn($row)=$row.id=="returned")[0].cells[0],"Updated returned")
+equal($wire_data.one.one_list.past.cursor,nil)

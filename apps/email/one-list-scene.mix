@@ -4,7 +4,6 @@ $pages=require("one-list-page.mix")
 fn display_rows($rows,$data)
   $page=$data.one_list
   if $page==nil then return $rows end
-  if (($page.ahead ?? {}).total ?? 0)==0 then return $rows end
   $ahead_count=len(($page.ahead ?? {}).rows ?? [])
   $ahead=slice($rows,0,$ahead_count)
   $past=slice($rows,$ahead_count)
@@ -46,10 +45,10 @@ fn apply($model,$data,$rows,$focus,$account)
   $base.initial.state.focus=if $index<0 then nil else $index end
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
   $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity()
-  if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 then
+  if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 and ($page.past ?? {}).cursor==nil then
     $base.initial.after_divider=if $error.message==nil then $base.initial.empty else "" end
   end
-  if $error.message!=nil then $base.initial.empty="" end
+  if $error.message!=nil or (len($shown)==0 and (($page.past ?? {}).cursor!=nil or ($page.ahead ?? {}).cursor!=nil)) then $base.initial.empty="" end
   if $page.at_limit==true then
     $base.initial.after_divider="Showing the newest 1,000. Search to find older mail."
   end
