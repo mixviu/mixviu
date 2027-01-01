@@ -145,7 +145,8 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
             assert!(f.copies(f.alice).is_empty());
         }
         assert!(f.copies(f.bob).is_empty());
-        // blobd answered, so no call can arrive late: nothing holds the pin.
+        // A refused line lets its hold run out: 20 seconds of calls and 60 for a late one.
+        s.files.testing.pass(Duration::from_secs(85));
         s.files.tidy().await;
         assert!(s.stand.pins(&bob).is_empty(), "{change}: a pin is left");
     }
