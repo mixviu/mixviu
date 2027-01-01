@@ -30,8 +30,14 @@ const ALARM_FIELDS: [&str; 6] = [
 
 pub struct Schedule {
     pub event: bool,
+    pub kind: &'static str,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
+    pub due: Option<WrittenTime>,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub stamp: Option<i64>,
     pub duration: Option<String>,
     pub rule: Option<String>,
     pub excluded: Vec<WrittenTime>,
@@ -47,6 +53,10 @@ pub struct Change {
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub cancelled: bool,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub due: Option<WrittenTime>,
 }
 
 impl Schedule {
@@ -55,6 +65,9 @@ impl Schedule {
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
+        let timestamp = |component, name| {
+            time_property(component, name).and_then(|time| zones.instant(&time, false))
+        };
         let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
         let rule = master.value("RRULE").map(str::to_owned);
         let mut unsupported = master
@@ -102,6 +115,11 @@ impl Schedule {
                     start: time_property(component, "DTSTART"),
                     duration: duration(component, &zones),
                     cancelled: cancelled(component),
+                    finished: finished(component),
+                    completed_at: timestamp(component, "COMPLETED"),
+                    modified_at: timestamp(component, "LAST-MODIFIED")
+                        .or_else(|| timestamp(component, "DTSTAMP")),
+                    due: time_property(component, "DUE"),
                 });
             } else {
                 unsupported = true;
@@ -110,8 +128,14 @@ impl Schedule {
         let duration = duration(master, &zones);
         Ok(Self {
             event: master.kind == "VEVENT",
-            zones,
+            kind: kind(master),
             start,
+            due: time_property(master, "DUE"),
+            finished: finished(master),
+            completed_at: timestamp(master, "COMPLETED"),
+            modified_at: timestamp(master, "LAST-MODIFIED"),
+            stamp: timestamp(master, "DTSTAMP"),
+            zones,
             duration,
             rule,
             excluded,
@@ -122,6 +146,15 @@ impl Schedule {
             unknown_zone,
         })
     }
+}
+
+fn finished(component: &Component) -> bool {
+    component.kind == "VTODO"
+        && (cancelled(component)
+            || component.value("STATUS").map_or_else(
+                || time_property(component, "COMPLETED").is_some(),
+                |status| status.eq_ignore_ascii_case("COMPLETED"),
+            ))
 }
 
 fn cancelled(component: &Component) -> bool {
@@ -314,12 +347,28 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
         for property in item
             .properties
             .iter()
-            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE"))
+            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE" | "CONTACT"))
         {
-            addresses.push(property.value.clone());
+            if property.name == "CONTACT" {
+                let text = unescape_text(&property.value);
+                addresses.extend(contact_address(&text).map(str::to_owned));
+            } else {
+                addresses.push(property.value.clone());
+            }
         }
     }
     Ok(addresses)
+}
+
+pub fn contact_address(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (local, domain) = text.split_once('@')?;
+    (!local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !text.contains([':', '<', '>', ',', ';'])
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(text)
 }
 
 pub(super) fn kind(component: &Component) -> &'static str {
@@ -364,14 +413,16 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     );
     let mut changes = Map::new();
     let master_start = time_property(master, "DTSTART");
-    if document.components[0]
-        .properties
+    // The calendar's display name says nothing about the item; our own writer adds it.
+    if document.components[0].properties.iter().any(|p| {
+        !matches!(
+            p.name.as_str(),
+            "VERSION" | "PRODID" | "CALSCALE" | "NAME" | "X-WR-CALNAME"
+        )
+    }) || document
+        .components
         .iter()
-        .any(|p| !matches!(p.name.as_str(), "VERSION" | "PRODID" | "CALSCALE"))
-        || document
-            .components
-            .iter()
-            .any(|c| c.parent == Some(0) && component_kind(&c.kind).is_none())
+        .any(|c| c.parent == Some(0) && component_kind(&c.kind).is_none())
     {
         item["more"] = json!(true);
     }
@@ -465,6 +516,27 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
     if !guests.is_empty() {
         item["guests"] = json!(guests);
     }
+    for (key, name) in [
+        ("contacts", "CONTACT"),
+        ("links", "LINK"),
+        ("relatedTo", "RELATED-TO"),
+    ] {
+        let values: Vec<_> = component
+            .properties
+            .iter()
+            .filter(|p| p.name == name && (name != "LINK" || p.uri_link()))
+            .map(|p| {
+                if name == "LINK" {
+                    p.value.clone()
+                } else {
+                    unescape_text(&p.value)
+                }
+            })
+            .collect();
+        if !values.is_empty() {
+            item[key] = json!(values);
+        }
+    }
     let index = document
         .components
         .iter()
@@ -527,6 +599,9 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         "RDATE",
         "ORGANIZER",
         "ATTENDEE",
+        "CONTACT",
+        "LINK",
+        "RELATED-TO",
         "RECURRENCE-ID",
     ];
     let mut seen = HashSet::new();
@@ -539,9 +614,20 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
             "ORGANIZER" | "ATTENDEE" => &["CN", "ROLE", "PARTSTAT"],
             _ => &[],
         };
+        // `links` shows a URI whole; its VALUE=URI, which we write, says nothing more.
+        let extra = if name == "LINK" {
+            !p.uri_link()
+                || p.parameters()
+                    .any(|(key, _)| !key.eq_ignore_ascii_case("VALUE"))
+        } else {
+            extra_parameters(p, allowed)
+        };
         !known.contains(&name)
-            || extra_parameters(p, allowed)
-            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE") && !seen.insert(name)
+            || extra
+            || !matches!(
+                name,
+                "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO"
+            ) && !seen.insert(name)
     });
     item["more"] = json!(more);
     item
@@ -632,6 +718,9 @@ fn edit_fields(
             "added" => "RDATE",
             "organiser" => "ORGANIZER",
             "guests" => "ATTENDEE",
+            "contacts" => "CONTACT",
+            "links" => "LINK",
+            "relatedTo" => "RELATED-TO",
             "kind" | "uid" | "more" | "changes" | "alarms" | "recurrenceStatus" => continue,
             key => TEXT
                 .iter()
@@ -685,6 +774,35 @@ fn edit_fields(
                     }
                     for value in guests {
                         lines.push(person_line(property, value)?);
+                    }
+                }
+                "contacts" | "links" | "relatedTo" => {
+                    let saved_contacts: HashSet<_> = component
+                        .into_iter()
+                        .flat_map(|component| &component.properties)
+                        .filter(|p| key == "contacts" && p.name == "CONTACT")
+                        .map(|p| unescape_text(&p.value))
+                        .collect();
+                    for entry in value
+                        .as_array()
+                        .context("expected calendar property list")?
+                    {
+                        let entry = entry.as_str().context("expected calendar string")?;
+                        ensure!(!entry.is_empty(), "empty calendar property");
+                        ensure!(!entry.contains('\0'), "invalid calendar property");
+                        if key == "contacts" {
+                            ensure!(
+                                contact_address(entry) == Some(entry)
+                                    || saved_contacts.contains(entry),
+                                "expected a contact address"
+                            );
+                        }
+                        if key == "links" {
+                            ensure!(!entry.contains(['\r', '\n']), "invalid calendar URI");
+                            lines.push(format!("LINK;VALUE=URI:{entry}"));
+                        } else {
+                            lines.push(format!("{property}:{}", esc_text(entry)));
+                        }
                     }
                 }
                 _ => lines.push(format!(
@@ -1023,6 +1141,50 @@ fn patch_changes(
 mod tests {
     use super::*;
 
+    #[test]
+    fn calendar_list_edits_preserve_retained_lines_and_emit_uri_links() {
+        let kept = concat!(
+            "contact;X-CLIENT=Phone:friend@example.org\r\n",
+            "RELATED-TO;RELTYPE=CHILD:child\r\n",
+            "LINK;LINKREL=RELATED;LABEL=Mail;FMTTYPE=message/rfc822:mid:old@exam\r\n ple.org\r\n",
+            "LINK;VALUE=UID:calendar-uid\r\n",
+            "LINK;VALUE=XML-REFERENCE:https://example.org/doc#ref\r\n",
+        );
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:note\r\n{kept}LINK:mid:removed@example.org\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n"
+        );
+        let patched = patch_item(
+            &raw,
+            &json!({
+                "contacts":["friend@example.org","new@example.org"],
+                "relatedTo":["child","another"],
+                "links":["mid:old@example.org","mid:new@example.org"]
+            }),
+        )
+        .unwrap();
+        assert!(patched.contains(kept), "{patched}");
+        assert!(!patched.contains("removed@example.org"));
+        assert!(patched.contains("LINK;VALUE=URI:mid:new@example.org\r\n"));
+        assert_eq!(
+            item_model(&patched).unwrap()["links"],
+            json!(["mid:old@example.org", "mid:new@example.org"])
+        );
+        assert_eq!(item_model(&patched).unwrap()["more"], true);
+        assert!(patch_item(&raw, &json!({"contacts":[" new@example.org"]})).is_err());
+        let ours = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:todo\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let ours = patch_item(
+            ours,
+            &json!({"links":["mid:new@example.org"],"contacts":["new@example.org"]}),
+        )
+        .unwrap();
+        assert!(ours.contains("LINK;VALUE=URI:"));
+        assert_eq!(item_model(&ours).unwrap()["more"], false);
+        let cleared = patch_item(&patched, &json!({"links":null})).unwrap();
+        assert!(cleared.contains("LINK;VALUE=UID:calendar-uid\r\n"));
+        assert!(cleared.contains("LINK;VALUE=XML-REFERENCE:"));
+        assert!(item_model(&cleared).unwrap()["links"].is_null());
+    }
+
     fn series(exception: &str) -> String {
         format!(
             concat!(
@@ -1116,6 +1278,17 @@ mod tests {
         }}}});
         let error = patch_item(&series(""), &patch).unwrap_err();
         assert!(error.to_string().contains("alarms on one occurrence"));
+    }
+
+    #[test]
+    fn calendar_more_is_false_for_an_event_we_wrote() {
+        let at = |hour: i64| datetime::DateTime::from_timestamp(1_799_107_200 + hour * 3600, 0);
+        let raw = crate::ical::event_to_ics("meet", Some("Meet"), at(0), at(1), None, &json!({}))
+            .unwrap();
+        assert!(raw.contains("X-WR-CALNAME:"));
+        assert_eq!(item_model(&raw).unwrap()["more"], false);
+        let raw = raw.replacen("BEGIN:VEVENT", "X-WR-CALDESC:Team\r\nBEGIN:VEVENT", 1);
+        assert_eq!(item_model(&raw).unwrap()["more"], true);
     }
 
     #[test]

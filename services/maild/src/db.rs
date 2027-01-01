@@ -167,12 +167,33 @@ impl Db {
             let mut conn = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            let had_pim_index = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='calendar_item_pim')",
+                [], |row| row.get::<_, bool>(0),
+            )?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
-            calendar::migrate_item_index(&mut conn)?;
+            calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            {
+                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let has_authenticated: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_submissions') WHERE name='authenticated')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_authenticated {
+                    // Only signed-in JMAP clients can schedule a submission.
+                    tx.execute_batch(
+                        "ALTER TABLE email_submissions ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0;
+                         UPDATE email_submissions SET authenticated=1
+                         WHERE id IN (SELECT id FROM scheduled_submissions);",
+                    )?;
+                }
+                tx.commit()?;
+            }
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
             // ALTER TABLE ADD COLUMN with a duplicate-column tolerance
@@ -656,6 +677,12 @@ CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
     calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
     kinds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_default_item_list (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    PRIMARY KEY(account_id, kind)
+) WITHOUT ROWID;
 
 -- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
 CREATE TABLE IF NOT EXISTS calendar_item_window (
@@ -674,7 +701,9 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     expansion TEXT NOT NULL,
     first_end INTEGER,
     last_end INTEGER,
-    span INTEGER NOT NULL DEFAULT 0
+    span INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    retries INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -706,6 +735,20 @@ CREATE TABLE IF NOT EXISTS calendar_item_person (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_person
     ON calendar_item_person(account_id, address, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_pim (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ahead INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    original TEXT,
+    written_due TEXT,
+    limited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(event_id, ahead)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_pim_page
+    ON calendar_item_pim(account_id, generation, ahead, at, kind, event_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks
@@ -782,6 +825,7 @@ CREATE TABLE IF NOT EXISTS email_submissions (
     account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     email_id        TEXT NOT NULL,
     identity_id     TEXT,
+    authenticated   INTEGER NOT NULL DEFAULT 0,
     envelope_from   TEXT NOT NULL,
     envelope_to     TEXT NOT NULL DEFAULT '[]',
     send_at         TEXT NOT NULL DEFAULT (datetime('now')),
@@ -921,6 +965,45 @@ CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account
 
 #[cfg(test)]
 mod queue_migration_tests {
+    #[tokio::test]
+    async fn older_scheduled_submissions_keep_sign_in_provenance() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(super::SCHEMA)?;
+            conn.execute_batch(
+                "ALTER TABLE email_submissions DROP COLUMN authenticated;
+                 INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.org','hash');
+                 INSERT INTO email_submissions(id,account_id,email_id,envelope_from)
+                 VALUES('held',1,'m1','alice@example.org'),('plain',1,'m2','alice@example.org');
+                 INSERT INTO scheduled_submissions(id,account_id,due_ms,filing,parameters,thread_id)
+                 VALUES('held',1,0,'{}','{}','t1');",
+            )?;
+        }
+        let authenticated = |id: &str| {
+            db.conn.lock().unwrap().query_row(
+                "SELECT authenticated FROM email_submissions WHERE id=?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+        };
+        db.migrate().await?;
+        assert!(authenticated("held")?);
+        assert!(!authenticated("plain")?);
+        db.conn.lock().unwrap().execute(
+            "UPDATE email_submissions SET authenticated=0 WHERE id='held'",
+            [],
+        )?;
+        db.migrate().await?;
+        assert!(!authenticated("held")?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn existing_mailboxes_default_to_chat_on() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

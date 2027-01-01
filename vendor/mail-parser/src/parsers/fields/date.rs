@@ -443,13 +443,13 @@ impl<'x> MessageStream<'x> {
     }
     // 4.3 obsolete date and time
     fn obs_zone(&mut self, buf: &mut [u8; 3]) -> i32 {
-        let mut i = 1;
-        for &b in self.by_ref() {
-            buf[i] = b;
-            i += 1;
-            if i == 3 {
+        // Read only the zone letters and leave line breaks to parse_date.
+        for byte in &mut buf[1..] {
+            let Some(&&ch) = self.peek().filter(|ch| ch.is_ascii_alphabetic()) else {
                 break;
-            }
+            };
+            *byte = ch;
+            self.next();
         }
 
         hashify::tiny_map! { buf.as_ref(),
@@ -489,9 +489,29 @@ mod tests {
     use chrono::{FixedOffset, LocalResult, SecondsFormat, TimeZone, Utc};
 
     use crate::{
-        DateTime,
+        DateTime, MessageParser,
         parsers::{MessageStream, fields::load_tests},
     };
+
+    #[test]
+    fn obsolete_zones_keep_the_following_header() {
+        for (zone, hours, west) in [
+            ("Z", 0, false),
+            ("-Z", 0, false),
+            ("UT", 0, false),
+            ("EST", 5, true),
+        ] {
+            let raw = format!("Date: Fri, 1 Jan 2027 10:00:00 {zone}\r\nSubject: kept\r\n\r\n");
+            let message = MessageParser::default().parse_headers(&raw).unwrap();
+            let date = message.date().unwrap();
+            assert_eq!(
+                (date.tz_hour, date.tz_minute, date.tz_before_gmt),
+                (hours, 0, west),
+                "{zone}"
+            );
+            assert_eq!(message.subject(), Some("kept"), "{zone}");
+        }
+    }
 
     #[test]
     fn parse_dates() {

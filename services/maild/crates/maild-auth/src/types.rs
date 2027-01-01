@@ -130,6 +130,8 @@ pub enum DkimOutcome {
 
 #[derive(Debug, Clone)]
 pub struct DkimSignatureResult {
+    /// Header names in this signature's h= list, including oversigned fields.
+    pub signed_headers: Vec<String>,
     pub d: String, // signing domain
     pub s: String, // selector
     pub result: DkimSignatureOutcome,
