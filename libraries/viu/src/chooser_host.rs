@@ -62,6 +62,10 @@ struct Window {
     worker: Runtime,
     view: Option<SceneView>,
     scene: String,
+    active_scene: String,
+    active_framed: bool,
+    #[cfg(test)]
+    scene_parses: usize,
     model: Value,
     error: String,
     pending: BTreeMap<u64, bool>,
@@ -81,6 +85,7 @@ struct Window {
     /// The size the window opened at. A later change would resize it.
     opened: Option<[f32; 2]>,
     applied_focus: Option<Value>,
+    focus_before_remount: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
     session_values: Value,
@@ -137,6 +142,10 @@ impl Window {
             view: None,
             scene: std::fs::read_to_string(app_dir.join("chooser.scene.mix"))
                 .map_err(|e| e.to_string())?,
+            active_scene: String::new(),
+            active_framed: false,
+            #[cfg(test)]
+            scene_parses: 0,
             model: json!({}),
             error: String::new(),
             pending: BTreeMap::from([(sequence, false)]),
@@ -155,6 +164,7 @@ impl Window {
             mapped: false,
             opened: None,
             applied_focus: None,
+            focus_before_remount: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
             session_values: json!({}),
@@ -224,14 +234,37 @@ impl Window {
                     && self.model["appearance"] != model["appearance"])
                     .then(|| crate::appearance::resolve(&model["appearance"]))
                     .transpose()?;
-                if let Some(view) = &mut self.view {
-                    view.apply_model(model.clone())?;
+                let source = model["presentation"]["scene"]
+                    .as_str()
+                    .unwrap_or(&self.scene);
+                let framed = model["frame"].is_object();
+                if self.view.is_some()
+                    && self.active_scene == source
+                    && self.active_framed == framed
+                {
+                    self.view.as_mut().unwrap().apply_model(model.clone())?;
                 } else {
-                    self.view = Some(if model["frame"].is_object() {
-                        crate::gold_frame::mount(&self.scene, model.clone())?
+                    let mut view = if framed {
+                        crate::gold_frame::mount(source, model.clone())?
                     } else {
-                        SceneView::with_model(&self.scene, model.clone())?
-                    });
+                        SceneView::with_model(source, model.clone())?
+                    };
+                    let same_focus = model["focus"] == self.model["focus"];
+                    if let Some(previous) = &mut self.view {
+                        view.remount_text_from(previous, same_focus);
+                    }
+                    let applied = self
+                        .applied_focus
+                        .take()
+                        .or(self.focus_before_remount.take());
+                    self.focus_before_remount = applied.filter(|_| same_focus);
+                    self.view = Some(view);
+                    self.active_scene = source.to_owned();
+                    self.active_framed = framed;
+                    #[cfg(test)]
+                    {
+                        self.scene_parses += 1;
+                    }
                 }
                 let serial = model["effect"]["serial"].as_u64().unwrap_or(0);
                 if serial > self.seen_effect {
@@ -443,8 +476,12 @@ impl Window {
                 }
             }
             let focus = &self.model["focus"];
+            let restored = view.take_remounted_text_focus();
+            let prior = self.focus_before_remount.take();
             if focus.is_null() {
                 self.applied_focus = None;
+            } else if restored && prior.as_ref() == Some(focus) {
+                self.applied_focus = prior;
             } else if self.applied_focus.as_ref() != Some(focus)
                 && view.request_focus_value(focus).is_ok()
             {
@@ -1957,5 +1994,199 @@ mod tests {
     #[test]
     fn provider_follows_app_text_scale() {
         provider_text_scale_follows("apps.viewer.text_scale");
+    }
+
+    #[test]
+    fn chooser_remount_keeps_live_edit_through_late_acknowledgement() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let original = r#"---
+scene: 1
+name: editing
+citizen: files
+---
+```mix
+root: {widget: "column", children: ["save_name"]}
+save_name: {widget: "control", on_intent: "intent", definition: "= $model.field"}
+```
+"#;
+        let reparented = original.replace(
+            "children: [\"save_name\"]}",
+            "children: [\"wrapper\"]}\nwrapper: {widget: \"column\", children: [\"save_name\"]}",
+        );
+        std::fs::write(dir.path().join("chooser.scene.mix"), original).unwrap();
+        let behaviour = r#"
+fn publish_chooser_model($step, $source, $frame, $owner, $edit)
+  if $frame != nil then
+    $frame = {groups: {
+      "gold-menu": {preferred: 80, minimum: 0, align: "left", order: 0, shrink: 1},
+      "gold-title": {preferred: 80, minimum: 0, align: "center", order: 1, shrink: 1},
+      "gold-toolbar": {preferred: 80, minimum: 0, align: "right", order: 2, shrink: 1},
+      "gold-captions": {preferred: "window.captions", minimum: "window.captions", align: "window.captions", order: 3, shrink: nil}
+    }}
+  end
+  $field = {id: "save_name", kind: "field", label: "Name", initial: $owner, properties: {context: "save"}}
+  $model = {step: $step, field: $field, edit: $edit, frame: $frame, presentation: {scene: $source}, focus: {id: "save_name", selection: [1, 3]}}
+  send "viu-local" "scenes.model" body={generation: viu_context().generation, value: $model}
+end
+on chooser.open
+  publish_chooser_model("open", $original, nil, "abcd", nil)
+  reply(0, "{}")
+end
+on chooser.call
+  $step = $event.args.step
+  if $step == "move" then
+    publish_chooser_model($step, $moved, nil, "abcd", nil)
+  elif $step == "frame" then
+    publish_chooser_model($step, $moved, {}, "abcd", nil)
+  elif $step == "ack" then
+    publish_chooser_model($step, $moved, {}, "aXd", nil)
+  elif $event.args.action == "set" then
+    if $event.args.value == "aXd" then
+      publish_chooser_model("edit", $original, nil, "abcd", $event.args.value)
+    else
+      publish_chooser_model("edit", $moved, {}, "abcd", $event.args.value)
+    end
+  end
+  reply(0, "{}")
+end
+"#;
+        std::fs::write(
+            dir.path().join("chooser.mix"),
+            format!(
+                "$original = {}\n$moved = {}\n{behaviour}",
+                serde_json::to_string(original).unwrap(),
+                serde_json::to_string(&reparented).unwrap(),
+            ),
+        )
+        .unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        let await_step = |step: &str| {
+            until(|| {
+                let mut window = window.lock().unwrap();
+                window.poll(&ctx).unwrap();
+                window.model["step"] == step
+            });
+        };
+        let draw = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    window.lock().unwrap().show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let focused = || ctx.memory(|m| m.focused()).expect("save field kept focus");
+        let range = || {
+            egui::TextEdit::load_state(&ctx, focused())
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+        };
+        await_step("open");
+        draw(vec![]);
+        draw(vec![]);
+        draw(vec![egui::Event::Text("X".into())]);
+        await_step("edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aXd");
+        assert_eq!(range().primary.index.0, 2);
+        let original_id = focused();
+        let mut state = egui::TextEdit::load_state(&ctx, original_id).unwrap();
+        let selection =
+            egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(1));
+        state.cursor.set_char_range(Some(selection));
+        state.store(&ctx, original_id);
+
+        for step in ["move", "frame"] {
+            window.lock().unwrap().call(json!({"step":step}), false);
+            await_step(step);
+            draw(vec![]);
+            draw(vec![]);
+            let moved_focus = ctx.memory(|memory| memory.focused());
+            assert!(moved_focus.is_some(), "{step} lost focus after remount");
+            assert_ne!(moved_focus, Some(original_id), "{step}");
+            let cursor = range();
+            assert_eq!(
+                (cursor.primary.index.0, cursor.secondary.index.0),
+                (1, 2),
+                "{step}"
+            );
+        }
+        draw(vec![egui::Event::Text("Y".into())]);
+        await_step("edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aYd");
+        window.lock().unwrap().call(json!({"step":"ack"}), false);
+        await_step("ack");
+        draw(vec![]);
+        assert_eq!(range().primary.index.0, 2);
+        draw(vec![egui::Event::Text("Z".into())]);
+        await_step("edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aYZd");
+    }
+
+    #[test]
+    fn chooser_honours_presentation_scene_without_reparsing_unchanged_scene() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let fallback_scene = "---\nscene: 1\nname: fallback\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"fallback_box\"]}\nfallback_box: {widget: \"row\", height: 20, children: []}\n```\n";
+        let scene_a = "---\nscene: 1\nname: custom-a\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"marker\", \"caption\"]}\nmarker: {widget: \"row\", height: 42, children: []}\ncaption: {widget: \"text\", text: \"= $model.caption ?? ''\"}\n```\n";
+        let scene_b = "---\nscene: 1\nname: custom-b\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"replacement\"]}\nreplacement: {widget: \"row\", height: 74, children: []}\n```\n";
+        std::fs::write(dir.path().join("chooser.scene.mix"), fallback_scene).unwrap();
+        std::fs::write(
+            dir.path().join("chooser.mix"),
+            format!(
+                "$scene_a = {}\n$scene_b = {}\nfn publish_chooser_model($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish_chooser_model({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish_chooser_model({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish_chooser_model({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
+                serde_json::to_string(scene_a).unwrap(),
+                serde_json::to_string(scene_b).unwrap(),
+            ),
+        )
+        .unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().view.is_some()
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let state_a = window.lock().unwrap().state();
+        let marker_a = &state_a["geometry"]["marker"];
+        assert!(
+            marker_a.is_object(),
+            "chooser should draw presentation.scene node `marker`, got {state_a}"
+        );
+        assert_eq!(window.lock().unwrap().scene_parses, 1);
+        let rev_before = window.lock().unwrap().view.as_ref().unwrap().revision;
+        window.lock().unwrap().call(json!({"step": "same"}), false);
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().model["caption"] == "second"
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let rev_same = window.lock().unwrap().view.as_ref().unwrap().revision;
+        assert_eq!(window.lock().unwrap().scene_parses, 1);
+        assert!(
+            rev_same > rev_before,
+            "unchanged presentation.scene must apply_model without reparsing (rev {rev_before} -> {rev_same})"
+        );
+        window.lock().unwrap().call(json!({"step": "other"}), false);
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().model["caption"] == "third"
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let state_b = window.lock().unwrap().state();
+        assert!(state_b["geometry"]["replacement"].is_object(), "{state_b}");
+        assert!(state_b["geometry"]["marker"].is_null(), "{state_b}");
+        assert_eq!(window.lock().unwrap().scene_parses, 2);
     }
 }

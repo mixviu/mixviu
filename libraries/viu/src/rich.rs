@@ -903,9 +903,52 @@ pub(crate) fn draw(
                 }
                 ui.allocate_rect(bounds, egui::Sense::hover())
             } else {
+                let horizontal_height = if !hostable && widget.properties["vertical"] != true {
+                    let push = toolkit::button::IconButton::side_of(ui.ctx(), Default::default());
+                    let icon = if gold_icon_bar {
+                        toolkit::button::icon_button_of(ui.ctx())
+                    } else {
+                        push
+                    };
+                    let default = ui.spacing().interact_size.y;
+                    value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|item| {
+                            if item["separator"] == true {
+                                toolkit::bars::divider_height_of(ui.ctx())
+                            } else if item["primary"] == true
+                                || (gold
+                                    && item["icon_only"] == true
+                                    && item["framed_icon"] == true
+                                    && item["icon"]
+                                        .as_str()
+                                        .and_then(crate::icons::Icon::from_name)
+                                        .is_some())
+                            {
+                                push
+                            } else if gold && item["icon"].as_str().is_some() {
+                                icon
+                            } else if item["icon"]
+                                .as_str()
+                                .and_then(crate::icons::Icon::from_name)
+                                .is_some()
+                            {
+                                (16.0 + 2.0 * ui.spacing().button_padding.y).max(default)
+                            } else if gold {
+                                push
+                            } else {
+                                default
+                            }
+                        })
+                        .fold(0.0_f32, f32::max)
+                } else {
+                    0.0
+                };
                 ui.allocate_ui_with_layout(
                     if !hostable && widget.properties["vertical"] != true {
-                        egui::vec2(0.0, ui.available_height())
+                        egui::vec2(0.0, horizontal_height)
                     } else {
                         ui.available_size_before_wrap()
                     },

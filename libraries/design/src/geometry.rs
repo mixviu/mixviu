@@ -170,8 +170,12 @@ pub fn spacing(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
 /// The legacy layout tokens at `density`'s multiplier, exactly as the
 /// toolkit's `ui_scale` scales them today (the same tokens, the same
 /// margin rounding), so `comfortable` changes nothing.
-pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
-    let density = density.multiplier();
+pub fn legacy_lengths(style: ResolvedStyle, density: Density) -> ResolvedStyle {
+    scale_lengths(style, density.multiplier())
+}
+
+/// Also used by the toolkit for continuous density values in older profiles.
+pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     for length in [
         &mut style.push_height,
         &mut style.dock_margin,
@@ -194,10 +198,13 @@ pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedSty
         &mut style.button_push_padding,
         &mut style.caption_gap,
         &mut style.caption_width,
+        &mut style.control_row_height,
         &mut style.dialog_above_buttons,
         &mut style.dialog_above_rule,
         &mut style.dialog_below_rule,
         &mut style.dialog_button_gap,
+        &mut style.dialog_field_gap,
+        &mut style.dialog_padding_x,
         &mut style.divider_slot,
         &mut style.edge_gap,
         &mut style.field_height,
@@ -241,6 +248,17 @@ pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedSty
         &mut style.space_xs,
         &mut style.space_sm,
         &mut style.space_md,
+        &mut style.space_snug,
+        &mut style.space_roomy,
+        &mut style.row,
+        &mut style.row_tall,
+        &mut style.row_double,
+        &mut style.control,
+        &mut style.control_small,
+        &mut style.pane_header,
+        &mut style.pane_footer,
+        &mut style.pane_inset,
+        &mut style.section_gap,
         &mut style.space_lg,
         &mut style.space_xl,
         &mut style.submenu_gap,

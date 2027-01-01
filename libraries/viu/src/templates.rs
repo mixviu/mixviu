@@ -128,8 +128,10 @@ fn template_node(
             message,
         }
     };
+    let mut resolved = node.clone();
+    crate::lengths::defaults().node(id, &mut resolved)?;
     if node.family == "control" {
-        crate::widgets::Widget::decode(node.ports.get("definition").unwrap_or(&Value::Null))
+        crate::widgets::Widget::decode(resolved.ports.get("definition").unwrap_or(&Value::Null))
             .and_then(|widget| {
                 if widget.id != id {
                     return Err(format!("control ID {} differs from node {id}", widget.id));
@@ -141,7 +143,6 @@ fn template_node(
     if node.family == "button" {
         crate::drag_paths::validate(node.ports.get("drag_paths")).map_err(refused(node.line))?;
     }
-    crate::lengths::defaults().node(id, &mut node.clone())?;
     let port = match node.family.as_str() {
         "text" => Some("text"),
         "image" => Some("src"),

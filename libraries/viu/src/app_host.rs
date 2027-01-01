@@ -40,6 +40,49 @@ pub(crate) fn native_focus(view: &mut SceneView, model: &Value, served: &mut Val
     *served = wanted["serial"].clone();
     true
 }
+fn decode_overlay<'a>(
+    overlay: &'a Value,
+    lengths: &crate::lengths::Lengths,
+) -> Result<(&'a str, crate::widgets::Widget), String> {
+    let command = overlay["command"]
+        .as_str()
+        .ok_or("overlay requires an intent command")?;
+    let mut definition = overlay["definition"].clone();
+    let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
+    lengths
+        .definition(&id, 1, &mut definition)
+        .map_err(|error| error.message)?;
+    let widget =
+        crate::widgets::Widget::decode(&definition).map_err(|error| format!("{id}: {error}"))?;
+    Ok((command, widget))
+}
+
+pub(crate) fn live_overlays(
+    ctx: &egui::Context,
+    model: &Value,
+) -> (Vec<(String, crate::widgets::Widget)>, Vec<String>) {
+    let mut ready = Vec::new();
+    let mut errors = Vec::new();
+    if let Some(overlays) = model["native_overlays"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
+        let lengths = crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ctx).style);
+        for overlay in overlays {
+            match decode_overlay(overlay, &lengths).and_then(|(command, widget)| {
+                widget
+                    .validate_model(model)
+                    .map_err(|error| format!("{}: {error}", widget.id))?;
+                Ok((command, widget))
+            }) {
+                Ok((command, widget)) => ready.push((command.into(), widget)),
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+    (ready, errors)
+}
+
 pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
     if let Some(overlays) = model.get("native_overlays") {
         let overlays = overlays
@@ -48,10 +91,7 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
             .ok_or("native overlays exceed budget")?;
         let mut ids = BTreeSet::new();
         for overlay in overlays {
-            if !overlay["command"].is_string() {
-                return Err("overlay requires an intent command".into());
-            }
-            let widget = crate::widgets::Widget::decode(&overlay["definition"])?;
+            let (_, widget) = decode_overlay(overlay, crate::lengths::defaults())?;
             if !ids.insert(widget.id.clone()) {
                 return Err("duplicate overlay identity".into());
             }
@@ -2291,19 +2331,13 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
-            let link_notice = links::notice(ui.ctx());
-            if !link_notice.is_empty() && !self.error.is_empty() {
-                error_line(ui, &format!("{link_notice}\n{}", self.error));
-            } else {
-                error_line(
-                    ui,
-                    if link_notice.is_empty() {
-                        &self.error
-                    } else {
-                        link_notice
-                    },
-                );
-            }
+            let (overlays, overlay_errors) = live_overlays(ui.ctx(), &self.model);
+            let notices = [links::notice(ui.ctx()), self.error.as_str()]
+                .into_iter()
+                .chain(overlay_errors.iter().map(String::as_str))
+                .filter(|message| !message.is_empty())
+                .collect::<Vec<_>>();
+            error_line(ui, &notices.join("\n"));
             let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2390,19 +2424,10 @@ impl Host {
                 self.measurements.next(at.elapsed().as_micros() as u64);
             }
             self.overlays.begin_frame();
-            for overlay in self.model["native_overlays"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                let widget = crate::widgets::Widget::decode(&overlay["definition"])
-                    .expect("validated overlay");
-                let command = overlay["command"].as_str().unwrap();
+            for (command, widget) in overlays {
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
                     self.dispatch(
-                        command.into(),
+                        command.clone(),
                         widget.encode_intent(&intent, &self.model),
                         input_headers.clone(),
                         None,
@@ -2642,7 +2667,7 @@ fn open_error(ui: &mut egui::Ui, message: &str) {
 /// Called before the page, which is then laid out in the room that is left, so
 /// the line never lies over a status bar. At most three rows; the rest of a
 /// longer message shows on hover.
-fn error_line(ui: &mut egui::Ui, message: &str) {
+pub(crate) fn error_line(ui: &mut egui::Ui, message: &str) {
     if message.is_empty() {
         // The panel below takes one automatic id. Take it here too, or the ids
         // of the page's widgets would shift when an error comes or goes, and a
@@ -4924,6 +4949,35 @@ end
         assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
         let focused = app.ctx.memory(|m| m.focused()).unwrap();
         assert_ne!(focused, row);
+    }
+
+    #[test]
+    fn app_overlays_decode_with_live_icon_sizes() {
+        let mut app = HostedApp::dopus();
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            density: 0.85,
+            ..Default::default()
+        });
+        crate::appearance::install_theme(&app.ctx, &theme).unwrap();
+        for (size, valid) in [("design.icon_button", true), ("design.space_md", false)] {
+            app.host.model["native_overlays"] = serde_json::json!([{
+                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","label":"","initial":{
+                    "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
+                }}
+            }]);
+            super::validate_overlays(&app.host.model).unwrap();
+            let output = app.ctx.run_ui(Default::default(), |ui| app.host.frame(ui));
+            let error = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("overlay-icon"))
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(error, !valid, "{size}");
+            assert_eq!(
+                app.host.overlays.geometry.contains_key("overlay-icon"),
+                valid,
+                "{size}"
+            );
+        }
     }
 
     #[test]

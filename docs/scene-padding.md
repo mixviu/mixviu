@@ -13,3 +13,17 @@ and both axes override `padding`. An explicit zero overrides a broader inset.
 The supported `design.*` length tokens resolve from the current appearance
 before measurement and paint. In the flex renderer, a fixed-height container
 reduces vertical padding when needed to preserve its children's intrinsic height.
+
+## Shared scene sizes
+
+Use `design.<name>` in a length port and `tune.style.<name>` in settings.
+The house form supplies the defaults in logical pixels. At comfortable density,
+`space_xs/sm/snug/md/roomy/lg/xl` give 2, 4, 6, 8, 12, 16 and 24.
+Spaces, `row`, `row_tall`, `row_double`, `control`, `control_small`,
+`pane_header`, `pane_footer`, `pane_inset` and `section_gap` follow density
+(compact ×0.85, comfortable ×1, spacious ×1.2).
+
+Density leaves `icon_small/medium/large` and
+`text_caption/small/label/title/heading/display` unchanged. A text step
+behaves like typing its number. The toolkit applies the same font and text
+scale once, without scaling a separately specified box or line height.

@@ -200,6 +200,16 @@ impl SceneView {
             .and_then(|frame| frame.allocated_region(id))
             .or_else(|| self.regions.get(id).copied())
     }
+    pub(crate) fn clear_measured_height(&mut self) {
+        self.natural_heights.remove("root");
+    }
+    pub(crate) fn measured_height(&self) -> Option<f32> {
+        self.natural_heights
+            .get("root")
+            .copied()
+            .or_else(|| self.geometry.get("root").map(|r| r.height()))
+            .filter(|h| h.is_finite() && *h > 0.0)
+    }
     pub fn new(source: &str) -> Result<Self, String> {
         Self::prepare(source, None)
     }
@@ -261,6 +271,31 @@ impl SceneView {
     pub fn model(&self) -> &Value {
         &self.tree.model
     }
+
+    pub(crate) fn remount_text_from(&mut self, previous: &mut Self, preserve_focus: bool) {
+        let old = &previous.tree.nodes;
+        let new = &self.tree.nodes;
+        let matches = |id: &str| {
+            let Some(before) = old.get(id).and_then(|node| node.ports.get("definition")) else {
+                return false;
+            };
+            let Some(after) = new.get(id).and_then(|node| node.ports.get("definition")) else {
+                return false;
+            };
+            matches!(
+                before["kind"].as_str(),
+                Some("field" | "multiline" | "editor")
+            ) && before["kind"] == after["kind"]
+                && before["properties"]["context"] == after["properties"]["context"]
+        };
+        self.widgets
+            .remount_text_from(&mut previous.widgets, matches, preserve_focus);
+    }
+
+    pub(crate) fn take_remounted_text_focus(&mut self) -> bool {
+        self.widgets.take_remounted_text_focus()
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn publication_equivalent(&self, other: &Self) -> bool {
         self.tree == other.tree
@@ -451,7 +486,23 @@ impl SceneView {
         let node = self.tree.nodes.get(id).ok_or("unknown scene node")?;
         match node.family.as_str() {
             "control" => {
-                Widget::decode(&node.ports["definition"])?.admit(&self.tree.model, action, value)
+                if let Some((_, rendered, _)) = self
+                    .measurement_nodes
+                    .as_ref()
+                    .filter(|(revision, _, _)| *revision == self.revision)
+                    && let Some(node) = rendered.get(id)
+                {
+                    return Widget::decode(&node.ports["definition"])?.admit(
+                        &self.tree.model,
+                        action,
+                        value,
+                    );
+                }
+                let mut definition = node.ports["definition"].clone();
+                crate::lengths::defaults()
+                    .definition(id, node.line, &mut definition)
+                    .map_err(|e| e.message)?;
+                Widget::decode(&definition)?.admit(&self.tree.model, action, value)
             }
             "split" => {
                 let min = num(node, "minimum").unwrap_or(0.1);
@@ -1507,19 +1558,22 @@ impl SceneView {
                     "dock"=>self.dock(ui,&key,node,nodes,route,depth,events),
                     "band"=>{
                         let area=ui.available_rect_before_wrap();
-                        let measure=|child:&str,minimum:bool| {
+                        let measure=|child:&str,minimum:bool| -> Result<f32, String> {
                             let node=&nodes[child];
-                            let widget=if node.family=="control" {Widget::decode(&node.ports["definition"]).expect("validated label")}else{Widget::new(child,"label","",json!(text(node,"text"))).with_properties(json!({"size":num(node,"size").unwrap_or(13.0),"bold":node.ports.get("bold"),"mono":node.ports.get("mono")}))};
-                            if minimum {widget.minimum_width(ui,&self.tree.model)}else{widget.intrinsic_width(ui,&self.tree.model)}.expect("validated intrinsic label")
+                            let widget=if node.family=="control" {Widget::decode(&node.ports["definition"])?}else{Widget::new(child,"label","",json!(text(node,"text"))).with_properties(json!({"size":num(node,"size").unwrap_or(13.0),"bold":node.ports.get("bold"),"mono":node.ports.get("mono")}))};
+                            if minimum {widget.minimum_width(ui,&self.tree.model)}else{widget.intrinsic_width(ui,&self.tree.model)}
                         };
-                        let groups=band_groups(node,crate::window_frame::Metrics::of(ui.ctx()).caption_width*3.0,ui.ctx().data(|d| d.get_temp::<design::title_band::Alignment>(egui::Id::unique("viu-caption-alignment"))).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).captions.alignment(design::title_band::Alignment::Right)),Some(ui.ctx()),&measure).expect("validated band groups");
+                        let groups=match band_groups(node,crate::window_frame::Metrics::of(ui.ctx()).caption_width*3.0,ui.ctx().data(|d| d.get_temp::<design::title_band::Alignment>(egui::Id::unique("viu-caption-alignment"))).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).captions.alignment(design::title_band::Alignment::Right)),Some(ui.ctx()),&measure) {
+                            Ok(groups)=>groups,
+                            Err(error)=>{ui.colored_label(Color32::RED,error);return;}
+                        };
                         let mut active=children(node).zip(groups).filter(|(child,_)|nodes.get(*child).is_some_and(|child|child.ports.get("hidden").and_then(Value::as_bool)!=Some(true)&&child.ports.get("slot_only").and_then(Value::as_str).is_none_or(|name|self.slots.contains_key(name)))).collect::<Vec<_>>();
                         if self.tree.name == "gold-frame" && key == "gold-band" {
                             crate::gold_frame::fit_band(
                                 ui.ctx(), area.width(), &mut active,
                                 self.tree.model["frame"]["prefer_standard_room"] == true
                                     && node.ports["groups"]["gold-toolbar"]["minimum"] == "content.minimum",
-                                || measure("gold-menu", true),
+                                || measure("gold-menu", true).unwrap_or_default(),
                             );
                         }
                         let groups=active.iter().map(|(_,group)|*group).collect::<Vec<_>>();
@@ -1685,7 +1739,7 @@ impl SceneView {
                                         let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
-                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(0.)), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(24.)), egui::Layout::top_down(egui::Align::Min), |ui| {
                                             self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
                                         });
                                     } else {
@@ -1745,9 +1799,8 @@ impl SceneView {
                                         let n=&nodes[child];
                                         if n.ports.get("hidden")==Some(&json!(true)) {continue;}
                                         if node.ports.get("fit").and_then(Value::as_array).is_some_and(|items|items.iter().any(|v|v==child)) {
-                                            let widget=Widget::decode(&n.ports["definition"]).expect("validated toolbar control");
-                                            let width=widget.intrinsic_width(ui,&self.tree.model).expect("validated toolbar width");
-                                            if ui.available_width()<width+ui.spacing().item_spacing.x+reserve {continue;}
+                                            let width=Widget::decode(&n.ports["definition"]).and_then(|widget| widget.intrinsic_width(ui,&self.tree.model));
+                                            if width.is_ok_and(|width| ui.available_width()<width+ui.spacing().item_spacing.x+reserve) {continue;}
                                         }
                                         if child==flex {
                                             let width=(ui.available_width()-2.0).clamp(80.0,220.0);
@@ -1863,15 +1916,24 @@ impl SceneView {
                                     } else if text(node,"justify")=="between" && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
                                         ui.horizontal(|ui| {if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);}});}});
-                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0.)) {
+                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0. || n.ports.get("fill")==Some(&Value::Bool(true)))) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
+                                        let child_grow = |n: &Node| {
+                                            num(n, "grow")
+                                                .filter(|v| *v > 0.)
+                                                .unwrap_or(if n.ports.get("fill") == Some(&Value::Bool(true)) {
+                                                    1.
+                                                } else {
+                                                    0.
+                                                })
+                                        };
                                         // Natural fixed cells (for example arrows) keep their width.
                                         // Cache that measurement so the grow budget includes it on the
                                         // settling pass, without a duplicate control/event traversal.
                                         let row_id = ui.scope_id();
                                         let fixed: Vec<f32> = active.iter().map(|child| {
                                             let n = &nodes[*child];
-                                            if num(n,"grow").unwrap_or(0.) > 0. { return 0.; }
+                                            if child_grow(n) > 0. { return 0.; }
                                             num(n,"width").or(num(n,"min_width")).unwrap_or_else(|| {
                                                 if n.family == "control" {
                                                     Widget::decode(&n.ports["definition"]).and_then(|w|w.intrinsic_width(ui,&self.tree.model)).unwrap_or(0.)
@@ -1880,10 +1942,10 @@ impl SceneView {
                                                 }
                                             })
                                         }).collect();
-                                        let weight: f32 = active.iter().map(|child|num(&nodes[*child],"grow").unwrap_or(0.).max(0.)).sum();
+                                        let weight: f32 = active.iter().map(|child|child_grow(&nodes[*child]).max(0.)).sum();
                                         let remaining = (ui.available_width()-fixed.iter().sum::<f32>()-ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32).max(0.);
                                         let mut cells = |ui: &mut egui::Ui| for (i,child) in active.iter().enumerate() {
-                                            let grow = num(&nodes[*child],"grow").unwrap_or(0.);
+                                            let grow = child_grow(&nodes[*child]);
                                             let width = if grow > 0. { remaining*grow/weight } else { fixed[i] };
                                             let cell = row_id.with(("cross-size",child));
                                             let height = ui.ctx().data(|d|d.get_temp::<f32>(cell)).unwrap_or(0.);
@@ -1997,6 +2059,15 @@ impl SceneView {
                                             })
                                             .nth(1)
                                             .is_some()
+                                        || children(node)
+                                            .filter_map(|child| nodes.get(child))
+                                            .any(|child| {
+                                                child.family == "control"
+                                                    && child.ports.get("hidden")
+                                                        != Some(&Value::Bool(true))
+                                                    && child.ports.get("fill")
+                                                        == Some(&Value::Bool(true))
+                                            })
                                         || lone_fill
                                     {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
@@ -2074,7 +2145,9 @@ impl SceneView {
                                     let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height())).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
-                                    let _=shown;
+                                    if flex_height.is_none() {
+                                        self.natural_heights.insert(id.into(),shown.content_size.y+scene_padding(node,"padding_top")+scene_padding(node,"padding_bottom"));
+                                    }
 
 
                                 } else {
@@ -2324,7 +2397,7 @@ impl SceneView {
                     && self.column_child_visible(id, child)
             })
             .map(|(_, child)| {
-                matches!(child.family.as_str(), "text" | "row" | "column")
+                matches!(child.family.as_str(), "text" | "row" | "column" | "control")
                     // A titled group draws its own frame, without a fill.
                     && text(child, "group_title").is_empty()
                     && child.ports.get("fill") == Some(&Value::Bool(true))
@@ -3631,7 +3704,7 @@ fn validate_controls(
                     0.0,
                     design::title_band::Alignment::Right,
                     None,
-                    &|_, _| 0.0,
+                    &|_, _| Ok(0.0),
                 )?;
                 for child in children(node) {
                     let group = &node.ports["groups"][child];
@@ -3711,7 +3784,9 @@ fn validate_controls(
                             if key == "size" && v == "content" && matches!(edge, "top" | "bottom") {
                                 continue;
                             }
-                            if key == "size" && crate::lengths::defaults().token(v).is_some() {
+                            if matches!(key, "size" | "min_size")
+                                && crate::lengths::defaults().token(v).is_some()
+                            {
                                 continue;
                             }
                             if v.as_f64().is_none_or(|n| {
@@ -3844,7 +3919,7 @@ fn band_groups(
     caption_width: f32,
     caption_side: design::title_band::Alignment,
     ctx: Option<&egui::Context>,
-    content_width: &dyn Fn(&str, bool) -> f32,
+    content_width: &dyn Fn(&str, bool) -> Result<f32, String>,
 ) -> Result<Vec<design::title_band::Group>, String> {
     use design::title_band::{Alignment, Group};
     let groups = node
@@ -3858,7 +3933,7 @@ fn band_groups(
     }
     children.into_iter().map(|child|{
         let group=groups.get(child).ok_or("band child missing group")?;
-        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
+        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{content_width(child,false)}else if group[name]=="content.minimum"{content_width(child,true)}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
         let chrome=ctx.map(toolkit::chrome::Chrome::of);
         let align=match group["align"].as_str(){Some("window.captions")=>caption_side,Some("window.menu")=>chrome.as_ref().map_or(Alignment::Left,|c|c.menu_side.alignment()),Some("window.actions")=>chrome.as_ref().map_or(Alignment::Right,|c|c.band.actions.alignment()),Some("window.title")=>chrome.as_ref().map_or(Alignment::Center,|c|c.band.title.alignment(c.band.style.title_alignment())),Some("left")=>Alignment::Left,Some("center")=>Alignment::Center,Some("right")=>Alignment::Right,_=>return Err("band alignment must be left, center, right or a native window alignment".into())};
         let integer=|name:&str|group[name].as_f64().filter(|n|n.is_finite()&&n.fract()==0.0&&(0.0..=255.0).contains(n)).map(|n|n as u8).ok_or_else(||format!("band {name} must be an integer 0..255"));

@@ -733,7 +733,15 @@ pub(super) mod tests {
     }
 
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
-        let notes = notes_source(&json!({"rows":[{"id":row_id}],"place":""}));
+        let notes = notes_source(&json!({
+            "rows":[{
+                "id":row_id,
+                "cells":["","",""],
+                "labels":["","","",""],
+                "shown":[false,false,false,false]
+            }],
+            "place":""
+        }));
         load(state, &notes);
         show_question(state, 7);
     }
