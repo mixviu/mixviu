@@ -55,7 +55,7 @@ print("PASS top bar recording event, reconnect, departure and Stop")
 '
   $path=$tmp.."/case.mix"
   write_new($path,$script,0o600)
-  $out=run_argv([which("mix"),$path],{timeout:15})
+  $out=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),$path],{timeout:15})
   if not $out.ok then raise("TEST",$out.stderr) end
   print($out.stdout)
 finally

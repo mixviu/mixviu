@@ -22,6 +22,7 @@ mod_module_files = "deny"
 default = ["core"]
 core = []
 mix = ["dep:bus"]
+test-support = []
 
 [dependencies]
 mail-auth.workspace = true
