@@ -580,7 +580,9 @@ pub fn draw(
     });
     painter.extend(shapes);
     if moving && ui.is_visible() {
-        ui.ctx().request_repaint();
+        // Dots drift slowly. Every display frame cost most of a core in a replay.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
     } else if ui.is_visible()
         && let Some(next) = next
     {
