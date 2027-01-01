@@ -100,5 +100,5 @@ end
 -- What workshop.mesh answers: the same figures as the page.
 fn answer($s)
   $h=$s.mesh_history;$t=if $h.replay!=nil then $h.replay.totals else $h.totals end
-  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
+  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
 end

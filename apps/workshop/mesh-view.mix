@@ -10,7 +10,7 @@ fn project_history($s,$inspected,$self)
   $tail=if $t==nil then "" else to_string($t.messages).." messages · "..size_text($t.bytes) end
   $grid=[["From","To","Messages","Size"]]
   if $t!=nil then
-    for $f in $history.busiest($t,$h.ids,if $self then nil else $inspected end,10) push($grid,[$f.from,$f.to,count_cell($f.messages),count_cell(size_text($f.bytes))]) end
+    for $f in $history.busiest($t,$h.ids,if $self then nil else $inspected end,10,$s.mesh.self_name) push($grid,[$f.from,$f.to,count_cell($f.messages),count_cell(size_text($f.bytes))]) end
   end
   $title=if $t==nil then "" elif len($grid)==1 then "No named traffic"..(if $self then "" else " with "..$inspected end).." in this time" else "Busiest programs"..(if $self then "" else " with "..$inspected end) end
   if $t!=nil and $t.unnamed>0 and $self then $title=$title.." · "..to_string($t.unnamed).." messages don't name both ends" end
