@@ -73,6 +73,7 @@ end
   $dialogs=require(path_join($dir,"dialogs.mix"))
   $key=require(path_join($dir,"key.mix"))
   $ui=require(path_join($dir,"ui.mix"))
+  $session=require(path_join($dir,"session.mix"))
   $mail=require(path_join($dir,"mail.mix"))
   $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},keys:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
@@ -376,6 +377,20 @@ end
       verify($blamed.status=="Failed: Undo isn't available now" and $blamed.status_failure==$kind,"The reason is the row's own: "..json_encode([$name,keys($shown)]))
     end
   end
+  -- The editor's own menu is an action like any other. One on a closed document does nothing.
+  $left=merge($naming,{actions:[{id:"edit.select_all"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  write_file($command_file,"{}")
+  $chosen=$actions.context_action($left,"edit.select_all",$left.tabs[0].document)
+  verify($chosen.status=="" and $chosen.status_failure==nil and json_parse(read_file($command_file)).name=="select-all","The editor's menu runs its command and clears the line")
+  write_file($command_file,"{}")
+  verify($actions.context_action($left,"edit.select_all","99").status==$left.status and read_file($command_file)=="{}","A menu of a closed document does nothing")
+  -- A session that can't be saved is no line of an action: closing a dialog, or a save that works, decides nothing for the other.
+  $blocker=path_join($dir,"blocker")
+  write_file($blocker,"")
+  $unsaved=$session.save_session(merge($naming,{tabs:[],recent:[],session_path:path_join($blocker,"session.json"),session_dirty:true,exit_after_save:true,status:"Failed: Finish the open dialog first",status_failure:"dialog_busy"}))
+  verify($unsaved.session_error!=nil and $unsaved.session_dirty and not $unsaved.exit_after_save and $unsaved.status=="Failed: Finish the open dialog first","A failed session save keeps Ced open and leaves the other line")
+  $closed=$dialogs.clear_busy($unsaved)
+  verify($closed.status=="" and $closed.session_error==$unsaved.session_error and contains($ui.ced_status(merge($closed,{edit:{},reattach_told:{}}),nil).left,"Failed to save session: "),"Closing the dialog leaves the session's failure in the line")
   -- A program's pick doesn't take away the line that a person's own action left.
   $mine=merge($naming,{actions:[{id:"edit.duplicate_line"},{id:"file.exit"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
   for $id in ["edit.duplicate_line","file.exit"]

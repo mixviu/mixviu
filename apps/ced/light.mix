@@ -45,7 +45,8 @@ fn accepted($s,$snapshot)
       viu_atomic_replace($s.light_cache,json_encode($value),16)
       $s.cached_light=$value
     catch $message
-      $s.status="Failed to cache text appearance: "..$message
+      -- The setting is stored. Only the first frame of the next start can look
+      -- old, which is no reason to replace a line that somebody has to read.
     end
   end
   return reconcile($s)

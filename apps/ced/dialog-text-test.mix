@@ -12,6 +12,11 @@ try
   $ui=require($tmp)
   $status={tabs:[],edit:{},status:"Failed: Finish the open dialog first",chooser_hint:"Enter the full path in the dialog."}
   if $ui.ced_status($status,nil).left!=$status.status then raise("DIALOG_TEXT","a failure must take precedence over the chooser hint") end
+  -- A session that could not be saved stays in the line beside any other failure, and goes with the next save.
+  $unsaved=merge($status,{session_error:"disk full"})
+  if $ui.ced_status($unsaved,nil).left!=$status.status.." · Failed to save session: disk full" then raise("DIALOG_TEXT","both failures must show") end
+  if $ui.ced_status(merge($unsaved,{status:""}),nil).left!="Failed to save session: disk full" then raise("DIALOG_TEXT","a session that could not be saved must show without any other failure") end
+  if $ui.ced_status(merge($status,{status:"",session_error:nil}),nil).left!=$status.chooser_hint then raise("DIALOG_TEXT","a saved session must leave the line") end
   $tab=fn($id,$path)={document:$id,path:$path,reattach_needed:true}
   for $case in [
     {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: Permission denied"},want:"/x/a.txt: Failed: Permission denied"},

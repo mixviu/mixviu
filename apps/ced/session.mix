@@ -46,8 +46,8 @@ fn save_session($s)
     mkdir(dirname($s.session_path),{parents:true})
     viu_atomic_replace($s.session_path,json_encode($value),33554432)
   catch $message
+    -- The status line shows this until a save works (ced_status).
     $s.session_error=$message
-    $s.status="Failed to save session: "..$message
     $s.exit_after_save=false
     return $s
   end

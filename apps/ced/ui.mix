@@ -68,6 +68,7 @@ fn ced_status($s,$t)
   end
   $errors=[]
   if starts_with($s.status,"Failed:") then push($errors,$s.status) end
+  if $s.session_error!=nil then push($errors,"Failed to save session: "..$s.session_error) end
   $warned=filter($s.tabs,fn($tab)=$tab.reattach_needed and $s.reattach_told[$tab.document]!=nil)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
