@@ -164,10 +164,18 @@ a paging limit (200 pages) and the first
 daily mail refusal at the cap also notify the operator. Status gives the last
 error's method and type. A definite submission refusal releases the slot and
 agentmail asks maild to remove the draft. A lost or ambiguous answer keeps
-both and blocks another mail to the same goal. This block lasts across
-sessions and restarts.
+both. Agentmail checks maild for a submission for that draft before allowing
+another send to the same goal. A matching record confirms the earlier send.
+The absence of a record leaves the block in place, since local delivery can
+happen before maild records the submission. After 15 minutes, agentmail
+tells the operator once. A successful `agentmail.resume {address}` clears
+unconfirmed blocks, including old ones without draft IDs. Check Sent before
+resuming a mailbox with an unconfirmed submission. The send may have happened.
 
-Each look has a 20-second budget across all requests. If the event stream
+Each look has a 20-second budget across all requests. It keeps its discovery
+position and the items it has already fetched so the next look can continue.
+The service fetches bodies for the next wake, with up to 20 items across
+mail and chat. If the event stream
 is unavailable for five minutes, agentmail tells the operator and checks
 the mailbox every five minutes until it returns. Agentmail reports a failed
 session start and the absence of `verifiedFrom`. It checks mail verification

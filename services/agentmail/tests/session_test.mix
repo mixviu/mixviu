@@ -106,6 +106,7 @@ for $who in ["old","new"]
   check("unconfirmed goal stays blocked after a warning",$R.mail_attempt_blocked($persisted,$send))
 end
 $persisted.sent = {}
+$legacy_fence = $persisted.unconfirmed
 $persisted = $R.resumed($persisted,12)
 $persisted.session = "replacement"
 $reoffered = {by:{},items:$R.answer_items([$item])}
@@ -113,7 +114,8 @@ $was = $R.prior_answer($persisted,$reoffered,$goal)
 check("failed/resumed/rebound item was already answered",$was.sent and $R.answer_warning($was,"old","new-id"))
 check("new item may get a new confirmed answer",$R.prior_answer($persisted,{by:{},items:[{key:"mail:new"}]},$goal) == nil)
 check("confirmed read retires only its items",len($R.retire_answers($answers,{"mail:original":true,g:6})) == 1)
-check("ambiguous goal survives mark retirement",$R.mail_attempt_blocked({unconfirmed:$persisted.unconfirmed,answers:[]},$send))
+check("ambiguous goal survives mark retirement",$R.mail_attempt_blocked({unconfirmed:$legacy_fence,answers:[]},$send))
+check("resume releases unconfirmed goals",not $R.mail_attempt_blocked($persisted,$send))
 check("confirmed answer releases the goal",not $R.mail_attempt_blocked({unconfirmed:$R.mail_attempts($persisted.unconfirmed,$goal,false)},$send))
 $full = $R.record_answer([],{items:map(range(1,201),fn($i) = {key:"g",seq:$i})},$goal,$done)
 check("answer history cap",len($full) == 200 and $full[0].seq == 2)

@@ -69,7 +69,7 @@ end
 -- $left: {wakes, today} it may still have without a person. nil: nothing wakes it;
 -- {hold: "wakes" | "day"}: something would, but it has had enough; else
 -- {lines, left, person}.
-fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = [])
+fn wake_order($persons,$address,$fresh,$left,$contacts,$recent)
   $fresh = filter($fresh, fn($l) = is_person($contacts, $l.from))
   $fresh = check_replays($fresh, $recent)
   $waking = filter($fresh, fn($l) = wakes($persons, $address, $l, $contacts))
@@ -78,28 +78,38 @@ fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = [])
   if not $person and $left.wakes <= 0 then return {hold: "wakes"} end
   if not $person and $left.today <= 0 then return {hold: "day"} end
   -- Chats with a person's line first, so that a backlog can't hide it.
-  $chats = unique(map(concat(filter($waking, fn($l) = restores($persons, $l)), $fresh), fn($l) = $l.chat ?? $l.key))
+  $order = unique(map(concat(filter($waking, fn($l) = restores($persons, $l)), $fresh), fn($l) = $l.chat ?? $l.key))
+  $groups = {}
+  for $l in $fresh
+    $id = $l.chat ?? $l.key
+    $group = $groups[$id] ?? []
+    push($group,$l)
+    $groups[$id] = $group
+  end
+  $items = []
+  for $id in $order
+    for $item in $groups[$id] push($items,$item) end
+  end
+  return {items:$items,person:$person}
+end
+
+fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = [])
+  $plan = wake_order($persons,$address,$fresh,$left,$contacts,$recent)
+  if $plan == nil or $plan.hold != nil then return $plan end
   $lines = []
   $size = 0
   $omitted = 0
-  $full = false
-  for each $chat in $chats
-    if $full or len($lines) >= $MAX_LINES then break end
-    for each $l in $fresh
-      if ($l.chat ?? $l.key) != $chat then continue end
-      $one = wake_item($l, restores($persons, $l), $address, $contacts)
-      $n = item_bytes($one)
-      if len($lines) >= $MAX_LINES or $size + $n > $MAX_BYTES then
-        -- A later line of this chat must not go before this one.
-        $full = true
-        break
-      end
-      $size = $size + $n
-      $omitted = $omitted + ($l.left_out ?? 0)
-      push($lines, $one)
-    end
+  for $l in $plan.items
+    if len($lines) >= $MAX_LINES then break end
+    $one = wake_item($l,restores($persons,$l),$address,$contacts)
+    $n = item_bytes($one)
+    -- A later line of this chat must not go before this one.
+    if $size + $n > $MAX_BYTES then break end
+    $size = $size + $n
+    $omitted = $omitted + ($l.left_out ?? 0)
+    push($lines,$one)
   end
-  return {lines: $lines, left: len($fresh) - len($lines), left_out: $omitted, person: $person}
+  return {lines:$lines,left:len($plan.items)-len($lines),left_out:$omitted,person:$plan.person}
 end
 
 -- A paused mailbox goes on when none of its turns is still running. A turn that ends well
@@ -121,7 +131,9 @@ fn resumed($a, $wakes)
     $a.given = include_marks($a.given, $s.marks)
   end
   $a.email_state = nil
+  $a.mail_sweep = nil
   $a.pending = []
+  $a = release_attempts($a)
   -- A skipped range can follow an earlier unanswered line. Resume must
   -- start at the unread boundary, retaining only open turns' given marks.
   $a.skipped = {}
@@ -131,6 +143,7 @@ end
 -- What an agent hears when an earlier try of its turn wrote to them. Without the mail
 -- server's word that try may have sent nothing.
 fn already($was)
+  if $was.reconciled then return "maild confirmed the earlier submission." end
   if is_mail($was.act) and $was.sent == false then return "Nobody confirmed the earlier mail. Do not send it again." end
   if $was.reoffered then
     if $was.sent == false then return "An earlier turn tried this action for an item that came back. Check before doing it again." end
@@ -322,6 +335,13 @@ end
 -- Commit the cursor and the IDs still owed together. Only taken() retires
 -- offered IDs. A rescan after a gap can also find mail still in an open turn.
 fn pending($ids, $given) = filter(unique($ids), fn($id) = $given["mail:" .. $id] != true)
+
+fn after_marks($lines,$given) = filter($lines,fn($l) = $l.seq > ($given[$l.chat] ?? 0))
+
+fn mail_checkpoint($a,$mail)
+  return merge($a,{email_state:$mail.state,pending:$mail.pending,mail_contacts:$mail.contact_state,
+    mail_retry:$mail.retry,mail_sweep:$mail.sweep})
+end
 
 fn oldest($a)
   $id = nil
@@ -572,10 +592,11 @@ fn record_answer($answers, $turn, $goal, $attempt)
 end
 
 fn prior_answer($a,$turn,$goal)
-  if $turn.by[$goal] != nil then return $turn.by[$goal] end
+  $current = $turn.by[$goal]
+  if $current != nil and $current.released != true then return $current end
   $ids = map(turn_items($turn),fn($item) = item_id($item))
   for $item in reverse($a.answers ?? [])
-    if contains($ids,$item.id) and $item.by[$goal] != nil then
+    if contains($ids,$item.id) and $item.by[$goal] != nil and $item.by[$goal].released != true then
       return merge($item.by[$goal],{reoffered:true})
     end
   end
@@ -584,6 +605,7 @@ end
 
 fn answer_warning($was,$who,$id)
   if $was == nil then return false end
+  if $was.reconciled and $was.warned != $who then return true end
   if $was.reoffered then return true end
   return needs_warning($was,$who,$id) or $was.warned_line == $id
 end
@@ -593,14 +615,60 @@ fn retire_answers($answers,$marks)
 end
 
 fn mail_attempt_blocked($a,$b)
-  return is_mail($b.act) and ($a.unconfirmed ?? {})[hash_sha256(goal($b))] == true
+  return is_mail($b.act) and ($a.unconfirmed ?? {})[hash_sha256(goal($b))] != nil
 end
 
-fn mail_attempts($unconfirmed,$goal,$pending)
+fn mail_attempts($unconfirmed,$goal,$pending,$at = nil,$email = nil,$request = nil)
   $id = hash_sha256($goal)
   if not $pending then return delete($unconfirmed,$id) end
-  $unconfirmed[$id] = true
+  $unconfirmed[$id] = {at:$at,email:$email,request:$request}
   return $unconfirmed
+end
+
+fn confirmed_attempt($a,$id)
+  $request = $a.unconfirmed[$id].request
+  if $request != nil then
+    for $wait in keys($a.sent)
+      for $goal in keys($a.sent[$wait].by)
+        if $a.sent[$wait].by[$goal].request == $request then
+          $a.sent[$wait].by[$goal] = merge($a.sent[$wait].by[$goal],{sent:true,reconciled:true})
+        end
+      end
+    end
+    for $i in range(0,len($a.answers ?? []) - 1)
+      for $goal in keys($a.answers[$i].by)
+        if $a.answers[$i].by[$goal].request == $request then
+          $a.answers[$i].by[$goal] = merge($a.answers[$i].by[$goal],{sent:true,reconciled:true})
+        end
+      end
+    end
+  end
+  $a.unconfirmed = delete($a.unconfirmed,$id)
+  return $a
+end
+
+fn overdue_attempt($attempt,$now) = type($attempt) == "map" and $attempt.at != nil and $now >= $attempt.at + 900
+
+fn release_attempts($a)
+  $unconfirmed = $a.unconfirmed ?? {}
+  if len(keys($unconfirmed)) == 0 then return $a end
+  for $wait in keys($a.sent ?? {})
+    $a.sent[$wait].by = released_answers($a.sent[$wait].by ?? {},$unconfirmed)
+  end
+  for $i in range(0,len($a.answers ?? []) - 1)
+    $a.answers[$i].by = released_answers($a.answers[$i].by,$unconfirmed)
+  end
+  $a.unconfirmed = {}
+  return $a
+end
+
+fn released_answers($by,$unconfirmed)
+  for $goal in keys($by)
+    if is_mail($by[$goal].act) and $by[$goal].sent == false and $unconfirmed[hash_sha256($goal)] != nil then
+      $by[$goal].released = true
+    end
+  end
+  return $by
 end
 
 fn restore_answers($a)

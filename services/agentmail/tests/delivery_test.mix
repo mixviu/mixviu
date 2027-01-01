@@ -72,6 +72,7 @@ fn answer($name,$a)
     return {accountId:"acct",now:1735689600000,past:{rows:[$row],cursor:nil,total:1}}
   end
   if $name == "Chat/get" then
+    if $mode == "gaps" then return {list:[{id:"g",kind:"group",unread:103}]} end
     if $mode == "pair" then return {list:[{id:"g",kind:"pair",topic:"private topic",peer:{email:$eve}}]} end
     return {list:[{id:"g",kind:"group",topic:"private topic",members:[{email:$me,me:true},{email:if $mode == "former" then $ann else $eve end}]}]}
   end
@@ -299,13 +300,8 @@ check("body row in Junk cannot wake",len($r.items) == 0 and len($r.pending) == 0
 $mode = "slow"
 $calls = []
 $tick = 0
-$why = ""
-try
-  $M.fresh_mail(merge($box,{deadline:20,clock:fn() = $tick}),$initial,$book,true)
-catch $msg
-  $why = $msg
-end
-check("one deadline covers every call",$why == "Email/get: lookTimeout" and $tick == 20 and len($calls) == 3)
+$cut = $M.fresh_mail(merge($box,{deadline:20,clock:fn() = $tick}),$initial,$book,true)
+check("one deadline covers every call",$cut.cut and $cut.progress and $cut.state == "next" and len($cut.pending) == len($ids) and $tick == 20 and len($calls) == 3)
 $given = {g:2,"mail:a":true,"mail:b":true}
 $marks = $M.mark_read($box,$given)
 check("partial mark success",deep_eq($R.retire_given($given,$marks.confirmed),{"mail:b":true}) and deep_eq($marks.errors,["Email/set: forbidden"]))
