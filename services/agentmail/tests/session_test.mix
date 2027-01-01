@@ -97,6 +97,13 @@ for $edit in [{to:[{email:$bob}]},{cc:[{email:$me}]},{subject:"Another subject"}
 end
 $other_sender = $original
 $other_sender[$R.VERIFIED] = {how:"dkim",address:$bob}
+check("white space that DKIM ignores keeps the fingerprint", $R.wake_mail(merge($original,{subject:"  " .. replace($original.subject," ","  ") .. " ",
+  bodyValues:{p:{value:"hello  \n\n"}}})).message == $m.message)
+$conf = {mailboxes:{},persons:["ann@bücher.example"]}
+$why = nil
+try $R.check_conf($conf) catch $msg $why = $msg end
+check("a person's domain must be in its ASCII form",contains($why ?? "","ASCII form"))
+check("the ASCII form is fine",$R.check_conf({mailboxes:{},persons:["ann@xn--bcher-kva.example"]}).persons[0] == "ann@xn--bcher-kva.example")
 check("verified sender changes fingerprint", $R.wake_mail($other_sender).message != $m.message)
 $all = map(range(1,201),fn($i) = {message:to_string($i),mail:"id" .. to_string($i)})
 $last = $R.remember([], $all)

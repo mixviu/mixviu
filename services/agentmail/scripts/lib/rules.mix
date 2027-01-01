@@ -28,6 +28,8 @@ fn check_conf($c)
   if type($c.persons ?? []) != "list" then _usage("persons must be a list of addresses") end
   for each $p in $c.persons ?? []
     if not _address($p) then _usage("persons must be a list of addresses") end
+    -- maild proves the ASCII form of a domain; another spelling would never wake anybody.
+    if not re_match($p, "@[!-~]+$") then _usage("the domain of " .. $p .. " in persons must be in its ASCII form (xn--...), in the settings and in the agent's contacts") end
     $out.persons = unique(concat($out.persons, [lower($p)]))
   end
   for each $address in keys($c.mailboxes)
@@ -272,13 +274,16 @@ fn plain_mail($e)
     subject: $e.subject ?? "", text: join($parts, "\n"), attachments: $files}
 end
 
+-- DKIM's relaxed form lets white space change under a valid signature.
+fn _spaced($s) = trim(re_replace($s ?? "", "\\s+", " "))
+
 -- Carry an opaque fingerprint through agentd so a recovered wait records
 -- exactly what it took. A scan or an offer alone never records a fingerprint.
 fn wake_mail($e)
   $l = merge(plain_mail($e), {how: $e[$VERIFIED].how})
-  $to = map($e.to ?? [], fn($p) = [lower($p.email),$p.name])
-  $cc = map($e.cc ?? [], fn($p) = [lower($p.email),$p.name])
-  $l.message = hash_sha256(json_encode([verified($e),$to,$cc,$l.subject,$l.text]))
+  $to = map($e.to ?? [], fn($p) = [lower($p.email),_spaced($p.name)])
+  $cc = map($e.cc ?? [], fn($p) = [lower($p.email),_spaced($p.name)])
+  $l.message = hash_sha256(json_encode([verified($e),$to,$cc,_spaced($l.subject),_spaced($l.text)]))
   -- Don't retain a page of full-size eligible bodies while assembling a wake.
   if byte_length($l.text) > $MAX_BYTES then
     $l.text = prefix_bytes($l.text,$MAX_BYTES)
