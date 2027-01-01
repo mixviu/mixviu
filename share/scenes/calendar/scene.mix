@@ -12,12 +12,9 @@ cal_full: {"color":"panel.muted","size":"design.text_label","text":"= $model.ful
 cal_gap: {"size":"design.space_md","widget":"spacer"}
 cal_nav: {"align":"center","align_self":"stretch","children":["cal_title","cal_prev","cal_today","cal_next"],"gap":"design.space_snug","widget":"row"}
 cal_title: {"bold":true,"color":"panel.foreground","fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
-cal_prev: {"align":"center","children":["cal_prev_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_prev","padding":"design.space_md","widget":"row"}
-cal_prev_t: {"h":"design.icon_small","src":"mix:prefix/share/icons/mix/scalable/actions/chevron-left-symbolic.svg","w":"design.icon_small","widget":"image"}
-cal_today: {"align":"center","background":"panel.raised","children":["cal_today_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_today","padding":"design.space_md","radius":"design.control_radius","widget":"row"}
-cal_today_t: {"color":"panel.foreground","size":"design.text_small","text":"Today","widget":"text"}
-cal_next: {"align":"center","children":["cal_next_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_next","padding":"design.space_md","widget":"row"}
-cal_next_t: {"h":"design.icon_small","src":"mix:prefix/share/icons/mix/scalable/actions/chevron-right-symbolic.svg","w":"design.icon_small","widget":"image"}
+cal_prev: {"height":"design.row","icon":"chevron-left","label":"Previous month","on_click":"cal_prev","widget":"button"}
+cal_today: {"button_style":"panel","height":"design.row","label":"Today","on_click":"cal_today","widget":"button"}
+cal_next: {"height":"design.row","icon":"chevron-right","label":"Next month","on_click":"cal_next","widget":"button"}
 wk_h: {"children":["wh_0","wh_1","wh_2","wh_3","wh_4","wh_5","wh_6"],"align_self":"stretch","gap":"design.space_sm","widget":"row"}
 wh_0: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c0","grow":1,"min_width":"design.calendar_column_min","widget":"text"}
 wh_1: {"align":"center","bold":true,"color":"panel.muted","size":"design.text_caption","text":"= $model.weekdays.c1","grow":1,"min_width":"design.calendar_column_min","widget":"text"}

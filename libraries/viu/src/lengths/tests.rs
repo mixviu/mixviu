@@ -2,6 +2,42 @@
 use super::*;
 
 #[test]
+fn shipped_bars_reserve_their_button_height_and_vertical_padding() {
+    for density in toolkit::ui_scale::DENSITY_STEPS {
+        for text_scale in [1.0, 1.25, 3.0] {
+            let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                density,
+                text_scale,
+                ..Default::default()
+            });
+            let lengths = Lengths::new(&theme.style());
+            for (source, id) in [
+                (
+                    include_str!("../../../../share/scenes/panel/scene.mix"),
+                    "launcher_btn",
+                ),
+                (
+                    include_str!("../../../../share/scenes/topbar/scene.mix"),
+                    "apps_btn",
+                ),
+            ] {
+                let doc = scene::parse(source).unwrap();
+                let mut window = doc.window.unwrap();
+                lengths.window(&mut window).unwrap();
+                let height = window["h"].as_f64().unwrap();
+                let (button, pad) = if id == "launcher_btn" {
+                    (lengths.0["panel_button"], lengths.0["space_md"])
+                } else {
+                    (lengths.0["topbar_button"], lengths.0["space_xs"])
+                };
+                assert_eq!(height, (button + 2.0 * pad).ceil());
+                assert!(button >= theme.style().body_size);
+            }
+        }
+    }
+}
+
+#[test]
 fn widget_sizes_at_each_density() {
     for (density, row, control) in [(0.85, 26., 28.), (1., 30., 32.), (1.2, 36., 38.)] {
         let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
@@ -309,7 +345,6 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.pane_footer") => json!(30.0),
             Some("design.pane_inset") => json!(8.0),
             Some("design.pane_header") => json!(44.0),
-            Some("design.pane_inset") => json!(8.0),
             Some("design.radius_xs") => json!(4.0),
             Some("design.radius_m") => json!(16.0),
             Some("design.radius_l") => json!(32.0),

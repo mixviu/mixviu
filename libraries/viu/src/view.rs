@@ -1335,10 +1335,19 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
-        if node.family == "row"
-            && let Some(c) = &mut capture
-        {
-            c.row_children(children(node));
+        let clickable_row = node.family == "row" && node.ports.contains_key("on_click");
+        if let Some(c) = &mut capture {
+            c.children(children(node));
+            if node.family == "row" {
+                c.row_layout(
+                    node.ports
+                        .get("cross_align")
+                        .and_then(Value::as_str)
+                        .or_else(|| (text(node, "align") == "baseline").then_some("baseline")),
+                    clickable_row,
+                    children(node).all(|id| nodes.get(id).is_some_and(|n| n.family == "text")),
+                );
+            }
         }
         let mut accessibility_id = None;
         let mut response = ui
@@ -1532,6 +1541,9 @@ impl SceneView {
                             ui.set_max_height((height-after).max(0.));
                             for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
                         });
+                        if let Some(c) = &mut capture {
+                            c.scroll(ui, &shown, children(node));
+                        }
                         #[cfg(test)]
                         self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                         shown.inner_rect
@@ -2190,7 +2202,16 @@ impl SceneView {
                                         .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
                                         .min_scrolled_height(0.0)
                                         .max_height(flex_height.unwrap_or_else(||ui.available_height()));
-                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let gutter=ui.spacing().scroll.allocated_width();
+                                    let show=|ui: &mut egui::Ui| {
+                                        toolkit::pane_scroll::show_viewport(ui,scroll,Some(gutter),|ui,_| { ui.vertical(|ui| draw(ui)); })
+                                    };
+                                    let shown=if background==Color32::TRANSPARENT {
+                                        show(ui)
+                                    } else {
+                                        ui.scope_builder(egui::UiBuilder::new().scope_id(ui.scope_id())
+                                            .ui_stack_info(toolkit::pane_scroll::surface(background)),show).inner
+                                    };
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }

@@ -3005,7 +3005,7 @@ impl Widgets {
             }
             "radio" | "tabs" => {
                 let response = ui
-                    .horizontal(|ui| {
+                    .horizontal_wrapped(|ui| {
                         for option in widget.choices() {
                             let r = if widget.kind == "radio" {
                                 toolkit::toggle::radio(ui, value == option, option)
@@ -3293,14 +3293,7 @@ impl Widgets {
                         metrics,
                         ink,
                     );
-                    collection::label(
-                        ui,
-                        content,
-                        label,
-                        collection::font(ui, metrics.body),
-                        ink,
-                        false,
-                    );
+                    collection::label(ui, content, label, collection::body_font(ui), ink, false);
                     if header.has_focus() {
                         collection::row_focus(ui, rect);
                     }
@@ -3382,7 +3375,7 @@ impl Widgets {
                                     ui,
                                     label,
                                     name,
-                                    collection::font(ui, metrics.body),
+                                    collection::body_font(ui),
                                     ink,
                                     false,
                                 );

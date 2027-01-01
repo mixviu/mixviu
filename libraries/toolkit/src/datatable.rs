@@ -202,7 +202,11 @@ pub fn cell_font(
     weak: bool,
     strong: bool,
 ) -> FontId {
-    let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
+    let body = if weak {
+        collection::font(ui, metrics.caption)
+    } else {
+        collection::body_font(ui)
+    };
     if strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     } else {
@@ -1252,8 +1256,12 @@ fn inline_row(
     let chrome = Chrome::of(ui.ctx());
     let metrics = design::collection::Metrics::of(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
-    let galley =
-        painter.layout_no_wrap(label.to_owned(), collection::font(ui, metrics.caption), ink);
+    let font = if action.is_some() {
+        collection::body_font(ui)
+    } else {
+        collection::font(ui, metrics.caption)
+    };
+    let galley = painter.layout_no_wrap(label.to_owned(), font, ink);
     let left = rect.left() + metrics.pad;
     let centre = rect.center().y;
     let right = left + galley.size().x + metrics.gap;
