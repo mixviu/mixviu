@@ -184,7 +184,7 @@ fn bus_command($s,$e)
     -- The window menu and the title bar icons are the person at the desk, as is
     -- a click in the app's own menu: ask that person, and hold no call open that
     -- would close the dialog again. The compositor passes nothing on for another machine.
-    -- A pick that a program made carries its name, and runs as that program's own call.
+    -- A pick that a program made carries its name, and runs under that name.
     if from_comp($e.headers) and $e.headers.comp_caller==nil then
       $s=$ced_actions.ui_action($s,$a.id,"menu")
       reply(0,json_encode({id:$a.id,ok:true,result:nil}));return $s
@@ -215,6 +215,12 @@ fn bus_command($s,$e)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
     if $out.kind=="light-apply" then return hold_call($s,$e,{kind:"job",timeout_ms:10000}) end
+    -- Nobody waits behind a program's menu pick either: the shell has answered it.
+    -- A held call would close the dialog again when it times out.
+    if from_comp($e.headers) and contains(["chooser","dialog"],$out.kind) then
+      if $out.kind=="chooser" then $s.chooser.call=nil end
+      reply(0,json_encode({id:$a.id,ok:true,result:nil}));return $s
+    end
     if $out.kind=="chooser" then return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000}) end
     if $out.kind=="dialog" then
       $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000})
