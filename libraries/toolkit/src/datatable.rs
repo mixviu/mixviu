@@ -1020,10 +1020,7 @@ impl<'a> DataTable<'a> {
                     // The fill marks a row that is the whole selection. Elsewhere the
                     // ring is the only sign of where the keyboard is.
                     let lone = selected && self.state.selection.len() == 1;
-                    if focused
-                        && action_focus.is_none()
-                        && self.state.focus == Some(index)
-                        && !lone
+                    if focused && action_focus.is_none() && self.state.focus == Some(index) && !lone
                     {
                         let painter = response
                             .ctx
