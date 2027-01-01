@@ -37,7 +37,7 @@ use bus::native_session::{
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
 use config::node::valid_service_name;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt, stream::SplitStream};
 use mesh::{MeshConfig, MeshInbound, MeshPeers, PeerConfig, ReconcileReport};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
@@ -3099,9 +3099,6 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         TransportIdentity::LocalUnix { .. } => std::net::Ipv4Addr::LOCALHOST.into(),
     };
     let (mut ws_sink, mut ws_stream) = socket.split();
-    // The source address as a string for §17 event fields (2-c-2a) — the
-    // audit correlator on a would-refuse, never an authentication input.
-    let source_ip_str = source_ip.to_string();
 
     let (tx, mut rx) = mpsc::channel::<String>(PEER_OUTBOUND_BUFFER);
     let channel_id = state
@@ -3228,6 +3225,64 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
     }
 
+    // A panic while a frame is served ends this connection only, through the
+    // same clean-up as a closed one. Otherwise the writer task and the registry
+    // entry keep each other alive: the socket stays open and the name is taken
+    // until the broker restarts. Unwinding has released the guards held by then.
+    let served = std::panic::AssertUnwindSafe(serve_frames(
+        &mut ws_stream,
+        state.clone(),
+        &transport,
+        source_ip,
+        tx.clone(),
+        close_signal,
+        &writer_admitted,
+        anon_id.clone(),
+        broker_connection,
+        challenge_id.clone(),
+        &mut service_name,
+    ))
+    .catch_unwind()
+    .await;
+    if served.is_err() {
+        // The panic hook has logged the place. A frame's text stays out.
+        tracing::error!(
+            peer = service_name.as_deref().unwrap_or(&anon_id),
+            session_id = %anon_id,
+            "connection handler panicked; closing this connection"
+        );
+    }
+    end_connection(
+        state,
+        tx,
+        channel_id,
+        anon_id,
+        service_name,
+        challenge_id,
+        send_task,
+    )
+    .await;
+}
+
+/// Serve one connection's frames until it closes or is refused.
+/// `service_name` belongs to the caller, which needs it after a panic here.
+#[allow(clippy::too_many_arguments)]
+async fn serve_frames(
+    ws_stream: &mut SplitStream<WebSocket>,
+    mut state: AppState,
+    transport: &TransportIdentity,
+    source_ip: std::net::IpAddr,
+    tx: mpsc::Sender<String>,
+    close_signal: Arc<tokio::sync::Notify>,
+    writer_admitted: &AtomicBool,
+    anon_id: String,
+    broker_connection: String,
+    challenge_id: Option<String>,
+    service_name: &mut Option<String>,
+) {
+    // The source address as a string for §17 event fields (2-c-2a) — the
+    // audit correlator on a would-refuse, never an authentication input.
+    let source_ip_str = source_ip.to_string();
     let mut reverse_answered = false;
     let connection_observe = state.observe.clone();
     loop {
@@ -3473,7 +3528,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     let mut sessions = state.sessions.lock().await;
                     let result = sessions.execute(p, &request, &mut reg);
                     if let Some(name) = sessions.name(p.connection_id) {
-                        service_name = Some(name);
+                        *service_name = Some(name);
                     }
                     result
                 }
@@ -4165,7 +4220,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         input,
                         &tx,
                         &state,
-                        &mut service_name,
+                        service_name,
                         &anon_id,
                         &state.peer_context,
                         &mut command_outcome,
@@ -4616,7 +4671,18 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             break;
         }
     }
+}
 
+/// Release everything a connection holds, whichever way it ended.
+async fn end_connection(
+    state: AppState,
+    tx: mpsc::Sender<String>,
+    channel_id: HexBytes<16>,
+    anon_id: String,
+    service_name: Option<String>,
+    challenge_id: Option<String>,
+    send_task: tokio::task::JoinHandle<()>,
+) {
     if let Some(p) = &state.principal {
         let mut reg = state.registry.write().await;
         state
