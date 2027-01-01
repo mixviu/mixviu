@@ -123,6 +123,24 @@ async fn contacts_only_uses_card_emails_across_owned_books() -> Result<()> {
         missing.contains(CAROL) && missing.contains("other@example.com") && !missing.contains(BOB),
         "{missing}"
     );
+    // A damaged card holds up only the addresses that no other card has.
+    for data in ["'unreadable'", "x'ff'"] {
+        db.conn.lock().unwrap().execute_batch(&format!(
+            "INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+             SELECT 'damaged',account_id,id,'damaged',{data} FROM addressbooks
+             WHERE name='Work' AND account_id={alice};"
+        ))?;
+        admit(db, alice, &[BOB.into(), ALICE.into()]).await?;
+        let error = admit(db, alice, &[BOB.into(), CAROL.into()])
+            .await
+            .unwrap_err();
+        assert!(!error.is::<Refusal>(), "{error:#}");
+        assert!(format!("{error:#}").contains("damaged"), "{error:#}");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM contacts WHERE id='damaged'", [])?;
+    }
     assert!(admit(db, bob, &[CAROL.into()]).await.is_ok());
     db.conn.lock().unwrap().execute(
         "UPDATE accounts SET allowed_recipients=?1 WHERE id=?2",

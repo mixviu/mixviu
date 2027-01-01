@@ -26,8 +26,8 @@ pub(crate) fn register_mailbox(c: &Connection) -> Result<()> {
         2,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |ctx| {
-            let data = ctx.get::<String>(0)?;
-            let Ok(Value::Object(card)) = serde_json::from_str(&data) else {
+            let data = ctx.get_raw(0).as_str().unwrap_or_default();
+            let Ok(Value::Object(card)) = serde_json::from_str(data) else {
                 // An unreadable card must not look like an empty address book.
                 return Ok(r#"[""]"#.to_owned());
             };
@@ -38,11 +38,7 @@ pub(crate) fn register_mailbox(c: &Connection) -> Result<()> {
                         addresses.insert(key);
                     }
                 }
-            } else if let Some(key) = ctx
-                .get::<Option<String>>(1)?
-                .as_deref()
-                .and_then(mailbox_key)
-            {
+            } else if let Some(key) = ctx.get_raw(1).as_str().ok().and_then(mailbox_key) {
                 // Legacy Contact/set also accepts a flat email property.
                 addresses.insert(key);
             }
@@ -71,6 +67,7 @@ pub(crate) fn index_emails(c: &Connection) -> Result<()> {
             FROM contacts c, json_each(card_emails(c.data,c.email)) e;
          INSERT INTO contact_emails SELECT * FROM card_addresses;
          CREATE TRIGGER contact_emails_insert AFTER INSERT ON contacts BEGIN
+            DELETE FROM contact_emails WHERE card=new.id;
             INSERT INTO contact_emails SELECT * FROM card_addresses WHERE card=new.id;
          END;
          CREATE TRIGGER contact_emails_update AFTER UPDATE OF data,email,id,account_id ON contacts BEGIN

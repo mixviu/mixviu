@@ -50,6 +50,11 @@ async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
             "serverFail"
         );
     }
+    let listed = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[pair]}))
+        .await
+        .unwrap();
+    assert_eq!(listed["list"][0]["peer"]["available"], false, "{listed}");
 }
 
 fn first(to: &[&str]) -> Value {

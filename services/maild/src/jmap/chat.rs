@@ -216,6 +216,8 @@ async fn mailbox_pair_access(
     Ok(pair_access(sender, peer, &own_group?, &peer_group?))
 }
 
+/// For showing a chat, not for sending: the list opens even when the contacts
+/// can't be read, and the peer is then shown as not available.
 fn admitted_for_groups(
     db: &Connection,
     sender: &Member,
@@ -224,7 +226,11 @@ fn admitted_for_groups(
     own_group: &str,
     peer_group: &str,
 ) -> Result<bool> {
-    Ok(sender.allows(db, address)?
+    let allowed = match sender.allows(db, address) {
+        Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>() => false,
+        other => other?,
+    };
+    Ok(allowed
         && pair_access(sender, peer, own_group, peer_group).is_some_and(ChatAccess::is_open))
 }
 

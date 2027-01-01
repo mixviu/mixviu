@@ -33,7 +33,8 @@ Contacts are checked at submission and again when held mail is released.
 The same rule covers redirects, automatic replies and every chat line.
 All chat recipients must pass, including every other member of a group.
 Deleting an address takes effect on the next send. A contact read failure
-blocks sending with a temporary error. Automatic replies that fail after
+blocks sending with a temporary error. One damaged card does so only for
+addresses that are in no other card; the log names the card. Automatic replies that fail after
 inbound delivery are logged and suppressed.
 
 Rate reservations are atomic and persisted in SQLite, shared by all submission

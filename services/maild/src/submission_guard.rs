@@ -184,6 +184,7 @@ fn missing_contacts(
     recipients: &[String],
 ) -> Result<Vec<String>> {
     use crate::db::contact::mailbox_key;
+    use rusqlite::OptionalExtension;
     let owner: String =
         conn.query_row("SELECT email FROM accounts WHERE id=?1", [account], |r| {
             r.get(0)
@@ -197,7 +198,6 @@ fn missing_contacts(
     )?;
     let mut contains =
         |key: &str| lookup.query_row(rusqlite::params![account, key], |r| r.get::<_, bool>(0));
-    anyhow::ensure!(!contains("")?, "Unreadable contact card");
     let mut missing = Vec::new();
     for address in recipients {
         if let Some(key) = mailbox_key(address)
@@ -208,6 +208,20 @@ fn missing_contacts(
             continue;
         }
         missing.push(address.clone());
+    }
+    // A card that can't be read may hold one of them, so this is no refusal yet.
+    if !missing.is_empty() {
+        let damaged: Option<String> = conn
+            .query_row(
+                "SELECT card FROM contact_emails WHERE account_id=?1 AND address='' LIMIT 1",
+                [account],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(card) = damaged {
+            tracing::warn!(account, %card, "Contact card can't be read; mail to addresses outside the other cards waits");
+            anyhow::bail!("Contact card {card} can't be read");
+        }
     }
     Ok(missing)
 }
