@@ -30,6 +30,15 @@ check($n.main.leading=="toggle" and $n.main.children[0]=="toggle" and $n.left.fr
 check($n.root.gap=="design.spacing_none" and $n.tools.gap=="design.space_snug","named spacing")
 check($n.form.cross_align=="center" and deep_eq($n.form.children,["input","add"]),"field order")
 check($n.empty.definition.properties.weak and $n.error.definition.properties.role=="error","text styles")
+$hint=$n.empty.definition.properties
+check($hint.wrap and $hint.centered_justified and $hint.align=="center","centre wrapped hints on both axes")
+$tools=$l.tool_row("tools",["toggle","path"],{header:true}).tools
+check($tools.height=="design.pane_header" and $tools.max_height==$tools.height and $tools.cross_align=="center" and $tools.gap=="design.space_md","align tools to side headings")
+check(deep_eq($l.side_list("side","Services",["filter","tree"]).side.children,["filter","tree"]),"filtered side list")
+$right=$l.pane_toggle("props","show","Properties",{in_section:true,icon:"panel-right",selected:true,shortcut:"Ctrl+I"}).initial[0]
+check($right.checked and $right.id=="show" and $right.icon=="panel-right" and $right.shortcut=="Ctrl+I","right pane action")
+$title=$l.pane_toggle("side","side","Sidebar",{toolbar:true,selected:false})
+check($title.checked==false and $title.icon_only and $title.id=="side","title bar switch")
 check($n.line.definition.id=="line" and $n.bottom.native_spacing,"rule and footer")
 check($l.badge("count","3").properties.small,"count")
 $bar=$l.pane_toggle("folders","toggle","Folders",{in_section:true,selected:false})

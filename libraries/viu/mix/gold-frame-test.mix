@@ -84,4 +84,12 @@ check($tpl[0].children[2].id=="theme-menu" and len($tpl[0].children[2].children)
 -- 5. keymap_changed helper is exported.
 check(type($frame.keymap_changed)=="function","gold-frame.mix exports keymap_changed")
 
+for $pair in [[nil,nil],["Local",nil],[{left:"Local"},nil],[{left:"Live",connected:true},"plug"],
+    [{left:"Offline",connected:false,message:"Retrying",error:true,right:["1"]},"unplug"]]
+  $m=$frame.apply({},{icon:"file",status:$pair[0]})
+  $v=$m.values["gold-status-text"]
+  check($v.reserve_icon and $v.icon==$pair[1] and $v.connected==nil,"connection mark and slot")
+  check($m.frame.hide_status==($pair[0]==nil),"only absent status hides the footer")
+  if $v.error then check($v.left=="Retrying" and $m.status_detail==$v.left and $v.right[0]=="1","error detail") end
+end
 print("gold-frame.mix tests passed")
