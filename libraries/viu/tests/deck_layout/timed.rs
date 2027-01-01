@@ -208,6 +208,72 @@ b:{{widget:"column",basis:0,grow:1,background:"#00ff00",children:["tall"]}},tall
     }
 }
 
+#[test]
+fn a_scroll_area_or_a_pane_still_holds_a_growing_card() {
+    for (place, children) in [
+        (r#"widget:"column",scroll:true,fill:true"#, r#"["a","b"]"#),
+        (r#"widget:"dock",fill:true,placements:{a:{edge:"fill"}}"#, r#"["a"]"#),
+    ] {
+        let source = format!(
+            r##"---
+scene: 1
+name: held-card
+citizen: test
+---
+```mix
+{{root:{{widget:"column",height:200,padding_left:40,padding_right:40,children:["head","list"]}},
+head:{{widget:"spacer",size:40}},
+list:{{{place},children:{children}}},
+a:{{widget:"column",fill:true,background:"#ff0000",paint_effect:"= $model.effect",children:["tall"]}},tall:{{widget:"spacer",size:100}},
+b:{{widget:"column",children:["more"]}},more:{{widget:"spacer",size:400}}}}
+```
+"##
+        );
+        let time = (0..120)
+            .map(|i| f64::from(i) / 60.)
+            .max_by(|a, b| {
+                let preset = motion::scene::paint_preset("pop").unwrap();
+                let scale = |t: f64| preset.sample(t).get(motion::Property::Scale);
+                scale(*a).total_cmp(&scale(*b))
+            })
+            .unwrap();
+        let mut view =
+            SceneView::with_model(&source, json!({"effect":{"preset":"pop","time":time}})).unwrap();
+        let ctx = egui::Context::default();
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 300.),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                view.show(ui);
+            });
+            let (painted, clip) = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill.to_opaque() == Color32::RED => {
+                        Some((r.rect, s.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            if frame == 5 {
+                let top = view.geometry["a"].top();
+                assert!(painted.top() < top - 1., "{place}: the card did not grow");
+                assert!(
+                    clip.top() >= top - 0.5,
+                    "{place}: {painted:?} gets past {top} with {clip:?}"
+                );
+            }
+            out.drop_without_applying_deltas();
+        }
+    }
+}
+
 fn timed_models(path: &std::path::Path, slide: &str) -> Vec<Value> {
     let mut deck = Deck::new();
     let reply = deck.call("deck.open", json!({"path":path})).reply.unwrap();
