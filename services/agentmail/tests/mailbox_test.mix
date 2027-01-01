@@ -13,7 +13,7 @@ fn check($ok,$name)
   if not $ok then raise("FAIL",$name) end
 end
 fn answer($name,$a)
-  global $patches
+  global $patches,$meeting,$guest_at
   check($a.accountId == "acct",$name)
   if $name == "ContactCard/query" then return {ids:["p"],total:1,queryState:"s"} end
   if $name == "ContactCard/get" then return {state:"s",list:[{emails:{second:{address:$ann}}}]} end
@@ -63,8 +63,16 @@ fn answer($name,$a)
     return {created:{a:{id:"s"}}}
   end
   if $name == "Calendar/get" then return {list:[{id:"home",allowedKinds:["event"]}]} end
-  if $name == "CalendarEvent/get" then return {list:[$meeting]} end
+  if $name == "CalendarEvent/get" then
+    if $guest_at == 1 then $meeting.item.guests = [{address:$ann}] end
+    $guest_at = $guest_at - 1
+    return {state:"e1",list:[$meeting]}
+  end
   if $name == "CalendarEvent/set" then
+    if $a.create == nil then
+      check($a.ifInState == "e1","only in the state that was checked")
+      if $guest_at == 1 then return {error:"stateMismatch"} end
+    end
     if $a.update != nil then
       push($patches,$a.update)
       return {updated:{ev:nil}}
@@ -86,6 +94,7 @@ fn fixture($body)
   end
   return {status:200,body:json_encode({methodResponses:$rows})}
 end
+$guest_at = 0
 $box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body)}
 check($M.supports_verification($box),"probe")
 $old = merge($box,{post:fn($body,$timeout) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
@@ -141,6 +150,13 @@ check(deep_eq($patches,[{ev:{item:$title}},{ev:{item:$later}}]),"only the reques
 $rename = merge($edit,$title)
 $prior = $R.prior_answer($state,{items:$turn.items,by:{}},$R.goal($rename))
 check($R.warn_action($prior,"second",$rename),"first change still warns in a later turn")
+for $write in [$rename,{act:"event.remove",key:$edit.key}]
+  -- Free when it is checked first, refused by maild, and with a guest on the second look.
+  $meeting.item = {title:"free"}
+  $guest_at = 2
+  check($M.event_write($box,$write).refused == "notPrivate" and len($patches) == 2,"a guest added in between")
+end
+$guest_at = 0
 for $extra in [{guests:[{address:$ann}]},{rule:"FREQ=WEEKLY"},{added:[{}]},{excluded:[{}]},{changes:{date:{cancelled:true}}}]
   $meeting.item = $extra
   $why = if $extra.guests != nil then "notPrivate" else "repeatedEvent" end
