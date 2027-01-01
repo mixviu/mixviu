@@ -38,7 +38,6 @@ mod tests {
                 layer,
                 start,
                 before,
-                ui.clip_rect(),
                 &serde_json::json!({"preset":"zoom","time":0.1}),
             );
             let shared = cache(ui.ctx());
@@ -82,7 +81,6 @@ mod tests {
                 layer,
                 start,
                 bounds,
-                ui.clip_rect(),
                 &serde_json::json!({"preset":"wipe","time":0.4}),
             );
             let right = ui.ctx().graphics_mut(|g| {
