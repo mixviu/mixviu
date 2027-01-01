@@ -185,13 +185,13 @@ $r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:20,value:{}} : rpc($t,$c
 $kept=collect().value
 check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft","a busy releasesd keeps the last catalogue")
 check($kept.note=="No answer from releasesd: it may be busy, for example with an install","no answer in time is not called an outage")
-$lost="App catalogue unavailable: releasesd did not give the list"
+$lost="App catalogue unavailable: no usable list from releasesd"
 $r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:21,absent:true,value:{}} : rpc($t,$c,$a)
 check(collect().value.note==$lost,"a service that is not there is an outage")
 $r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:21,absent:false,value:{}} : rpc($t,$c,$a)
 check(collect().value.note==$lost,"a refusal does not read as silence")
 $r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:true,rc:0,value:{}} : rpc($t,$c,$a)
 $kept=collect().value
-check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft" and $kept.note!="","an unreadable catalogue keeps the last one and says so")
+check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft" and $kept.note==$lost,"an unreadable catalogue keeps the last one and says so")
 print("PASS Update all, partial failure, batch guard, release checks and kept catalogue")
 ')
