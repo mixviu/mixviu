@@ -390,7 +390,8 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
-        if !item.cell && node.family == "list"
+        if !item.cell
+            && node.family == "list"
             && (item.source != Source::Tree || scene.content.lists[&item.id].shield)
         {
             // Behind inner cells and above the outer row, including gaps.
@@ -405,8 +406,8 @@ pub(crate) fn paint(
             let Source::Row { list, item: row } = &item.source else {
                 continue;
             };
-            // Flat cells retain their native focus order and accessibility
-            // identity. Their child containers have separate press actions.
+            // The cell owns the list action. Controls inside it may also
+            // have actions of their own.
             let data = &scene.content.lists[list];
             let response = cell.interact(ui, id, None, viu::list_cells::Cell::sense(&node));
             if data.parent.is_some() && node.ports.contains_key("on_click") {
@@ -694,7 +695,7 @@ pub(crate) fn paint(
                 }
                 "image" => {
                     if moved && let Source::Row { list, item: row } = &item.source {
-                        visible_images.insert((list.clone(),row.clone(),item.id.clone()));
+                        visible_images.insert((list.clone(), row.clone(), item.id.clone()));
                     }
                     drawn.extend(paint_image(scene, ui, &painter, item, &node, rect, ink));
                 }
@@ -866,8 +867,12 @@ pub(crate) fn paint(
     }
     scene.motion = motion;
     if moved {
-        scene.images.retain(|key,_| key.0.is_empty() || visible_images.contains(key));
-        scene.missing_images.retain(|key,_| visible_images.contains(key));
+        scene
+            .images
+            .retain(|key, _| key.0.is_empty() || visible_images.contains(key));
+        scene
+            .missing_images
+            .retain(|key, _| visible_images.contains(key));
     }
     scene.textures.retain(|key, _| drawn.contains(key));
     tip_pass(scene, ui, tip_candidate, emit);
@@ -1020,7 +1025,7 @@ fn paint_image(
         }
     }
     // Only document pictures can affect layout (panel substitutions).
-    // Resolve row assets after clipping, once per content or look change.
+    // Resolve row assets on their first visible paint.
     if let Source::Row { list, item: row } = &item.source
         && !scene.images.contains_key(&key)
         && !scene.missing_images.contains_key(&key)

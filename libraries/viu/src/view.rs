@@ -4567,9 +4567,15 @@ mod scene_button_tests {
     }
 }
 
-fn needs_reservation(node: &Node, nodes: &BTreeMap<String, Node>, buttons: bool, depth: usize) -> bool {
+fn needs_reservation(
+    node: &Node,
+    nodes: &BTreeMap<String, Node>,
+    buttons: bool,
+    depth: usize,
+) -> bool {
     depth < 128
-        && (node.family == "list" || buttons && node.family == "button"
+        && (node.family == "list"
+            || buttons && node.family == "button"
             || children(node)
                 .filter_map(|child| nodes.get(child))
                 .any(|child| needs_reservation(child, nodes, buttons, depth + 1)))
