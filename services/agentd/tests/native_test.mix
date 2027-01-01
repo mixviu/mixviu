@@ -201,20 +201,23 @@ $ask2.id = 1
 $next = $dcx.ingress($first.state, json_encode($ask2))
 check("codex: two identical calls have a card each, the older first", $first.msgs[0].params.toolCall.toolCallId == "call-1" and $next.msgs[0].params.toolCall.toolCallId == "call-0")
 check("codex: and a third question is refused", refused($dcx.ingress($next.state, json_encode($ask2))))
--- A long or odd tool name can't hide the arguments.
-$odd = "x\u{202e}\n" .. repeat("n", 190)
-$long = $call
-$long.params.item.tool = $odd
-$asklong = $ask
-$asklong.params._meta.tool_name = $odd
-$title = ($dcx.ingress($dcx.ingress($st0, json_encode($long)).state, json_encode($asklong)).msgs[0] ?? {params: {toolCall: {title: ""}}}).params.toolCall.title
+-- A long or odd tool name can't hide the arguments, or pass for them.
+fn title_of($tool, $args)
+  global $dcx, $st0, $call, $ask
+  $c = $call
+  $c.params.item.tool = $tool
+  $c.params.item.arguments = $args
+  $a = $ask
+  $a.params._meta.tool_name = $tool
+  $a.params._meta.tool_params = $args
+  $r = $dcx.ingress($dcx.ingress($st0, json_encode($c)).state, json_encode($a))
+  return if len($r.msgs) == 1 then $r.msgs[0].params.toolCall.title else "" end
+end
+$title = title_of("x\u{202e}\n" .. repeat("n", 190), {word: "apple"})
 check("codex: a long tool name is cut and the arguments still show", contains($title, "…: ") and contains($title, "apple") and not re_match($title, "[\\p{Cc}\\p{Cf}]"))
-$long.params.item.tool = "note_word"
-$long.params.item.arguments = {word: repeat("a", 300)}
-$asklong = $ask
-$asklong.params._meta.tool_params = {word: repeat("a", 300)}
-$title = ($dcx.ingress($dcx.ingress($st0, json_encode($long)).state, json_encode($asklong)).msgs[0] ?? {params: {toolCall: {title: ""}}}).params.toolCall.title
-check("codex: a card that is cut says so", len($title) == 200 and ends_with($title, "…"))
+check("codex: a tool name can't pass for arguments", title_of("note_word: {\"word\":\"apple\"}", {word: "pear"}) == "Use probe.note_word????word???apple??: {\"word\":\"pear\"}")
+$title = title_of("note_word", {word: "\u{2028}" .. repeat("a", 300)})
+check("codex: a card that is cut says so, and stays on one line", len($title) == 200 and ends_with($title, "…") and not contains($title, "\u{2028}"))
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
 check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
 $refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))

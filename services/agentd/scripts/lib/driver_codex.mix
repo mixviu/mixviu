@@ -217,10 +217,17 @@ fn _settle_start($st)
   return {state: $st, lines: [], msgs: []}
 end
 
--- Text for a card: no control or direction characters, and a cut shows.
+-- Text for a card: no control, direction or line characters, and a cut shows.
 fn _card_text($s, $max)
-  $s = re_replace($s, "[\\p{Cc}\\p{Cf}]", " ")
+  $s = re_replace($s, "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ")
   return if len($s) > $max then slice($s, 0, $max - 1) .. "…" else $s end
+end
+
+-- A server chooses its tools' names. One with a colon and braces in it could
+-- pass for arguments on the card, so only the characters that MCP recommends
+-- for a name are shown.
+fn _card_name($s)
+  return _card_text(re_replace(to_string($s), "[^A-Za-z0-9_./-]", "?"), 48)
 end
 
 fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
@@ -255,7 +262,7 @@ fn _tool_approval($st, $m, $call)
   $st.calls[$call].asked = true
   $m.params.itemId = $call
   $options = filter($PERMISSION_OPTIONS, fn($o) = $o.kind != "allow_always")
-  $title = "Use " .. _card_text(to_string($c.server), 48) .. "." .. _card_text(to_string($c.tool), 48) .. ": " .. json_encode($c.args)
+  $title = "Use " .. _card_name($c.server) .. "." .. _card_name($c.tool) .. ": " .. json_encode($c.args)
   return _approval($st, $m, "other", $title, true, $options)
 end
 
