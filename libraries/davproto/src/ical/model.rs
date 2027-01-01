@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn calendar_more_is_false_for_an_event_we_wrote() {
-        let at = |hour| datetime::DateTime::from_timestamp(1_799_107_200 + hour * 3600, 0);
+        let at = |hour: i64| datetime::DateTime::from_timestamp(1_799_107_200 + hour * 3600, 0);
         let raw = crate::ical::event_to_ics("meet", Some("Meet"), at(0), at(1), None, &json!({}))
             .unwrap();
         assert!(raw.contains("X-WR-CALNAME:"));
