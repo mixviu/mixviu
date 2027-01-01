@@ -755,8 +755,20 @@ fn menu_serial_binds_the_extended_action_id_to_a_popup() {
             generation: 3,
             command: command.clone(),
             menu_serial: Some(8),
+            asked_by: ActionSender::default(),
         }))
     );
+    let mut driven = args.clone();
+    driven["driver"] = json!("local:example");
+    assert!(matches!(
+        parse_window_command("comp.window.action", &driven),
+        Ok(WindowCommand::Op(WindowOp::Action { asked_by, .. }))
+            if asked_by.driver.as_deref() == Some("local:example")
+    ));
+    for invalid in [json!(7), json!(""), json!("a\nb"), json!("x".repeat(257))] {
+        driven["driver"] = invalid;
+        assert!(parse_window_command("comp.window.action", &driven).is_err());
+    }
     let mut without_serial = args.clone();
     without_serial
         .as_object_mut()
@@ -782,6 +794,7 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
             generation: 3,
             command: "file.save".into(),
             menu_serial: None,
+            asked_by: ActionSender::default(),
         }))
     );
     for args in [
