@@ -615,7 +615,9 @@ impl SceneUi {
         let body_size = self
             .look
             .as_ref()
-            .map_or(self.panel.style.body_size, |look| look.length_style.body_size);
+            .map_or(self.panel.style.body_size, |look| {
+                look.length_style.body_size
+            });
         let role = |role| {
             let scale = scale
                 * if role == design::TypographyRole::Mono {
