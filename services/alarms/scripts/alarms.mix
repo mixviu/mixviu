@@ -1,0 +1,500 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- mix --serve alarms.mix --name alarms
+$cards = require("lib/cards.mix")
+$mail = require("lib/mail.mix")
+$here = dirname(realpath(script_path()))
+$dir = env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/alarms"
+$file = $dir .. "/state.json"
+$secret = $mail.secrets()
+-- Match Email's session binding (apps/email/wire.mix).
+$binding = {instance: env("MIX_INSTANCE", env("MIX_SETTINGS_INSTANCE", hostname())), profile: "default"}
+-- lint: globals S
+$S = {accounts: {}, live: {}, open: {}, results: {}, timers: {}, restarts: {}, again: nil, saved: {}, ready: false}
+$disk = nil
+if is_file($file) then
+  try
+    $disk = json_parse(read_file($file))
+    if type($disk.shown) != "map" or type($disk.open) != "map" then raise("STATE", "not a state of alarms") end
+  catch $ignored
+    $disk = nil
+    $kept = $file .. ".unreadable"
+    rename($file, $kept)
+    eprint("alarms: state file unreadable, moved to " .. $kept)
+  end
+end
+if $disk != nil then
+  $S.saved = $disk.shown
+  $S.open = $disk.open
+  -- Never replay a write whose outcome was lost in a restart.
+  for $id in keys($S.saved)
+    for $pair in keys($S.saved[$id])
+      if $S.saved[$id][$pair] == "marking" then $S.saved[$id][$pair] = "failed" end
+    end
+  end
+end
+
+fn save()
+  $shown = {}
+  for $id in keys($S.live) $shown[$id] = $S.live[$id].shown end
+  -- Of an account that is switched off: what rings on must not come again.
+  for $id in keys($S.saved) $shown[$id] = $S.saved[$id] end
+  $disk = {shown: $shown, open: $S.open}
+  if deep_eq($disk, $S.last) then return end
+  if not is_dir($dir) then mkdir($dir, {parents: true}) end
+  chmod($dir, 0o700)
+  $tmp = $file .. "." .. uuid()
+  write_new($tmp, json_encode($disk), 0o600)
+  rename($tmp, $file)
+  $S.last = $disk
+end
+
+fn internal() = len(keys($event.headers ?? {})) == 0
+fn state($id, $name)
+  if $S.accounts[$id].state != $name then
+    $S.accounts[$id].state = $name
+    $S.accounts[$id].since = now_iso()
+  end
+end
+
+fn notify_call($cmd, $body)
+  send notify $cmd body=$body timeout=3
+  return {rc: $rc, value: $reply}
+end
+
+-- "gone"; "answered": somebody was faster, and what was pressed counts, so the
+-- plan is out of date; or "stuck": no answer.
+fn withdraw($key)
+  if $S.open[$key].closed == true then
+    $S.open = delete($S.open, $key)
+    return "gone"
+  end
+  if $S.open[$key].id == nil then return "stuck" end
+  $r = notify_call("notify.close", {id: $S.open[$key].id})
+  if contains([0, 14], $r.rc) then
+    $S.open = delete($S.open, $key)
+    return "gone"
+  end
+  if $r.rc == 15 then settled($key) end
+  if $S.open[$key] == nil or $S.open[$key].closed == true then return "answered" end
+  $S.open[$key].unsure = true
+  return "stuck"
+end
+
+fn render($slots = 3)
+  if not $S.ready then return end
+  for $key in keys($S.open)
+    if ($S.open[$key] ?? {}).unsure == true then settled($key) end
+  end
+  for $try in range(1, 6)
+    if draw($slots) then break end
+  end
+  -- A pressed button or a new card must not wait for the next alarm. Once:
+  -- a notifyd that comes back registers, and that is an event.
+  $ask = filter(keys($S.open), fn($k) = $S.open[$k].unsure == true and $S.open[$k].asked != true)
+  if $S.again == nil and len($ask) > 0 then
+    for $key in $ask $S.open[$key].asked = true end
+    $S.again = timer_once(30, "alarms")
+  end
+  save()
+end
+
+-- Retire buttons first. Keep the old count until notifyd accepts a
+-- promotion, otherwise its withdrawal would trigger another failed try.
+-- False when the plan went out of date on the way.
+fn draw($slots)
+  $p = $cards.plan($S.live, $S.open, $slots)
+  for $key in $p.close
+    if contains(["old", "rest"], $key) then continue end
+    $w = withdraw($key)
+    if $w != "gone" then return $w == "stuck" end
+  end
+  $used = 0
+  for $key in keys($p.want)
+    $v = $p.want[$key]
+    $single = not contains(["old", "rest"], $key)
+    if $v.post == nil then
+      $S.open[$key].members = $v.members
+    else
+      if not $single and $S.open[$key] != nil then
+        $w = withdraw($key)
+        if $w != "gone" then return $w == "stuck" end
+      end
+      $req = uuid()
+      $post = merge($v.post, {app: "Calendar", source: "alarms", urgency: "critical", literal: true, request_id: $req})
+      $r = notify_call("notify.send", $post)
+      if $r.rc == 16 and $single then
+        -- plan() takes the alarms being marked off the slots by itself.
+        $marking = reduce(values($S.live), 0, fn($n, $a) = $n + len(filter(values($a.shown), fn($m) = $m == "marking")))
+        return draw($used + $marking)
+      end
+      if contains([10, 16], $r.rc) then break end
+      $S.open[$key] = {request: $req, members: $v.members}
+      if not $single then $S.open[$key].post = $v.post end
+      -- No answer: the card may be there or not. settled() looks for it.
+      if $r.rc != 0 then
+        $S.open[$key].unsure = true
+        return true
+      end
+      $S.open[$key].id = $r.value.id
+      save()
+    end
+    if $single then $used = $used + 1 end
+  end
+  for $key in ["old", "rest"]
+    if $S.open[$key] != nil and $p.want[$key] == nil and withdraw($key) == "answered" then return false end
+  end
+  return true
+end
+
+fn cancel_read($id)
+  $timer = $S.accounts[$id].timer
+  if $timer != nil then
+    cancel_timer($timer)
+    $S.timers = delete($S.timers, $timer)
+    $S.accounts[$id].timer = nil
+  end
+end
+fn halt($id, $why)
+  cancel_read($id)
+  $watch = $S.accounts[$id].watch
+  if $watch != nil then
+    $S.accounts[$id].watch = nil
+    $unused = process_unwatch($watch)
+  end
+  state($id, $why)
+end
+-- What is under way belongs to the old login. Nobody learns any more whether
+-- a mark arrived, so its card comes back.
+fn forget($id)
+  $S.accounts[$id].busy = nil
+  $S.accounts[$id].jobs = []
+  for $pair in keys(($S.live[$id] ?? {}).shown ?? {})
+    if $S.live[$id].shown[$pair] == "marking" then $S.live[$id].shown[$pair] = "failed" end
+  end
+end
+fn start_child($id)
+  halt($id, "connecting")
+  forget($id)
+  for $timer in keys($S.restarts)
+    if $S.restarts[$timer] == $id then
+      cancel_timer($timer)
+      $S.restarts = delete($S.restarts, $timer)
+    end
+  end
+  $c = $S.accounts[$id].conf
+  $public = {id: $id, email: $c.email, url: $c.url, ca_path: $c.ca_path}
+  $S.accounts[$id].watch = process_watch([realpath("/proc/self/exe"), $here .. "/listen.mix"],
+    {tag: $id, overflow: "block", env: {ALARMS_ACCOUNT: json_encode($public)}})
+end
+
+-- Serialise reads and Seen for one account. Other streams and the Bus keep
+-- moving while a request waits. A new account generation drops late results.
+fn enqueue($id, $pair = nil, $followup = false)
+  $a = $S.accounts[$id]
+  if $a == nil then return end
+  -- One waiting read is enough, and it comes after the marks.
+  $jobs = if $pair == nil then filter($a.jobs, fn($j) = $j.pair != nil) else $a.jobs end
+  push($jobs, {pair: $pair, followup: $followup})
+  $S.accounts[$id].jobs = $jobs
+  dispatch_next($id)
+end
+fn dispatch_next($id)
+  $a = $S.accounts[$id]
+  if $a.busy != nil or len($a.jobs) == 0 then return end
+  $j = $a.jobs[0]
+  $S.accounts[$id].jobs = slice($a.jobs, 1)
+  $S.accounts[$id].busy = uuid()
+  task_start("alarms.request", json_encode(merge($j, {id: $id, token: $S.accounts[$id].busy})))
+end
+fn job() = if type($event.args) == "map" then $event.args else json_parse($event.args) end
+on alarms.request async
+  if not internal() then
+    reply(10, "{}")
+    return
+  end
+  $j = job()
+  $a = $S.accounts[$j.id]
+  $out = {}
+  try
+    if $a.busy == $j.token and $a.account != nil and not contains(["waiting", "refused"], $a.state) then
+      $mark = if $j.pair == nil then nil else json_parse($j.pair)[0] end
+      $out = $mail.call($a.conf, $a.account, $mark)
+    end
+  catch $ignored end
+  $S.results[$j.token] = $out
+end
+on alarms.request
+  if not internal() then return end
+  $j = job()
+  $id = $j.id
+  $r = $S.results[$j.token] ?? {}
+  $S.results = delete($S.results, $j.token)
+  if ($S.accounts[$id] ?? {}).busy != $j.token then return end
+  $S.accounts[$id].busy = nil
+  if $r.stop != nil then halt($id, $r.stop) end
+  if $j.pair != nil then
+    if $r.gone == true then
+      $S.live[$id].rows = delete($S.live[$id].rows, $j.pair)
+      $S.live[$id].shown = delete($S.live[$id].shown, $j.pair)
+      enqueue($id)
+    elif $S.live[$id].shown[$j.pair] != nil then
+      $S.live[$id].shown[$j.pair] = "failed"
+    end
+  elif $r.stop == nil and not contains(["waiting", "refused"], $S.accounts[$id].state) then
+    -- No answer, or none that can be read: the cards stay, and it asks again.
+    $next = {delay: if $j.followup then 900 else 60 end}
+    try
+      if $r.page != nil then
+        $next = $cards.snapshot($S.live[$id], $r.page, time(), $j.followup)
+        $S.live[$id] = $next
+      end
+    catch $ignored
+      eprint("alarms: an answer of the server could not be read; the cards stay")
+    end
+    cancel_read($id)
+    -- While the stream is being opened, its opening brings the next read.
+    if $next.delay != nil and $S.accounts[$id].state != "connecting" then
+      $timer = timer_once($next.delay, "alarms")
+      $S.timers[$timer] = $id
+      $S.accounts[$id].timer = $timer
+    end
+  end
+  render()
+  dispatch_next($id)
+end
+on timer.tick
+  if not internal() then return end
+  if $event.args.id == $S.again then
+    $S.again = nil
+    render()
+    return
+  end
+  $id = $S.restarts[$event.args.id]
+  if $id != nil then
+    $S.restarts = delete($S.restarts, $event.args.id)
+    $a = $S.accounts[$id]
+    if $a != nil and $a.conf.enabled and $a.watch == nil and $a.state == "connecting" then start_child($id) end
+    return
+  end
+  $id = $S.timers[$event.args.id]
+  if $id == nil then return end
+  $S.timers = delete($S.timers, $event.args.id)
+  $S.accounts[$id].timer = nil
+  enqueue($id, nil, true)
+end
+on proc.line
+  $e = $event.args
+  if not internal() or ($S.accounts[$e.tag] ?? {}).watch != $e.watch then return end
+  $id = $e.tag
+  if starts_with($e.line, "open ") then
+    $S.accounts[$id].account = substr($e.line, 5)
+    $S.accounts[$id].wait = nil
+    state($id, "open")
+    enqueue($id)
+  elif $e.line == "look" then
+    enqueue($id)
+  elif contains(["connecting", "waiting", "refused"], $e.line) then
+    state($id, $e.line)
+  end
+end
+on proc.watch_exited
+  $e = $event.args
+  if not internal() or ($S.accounts[$e.tag] ?? {}).watch != $e.watch then return end
+  $S.accounts[$e.tag].watch = nil
+  if contains(["waiting", "refused"], $S.accounts[$e.tag].state) then return end
+  -- The child should never end by itself. If it does, not in a circle.
+  $wait = $S.accounts[$e.tag].wait ?? 0.5
+  $S.accounts[$e.tag].wait = min(30, $wait * 2)
+  state($e.tag, "connecting")
+  $S.restarts[timer_once($wait, "alarms")] = $e.tag
+end
+
+-- Treat the topic only as a hint. Verify the recorded request and outcome
+-- with notifyd itself before writing to a calendar.
+fn settled($key)
+  $v = $S.open[$key]
+  if $v.id == nil then
+    $r = notify_call("notify.list", {all: true})
+    if $r.rc != 0 then return end
+    $v.id = (filter($r.value, fn($n) = $n.request_id == $v.request)[0] ?? {}).id
+    if $v.id == nil then
+      -- It never arrived: free to be sent again.
+      $S.open = delete($S.open, $key)
+      return
+    end
+    $S.open[$key].id = $v.id
+  end
+  $r = notify_call("notify.get", {id: $v.id})
+  if not contains([0, 14], $r.rc) then
+    -- No answer: still unsure, so render asks again.
+    $S.open[$key].unsure = true
+    return
+  end
+  $S.open[$key] = delete(delete(delete($S.open[$key], "unsure"), "asked"), "told")
+  $same = $r.rc == 0 and $r.value.request_id == $v.request
+  if $same and $r.value.status == "open" then return end
+  $S.open = delete($S.open, $key)
+  -- "Clear all" closes a card and forgets it at once, but says that it closed.
+  -- Gone without a word, nobody knows what was answered: rather once too often.
+  if not $same and $v.told != true then return end
+  $seen = if $same then $cards.seen($r.value.outcome) else false end
+  if $key == "rest" then
+    -- Its alarms have not been on a card. Only another count shows it again.
+    $S.open.rest = {closed: true, post: $v.post, members: $v.members}
+    return
+  end
+  for $member in $v.members
+    $id = split($member, "/")[0]
+    $pair = substr($member, len($id) + 1)
+    if ($S.saved[$id] ?? {})[$pair] != nil then
+      -- The account is off: a mark that could not be sent is told when it is on.
+      $S.saved[$id][$pair] = if $seen then "failed" else "quiet" end
+      continue
+    end
+    if $S.live[$id] == nil or $S.live[$id].shown[$pair] == nil then continue end
+    $S.live[$id].shown[$pair] = "quiet"
+    if $seen then
+      $S.live[$id].shown[$pair] = "marking"
+      enqueue($id, $pair)
+    end
+  end
+end
+fn changed($number = nil, $closed = nil)
+  for $key in keys($S.open)
+    -- The answer to a sending can get lost; then only the request is known.
+    $mine = $S.open[$key].id == $number or ($S.open[$key].id == nil and $closed != nil and $S.open[$key].request == $closed)
+    if $S.open[$key].closed != true and ($number == nil or $mine) then
+      if $mine then $S.open[$key].id = $number end
+      $S.open[$key].unsure = true
+      $S.open[$key].asked = false
+      -- After a loss notifyd counts from 1 again: the request tells whose card it was.
+      if $closed != nil and $closed == $S.open[$key].request then $S.open[$key].told = true end
+    end
+  end
+  render()
+end
+subscribe("notify.changed")
+on notification.answered
+  changed($event.args.id)
+end
+on notification.closed
+  changed($event.args.id, $event.args.request_id)
+end
+
+fn settings()
+  send settingsd settings.get body={binding: $binding, view: "values", keys: ["email.accounts"]} timeout=3
+  if $rc != 0 or not deep_eq($reply.binding, $binding) then return end
+  $entries = $reply.values["email.accounts"] ?? []
+  $ids = map($entries, fn($e) = $e.id)
+  for $id in keys($S.accounts)
+    if not contains($ids, $id) then
+      halt($id, "off")
+      $S.accounts = delete($S.accounts, $id)
+      $S.live = delete($S.live, $id)
+    end
+  end
+  for $id in keys($S.saved)
+    if not contains($ids, $id) then $S.saved = delete($S.saved, $id) end
+  end
+  for $c in $entries
+    $id = $c.id
+    $before = $S.accounts[$id]
+    if $before != nil and deep_eq($before.conf, $c) then continue end
+    $same = $before != nil and $before.conf.enabled and $before.conf.url == $c.url and $before.conf.email == $c.email
+    if $before != nil then halt($id, "off") end
+    if $before != nil and ($before.conf.url != $c.url or $before.conf.email != $c.email) then
+      $S.saved = delete($S.saved, $id)
+    end
+    $S.accounts[$id] = {conf: $c, jobs: []}
+    if $same and not $c.enabled then
+      forget($id)
+      $S.saved[$id] = $S.live[$id].shown
+    end
+    if not $same or not $c.enabled then $S.live[$id] = $cards.fresh() end
+    if $c.enabled then
+      if $S.saved[$id] != nil then
+        $S.live[$id] = $cards.fresh($S.saved[$id])
+        $S.saved = delete($S.saved, $id)
+      end
+      start_child($id)
+    else
+      state($id, "off")
+    end
+  end
+  $S.ready = true
+  changed()
+end
+subscribe("settingsd.desktop.keys.default.email")
+on settingsd.desktop.keys.default.email
+  settings()
+end
+-- A fast restart leaves both lists alike; noded names it in `reregistered`.
+fn arrived($e, $name)
+  return contains($e.reregistered ?? [], $name) or (contains($e.new ?? [], $name) and not contains($e.old ?? [], $name))
+end
+subscribe("noded.props.changed")
+-- The topic is noded.props.changed, the command in it props.changed.
+on props.changed
+  $e = $event.args
+  if ($event.headers ?? {}).topic != "noded.props.changed" or $e.path != "services.registered" then return end
+  if arrived($e, "settingsd") then settings() end
+  if arrived($e, "notify") then changed() end
+end
+on bus.connected
+  settings()
+end
+on bus.gap
+  settings()
+end
+
+-- Email may create its config directory after settings.apply, and may
+-- replace just the password without changing settings at all.
+fn watch_secret()
+  $parent = dirname($secret)
+  while not is_dir($parent) $parent = dirname($parent) end
+  if $S.parent == $parent then return end
+  if $S.fs != nil then fs_unwatch($S.fs) end
+  $S.parent = $parent
+  $S.fs = fs_watch($parent)
+end
+on fs.changed
+  if not internal() then return end
+  $hit = $event.args.overflow == true
+  for $c in $event.args.changes ?? []
+    if $c.path == $secret or $c.old_path == $secret or starts_with($secret, $c.path .. "/") then $hit = true end
+  end
+  if not $hit then return end
+  watch_secret()
+  for $id in keys($S.accounts)
+    if $S.accounts[$id].conf.enabled then start_child($id) end
+  end
+end
+if not is_reload_candidate() then watch_secret() end
+on lifecycle.commit
+  watch_secret()
+  settings()
+end
+
+on alarms.status desc "Email account ids, stream state, since and ringing count"
+  $rows = []
+  for $id in keys($S.accounts)
+    $a = $S.accounts[$id]
+    push($rows, {id: $id, state: $a.state, since: $a.since, ringing: len(keys($S.live[$id].rows))})
+  end
+  reply(0, json_encode({accounts: $rows}))
+end
+on alarms.list desc "Ringing alarms by account for the local owner"
+  $h = $event.headers ?? {}
+  $peer = if $h.broker_principal == nil then {} else json_parse($h.broker_principal) end
+  if $h.broker_origin != "local" or starts_with($h.from ?? "", "mcp-s-") or $peer.unix_uid != uid() then
+    reply(10, json_encode({error_code: "NOT_ALLOWED"}))
+    return
+  end
+  $out = {}
+  for $id in keys($S.live)
+    $out[$id] = map(values($S.live[$id].rows), fn($r) = merge($r, {title: $cards.plain($r.title, 120),
+      place: $cards.plain($r.place, 240), text: $cards.plain($r.text, 1000)}))
+  end
+  reply(0, json_encode({accounts: $out}))
+end

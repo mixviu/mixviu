@@ -2,6 +2,8 @@
 -- failing integration siblings; both the runner and inventory read this list.
 selections: [
   {service: "agentmail", pattern: "services/agentmail/tests/rules_test.mix"},
+  {service: "alarms", pattern: "services/alarms/tests/cards_test.mix"},
+  {service: "alarms", pattern: "services/alarms/tests/listener_test.mix"},
   {service: "clipd", pattern: "services/clipd/tests/clipboard_test.mix"},
   {service: "dlnad", pattern: "services/dlnad/tests/limits_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/busctl_test.mix"},

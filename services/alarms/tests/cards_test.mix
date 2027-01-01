@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn assert($ok)
+  if not $ok then raise("FAILED", "unexpected card plan") end
+end
+$c = require("../scripts/lib/cards.mix")
+assert($c.seen({kind: "action", action: "seen"}))
+for $kind in ["expired", "dismissed", "closed"]
+  assert(not $c.seen({kind: $kind, action: nil}))
+end
+$mail = require("../scripts/lib/mail.mix")
+$file = {is_file: true, uid: uid(), perm: 0o400}
+assert($mail.private_file($file))
+assert(not $mail.private_file(merge($file, {uid: uid() + 1})))
+assert(not $mail.private_file(merge($file, {perm: 0o640})))
+assert(not $mail.private_file(merge($file, {is_file: false})))
+for $url in ["https://mail.example.org", "https://192.0.2.1:8443/x", "http://127.0.0.1:81"] assert($mail.safe_url($url)) end
+for $url in ["http://mail.example.org", "http://127.0.0.1.example.org", "https://me:pw@mail.example.org", "ftp://127.0.0.1", "", nil]
+  assert(not $mail.safe_url($url))
+end
+-- Email writes the password file, this service reads it: with Email's own code.
+$tmp = "/tmp/alarms-secrets-" .. uuid()
+export MIX_APP_HOME=$tmp
+fn viu_app_dirs($app) = {config: $tmp .. "/config"}
+fn viu_read_optional($path) = if exists($path) then {found: true, text: read_file($path)} else {found: false} end
+fn viu_private_directory($path) = mkdir($path, {parents: true})
+fn viu_atomic_replace($path, $text)
+  write_new($path, $text, 0o600)
+end
+try
+  $email = require("../../../apps/email/accounts.mix")
+  assert($email.secrets_path() == $mail.secrets())
+  $email.save_password("acct-1", "pa$$ \"word\" ü")
+  $conf = {id: "acct-1", email: "me@example.org", url: "https://mail.example.org"}
+  assert($mail.headers($conf).Authorization == "Basic " .. base64_encode("me@example.org:pa$$ \"word\" ü"))
+  assert($mail.headers(merge($conf, {id: "acct-2"})) == nil)
+  assert($mail.headers(merge($conf, {url: "http://mail.example.org"})) == nil)
+finally
+  run_argv_must(["rm", "-rf", $tmp])
+end
+$now = date_parse("2027-01-02T01:00:00Z")
+$r = {id: "x", due: "2027-01-02T00:00:00Z", title: "Meeting", place: "Office", at: "2027-01-02T01:30:00Z", start: {local: "2027-01-01T20:30:00", zone: "America/New_York"}}
+$past = merge($r, {due: "2027-01-01T23:59:59Z"})
+$p = {list: [$r, $past, merge($past, {id: "y"})]}
+$boot = $c.snapshot($c.fresh(), {list: [], pending: true}, $now)
+assert($boot.first and $boot.delay == 900)
+$a = $c.snapshot($boot, $p, $now)
+$plan = $c.plan({a: $a}, {})
+$key = keys($plan.want)[0]
+$one = $plan.want[$key].post
+assert(len(keys($plan.want)) == 2 and $plan.want.old.post.summary == "2 overdue alarms")
+assert($one.summary == "Meeting" and $one.body == date_format($now + 1800, "%a %-d %b %Y, %H:%M") .. " · Office")
+assert($c.card(merge($r, {at: nil, start: {date: "2027-01-05"}}), false, false).body == "Tue 5 Jan 2027 · Office")
+assert(deep_eq($one.actions, [{id: "seen", label: "Seen"}]))
+$odd = $c.snapshot($c.fresh(), {list: [merge($r, {id: "o", due: "soon"}), merge($r, {id: "p", at: "late"}), $r]}, $now)
+assert(len(keys($odd.rows)) == 1)
+$restart = $c.snapshot($c.fresh($a.shown), $p, $now + 1)
+$overdue = $c.plan({a: $restart}, $plan.want)
+assert($overdue.want.old.post.summary == "3 overdue alarms" and contains($overdue.close, $key))
+$again = $c.snapshot($a, $p, $now + 6000)
+$same = $c.plan({a: $again}, $plan.want)
+assert(len($same.close) == 0 and all(values($same.want), fn($v) = $v.post == nil))
+$empty = $c.snapshot($again, {pending: true, list: []}, $now)
+assert($empty.delay == 900 and len(keys($empty.rows)) == 3)
+$partial = $c.snapshot($empty, {pending: true, list: [$r]}, $now)
+assert($partial.delay == 60 and len(keys($partial.rows)) == 3)
+assert($c.snapshot($partial, {pending: true, list: [$r]}, $now, true).delay == 900)
+assert($c.snapshot($partial, {list: [$r]}, $now, true).delay == nil)
+$gone = $c.snapshot($partial, {list: []}, $now)
+assert(len(keys($gone.shown)) == 0 and len($c.plan({a: $gone}, $plan.want).close) == 2)
+assert(len(keys($c.plan({a: $c.snapshot($gone, $p, $now)}, {}).want)) == 3)
+$bad = merge($r, {title: "\nGo\0" .. repeat("🙂", 140), limited: true, place: "Room\t1\nhttps://example.org"})
+$text = $c.card($bad, true, false)
+assert(len($text.summary) == 120 and starts_with($text.summary, "Go "))
+assert($text.body == "Room 1 https://example.org · and others" and deep_eq($text.actions, $one.actions))
+assert(len(keys($text)) == 3)
+assert(contains($c.card(merge($r, {start: nil, at: nil}), false, true).body, date_format($now - 3600, "%a %-d %b %Y, %H:%M")))
+assert(deep_eq($c.card(merge($r, {action: "AUDIO"}), false, false), $one))
+$two = $c.snapshot($c.fresh(), {list: [$r, merge($r, {id: "z"})]}, $now)
+$many = {a: $two, b: $two, c: $two}
+$full = $c.plan($many, {})
+assert(len(keys($full.want)) == 4 and $full.want.rest.post.summary == "3 more alarms" and len($full.want.rest.post.actions) == 0)
+$many.a.shown[keys($two.shown)[0]] = "quiet"
+$next = $c.plan($many, delete($full.want, $key))
+assert($next.want.rest.post.summary == "2 more alarms" and $next.close[0] == "rest")
+assert($next.want[$full.want.rest.members[0]].post.actions[0].id == "seen")
+$closed = {rest: {closed: true, post: $full.want.rest.post, members: $full.want.rest.members}}
+$hidden = $c.plan({a: $two, b: $two, c: $two}, merge(delete($full.want, "rest"), $closed))
+assert($hidden.want.rest.post == nil and not contains($hidden.close, "rest"))
+$closed.rest.members[0] = "a/another"
+$back = $c.plan({a: $two, b: $two, c: $two}, merge(delete($full.want, "rest"), $closed))
+assert($back.want.rest.post.summary == "3 more alarms" and contains($back.close, "rest"))
+$open = merge($full.want, {rest: {post: $full.want.rest.post, members: $closed.rest.members}})
+assert(contains($c.plan({a: $two, b: $two, c: $two}, $open).close, "rest"))
+print("PASS alarm snapshots, local text, pending reads and desk slots")

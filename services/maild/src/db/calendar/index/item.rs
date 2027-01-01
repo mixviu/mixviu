@@ -12,8 +12,9 @@ pub(crate) struct EventWindow {
     pub from: i64,
     pub to: i64,
     pub pending: bool,
+    pub retry_due: bool,
     pub limited: bool,
-    generation: i64,
+    pub(super) generation: i64,
 }
 
 pub(crate) fn event_window(
@@ -25,7 +26,7 @@ pub(crate) fn event_window(
     let range = window(conn, account)?;
     let limited = events && conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
-         WHERE e.account_id=?1 AND i.generation=?2 AND i.expansion IN ('limit','unsupportedRule','unknownZone')
+         WHERE e.account_id=?1 AND i.generation=?2 AND i.expansion IN ('limit','timedOut','unsupportedRule','unknownZone')
          AND (?3='[]' OR EXISTS(SELECT 1 FROM calendar_item_person p
              WHERE p.account_id=?1 AND p.event_id=e.id
              AND (p.address=?4 OR p.address IN (SELECT value FROM json_each(?3))))))",
@@ -36,6 +37,7 @@ pub(crate) fn event_window(
         from: range.after * 1000,
         to: range.before * 1000,
         pending: !range.ready,
+        retry_due: range.retry_due,
         limited,
         generation: range.generation,
     })
@@ -174,7 +176,19 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
     let tx = conn.unchecked_transaction()?;
     let window = window(&tx, 1)?;
     for n in 0..10_000 {
-        let id = format!("event-{n:05}");
+        let id = uuid::Uuid::from_u128(n as u128 + 1).to_string();
+        let alarm = if n < 2_000 {
+            // One full page ringing and another 1,800 waiting.
+            let at = if n < 200 { now - 60 } else { now + 86_400 };
+            let trigger = datetime::DateTime::<datetime::Utc>::from_timestamp(at, 0)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ");
+            format!(
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n"
+            )
+        } else {
+            String::new()
+        };
         let (relative, rule) = match n {
             0..100 => (-120 * super::DAY, "RRULE:FREQ=DAILY;COUNT=725\r\n"),
             100..3334 => (-75 * super::DAY, "RRULE:FREQ=WEEKLY;COUNT=60\r\n"),
@@ -189,7 +203,7 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             "other@example.org"
         };
         let raw = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\n{alarm}END:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
         tx.prepare_cached(
@@ -197,6 +211,49 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
         )?.execute(rusqlite::params![id,data])?;
         let built = super::prepare(&raw, None, &window, None);
         super::write_prepared(&tx, 1, "cal", &id, &window, built)?;
+    }
+    for (kind, component) in [("todo", "VTODO"), ("note", "VJOURNAL")] {
+        let mask = if kind == "todo" { 2 } else { 4 };
+        tx.execute(
+            "INSERT INTO calendars(id,account_id,name) VALUES(?1,1,?1)",
+            [kind],
+        )?;
+        tx.execute(
+            "INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES(?1,?2)",
+            rusqlite::params![kind, mask],
+        )?;
+        for n in 0..3_000 {
+            let id = format!("{kind}-{n:05}");
+            let clock = datetime::DateTime::<datetime::Utc>::from_timestamp(now - (n + 1) * 173, 0)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ");
+            let address = if n % 3 == 0 {
+                person
+            } else {
+                "other@example.org"
+            };
+            let properties = match (kind, n % 5) {
+                ("todo", 0) => format!("STATUS:COMPLETED\r\nCOMPLETED:{clock}\r\n"),
+                ("todo", 1) => String::new(),
+                ("todo", _) => format!("DUE:{clock}\r\n"),
+                _ => format!("LAST-MODIFIED:{clock}\r\n"),
+            };
+            let link = if n % 3 == 0 {
+                let target = if n % 2 == 0 { n + 1 } else { 200_000 + n };
+                format!("LINK;VALUE=URI:mid:proof-{target}@example.org\r\n")
+            } else {
+                String::new()
+            };
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{id}\r\nDTSTAMP:{clock}\r\n{properties}SUMMARY:{id}\r\nCONTACT:{address}\r\n{link}END:{component}\r\nEND:VCALENDAR\r\n"
+            );
+            let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
+            tx.prepare_cached(
+                "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,?2,1,?1,?3)",
+            )?.execute(rusqlite::params![id,kind,data])?;
+            let built = super::prepare(&raw, None, &window, None);
+            super::write_prepared(&tx, 1, kind, &id, &window, built)?;
+        }
     }
     tx.execute(
         "UPDATE calendar_item_window SET ready=1 WHERE account_id=1",

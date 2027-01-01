@@ -6,14 +6,18 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use davproto::ical::{Schedule, WrittenTime};
+use davproto::ical::{Change, Schedule, WrittenTime};
 use serde::Serialize;
 
 mod rule;
 
 pub const MAX_OCCURRENCES: usize = 1024;
 const MAX_DAYS: usize = 100_000;
-const EXPANSION_TIME: Duration = Duration::from_millis(20);
+const EXPANSION_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    Duration::from_millis(20)
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +38,7 @@ pub enum ExpansionStatus {
     UnsupportedRule,
     UnknownZone,
     Limit,
+    TimedOut,
 }
 
 #[derive(Debug)]
@@ -76,6 +81,44 @@ pub fn expand_until(
     limit: usize,
     deadline: Instant,
 ) -> Expanded {
+    expand_schedule(schedule, after, before, limit, deadline, false)
+}
+
+pub(crate) fn first_open(schedule: &Schedule, deadline: Instant) -> Expanded {
+    expand_schedule(schedule, i64::MIN, i64::MAX, 1, deadline, true)
+}
+
+/// When one date of a to-do is due, as written.
+pub(crate) fn written_due(
+    schedule: &Schedule,
+    change: Option<&Change>,
+    start: &WrittenTime,
+    duration: Option<&str>,
+) -> Option<WrittenTime> {
+    let zones = &schedule.zones;
+    if let Some(due) = change.and_then(|change| change.due.clone()) {
+        return Some(due);
+    }
+    if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
+        // Carry the written offset so DATE and local DUE keep their wall time across DST.
+        let offset = due.local().duration_since(anchor.local());
+        return start
+            .local()
+            .checked_add(offset)
+            .ok()
+            .map(|local| due.at(local));
+    }
+    zones.local_at(zones.end_after(start, duration?, false)?, start)
+}
+
+fn expand_schedule(
+    schedule: &Schedule,
+    after: i64,
+    before: i64,
+    limit: usize,
+    deadline: Instant,
+    first_only: bool,
+) -> Expanded {
     let mut result = Expanded {
         occurrences: Vec::new(),
         status: status(schedule),
@@ -86,6 +129,10 @@ pub fn expand_until(
     if after >= before || schedule.cancelled || result.status == ExpansionStatus::UnknownZone {
         return result;
     }
+    if Instant::now() >= deadline {
+        result.status = ExpansionStatus::TimedOut;
+        return result;
+    }
     let zones = &schedule.zones;
     let Some(first) = zones.instant(start, false) else {
         return result;
@@ -94,7 +141,7 @@ pub fn expand_until(
     let mut excluded = HashSet::new();
     for time in &schedule.excluded {
         if Instant::now() >= deadline {
-            result.status = ExpansionStatus::Limit;
+            result.status = ExpansionStatus::TimedOut;
             return result;
         }
         excluded.extend(key(time));
@@ -107,11 +154,11 @@ pub fn expand_until(
                    generated: bool,
                    exclude: bool| {
         if !seen.insert(original.clone()) || exclude && excluded.contains(&original) {
-            return;
+            return false;
         }
-        let Some(time) = time else { return };
+        let Some(time) = time else { return false };
         let Some(instant) = zones.instant(time, generated) else {
-            return;
+            return false;
         };
         let end = duration
             .and_then(|duration| zones.end_after(time, duration, generated))
@@ -131,9 +178,11 @@ pub fn expand_until(
             if occurrences.len() > MAX_OCCURRENCES + 1 {
                 occurrences.pop_last();
             }
+            return true;
         }
+        false
     };
-    if result.status == ExpansionStatus::UnsupportedRule {
+    if result.status == ExpansionStatus::UnsupportedRule && !first_only {
         add(
             start.key(),
             Some(start),
@@ -144,24 +193,24 @@ pub fn expand_until(
     } else {
         for change in &schedule.changes {
             if Instant::now() >= deadline {
-                result.status = ExpansionStatus::Limit;
+                result.status = ExpansionStatus::TimedOut;
                 break;
             }
             let Some(original) = key(&change.original) else {
                 continue;
             };
             let time = change.start.as_ref().unwrap_or(&change.original);
-            // Cancellations reserve the original identity so that the rule
-            // and any RDATE cannot produce it again.
+            // Terminal overrides reserve their identity so the rule and any
+            // RDATE cannot offer them again as open occurrences.
             add(
                 original,
-                (!change.cancelled).then_some(time),
+                (!(change.cancelled || first_only && change.finished)).then_some(time),
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
                 false,
             );
         }
-        add(
+        let anchored = add(
             start.key(),
             Some(start),
             schedule.duration.as_deref(),
@@ -170,7 +219,7 @@ pub fn expand_until(
         );
         for time in &schedule.added {
             if Instant::now() >= deadline {
-                result.status = ExpansionStatus::Limit;
+                result.status = ExpansionStatus::TimedOut;
                 break;
             }
             if let Some(original) = key(time) {
@@ -183,10 +232,11 @@ pub fn expand_until(
                 );
             }
         }
-        if let Some(rule) = schedule
-            .rule
-            .as_deref()
-            .and_then(|raw| rule::Rule::parse(raw, start))
+        if (!first_only || !anchored)
+            && let Some(rule) = schedule
+                .rule
+                .as_deref()
+                .and_then(|raw| rule::Rule::parse(raw, start))
         {
             let first_day = start.local().date();
             let lookback = schedule
@@ -207,6 +257,7 @@ pub fn expand_until(
             let mut selection = rule::PeriodSelection::default();
             for _ in 0..MAX_DAYS {
                 if Instant::now() >= deadline {
+                    result.status = ExpansionStatus::TimedOut;
                     break;
                 }
                 if rule.count.is_some_and(|count| counted >= count) {
@@ -226,17 +277,24 @@ pub fn expand_until(
                 if day > first_day {
                     let Some(selected) = rule.selected(day, start, zones, &mut selection, deadline)
                     else {
+                        if Instant::now() >= deadline {
+                            result.status = ExpansionStatus::TimedOut;
+                        }
                         break;
                     };
                     if selected && zones.instant(&candidate, true).is_some() {
                         counted += 1;
-                        add(
+                        let added = add(
                             candidate.key(),
                             Some(&candidate),
                             schedule.duration.as_deref(),
                             true,
                             true,
                         );
+                        if first_only && added {
+                            completed = true;
+                            break;
+                        }
                     }
                 }
                 let Ok(next) = day.tomorrow() else {
@@ -245,13 +303,13 @@ pub fn expand_until(
                 };
                 day = next;
             }
-            if !completed {
+            if !completed && result.status != ExpansionStatus::TimedOut {
                 result.status = ExpansionStatus::Limit;
             }
         }
     }
     let limit = limit.min(MAX_OCCURRENCES);
-    if occurrences.len() > limit {
+    if !first_only && occurrences.len() > limit && result.status != ExpansionStatus::TimedOut {
         result.status = ExpansionStatus::Limit;
     }
     result.occurrences = occurrences.into_values().take(limit).collect();

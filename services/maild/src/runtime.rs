@@ -797,7 +797,7 @@ pub async fn build_runtime_with_sockets(
     // State change broadcast channel for EventSource push.
     let state_tx = jmap::StateChannels::default();
     mailstore.set_push_sender(state_tx.clone());
-    db::calendar::set_index_push(&database.conn, state_tx.clone());
+    db::calendar::set_index_push(&database, state_tx.clone());
     crate::jmap::chat::resume(&database, &mailstore, &domains_runtime, pending_groups);
 
     let app_state = Arc::new(jmap::AppState {
