@@ -2434,6 +2434,12 @@ pub async fn set(
 
     // ---- destroy ----
     if let Some(destroy) = args.get("destroy").and_then(|v| v.as_array()) {
+        // Carry the sequence checked at entry through missing ids. The first
+        // successful delete advances it, so later deletes must not recheck it.
+        let mut expected = (args["ifInState"].is_string()
+            && created_map.is_empty()
+            && updated_map.is_empty())
+        .then_some(old_state_seq);
         #[cfg(test)]
         {
             use super::state_write::{Point, pause};
@@ -2455,9 +2461,21 @@ pub async fn set(
             };
             let item_id = ItemId(item_uuid);
             let ms = mailstore.clone();
-            match tokio::task::spawn_blocking(move || ms.delete_email(account_id, item_id)).await? {
-                Ok(()) => {
+            match tokio::task::spawn_blocking(move || {
+                ms.delete_email_if_state(account_id, item_id, expected)
+            })
+            .await?
+            {
+                Ok(true) => {
+                    expected = None;
                     destroyed_list.push(id_str.to_string());
+                }
+                Ok(false) => {
+                    return Err(JmapMethodError {
+                        error_type: "stateMismatch".into(),
+                        description: None,
+                    }
+                    .into());
                 }
                 Err(e) => {
                     let msg = e.to_string();
