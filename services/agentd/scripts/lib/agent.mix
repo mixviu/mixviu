@@ -745,19 +745,19 @@ fn literal_text($s, $max)
   return {text: join($out, ""), missing: len($s) - $used}
 end
 
--- A title or an option's name can hold JSON, where a secret has its escapes. It
--- can also hold text that a driver marked with | line by line, maybe a diff: there
--- a secret of several lines has the marks in it, also when its lines are too
--- short to be scrubbed each on its own.
-fn _with_escaped($secrets)
-  $out = concat($secrets, filter(map($secrets, fn($s) = slice(json_encode($s), 1, len(json_encode($s)) - 1)), fn($s) = not contains($secrets, $s)))
+-- Secrets leave a title or an option's name. It can hold JSON, where a secret has
+-- its escapes, and text that a driver marked with | line by line, maybe a diff:
+-- there any mark can stand after each line break of a secret of several lines,
+-- also when its lines are too short to be scrubbed each on its own.
+fn _scrub($text, $secrets)
   for $s in $secrets
-    $whole = re_replace($s, "\n+$", "")
-    if contains($whole, "\n") then
-      $out = concat($out, map(["|", "|+", "|-", "| "], fn($mark) = replace($whole, "\n", "\n" .. $mark)))
+    $lines = split(re_replace($s, "\n+$", ""), "\n")
+    if len($lines) > 1 then
+      $text = re_replace($text, join(map($lines, fn($l) = re_replace($l, "[\\\\.+*?()|\\[\\]{}^$#&~-]", "\\$0")), "\n(?:\\|[-+ ]?)?"), "[redacted]")
     end
   end
-  return $out
+  $escaped = filter(map($secrets, fn($s) = slice(json_encode($s), 1, len(json_encode($s)) - 1)), fn($s) = not contains($secrets, $s))
+  return redact($text, concat($secrets, $escaped))
 end
 
 -- The notification for a permission request: {summary, body}. The title is the
@@ -766,7 +766,7 @@ end
 fn ask_card($agent, $call, $session, $cwd, $secrets = [])
   $c = if type($call) == "map" then $call else {} end
   $wants = if $c.kind == "execute" then "run a command" elif $c.kind == "edit" then "change files" else "use a tool" end
-  $shown = literal_text(if type($c.title) == "string" and trim($c.title) != "" then redact($c.title, _with_escaped($secrets)) else "(the agent didn't say what)" end, $ASK_TEXT_MAX)
+  $shown = literal_text(if type($c.title) == "string" and trim($c.title) != "" then _scrub($c.title, $secrets) else "(the agent didn't say what)" end, $ASK_TEXT_MAX)
   $where = literal_text(replace(redact($cwd, $secrets), "\n", " "), 200)
   $head = "In " .. $where.text .. (if $where.missing > 0 then "…" else "" end) .. ", session " .. $session
   if $shown.missing > 0 then $head = $head .. "\n" .. to_string($shown.missing) .. " more characters don't fit here" end
@@ -777,12 +777,12 @@ end
 -- hostile request cannot push a huge payload to every subscriber. Secrets leave
 -- each text while it is whole: after a cut, half of one could stay.
 fn permission_topic($session, $key, $params, $secrets = [])
-  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then redact($params.toolCall.title, _with_escaped($secrets)) else nil end
+  $title = if type($params.toolCall) == "map" and type($params.toolCall.title) == "string" then _scrub($params.toolCall.title, $secrets) else nil end
   if $title != nil and len($title) > $TITLE_MAX then $title = slice($title, 0, $TITLE_MAX - 1) .. "…" end
   $options = []
   for each $o in $params.options ?? []
     if len($options) < $OPTIONS_MAX and type($o) == "map" and type($o.optionId) == "string" and $o.kind != "allow_always" then
-      push($options, {optionId: slice($o.optionId, 0, 64), name: slice(redact(to_string($o.name ?? ""), _with_escaped($secrets)), 0, 64), kind: $o.kind})
+      push($options, {optionId: slice($o.optionId, 0, 64), name: slice(_scrub(to_string($o.name ?? ""), $secrets), 0, 64), kind: $o.kind})
     end
   end
   return {session: $session, request: slice($key, 0, 64), title: $title, options: $options}
@@ -797,7 +797,7 @@ fn permission_buttons($options, $secrets = [])
       $id = lower(re_replace($o.optionId, "[^a-zA-Z0-9_-]", "-"))
       if len($id) > 32 then $id = slice($id, 0, 32) end
       $name = if trim(to_string($o.name ?? "")) == "" then $o.optionId else to_string($o.name) end
-      push($out, {id: $id, label: literal_text(redact($name, _with_escaped($secrets)), 32).text, option: $o.optionId})
+      push($out, {id: $id, label: literal_text(_scrub($name, $secrets), 32).text, option: $o.optionId})
     end
   end
   return $out
