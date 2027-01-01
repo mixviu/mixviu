@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn shell_body_text_is_22_points_at_one_and_a_half() {
         let look = body_size_fixture(1.5);
-        let source = "---\nscene: 1\nname: body\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [text, button]}\ntext: {widget: text, text: Body}\nbutton: {widget: button, label: Save}\n```\n";
+        let source = "---\nscene: 1\nname: body\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [text, button]}\ntext: {widget: text, text: Body, size: \"design.body_size\"}\nbutton: {widget: button, label: Save}\n```\n";
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let mut view = crate::view::SceneUi::with_look(

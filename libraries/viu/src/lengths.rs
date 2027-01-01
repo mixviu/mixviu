@@ -219,22 +219,23 @@ impl Lengths {
 
     pub fn node(&self, id: &str, node: &mut Node) -> Result<(), Diagnostic> {
         if node.family == "text"
-            && node.ports.get("size").and_then(Value::as_str) == Some("design.text_caption")
-        {
-            node.ports.insert("__design_caption".into(), json!(true));
-        }
-        if node.family == "text"
-            && node
+            && let Some(name) = node
                 .ports
                 .get("size")
                 .and_then(Value::as_str)
-                // Scene text steps and the pager label scale like typed sizes.
                 .and_then(|s| s.strip_prefix("design."))
-                .is_some_and(|name| {
-                    !AUTHORED_TEXT_STEPS.contains(&design::size_names::canonical(name))
-                })
         {
-            node.ports.insert("__design_size".into(), json!(true));
+            let name = design::size_names::canonical(name);
+            if name == "text_caption" {
+                node.ports.insert("__design_caption".into(), json!(true));
+            }
+            if name == "body_size" {
+                node.ports.insert("__design_body_size".into(), json!(true));
+            }
+            // Scene text steps scale like typed sizes.
+            if !AUTHORED_TEXT_STEPS.contains(&name) {
+                node.ports.insert("__design_size".into(), json!(true));
+            }
         }
         for (port, value) in &mut node.ports {
             if scene::is_length_port(port) {

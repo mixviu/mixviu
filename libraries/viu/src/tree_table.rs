@@ -443,7 +443,7 @@ mod focus_ring_tests {
             });
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 180.))),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360., 180.))),
                     ..Default::default()
                 },
                 |ui| {
@@ -2312,62 +2312,77 @@ pub(crate) fn gold_rows(
                 state.density,
             );
             let minimum = number(column, "min_width", 40.0);
-            let flexible = column["fraction"].is_number()
-                || column["remainder"] == true
-                || column["resizable"] == true;
+            let resizable = column["resizable"] == true;
+            let flexible =
+                column["fraction"].is_number() || column["remainder"] == true || resizable;
             let saved = flexible
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
+            let floor = if sampled.is_some() {
+                minimum
+            } else if let Some(saved) = saved {
+                saved.max(minimum)
+            } else if resizable {
+                number(column, "width", 90.0).max(minimum)
+            } else if flexible {
+                minimum
+            } else {
+                number(column, "width", 90.0)
+            };
             let header = if (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.column == text(column, "id"));
-                minimum.max(collection::header_width(
+                floor.max(collection::header_width(
                     ui,
                     text(column, "label"),
                     metrics,
                     sorted,
                 ))
             } else {
-                minimum
+                floor
             };
-            let floor = if visible(column) || visible_count == 0 && index == 0 {
-                if let Some(saved) = saved {
-                    saved.max(minimum)
-                } else if sampled.is_none() && !flexible {
-                    number(column, "width", 90.0)
-                } else {
-                    header
-                }
-            } else {
-                0.0
-            };
-            (sampled, minimum, header, floor)
+            let shown = visible(column) || visible_count == 0 && index == 0;
+            (sampled, minimum, floor, header, shown)
         })
         .collect::<Vec<_>>();
     let budget = ui.available_width()
         - ui.spacing().item_spacing.x * visible_count.saturating_sub(1) as f32
         - ui.spacing().scroll.allocated_width();
-    let header_total = preferred.iter().map(|(_, _, _, floor)| floor).sum::<f32>();
-    let sample_total = preferred
+    let (minimum_total, header_total, sample_total) = preferred
         .iter()
-        .filter(|(_, _, _, floor)| *floor > 0.0)
-        .map(|(sampled, _, _, floor)| sampled.unwrap_or(0.0).max(*floor))
-        .sum::<f32>();
-    let room_for_headers = header_total <= budget;
-    let sample_space = sample_total - header_total;
-    let sample_share = if room_for_headers && sample_space > 0.0 {
-        ((budget - header_total) / sample_space).min(1.0)
+        .filter(|(_, _, _, _, shown)| *shown)
+        .fold((0.0, 0.0, 0.0), |(min, head, full), entry| {
+            let (sampled, _, floor, header, _) = *entry;
+            (
+                min + floor,
+                head + header,
+                full + sampled.unwrap_or(0.0).max(header),
+            )
+        });
+    let header_space = header_total - minimum_total;
+    let header_share = if header_space > 0.0 {
+        ((budget - minimum_total) / header_space).clamp(0.0, 1.0)
     } else {
         1.0
+    };
+    let sample_space = sample_total - header_total;
+    let sample_share = if sample_space > 0.0 {
+        ((budget - header_total) / sample_space).clamp(0.0, 1.0)
+    } else {
+        0.0
     };
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let (sampled, minimum, header, _) = preferred[index];
-            let min = if room_for_headers { header } else { minimum };
+            let (sampled, minimum, floor, header, _) = preferred[index];
+            let min = if header > floor {
+                floor + (header - floor) * header_share
+            } else {
+                minimum
+            };
             let width = if let Some(width) = sampled {
                 // Keep room for headings before spending surplus width on
                 // longer cells, even when there are no rows on the page.
