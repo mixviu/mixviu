@@ -561,6 +561,9 @@ fn summary($id)
     unconfirmed: $rules.has_grant($d), last_run: $live[$id].last_run, reads: $reads[$id] ?? 0,
     next_check: if $on and $why == nil then "Waiting for an event" else nil end}
   if $why != nil then return merge($row, {state: "invalid", errors: [$why]}) end
+  if $on and has_key($timers, $id) then
+    $row.next_check = stamp(time() + ($timers[$id].due - monotonic()))
+  end
   return $row
 end
 
