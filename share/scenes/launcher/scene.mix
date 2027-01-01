@@ -33,7 +33,7 @@ tab_other: {"button_style":"pill","label":"Other","on_click":"tab","selected":"=
 tabs_fill: {"widget":"spacer"}
 update_all: {"button_style":"panel","height":"design.control","hidden":"= $model.update_all == \"\"","icon":"arrow-up","icon_with_label":true,"label":"= $model.update_all","on_click":"update_all","tooltip":{"title":"Update every app in this tab that has a newer release"},"widget":"button"}
 app_running: {"align":"center","children":["app_running_i"],"hidden":"= $item.cells[9] != \"yes\"","tooltip":{"title":"Running"},"widget":"row"}
-app_running_i: {"color":"panel.accent","h":"design.icon_small","src":"icon:dot","w":"design.icon_small","widget":"image"}
+app_running_i: {"background":"panel.accent","children":[],"height":"design.space_md","min_width":"design.space_md","radius":"design.radius_pill","widget":"row"}
 app_badge_i: {"color":"= $item.badge_color","h":"design.icon_small","src":"= if $item.cells[3] == \"download\" then \"icon:download\" elif $item.cells[3] == \"installed\" then \"icon:check\" else \"icon:arrow-up\" end","w":"design.icon_small","widget":"image"}
 app_progress: {"background":"panel.raised","children":["app_phase"],"hidden":"= $item.cells[8] == \"\"","padding":"design.space_sm","radius":"design.radius_sm","widget":"row"}
 app_phase: {"color":"panel.foreground","text":"= $item.cells[8]","widget":"text"}
