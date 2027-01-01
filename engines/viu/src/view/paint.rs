@@ -157,27 +157,18 @@ fn row_route(scene: &SceneUi, placed: &Placed, node: &Node, own: bool) -> Arc<Ro
     }
 }
 
-fn secondary(
-    scene: &SceneUi,
-    item: &Placed,
-    node: &Node,
-    response: &egui::Response,
-) -> Option<SceneMessage> {
-    if !response.secondary_clicked() {
-        return None;
-    }
-    // Placement is parent first. Follow just the clicked branch back to
-    // its nearest menu, retaining the cell's item for a list menu.
-    let mut ancestors = scene.layout.placed.iter().rev();
-    let (mut owner, mut source) = (item, node);
-    while !viu::native_menu::owns_context(source) {
-        let parent = owner.parent.as_deref()?;
-        owner = ancestors.find(|p| p.key == parent)?;
-        source = node_of(scene, owner)?;
+fn activation(scene: &SceneUi, action: viu::press::Activation<usize>) -> Option<SceneMessage> {
+    use viu::press::Kind;
+    let owner = &scene.layout.placed[action.target];
+    let source = node_of(scene, owner)?;
+    match action.kind {
+        Kind::Press => return routed(scene, owner, source, "on_click", "click", true),
+        Kind::Click => return Some(SceneMessage::Click(route_of(scene, owner, source))),
+        Kind::Context => {}
     }
     let route = row_route(scene, owner, source, !owner.cell);
     if let Some(rows) = source.ports.get("context_menu") {
-        let point = response.interact_pointer_pos()?;
+        let point = action.pos;
         let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
         if !entries.is_empty() {
             return Some(SceneMessage::Menu(route, point, entries));
@@ -272,7 +263,9 @@ pub(crate) fn paint(
     let mut disabled = std::collections::BTreeSet::new();
     let mut inactive = std::collections::BTreeSet::new();
     let mut hover_surfaces = std::collections::BTreeSet::new();
-    for item in placed {
+    scene.presses.begin(ui);
+    let mut parents = std::collections::BTreeMap::new();
+    for (index, item) in placed.iter().enumerate() {
         let Some(node) = node_of(scene, item) else {
             continue;
         };
@@ -387,6 +380,15 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
+        if scene.presses.active() {
+            let parent = item.parent.as_deref().and_then(|p| parents.get(p)).copied();
+            let identity = id.with(&scene.content.tree.name);
+            let hit = scene
+                .presses
+                .push(parent, identity, index, &node, item.cell);
+            parents.insert(item.key.as_str(), hit);
+            scene.presses.place(hit, ui, visible);
+        }
         if !item.cell
             && node.family == "list"
             && (item.source != Source::Tree || scene.content.lists[&item.id].shield)
@@ -412,10 +414,9 @@ pub(crate) fn paint(
                 let root = &nodes[crate::templates::text(&node, "row")];
                 viu::list_cells::label(&response, root, nodes);
             }
-            if response.clicked() {
+            if viu::press::non_pointer_click(&response) {
                 emit.push(SceneMessage::Click(route_of(scene, item, &node)));
             }
-            emit.extend(secondary(scene, item, &node, &response));
             motion.painted(ui, capture, rect);
             if let Some(readback) = readback.as_deref_mut() {
                 let transform = ui
@@ -463,24 +464,7 @@ pub(crate) fn paint(
                         } else {
                             ui.interact(visible, id, Sense::hover())
                         };
-                        let on_press =
-                            node.ports.get("activate_on_press") == Some(&Value::Bool(true));
-                        let press_key = id.with("press-emitted");
-                        let released =
-                            ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
-                        let suppress = ui.ctx().data_mut(|d| {
-                            released && d.remove_temp::<bool>(press_key).unwrap_or(false)
-                        });
-                        if clickable
-                            && on_press
-                            && response.hovered()
-                            && ui.input(|i| i.pointer.primary_pressed())
-                            && let Some(event) =
-                                routed(scene, item, &node, "on_click", "click", true)
-                        {
-                            emit.push(event);
-                            ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
-                        } else if clickable && response.clicked() && !suppress {
+                        if clickable && viu::press::non_pointer_click(&response) {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }
                         // A child can own the click while its parent remains hovered.
@@ -498,8 +482,6 @@ pub(crate) fn paint(
                         if was && !over {
                             emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
                         }
-                        // In a list row the route (and its on_context) is the list's.
-                        emit.extend(secondary(scene, item, &node, &response));
                         over
                     } else {
                         false
@@ -593,19 +575,9 @@ pub(crate) fn paint(
                         super::flex::Measurer(ui.ctx(), &scene.text).button(button, rect.width());
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     draw_rect = button.paint(ui, rect, &response, layout, motion_enabled);
-                    for activation in button.activations(&response) {
-                        match activation {
-                            toolkit::button::Activation::PointerPress => {
-                                emit.extend(routed(scene, item, &node, "on_click", "click", true));
-                            }
-                            toolkit::button::Activation::Click => {
-                                emit.push(SceneMessage::Click(route_of(scene, item, &node)));
-                            }
-                        }
+                    if button.enabled && viu::press::non_pointer_click(&response) {
+                        emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
-                    // A right click: the button's own on_context (or, inside a
-                    // list row, the list's).
-                    emit.extend(secondary(scene, item, &node, &response));
                 }
                 "field" => {
                     let key = item.key.clone();
@@ -777,6 +749,9 @@ pub(crate) fn paint(
         }
         // Floating bars expand only when the pointer reaches the bar.
         let hot_rect = toolkit::scrollbar::track(rect, &scroll_style);
+        if scene.presses.active() {
+            scene.presses.bar(hot_rect.intersect(clip));
+        }
         let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
         let response_id = Id::unique(("scene-scroll", id));
         let response = ui.interact(
@@ -846,6 +821,9 @@ pub(crate) fn paint(
             ink,
             (hot, active),
         );
+    }
+    for action in scene.presses.finish(ui) {
+        emit.extend(activation(scene, action));
     }
     if !scene.layout.omitted.is_empty() {
         motion.keep_unseen(|key| {

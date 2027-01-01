@@ -560,6 +560,7 @@ label: {widget:text, text:Pick}
 
 type RowEvents = Vec<(String, serde_json::Value)>;
 
+mod presses;
 mod row_hits;
 
 fn row_pass(
