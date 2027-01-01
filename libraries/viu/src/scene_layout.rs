@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Geometry {
+    parents: BTreeMap<String, (String, usize, crate::templates::ParentRow)>,
     nodes: BTreeMap<String, Option<Rect>>,
     rows: BTreeMap<String, BTreeMap<String, Row>>,
 }
@@ -53,12 +54,14 @@ impl Geometry {
             self.nodes.entry(id.clone()).or_default();
         }
         self.rows.retain(|list, instances| {
-            let Some(template) = tree.nodes.get(list) else {
-                return false;
-            };
             let Some(data) = lists.get(list) else {
                 return false;
             };
+            let Some(template) = data.owner(tree, lists) else {return false};
+            if let Some(parent) = &data.parent {
+                let Some(index) = rows(&tree.nodes[&parent.list]).iter().position(|v| v["id"] == parent.item) else {return false};
+                self.parents.insert(list.clone(), (data.node.clone(), index, parent.clone()));
+            }
             let mut visible = BTreeMap::new();
             for (index, item) in rows(template).iter().enumerate() {
                 let Some(item) = item["id"].as_str() else {
@@ -107,14 +110,24 @@ impl Geometry {
                 })
                 .collect::<Map<_, _>>()
         };
-        let rows = self.rows.iter().map(|(list, instances)| {
+        let mut lists = self.rows.iter().collect::<Vec<_>>();
+        lists.sort_by_key(|(list, _)| self.parents.get(*list).map(|p| p.1));
+        let mut rows = Map::new();
+        for (list, instances) in lists {
+            let parent = self.parents.get(list);
+            let name = parent.map_or(list, |p| &p.0);
+            let target = rows.entry(name.clone()).or_insert_with(|| json!([])).as_array_mut().unwrap();
             let mut ordered: Vec<_> = instances.iter().collect();
             ordered.sort_unstable_by_key(|(_, row)| row.index);
-            let rows: Vec<_> = ordered.into_iter().filter_map(|(item, row)| {
-                Some(json!({"item":item,"index":row.index,"rect":rect(row.rect?),"nodes":node_map(&row.nodes)}))
-            }).collect();
-            (list.clone(), json!(rows))
-        }).collect();
+            for (item, row) in ordered {
+                let Some(bounds) = row.rect else {continue};
+                let mut reply = json!({"item":item,"index":row.index,"rect":rect(bounds),"nodes":node_map(&row.nodes)});
+                if let Some((_, _, parent)) = parent {
+                    reply["ancestors"] = parent.path();
+                }
+                target.push(reply);
+            }
+        }
         (node_map(&self.nodes), rows)
     }
 }

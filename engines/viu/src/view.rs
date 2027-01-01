@@ -168,6 +168,7 @@ pub struct Route {
     pub citizen: String,
     pub node: String,
     pub item: Option<Value>,
+    pub ancestors: Option<Value>,
     pub click: Option<String>,
     pub context: Option<String>,
     pub change: Option<String>,
@@ -187,6 +188,7 @@ impl Route {
             citizen: tree.citizen.clone(),
             node: id.to_owned(),
             item: None,
+            ancestors: None,
             click: port("on_click"),
             context: port("on_context"),
             change: port("on_change"),
@@ -208,6 +210,9 @@ impl Route {
         }
         if let Some(item) = &self.item {
             body["item"] = item.clone();
+        }
+        if let Some(path) = &self.ancestors {
+            body["ancestors"] = path.clone();
         }
         Some((&self.citizen, handler, body))
     }

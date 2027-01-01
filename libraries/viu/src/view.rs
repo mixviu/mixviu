@@ -1069,10 +1069,7 @@ impl SceneView {
         if node.ports.get("hidden") == Some(&Value::Bool(true)) {
             return;
         }
-        let key = route.map_or_else(
-            || id.to_owned(),
-            |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
-        );
+        let key = instance_key(route, id);
         let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
         let enabled = node.ports.get("motion") != Some(&Value::Bool(false))
             && ui.style().animation_time != 0.0;
@@ -1324,10 +1321,7 @@ impl SceneView {
         if node.family == "dock" && node.ports.get("enabled") != Some(&Value::Bool(false)) {
             paint_outline(ui, node, allocated);
         }
-        let key = route.map_or_else(
-            || id.to_owned(),
-            |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
-        );
+        let key = instance_key(route, id);
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
@@ -1731,7 +1725,10 @@ impl SceneView {
                         ui.add_space(num(node,"size").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32));
                     }
                     "list" => {
-                        let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
+                        let lists = self.measurement_nodes.as_ref().unwrap().2.clone();
+                        let nested = route.map(|(outer, _, item)| crate::templates::nested_key(outer, item["id"].as_str().unwrap_or_default(), id));
+                        let list_id = nested.as_deref().unwrap_or(id);
+                        let Some(data) = lists.get(list_id) else { return };
                         let plan = Cells::new(node, data, Viewport::Inline {
                             fill: node.ports.get("viewport") == Some(&Value::Bool(true)),
                             stick: node.ports.get("stick_to_bottom") == Some(&Value::Bool(true)),
@@ -1748,6 +1745,7 @@ impl SceneView {
                             });
                             for (index, (item_id, item, instance)) in plan.iter().enumerate() {
                                     let template = plan.template;
+                                    let first_event = events.len();
                                     if plan.flow == Flow::Wrap || widths.is_some() {
                                         let width = widths.as_ref().map_or_else(
                                             || intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0),
@@ -1760,7 +1758,7 @@ impl SceneView {
                                                 ui.set_width(width);
                                                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                                             }
-                                            self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
+                                            self.node(ui, template, instance, Some((list_id, node, item)), depth + 1, events);
                                         });
                                     } else {
                                         let top = ui.cursor().min;
@@ -1768,12 +1766,20 @@ impl SceneView {
                                             ui,
                                             template,
                                             instance,
-                                            Some((id, node, item)),
+                                            Some((list_id, node, item)),
                                             depth + 1,
                                             events,
                                         );
                                         if Some(item_id) == scroll_target.as_deref() {
                                             ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                                        }
+                                    }
+                                    if let Some(parent) = &data.parent {
+                                        for event in &mut events[first_event..] {
+                                            if event.body["node"] == list_id {
+                                                event.body["node"] = json!(id);
+                                            }
+                                            event.body["ancestors"] = parent.path();
                                         }
                                     }
                                     if let Some(c)=&mut capture {
@@ -4459,7 +4465,7 @@ mod scene_button_tests {
 
 fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
     depth < 128
-        && (node.family == "button"
+        && (matches!(node.family.as_str(), "button" | "list")
             || children(node)
                 .filter_map(|child| nodes.get(child))
                 .any(|child| has_button(child, nodes, depth + 1)))
@@ -4479,6 +4485,16 @@ fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
         body["item"] = item.clone();
     }
     body
+}
+
+fn instance_key(route: Option<(&str, &Node, &Value)>, id: &str) -> String {
+    match route {
+        None => id.to_owned(),
+        Some((list, _, item)) if list.starts_with('@') => {
+            crate::templates::nested_key(list, item["id"].as_str().unwrap_or_default(), id)
+        }
+        Some((_, _, item)) => format!("{}#{id}", item["id"].as_str().unwrap_or_default()),
+    }
 }
 
 fn route_event(

@@ -618,8 +618,21 @@ the earlier call so its late reply cannot restore stale state.
 
 Lists instantiate row templates with `$item`; legacy cells substitution runs
 after binding evaluation and never reinterprets bound results as substitution
-source. The host refuses nested lists and preflights templates before commit.
-(`engines/viu/src/templates.rs:38`, `engines/viu/src/templates.rs:102`.)
+source. A row can contain a list. Bind its `rows` to `"= $item.entries"` on
+the outer item. Its row template sees each entry as its own `$item`. IDs must
+be unique within each list, so two groups can both contain an entry called
+`open`. Nested events and layout rows include an `ancestors` array such as
+`[{"list":"groups","item":"today"}]`. Flat replies keep their existing shape.
+
+Both hosts check the whole revision before accepting it. Use at most 500
+items per list and 16,384 instantiated nodes across the revision. All rows
+share the evaluation deadline. Page long lists, flatten deeper hierarchies
+into the inner rows and use separate templates to avoid recursive references.
+
+In a horizontal list an explicit positive `grow` on the template root shares
+space between cells after gaps, fixed widths and minimum widths. Use `basis`
+for a starting width and `max_width` to cap growth. To keep a growing row at
+18 points high, set both `min_height` and `max_height` to 18.
 
 Event ports name a handler on the document's citizen. Interaction bodies are
 `{scene,node,kind,value?,item?}`; kinds include click, context, change and

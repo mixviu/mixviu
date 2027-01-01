@@ -964,7 +964,7 @@ impl<'a> Builder<'a> {
                 self.tree.set_node_context(created, Some(context)).ok()?;
                 created
             }
-            "list" => return self.list(id, node, style, &key, depth),
+            "list" => return self.list(id, node, style, Origin {source, key: &key}, depth),
             "text" => {
                 let mono = flag(node, "mono");
                 let bold = flag(node, "bold");
@@ -1067,14 +1067,20 @@ impl<'a> Builder<'a> {
         id: &str,
         node: &Node,
         mut style: Style,
-        key: &str,
+        origin: Origin<'_>,
         depth: usize,
     ) -> Option<NodeId> {
         let items = rows(node);
         if items.is_empty() && flag(node, "hidden_if_empty") {
             return None;
         }
-        let data = self.lists.get(id)?;
+        let Origin {source, key} = origin;
+        let nested = match source {
+            Source::Tree => None,
+            Source::Row {list, item} => Some(crate::templates::nested_key(list, item, id)),
+        };
+        let list_id = nested.as_deref().unwrap_or(id);
+        let data = self.lists.get(list_id)?;
         let plan = Cells::new(node, data, Viewport::Panel);
         let wrap = plan.flow == Flow::Wrap;
         let horizontal = plan.flow != Flow::Vertical;
@@ -1093,7 +1099,7 @@ impl<'a> Builder<'a> {
         let mut floors = 0.0;
         for (item_id, _, instance) in plan.iter() {
             let source = Source::Row {
-                list: id.to_owned(),
+                list: list_id.to_owned(),
                 item: item_id.to_owned(),
             };
             let inner = Parent {
@@ -1103,7 +1109,7 @@ impl<'a> Builder<'a> {
                     Axis::Vertical
                 },
             };
-            let row_key = format!("{key}#{item_id}");
+            let row_key = format!("{key}#{}", item_id.replace('%', "%25").replace('/', "%2F").replace('#', "%23"));
             let Some(content) = self.element(
                 Nodes::Row(instance),
                 template,
@@ -1240,7 +1246,7 @@ impl<'a> Builder<'a> {
                 Some(Meta {
                     key: format!("{key}/{id}"),
                     id: id.to_owned(),
-                    source: Source::Tree,
+                    source: source.clone(),
                     cell: false,
                     leaf: None,
                     gap,

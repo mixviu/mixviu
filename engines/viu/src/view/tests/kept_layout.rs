@@ -2,6 +2,59 @@
 use super::*;
 
 #[test]
+fn same_inner_id_routes_to_its_own_parent_in_both_hosts() {
+    let source = r#"---
+scene: 1
+name: nested
+citizen: test
+---
+```mix
+root: {widget:list, rows:[{id:a, entries:[{id:open,name:Alpha}]},{id:b, entries:[{id:open,name:Beta}]}], row:group, row_height:48, scroll:false}
+group: {widget:column, children:[actions], motion:false}
+actions: {widget:list, rows:"= $item.entries", row:tile, row_height:32, on_click:pick, scroll:false}
+tile: {widget:row, children:[caption], height:32, motion:false}
+caption: {widget:text, text:"= $item.name"}
+```
+"#;
+    for app in [false, true] {
+        let (mut panel, ctx) = settle(source);
+        let mut inline = viu::view::SceneView::new(source).unwrap();
+        let mut target = egui::Pos2::ZERO;
+        for frame in 0..5 {
+            let mut raw = egui::RawInput {time:Some(10. + frame as f64), ..Default::default()};
+            if frame >= 2 {raw.events.push(egui::Event::PointerMoved(target));}
+            if frame >= 3 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: target, pressed: frame == 3, button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                });
+            }
+            let mut events = Vec::new();
+            let out = ctx.run_ui(raw, |ui| {
+                if app {
+                    events.extend(inline.show(ui).into_iter().map(|event| event.body));
+                } else {
+                    let mut emitted = Vec::new();
+                    panel.show(ui, &mut emitted);
+                    events.extend(emitted.iter().filter_map(event_of).map(|(_,_,body)| body));
+                }
+            });
+            let (pos, galley) = painted(&out, "Beta");
+            target = pos + galley.size() / 2.;
+            assert!(target.y > painted(&out, "Alpha").0.y);
+            out.drop_without_applying_deltas();
+            assert_eq!(events.len(), usize::from(frame == 4), "app={app}");
+            if frame == 4 {
+                assert_eq!(events[0]["node"], "actions");
+                assert_eq!(events[0]["item"]["id"], "open");
+                assert_eq!(events[0]["item"]["name"], "Beta");
+                assert_eq!(events[0]["ancestors"], json!([{"list":"root","item":"b"}]));
+            }
+        }
+    }
+}
+
+#[test]
 fn horizontal_cells_share_gaps_caps_and_rounding_in_both_hosts() {
     for count in [3, 20, 30] {
         let items = (0..count).map(|i| {

@@ -111,7 +111,7 @@ fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
         Source::Tree => scene.content.tree.nodes.get(&placed.id),
         Source::Row { list, item } => {
             if placed.cell {
-                scene.content.tree.nodes.get(list)
+                scene.content.lists.get(list)?.owner(&scene.content.tree, &scene.content.lists)
             } else {
                 scene
                     .content
@@ -136,14 +136,17 @@ fn row_route(scene: &SceneUi, placed: &Placed, node: &Node, own: bool) -> Arc<Ro
     match &placed.source {
         Source::Tree => Arc::new(Route::new(tree, &placed.id, node)),
         Source::Row { list, item } => {
-            let list_node = tree.nodes.get(list).unwrap_or(node);
+            let lists = &scene.content.lists;
+            let data = &lists[list];
+            let list_node = data.owner(tree, lists).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
             let mut route = if own {
                 Route::new(tree, &placed.id, node)
             } else {
-                Route::new(tree, list, list_node)
+                Route::new(tree, &data.node, list_node)
             };
+            route.ancestors = data.parent.as_ref().map(|p| p.path());
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -208,6 +211,9 @@ fn routed(
     let mut body = json!({"scene":route.scene,"node":route.node,"kind":kind});
     if let Some(item) = &route.item {
         body["item"] = item.clone();
+    }
+    if let Some(path) = &route.ancestors {
+        body["ancestors"] = path.clone();
     }
     if pointer {
         body["activation"] = json!("pointer");

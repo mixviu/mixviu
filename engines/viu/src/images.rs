@@ -502,25 +502,21 @@ fn prepare_with(
         }
     }
     for (list, data) in lists {
-        if !drawn.contains(list) {
+        if !drawn.contains(data.parent.as_ref().map_or(list, |p| &p.list)) {
             continue;
         }
+        let Some(owner) = data.owner(tree, lists) else {continue};
         for (item, nodes) in &data.instances {
             let mut drawn = BTreeSet::new();
             visible(
                 &|id| nodes.get(id),
-                crate::templates::text(&tree.nodes[list], "row"),
+                crate::templates::text(owner, "row"),
                 &mut drawn,
                 None,
             );
-            let app = tree
-                .nodes
-                .get(list)
-                .and_then(|node| {
-                    crate::templates::rows(node)
+            let app = crate::templates::rows(owner)
                         .iter()
                         .find(|row| row["id"].as_str() == Some(item.as_str()))
-                })
                 .and_then(|row| row["app_id"].as_str().or_else(|| row["id"].as_str()));
             for (id, node) in nodes {
                 if drawn.contains(id) {

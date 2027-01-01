@@ -2,6 +2,43 @@
 use super::*;
 
 #[test]
+fn nested_readback_orders_reused_ids_by_current_parent_and_drops_exits() {
+    let source = r#"---
+scene: 1
+name: nested
+citizen: test
+---
+```mix
+root: {widget:list, rows:"= $model.groups", row:group, scroll:false}
+group: {widget:column, children:[actions]}
+actions: {widget:list, rows:"= $item.entries", row:tile, scroll:false}
+tile: {widget:row, children:[caption], height:30}
+caption: {widget:text, text:"= $item.name"}
+```
+"#;
+    let model = |ids: &[&str]| {
+        json!({"groups":ids.iter().map(|id| json!({"id":id,"entries":[{"id":"open","name":id}]})).collect::<Vec<_>>()})
+    };
+    let ctx = egui::Context::default();
+    let mut view = SceneView::with_model(source, model(&["a","b"])).unwrap();
+    for ids in [vec!["a","b"],vec!["b","a"],vec!["b"]] {
+        view.apply_model(model(&ids)).unwrap();
+        for _ in 0..3 {
+            view.request_scene_layout();
+            ctx.run_ui(Default::default(), |ui| {view.show(ui);}).drop_without_applying_deltas();
+        }
+        let (_,_,geometry) = view.take_scene_layout().unwrap();
+        let (_,rows) = geometry.reply(egui::emath::TSTransform::IDENTITY,None);
+        assert_eq!(rows["actions"].as_array().unwrap().len(), ids.len());
+        for (i,id) in ids.iter().enumerate() {
+            assert!(rows["root"][i].get("ancestors").is_none());
+            assert_eq!(rows["actions"][i]["item"],"open");
+            assert_eq!(rows["actions"][i]["ancestors"],json!([{"list":"root","item":id}]));
+        }
+    }
+}
+
+#[test]
 fn focus_and_accessible_name_follow_the_item_and_release_never_selects_a_replacement() {
     let source = r#"---
 scene: 1
