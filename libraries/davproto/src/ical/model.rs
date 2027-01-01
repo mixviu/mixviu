@@ -764,21 +764,24 @@ fn edit_fields(
                     }
                 }
                 "contacts" | "links" | "relatedTo" => {
+                    let saved_contacts: HashSet<_> = component.into_iter()
+                        .flat_map(|component| &component.properties)
+                        .filter(|p| key == "contacts" && p.name == "CONTACT")
+                        .map(|p| unescape_text(&p.value)).collect();
                     for entry in value
                         .as_array()
                         .context("expected calendar property list")?
                     {
-                        let entry = token(entry)?;
+                        let entry = entry.as_str().context("expected calendar string")?;
                         ensure!(!entry.is_empty(), "empty calendar property");
                         if key == "contacts" {
                             ensure!(
-                                contact_address(entry).is_some() || component.is_some_and(|component| {
-                                    component.properties.iter().any(|p| p.name == "CONTACT" && unescape_text(&p.value) == entry)
-                                }),
+                                contact_address(entry).is_some() || saved_contacts.contains(entry),
                                 "expected a contact address"
                             );
                         }
                         if key == "links" {
+                            ensure!(!entry.contains(['\r', '\n', '\0']), "invalid calendar URI");
                             lines.push(format!("LINK;VALUE=URI:{entry}"));
                         } else {
                             lines.push(format!("{property}:{}", esc_text(entry)));
