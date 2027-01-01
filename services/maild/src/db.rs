@@ -121,8 +121,10 @@ pub struct Db {
     pub migration: Arc<tokio::sync::Semaphore>,
     pub conn: Arc<Mutex<Connection>>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
+    pub(crate) inline_ids: Arc<Mutex<BTreeSet<i64>>>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
+    pub(crate) from_line: crate::from_line::Policy,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -150,8 +152,10 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             queue_wake: Default::default(),
+            inline_ids: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
+            from_line: Default::default(),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -192,6 +196,21 @@ impl Db {
                          WHERE id IN (SELECT id FROM scheduled_submissions);",
                     )?;
                 }
+                let has_key: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_submissions') WHERE name='submission_key')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_key {
+                    tx.execute_batch(
+                        "ALTER TABLE email_submissions ADD COLUMN submission_key TEXT;
+                         ALTER TABLE email_submissions ADD COLUMN payload_hash TEXT;",
+                    )?;
+                }
+                tx.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_submission_key
+                     ON email_submissions(account_id,submission_key) WHERE submission_key IS NOT NULL",
+                )?;
                 tx.commit()?;
             }
             // : smtp_queue.blob_hash column for CAS BlobHash
@@ -436,8 +455,7 @@ impl Db {
     /// Distinct lowercased FQDNs appearing in the `accounts.email`
     /// column. Used by the Umbrella Phase 2 startup reconciliation
     /// diagnostic (`maild.domains` rows vs. account-bearing domains).
-    /// Diagnostic-only — the daemon never auto-creates or auto-deletes
-    /// substrate rows from this set.
+    /// Also used for immediate submission From checks.
     ///
     /// The `instr` / `substr` split is SQLite-portable; lower() matches
     /// the substrate's lowercase-key invariant so set-difference works.
@@ -837,6 +855,8 @@ CREATE TABLE IF NOT EXISTS email_submissions (
     email_id        TEXT NOT NULL,
     identity_id     TEXT,
     authenticated   INTEGER NOT NULL DEFAULT 0,
+    submission_key  TEXT,
+    payload_hash    TEXT,
     envelope_from   TEXT NOT NULL,
     envelope_to     TEXT NOT NULL DEFAULT '[]',
     send_at         TEXT NOT NULL DEFAULT (datetime('now')),

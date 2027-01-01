@@ -7,6 +7,8 @@ use crate::mailstore::{ListOpts, MailboxRole};
 use crate::runtime::{BuiltMaild, RuntimeOpts, build_runtime};
 use std::time::Duration;
 
+mod send_once;
+
 const MESSAGE: &[u8] = b"From: alice@example.com\r\nTo: bob@example.com\r\nBcc: hidden@example.net\r\nResent-Bcc: hidden@example.net\r\nSubject: original\r\nMessage-ID: <held@example.com>\r\n\r\nOriginal body.\r\n";
 
 fn config(dir: &tempfile::TempDir) -> crate::config::Config {
@@ -54,19 +56,21 @@ pub(super) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
 }
 
 pub(super) fn draft(state: &AppState) -> ItemId {
+    draft_of(state, MESSAGE)
+}
+
+fn draft_of(state: &AppState, data: &[u8]) -> ItemId {
     let store = &state.mailstore;
     let drafts = store
         .mailbox_by_role(1, MailboxRole::Drafts)
         .unwrap()
         .unwrap();
-    let message = mail_parser::MessageParser::default()
-        .parse(MESSAGE)
-        .unwrap();
+    let message = mail_parser::MessageParser::default().parse(data).unwrap();
     store
         .create_email(
             1,
             drafts,
-            store.put_blob(MESSAGE).unwrap(),
+            store.put_blob(data).unwrap(),
             crate::jmap::email::build_envelope(&message),
             &[],
             mds::Flags(0),
