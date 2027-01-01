@@ -1,6 +1,222 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+const INNER: &str = r#"---
+scene: 1
+name: nested
+citizen: test
+---
+```mix
+root: {widget:list, rows:[{id:group,name:Group}], row:group, row_height:100, scroll:false}
+group: {widget:column, children:[actions], motion:false}
+actions: {widget:list, rows:[{id:a,name:Alpha},{id:b,name:Beta}], row:tile, row_height:32, gap:16, scroll:false, on_click:pick, on_context:menu}
+tile: {widget:row, children:[caption], height:32, motion:false}
+caption: {widget:text, text:"= $item.name"}
+```
+"#;
+
+#[test]
+fn inner_hover_leave_and_enter_keep_the_item_path() {
+    for (action, owner) in [("", "actions"), (", on_click:pick", "tile")] {
+        // Give Tab exactly one action per item.
+        let source = if owner == "tile" {
+            INNER.replace(", on_click:pick", "")
+        } else {
+            INNER.to_owned()
+        };
+        let source = source.replace(
+            "height:32, motion:false",
+            &format!("height:32, motion:false, on_hover:over, on_leave:away{action}"),
+        );
+        for app in [false, true] {
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            frame(vec![]).0.drop_without_applying_deltas();
+            let (out, _) = frame(vec![]);
+            let pos = label_centre(&out, "Alpha");
+            out.drop_without_applying_deltas();
+            let key = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            for (input, command, kind) in [
+                (vec![egui::Event::PointerMoved(pos)], "over", "hover"),
+                (
+                    vec![egui::Event::PointerMoved(egui::pos2(260., 200.))],
+                    "away",
+                    "leave",
+                ),
+                (vec![key(egui::Key::Tab)], "", ""),
+                (vec![], "", ""),
+                (vec![key(egui::Key::Enter)], "pick", "click"),
+            ] {
+                let (out, events) = frame(input);
+                out.drop_without_applying_deltas();
+                if command.is_empty() {
+                    assert!(events.is_empty());
+                    continue;
+                }
+                assert_eq!(
+                    events,
+                    [(
+                        command.to_owned(),
+                        json!({
+                            "scene":"nested","node":owner,"kind":kind,"item":{"id":"a","name":"Alpha"},
+                            "ancestors":[{"list":"root","item":"group"}]
+                        })
+                    )],
+                    "app={app} owner={owner} kind={kind}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inner_fields_and_toggles_are_refused_before_either_host() {
+    for field in [
+        "widget:field, value:\"x\"",
+        "widget:toggle, label:X, value:false",
+    ] {
+        let source = INNER.replace("widget:text, text:\"= $item.name\"", field);
+        let errors = scene::resolve(&scene::parse(&source).unwrap())
+            .err()
+            .unwrap();
+        assert!(
+            errors.iter().any(|e| e.code == "invalid-template"),
+            "{errors:?}"
+        );
+        assert!(viu::view::SceneView::new(&source).is_err());
+    }
+}
+
+#[test]
+fn inner_gap_context_keeps_the_flat_outer_item() {
+    for app in [false, true] {
+        let events = secondary_at(INNER, app, Some(egui::pos2(12., 40.)));
+        assert_eq!(
+            events,
+            [(
+                "menu".to_owned(),
+                json!({
+                    "scene":"nested","node":"actions","kind":"context","item":{"id":"group","name":"Group"}
+                })
+            )],
+            "app={app}"
+        );
+    }
+}
+
+#[test]
+fn transformed_button_beats_its_clickable_parent() {
+    for transform in ["offset:[24,0], motion:false", "enter:up"] {
+        let source = format!(
+            r#"---
+scene: 1
+name: motion
+citizen: test
+---
+```mix
+root: {{widget:row, children:[child], height:80, on_click:card}}
+child: {{widget:button, label:Open, width:144, height:40, on_click:open, {transform}}}
+```
+"#
+        );
+        for app in [false, true] {
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            frame(vec![]).0.drop_without_applying_deltas();
+            let (out, _) = frame(vec![]);
+            let pos = label_centre(&out, "Open");
+            out.drop_without_applying_deltas();
+            let mut events = Vec::new();
+            for event in [
+                egui::Event::PointerMoved(pos),
+                primary(pos, true),
+                primary(pos, false),
+            ] {
+                let (out, emitted) = frame(vec![event]);
+                out.drop_without_applying_deltas();
+                let layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+                assert!(
+                    layers.iter().any(|&id| ctx
+                        .layer_transform_to_global(id)
+                        .is_some_and(|t| t.translation != egui::Vec2::ZERO)),
+                    "app={app} {transform} {layers:?}"
+                );
+                events.extend(emitted);
+            }
+            assert_eq!(
+                events,
+                [(
+                    "open".to_owned(),
+                    json!({"scene":"motion","node":"child","kind":"click"})
+                )],
+                "app={app} {transform}"
+            );
+        }
+    }
+}
+
+#[test]
+fn crowded_fixed_cells_keep_their_width_in_both_hosts() {
+    for template in [
+        r#"tile: {widget:row, children:[], min_width:"= $item.w", max_width:"= $item.w", min_height:32, grow:"= $item.g", motion:false}"#,
+        r#"tile: {widget:row, children:[action], min_width:80, grow:"= $item.g", motion:false}
+action: {widget:button, label:OK, width:"= $item.w"}"#,
+    ] {
+        for grow in [0, 1] {
+            let source = format!(
+                r#"---
+scene: 1
+name: crowded
+citizen: test
+---
+```mix
+root: {{widget:list, flow:horizontal, row_height:32, gap:4, row:tile, rows:[{{id:a,w:240,g:0}},{{id:b,w:240,g:0}},{{id:c,w:80,g:{grow}}}]}}
+{template}
+```
+"#
+            );
+            let (panel, _) = settle(&source);
+            let mut inline = viu::view::SceneView::new(&source).unwrap();
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400., 240.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        inline.show(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            for (item, left, width) in [("a", 0., 240.), ("b", 244., 240.), ("c", 488., 80.)] {
+                let cell = panel.layout.instances["root"][item];
+                let app = inline.geometry[&format!("{item}#tile")];
+                assert_eq!(
+                    (cell.left(), cell.width()),
+                    (left, width),
+                    "panel {template} grow={grow} {item}, app={app:?}"
+                );
+                assert_eq!(
+                    (app.left(), app.width()),
+                    (left, width),
+                    "app {template} grow={grow} {item}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn shared_children_and_children_on_a_label_fail_before_either_host() {
     let shared = CARD.replace("children:[label]", "children:[title]");
