@@ -34,12 +34,13 @@ use egui::{
 };
 use std::{borrow::Cow, sync::Arc};
 
-fn title_size(galley: &Galley, metrics: crate::chrome::Metrics) -> Vec2 {
+/// Allocation of a menu title with the given line size.
+pub fn title_size(text: Vec2, metrics: crate::chrome::Metrics) -> Vec2 {
     vec2(
-        galley.size().x + 2.0 * metrics.menu_title_padding.x,
+        text.x + 2.0 * metrics.menu_title_padding.x,
         metrics
             .menu_title_height
-            .max(galley.size().y.ceil())
+            .max(text.y.ceil())
             .min(metrics.title_bar_height),
     )
 }
@@ -1820,7 +1821,7 @@ fn render_picked(
                 Chrome::menu_font(ui.style()),
                 Color32::PLACEHOLDER,
             );
-            let size = title_size(&galley, chrome.metrics);
+            let size = title_size(galley.size(), chrome.metrics);
             let (rect, response) =
                 ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
@@ -1852,7 +1853,7 @@ fn render_picked(
                 Chrome::menu_font(ui.style()),
                 chrome.palette.text_dim,
             );
-            let size = title_size(&galley, chrome.metrics);
+            let size = title_size(galley.size(), chrome.metrics);
             let (rect, response) =
                 ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
@@ -2124,7 +2125,7 @@ fn render_picked(
         let galley =
             ui.painter()
                 .layout_no_wrap(menu.title.clone(), font.clone(), Color32::PLACEHOLDER);
-        let size = title_size(&galley, metrics);
+        let size = title_size(galley.size(), metrics);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));

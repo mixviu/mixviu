@@ -547,10 +547,7 @@ impl Capture {
         if kind == "menubar" && items.is_empty() {
             let metrics = toolkit::chrome::Chrome::of(ui.ctx()).metrics;
             for (name, (r, _, _)) in self.menu.iter().zip(&paint.texts) {
-                let size = egui::vec2(
-                    r.width() + 2.0 * metrics.menu_title_padding.x,
-                    metrics.menu_title_height,
-                );
+                let size = toolkit::menu::title_size(r.size(), metrics);
                 items.push(Part::new(name, Rect::from_center_size(r.center(), size)));
             }
             for &r in &paint.icons {
