@@ -300,6 +300,48 @@ mod focus_ring_tests {
     use super::*;
 
     #[test]
+    fn filtered_sidebar_outline_scrolls_at_the_pane_edge() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let rows: Vec<_> = (0..60)
+            .map(|i| json!({"key":i.to_string(),"cells":["Item"]}))
+            .collect();
+        let value = json!({"key":"items","rows":rows,"columns":[{"id":"name","label":""}]});
+        for saved in [true, false] {
+            let mut widget = Widget::new("items", "tree-table", "", json!({}));
+            widget.properties = json!({"style":"outline"});
+            if saved {
+                widget.properties["saved_scroll"] = json!("items");
+            }
+            let mut edge = 0.;
+            for pass in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 260.))),
+                        time: Some(f64::from(pass) + if saved { 0. } else { 4. }),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        edge = ui.available_rect_before_wrap().right();
+                        crate::settings_browser::sidebar_section(ui, "items", false, Some("Items"), |ui| {
+                            ui.label("Filter");
+                            draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                if pass == 3 {
+                    let right = output.shapes.iter().filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.rect.height() > r.rect.width() && r.rect.width() > 0. => Some(r.rect.right()),
+                        _ => None,
+                    }).fold(0.0, f32::max);
+                    assert!((edge - right).abs() <= 0.5, "saved {saved} edge {edge} bar {right}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gold_renderer_samples_with_one_font_per_cell() {
         let ctx = egui::Context::default();
         crate::appearance::install(&ctx);

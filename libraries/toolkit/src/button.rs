@@ -1304,6 +1304,23 @@ mod tests {
     }
 
     #[test]
+    fn labelled_pane_actions_use_the_push_button_font() {
+        for text_scale in [1., 1.5] {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            ctx.run_ui(Default::default(), |ui| {
+                let (label, _, _, _) = Link::layout(ui, "Save", true);
+                assert_eq!(label.job.sections[0].format.font_id, label_font(&ctx));
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn scene_controls_paint_wells_and_only_high_contrast_outlines() {
         for contrast in design::Contrast::ALL {
             let ctx = styled(design::DesignContext {
