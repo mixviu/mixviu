@@ -25,17 +25,13 @@ pub(super) struct Return {
 #[derive(Debug, Default)]
 struct Loss {
     parent: Option<(SurfaceId, u64)>,
+    // Retain the outgoing role generation through a delayed latch release.
+    released_latch: Option<u64>,
 }
 
-impl Loss {
-    fn of(comp: &CompState, id: SurfaceId) -> Self {
-        let parent = comp.registry.placement_chain(id).get(1).and_then(|&id| {
-            comp.registry
-                .get(id)
-                .map(|record| (id, record.generation()))
-        });
-        Self { parent }
-    }
+fn parent_of(comp: &CompState, id: SurfaceId) -> Option<(SurfaceId, u64)> {
+    let parent = *comp.registry.placement_chain(id).get(1)?;
+    Some((parent, comp.registry.get(parent)?.generation()))
 }
 
 impl CompState {
@@ -50,6 +46,16 @@ impl CompState {
         }
     }
 
+    // Workspace and visibility changes need not unmap the surface. Check
+    // the lender before arbitration, including a give-back in the same pass.
+    fn notice_hidden_lender(&mut self) {
+        if let Some(id) = self.focus_return.lender
+            && !shown(self, id)
+        {
+            self.losing_window(id);
+        }
+    }
+
     pub(super) fn losing_window(&mut self, id: SurfaceId) {
         let Some(record) = self.registry.get(id) else {
             return;
@@ -61,7 +67,8 @@ impl CompState {
         }
         self.focus_return.lender = None;
         self.focus_return.panel_return = None;
-        self.focus_return.pending = Some(Loss::of(self, id));
+        let parent = parent_of(self, id);
+        self.focus_return.pending.get_or_insert_default().parent = parent;
         if self.focused == Some(id) {
             self.focused = None;
             let _ = self.registry.set_focused(id, false);
@@ -102,9 +109,15 @@ pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
     let Some((id, root)) = root_of(comp, surface) else {
         return false;
     };
+    let released = comp
+        .focus_return
+        .pending
+        .as_ref()
+        .and_then(|loss| loss.released_latch);
     shown(comp, id)
         || comp.registry.get(id).is_some_and(|r| {
             r.role() == SurfaceRole::Layer
+                && released != Some(r.generation())
                 && r.mapped()
                 && !super::panels::concealed(&root)
                 && with_states(&root, |states| {
@@ -136,22 +149,37 @@ fn under_pointer(lp: &Loop) -> Option<SurfaceId> {
 }
 
 #[derive(Debug)]
-struct Pick(Option<(Window, WlSurface)>);
+struct Pick(Option<(Window, WlSurface, u64)>);
 
 impl Pick {
     fn surface(&self) -> Option<WlSurface> {
-        self.0.as_ref().map(|(_, surface)| surface.clone())
+        self.0.as_ref().map(|(_, surface, _)| surface.clone())
     }
 
     fn confirm(self, lp: &mut Loop) {
         let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
             return;
         };
-        if keyboard.current_focus() == self.surface() {
-            lp.inner
-                .set_activated_exclusive(self.0.as_ref().map(|(window, _)| window));
-            lp.inner.comp.focus_return.pending = None;
+        if keyboard.current_focus() != self.surface() {
+            return;
         }
+        // A panel's pick can span a dispatch. Role generations are unique
+        // across surfaces, including a replacement on the same wl_surface.
+        let comp = &lp.inner.comp;
+        if let Some((_, surface, generation)) = &self.0
+            && !comp.id_for_surface(surface).is_some_and(|id| {
+                shown(comp, id)
+                    && comp
+                        .registry
+                        .get(id)
+                        .is_some_and(|r| r.generation() == *generation)
+            })
+        {
+            return;
+        }
+        lp.inner
+            .set_activated_exclusive(self.0.as_ref().map(|(window, _, _)| window));
+        lp.inner.comp.focus_return.pending = None;
     }
 }
 
@@ -180,16 +208,19 @@ fn pick(lp: &Loop) -> Pick {
             if !shown(comp, id) {
                 return None;
             }
-            let handle = comp.registry.get(id)?.handle();
-            let window = super::window_for_handle(comp, spaces.iter().copied(), handle)?;
+            let record = comp.registry.get(id)?;
+            let window = super::window_for_handle(comp, spaces.iter().copied(), record.handle())?;
             let surface = protocols::window::ident::surface(&window)?;
-            surface.is_alive().then_some((window, surface))
+            surface
+                .is_alive()
+                .then_some((window, surface, record.generation()))
         });
     Pick(target)
 }
 
 /// A panel installs the returned focus itself. Confirm it on the next pass.
 pub(super) fn panel_return(lp: &mut Loop) -> Option<WlSurface> {
+    lp.inner.comp.notice_hidden_lender();
     let target = pick(lp);
     let surface = target.surface();
     lp.inner.comp.focus_return.panel_return = Some(target);
@@ -200,8 +231,9 @@ pub(super) fn panel_return(lp: &mut Loop) -> Option<WlSurface> {
 /// Prefer an existing loss, whose parent was saved before teardown.
 pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
     let comp = &mut lp.inner.comp;
+    comp.notice_hidden_lender();
     if comp.focus_return.pending.is_none() {
-        let loss = prior
+        let parent = prior
             .as_ref()
             .and_then(|surface| root_of(comp, surface))
             .filter(|(id, _)| {
@@ -209,10 +241,21 @@ pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
                     .get(*id)
                     .is_some_and(|r| r.role().managed_toplevel())
             })
-            .map(|(id, _)| Loss::of(comp, id));
-        comp.focus_return.pending = Some(loss.unwrap_or_default());
+            .and_then(|(id, _)| parent_of(comp, id));
+        comp.focus_return.pending = Some(Loss {
+            parent,
+            released_latch: None,
+        });
     }
     if guarded(lp) {
+        // latch::service still names the outgoing layer until we return.
+        let comp = &mut lp.inner.comp;
+        if let Some(id) = comp.latch.layer
+            && let Some(layer) = comp.registry.get(id)
+            && let Some(loss) = &mut comp.focus_return.pending
+        {
+            loss.released_latch = Some(layer.generation());
+        }
         return;
     }
     install(lp);
@@ -241,6 +284,7 @@ pub(super) fn service(lp: &mut Loop) {
     if let Some(target) = lp.inner.comp.focus_return.panel_return.take() {
         target.confirm(lp);
     }
+    lp.inner.comp.notice_hidden_lender();
     if lp.inner.comp.focus_return.pending.is_none()
         || super::session_lock::active(lp)
         || super::latch::active(lp)
