@@ -23,7 +23,7 @@ use mds::{Mds, Tags};
 use super::SmtpState;
 use crate::bus::verdict::{self, VerdictEvent};
 use crate::db;
-use crate::mailstore::{MailStore, MailboxRole};
+use crate::mailstore::{MailStore, MailboxRole, VerificationMethod, VerifiedFrom};
 
 /// How the SMTP session authenticated the message's sender.
 ///
@@ -1118,22 +1118,84 @@ fn vacation_sender_verified(verify_result: &VerifyResult, mail_from: &str) -> bo
 /// pass or sender-provided header. DKIM uses strict (exact-domain) alignment;
 /// this avoids depending on the known DMARC/organisational-domain defects.
 pub(crate) fn reply_sender_verified(verify: &VerifyResult, from: &str) -> bool {
-    let Some(domain) = from.rsplit_once('@').and_then(|(_, d)| spf_domain(d)) else {
-        return false;
-    };
+    strict_verification(verify, from, |_| true).is_some()
+}
+
+fn strict_verification(
+    verify: &VerifyResult,
+    from: &str,
+    covers_headers: impl Fn(&maild_auth::DkimSignatureResult) -> bool,
+) -> Option<VerificationMethod> {
+    let domain = spf_domain(from.rsplit_once('@')?.1)?;
+    if verify.dkim.overall == DkimOutcome::Pass
+        && verify.dkim.signatures.iter().any(|signature| {
+            signature.result == maild_auth::DkimSignatureOutcome::Pass
+                && spf_domain(&signature.d).as_ref() == Some(&domain)
+                && covers_headers(signature)
+        })
+    {
+        return Some(VerificationMethod::Dkim);
+    }
     if let SpfCheck::MailFrom {
         result: SpfResult::Pass,
         domain: spf,
     } = &verify.spf
         && spf_domain(spf).as_ref() == Some(&domain)
     {
-        return true;
+        return Some(VerificationMethod::Spf);
     }
-    verify.dkim.overall == DkimOutcome::Pass
-        && verify.dkim.signatures.iter().any(|signature| {
-            signature.result == maild_auth::DkimSignatureOutcome::Pass
-                && spf_domain(&signature.d).as_ref() == Some(&domain)
+    None
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LocalSubmitter<'a> {
+    pub email: &'a str,
+    pub aliases: &'a Arc<::props::Runtime>,
+}
+
+/// Only the authenticated submitter or the original MX verification can
+/// establish provenance. Re-evaluate it on each local Sieve redirect.
+pub(crate) async fn verified_from(
+    data: &[u8],
+    routing: Option<&crate::sieve::delivery::Routing<'_>>,
+    submitter: Option<LocalSubmitter<'_>>,
+) -> Option<VerifiedFrom> {
+    let message = MessageParser::default().parse_headers(data)?;
+    let address = canonical_single_from(&message)?;
+    let local = match routing {
+        Some(route) => match route.ingress {
+            IngressAuth::ExternalUnverified => {
+                let how = external_method(route.verify, &address, &message)?;
+                return Some(VerifiedFrom { address, how });
+            }
+            IngressAuth::LocalAuth { email, .. } => LocalSubmitter {
+                email,
+                aliases: &route.state.aliases_runtime,
+            },
+        },
+        None => submitter?,
+    };
+    crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
+        .await
+        .then_some(VerifiedFrom {
+            address,
+            how: VerificationMethod::Local,
         })
+}
+
+fn external_method(
+    verify: &VerifyResult,
+    address: &str,
+    message: &mail_parser::Message<'_>,
+) -> Option<VerificationMethod> {
+    strict_verification(verify, address, |signature| {
+        // Each h= occurrence covers one field, from the bottom up. Require
+        // absent fields too, so an unsigned recipient cannot be added later.
+        ["From", "To", "Cc"].into_iter().all(|name| {
+            signature.signed_headers.iter().filter(|h| h.eq_ignore_ascii_case(name)).count()
+                >= message.header_values(name).count().max(1)
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1338,6 +1400,7 @@ mod doorway_tests {
         assert!(!reply_sender_verified(&verify, from));
         verify.dkim.overall = DkimOutcome::Pass;
         verify.dkim.signatures = vec![maild_auth::DkimSignatureResult {
+            signed_headers: vec![],
             d: "attacker.example".into(),
             s: "test".into(),
             result: maild_auth::DkimSignatureOutcome::Pass,

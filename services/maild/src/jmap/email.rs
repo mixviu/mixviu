@@ -26,6 +26,8 @@ use crate::mailstore::{
     SqliteMailStore,
 };
 
+const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
+
 /// Project [`EmailRecord`] onto the JMAP `Email/get` wire shape (RFC
 /// 8621 §4.1).
 ///
@@ -134,6 +136,7 @@ fn record_to_jmap(r: &EmailRecord) -> serde_json::Value {
         "hasAttachment": false,
         "spamScore": serde_json::Value::Null,
         "spamVerdict": serde_json::Value::Null,
+        (VERIFIED_FROM): r.verified_from,
     })
 }
 
@@ -645,6 +648,7 @@ pub async fn get(
                         | "date"
                         | "spamScore"
                         | "spamVerdict"
+                        | VERIFIED_FROM
                 ) {
                     return Err(JmapMethodError {
                         error_type: "invalidArguments".into(),
@@ -1756,6 +1760,10 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
+            if entry.get(VERIFIED_FROM).is_some() {
+                not_created.insert(client_id.clone(), classify_create_error(&invalid_property(VERIFIED_FROM)));
+                continue;
+            }
             if entry.get(super::chat::PROPERTY).is_some() {
                 match super::chat::create(db, mailstore, domains_runtime, account_id, entry).await {
                     Ok(line) => {
@@ -1790,6 +1798,16 @@ pub async fn set(
     // ---- update ----
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
+            if patch.as_object().is_some_and(|obj| obj.keys().any(|key| {
+                let path = key.replace("~1", "/");
+                path.strip_prefix(VERIFIED_FROM).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })) {
+                not_updated.insert(id_str.clone(), SetError {
+                    error_type: "invalidProperties".into(),
+                    description: Some(format!("{VERIFIED_FROM} is set by the server")),
+                });
+                continue;
+            }
             let Ok(item_uuid) = id_str.parse::<Uuid>() else {
                 not_updated.insert(
                     id_str.clone(),
@@ -3167,6 +3185,10 @@ pub async fn import(
     let mut created = serde_json::Map::new();
     let mut not_created = serde_json::Map::new();
     for (creation_id, entry) in emails {
+        if entry.get(VERIFIED_FROM).is_some() {
+            not_created.insert(creation_id.clone(), classify_create_error(&invalid_property(VERIFIED_FROM)));
+            continue;
+        }
         let result = create_from_blob(db, mailstore, account_id, entry, true).await;
         match result {
             Ok(id) => {
@@ -3881,6 +3903,7 @@ mod tests {
 
     fn sample_record() -> EmailRecord {
         EmailRecord {
+            verified_from: None,
             id: ItemId(Uuid::nil()),
             blob_hash: BlobHash([0u8; 32]),
             size_bytes: 1234,

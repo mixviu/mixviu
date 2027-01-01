@@ -308,9 +308,13 @@ async fn create_submission(
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 local_outcomes.entry(account.id)
             {
-                let result =
-                    queue::deliver_local(db, mailstore, account.id, blob_hash, &from_addr, &addr)
-                        .await;
+                let submitter = crate::smtp::inbound::LocalSubmitter {
+                    email: &authed_email,
+                    aliases: aliases_runtime,
+                };
+                let result = queue::deliver_local(
+                    db, mailstore, account.id, blob_hash, &from_addr, &addr, Some(submitter),
+                ).await;
                 entry.insert((result, None));
             }
             local_receipts.push((addr.clone(), account));

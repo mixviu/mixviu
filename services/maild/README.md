@@ -204,6 +204,16 @@ counts in the account's share, also when it has been deleted.
 
 ## Ingress authentication
 
+Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`
+property by default or by name. It is null unless maild verified the single
+From address at delivery. Otherwise it contains the lower-case `address`
+and `how`. For `local`, the submitting account may send as that address.
+For outside mail, **verification proves the domain, not the person**.
+The exact From domain must pass DKIM with From, To and Cc named in the
+signature (even when Cc is absent), or pass MAIL FROM SPF. DKIM takes
+precedence. Copies and moves within the account retain the result.
+Uploads, imports, APPEND and older messages have no result.
+
 SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
 configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
 and iprev results. Both remove sender-supplied Authentication-Results claiming

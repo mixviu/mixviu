@@ -333,6 +333,7 @@ async fn local_retry_after_filing_is_idempotent_even_after_recipient_deletes_cop
             "alice@example.com",
             "bob@example.com",
             key,
+            None,
         )
     };
     deliver().await.unwrap();
@@ -364,6 +365,7 @@ async fn local_retry_tracks_mailboxes_after_sieve_filing_order_changes() {
             "alice@example.com",
             "bob@example.com",
             key,
+            None,
         )
     };
     put(

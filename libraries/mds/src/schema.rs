@@ -34,6 +34,7 @@ const DATA_V1_6_SQL: &str = include_str!("schema/v1_6.sql");
 const DATA_V1_7_SQL: &str = include_str!("schema/v1_7.sql");
 const DATA_V1_8_SQL: &str = include_str!("schema/v1_8.sql");
 const DATA_V1_9_SQL: &str = include_str!("schema/v1_9.sql");
+const DATA_V1_10_SQL: &str = include_str!("schema/v1_10.sql");
 const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 
 /// Latest per-set `data.sqlite` schema version.
@@ -64,7 +65,8 @@ const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 ///   v10 — v1.9 (mail_retrain_outbox.created_us: microsecond enqueue
 ///        instant so maild can supersede only the queued rows OLDER than
 ///        an inline training event; NULL on pre-existing rows).
-const DATA_LATEST: u32 = 10;
+///   v11 — v1.10 (nullable mail_envelopes.verified_from).
+pub(crate) const DATA_LATEST: u32 = 11;
 const BLOBS_LATEST: u32 = 1;
 
 pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
@@ -85,6 +87,7 @@ pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
             8 => Some(DATA_V1_7_SQL),
             9 => Some(DATA_V1_8_SQL),
             10 => Some(DATA_V1_9_SQL),
+            11 => Some(DATA_V1_10_SQL),
             _ => None,
         },
     )
@@ -1090,7 +1093,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, DATA_LATEST);
         let old: Option<i64> = conn
             .query_row(
                 "SELECT created_us FROM mail_retrain_outbox WHERE stamp_id = 's1';",
