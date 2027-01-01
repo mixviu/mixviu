@@ -177,12 +177,22 @@ impl Db {
             calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
-            // Older rows do not carry reliable sign-in provenance.
-            if let Err(error) = conn.execute(
-                "ALTER TABLE email_submissions ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0",
-                [],
-            ) && !error.to_string().contains("duplicate column name") {
-                return Err(error.into());
+            {
+                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let has_authenticated: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_submissions') WHERE name='authenticated')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_authenticated {
+                    // Only signed-in JMAP clients can schedule a submission.
+                    tx.execute_batch(
+                        "ALTER TABLE email_submissions ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0;
+                         UPDATE email_submissions SET authenticated=1
+                         WHERE id IN (SELECT id FROM scheduled_submissions);",
+                    )?;
+                }
+                tx.commit()?;
             }
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -953,6 +963,45 @@ CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account
 
 #[cfg(test)]
 mod queue_migration_tests {
+    #[tokio::test]
+    async fn older_scheduled_submissions_keep_sign_in_provenance() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(super::SCHEMA)?;
+            conn.execute_batch(
+                "ALTER TABLE email_submissions DROP COLUMN authenticated;
+                 INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.org','hash');
+                 INSERT INTO email_submissions(id,account_id,email_id,envelope_from)
+                 VALUES('held',1,'m1','alice@example.org'),('plain',1,'m2','alice@example.org');
+                 INSERT INTO scheduled_submissions(id,account_id,due_ms,filing,parameters,thread_id)
+                 VALUES('held',1,0,'{}','{}','t1');",
+            )?;
+        }
+        let authenticated = |id: &str| {
+            db.conn.lock().unwrap().query_row(
+                "SELECT authenticated FROM email_submissions WHERE id=?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+        };
+        db.migrate().await?;
+        assert!(authenticated("held")?);
+        assert!(!authenticated("plain")?);
+        db.conn.lock().unwrap().execute(
+            "UPDATE email_submissions SET authenticated=0 WHERE id='held'",
+            [],
+        )?;
+        db.migrate().await?;
+        assert!(!authenticated("held")?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn existing_mailboxes_default_to_chat_on() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
