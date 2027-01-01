@@ -103,6 +103,11 @@
   in Mix, `sh 'git status'`. The refusal called the `if` bash and told the
   author to write the `if … then … end` that was there.
 
+- At the prompt, `for`, `while`, `loop` and `try` can be typed over several
+  lines, as `if` could. They were refused at their first line, and the rest ran
+  line by line. In a script or `mix -c`, a loop or an `on` handler without its
+  `end` is named with the line it was opened on.
+
 ### Added
 
 - `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
