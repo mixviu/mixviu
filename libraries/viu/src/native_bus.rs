@@ -76,11 +76,14 @@ pub struct Notice {
     /// behaviour as `$event.generation`.
     pub generation: u64,
 }
-/// A name that only this process gives a notice: what it says of its own
-/// connection, timers, jobs, windows and session. The app can't tell a Bus
-/// message of that name from the real one, so none is let in.
-fn is_own_notice(name: &str) -> bool {
-    name.starts_with("viu.")
+/// A name reserved for what this process tells its app: of its own connection,
+/// timers, watches, jobs, windows and session. The name picks the handler, so
+/// the app can't tell a Bus message of that name from the real one, and none is
+/// let in. That holds for a topic of that name as well, its gap markers too.
+///
+/// An app that registered as `viu` itself has topics of its own under `viu.`.
+fn is_own_notice(name: &str, service: &str) -> bool {
+    (name.starts_with("viu.") && service != "viu")
         || matches!(name, "bus.overflow" | "bus.hint.completed")
         || mix::is_own_event(name)
 }
@@ -504,7 +507,7 @@ impl Endpoint {
                     if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
                         let mut headers = command.headers;
                         let notice = headers.get("topic").cloned().unwrap_or(command.command);
-                        if is_own_notice(&notice) { continue; }
+                        if is_own_notice(&notice, &registered) { continue; }
                         headers.insert("type".into(), "event".into());
                         headers.remove("id");
                         headers.insert("from".into(), command.from);
@@ -1133,6 +1136,15 @@ mod tests {
             assert!(endpoint.requests.try_recv().is_err());
         }
         caller.close().await;
+    }
+
+    #[test]
+    fn an_app_called_viu_keeps_its_own_topics() {
+        assert!(is_own_notice("viu.macros.finished", "workshop"));
+        assert!(!is_own_notice("viu.macros.finished", "viu"));
+        assert!(!is_own_notice("viui.changed", "workshop"));
+        assert!(is_own_notice("timer.tick", "viu"));
+        assert!(is_own_notice("bus.overflow", "viu"));
     }
 
     #[tokio::test]
