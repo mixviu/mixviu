@@ -230,8 +230,10 @@ fn admitted_for_groups(
         Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>() => false,
         other => other?,
     };
-    Ok(allowed
-        && pair_access(sender, peer, own_group, peer_group).is_some_and(ChatAccess::is_open))
+    Ok(
+        allowed
+            && pair_access(sender, peer, own_group, peer_group).is_some_and(ChatAccess::is_open),
+    )
 }
 
 fn pair_access(

@@ -60,8 +60,8 @@ async fn contacts_only_uses_card_emails_across_owned_books() -> Result<()> {
     admit(db, alice, &[ALICE.to_uppercase(), door.to_uppercase()]).await?;
     // An alias that also leads to somebody else is not the account's own.
     for (team, targets) in [
-        ("team@example.com", [ALICE, CAROL]),
-        ("crew@example.com", [CAROL, ALICE]),
+        ("team@example.com", [ALICE, BOB]),
+        ("crew@example.com", [BOB, ALICE]),
     ] {
         alias(&built, team, &targets, Version::zero()).await?;
         let error = admit(db, alice, &[team.into()]).await.unwrap_err();
