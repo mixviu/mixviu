@@ -938,8 +938,10 @@ fn release_keyboard_return(panels: &mut Panels, id: SurfaceId, current: Option<(
         if let Some((_, prior)) = panels.keyboard_returns.remove(&id) {
             handoff_return(&mut panels.keyboard_returns, id, prior, current, generation);
         }
-    } else {
+    } else if panels.keyboard_returns.contains_key(&id) {
         // An ungrabbed popup can briefly own focus and return it to this layer.
+        // If a sibling already restored the window, deferring this release
+        // would spend the next click on the bar.
         panels.released_returns.insert(id);
     }
 }
