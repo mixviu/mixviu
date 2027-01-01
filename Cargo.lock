@@ -5422,6 +5422,7 @@ dependencies = [
  "macros",
  "maildoc",
  "media-av1",
+ "media-play-wire",
  "media-vfl",
  "media-webm",
  "mimedb",
