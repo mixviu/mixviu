@@ -14,6 +14,9 @@ $key=$surface_key.make("one","mail","waiting")
 equal([$rows[0].cells[2],$rows[0].markers[0],$rows[0].strong],["Waiting to go out",["clock"],false])
 equal(wire_start("email.open",{key:$key}).body.key,$key)
 equal(item_reader(),"held")
+$invalid=held_request("held.change-time",{key:$key,send_at:"Tuesday"})
+equal([$invalid.body.error_code,$invalid.body.message],
+  ["INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset."])
 equal(held_intent("held-time").rc,0)
 equal([$mail_form.kind,$mail_form.key],["held-time",$key])
 $mail_form.start="2027-01-03T15:00:00+10:00"

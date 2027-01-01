@@ -80,6 +80,7 @@ fn check($body,$account,$query)
   if $query.cursor==nil and not deep_eq(sort($sides),sort(unique($query.sides))) then raise("SERVER","Wrong Item/query sides.") end
   if $query.cursor!=nil and len($sides)!=1 then raise("SERVER","An item cursor must return one side.") end
   if $body.nextChange!=nil and not millis($body.nextChange) then raise("SERVER","Invalid Item/query next change.") end
+  if $body.nextChange!=nil and $body.nextChange<=$body.now then $body.nextChange=nil end
   for $side in $sides
     $page=$body[$side]
     if (type($page)!="map" or type($page.rows)!="list" or len($page.rows)>$query.limit or

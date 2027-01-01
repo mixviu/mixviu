@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
--- lint: globals people_read contacts_refresh push_contact_cache wire_start
+-- lint: globals people_read contacts_refresh push_contact_cache wire_start wire_refresh_boxes
 -- lint: globals push_chat_event push_chat_reconnected
 -- lint: globals one_list_push_state
 $email_protocol_transport={tokens:{},ambiguous:true}
@@ -186,7 +186,7 @@ fn push_event($event,$now)
           if $item_push then
             if $state.Mailbox!=nil then wire_refresh_boxes($push.account) end
             if ($state.Email!=nil or $state.EmailDelivery!=nil) and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
-          else if ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
+          elif ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
             push_catchup()
           end

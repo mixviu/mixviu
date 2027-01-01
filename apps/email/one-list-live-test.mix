@@ -50,7 +50,7 @@ $old=latest_timer()
 deliver("CalendarEvent","v1")
 equal(last_job(),nil)
 deliver("Mailbox","new")
-$folders=last_job()
+$folders=last_job() ?? {}
 equal([$folders.command,$folders.purpose,len($wire_waiting)],["email.mailboxes","boxes",1])
 finish_job($folders,{mailboxes:[
   {id:"in",name:"Inbox",role:"inbox",unreadEmails:0},
