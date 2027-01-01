@@ -158,6 +158,7 @@ fn person_show($id,$address)
   $wire_open_targets=delete($wire_open_targets,$id)
   $wire_list_targets=delete($wire_list_targets,$id)
   $mode="mail";$search_text="";$mail_sort={column:"date",order:"descending"}
+  $wire_data[$id].table=merge($wire_data[$id].table ?? {},{sort:$mail_sort})
   $box=$inbox;$rows=[];$message=nil;$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false
   $revision=$revision+1;$total=0;$offset=0
   $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$primary,person_to:$to,person_addresses:$addresses,person_name:$name,

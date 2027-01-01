@@ -11,6 +11,12 @@ $one_list_key=require("item-key.mix")
 fn wire_list_scope($args,$account,$purpose)
   if $purpose=="query" and ($args.person!=nil or $args.cursor!=nil) then return $args end
   $args.mailbox=$args.mailbox ?? ($wire_data[$account] ?? {}).box ?? (if $account==$active then $box else nil end)
+  if contains(["list","refresh-list"],$purpose) and $args.sort==nil and $args.ascending==nil then
+    $sort=(($wire_data[$account] ?? {}).table ?? {}).sort
+    if $sort!=nil and ($sort.column!="date" or $sort.order=="ascending") then
+      $args=$wire_chat_view.list_position($args,$sort,$args.offset,$args.query)
+    end
+  end
   return $args
 end
 fn wire_list_arguments($command,$args,$session,$data,$purpose)
