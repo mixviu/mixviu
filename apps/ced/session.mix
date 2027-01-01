@@ -67,6 +67,8 @@ fn restore_session($s,$body)
     if has_key($value,$field) then $s.rollback[$field]=$value[$field] end
   end
   if $s.restore_selection==nil then $s.restore_active=$value.active end
+  -- The newest request failed before this, and an older one is there or on its way.
+  if $s.launch_focus==nil and len(keys($s.asked ?? {}))>0 then $s.restore_selection=$s.restore_selection ?? {} end
   for $i=0 to len($value.tabs)-1
     $tab=$value.tabs[$i]
     -- An explicit Open may arrive while the startup read is in flight.
@@ -74,6 +76,8 @@ fn restore_session($s,$body)
     if $tab.path!=nil and (any($s.tabs,fn($t)=$t.path==$tab.path) or any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="open" and $j.payload.args.path==$tab.path)) then continue end
     $s.next_tab=$s.next_tab+1;$key=to_string($s.next_tab)
     $s.restore[$key]=$tab
+    -- The tab that was in front comes back in front, not at the end of the restore.
+    if $i==$value.active and $s.launch_focus==nil and $s.restore_selection==nil then $s.launch_focus=$key end
     $s=$ced_mail.restore_mail($s,$key,$tab)
     $s=$ced_core.queue_job($s,"open",{document:$key,args:{path:$tab.path,recovery_id:if $tab.path==nil or $s.mail[$key]!=nil then $tab.recovery_id else nil end,mail:$tab.mail}})
   end
