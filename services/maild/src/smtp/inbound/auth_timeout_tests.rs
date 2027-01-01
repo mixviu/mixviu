@@ -361,10 +361,7 @@ fn exact_domain_passes_warn_once_when_dkim_cannot_establish_verified_from() {
             } else {
                 "WARN"
             };
-            assert!(
-                event.contains(&("level".into(), level.into())),
-                "{event:?}"
-            );
+            assert!(event.contains(&("level".into(), level.into())), "{event:?}");
             assert!(
                 event.contains(&("domain".into(), "\"example.com\"".into())),
                 "{event:?}"
