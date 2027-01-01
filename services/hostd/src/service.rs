@@ -248,11 +248,12 @@ async fn serve(
     origin: &Origin,
     peer: Option<Arc<Peer>>,
 ) -> Result<Value, Value> {
-    if matches!(origin, Origin::Unstamped) {
-        return Err(refuse("unstamped", name));
-    }
+    // Fixed text about commands. The Bus client gives HELP to any caller too.
     if matches!(name, "HELP" | "app.describe") {
         return Ok(json!(manifest()));
+    }
+    if matches!(origin, Origin::Unstamped) {
+        return Err(refuse("unstamped", name));
     }
     let Some(command_name) = command_name(name) else {
         return Err(unknown_command(name));
@@ -808,6 +809,12 @@ mod tests {
                 .unwrap_err()["status"],
             "unstamped"
         );
+        for name in ["HELP", "app.describe"] {
+            assert_eq!(
+                dispatch(&host, name, &json!({}), &Origin::Unstamped).await,
+                Ok(json!(manifest()))
+            );
+        }
     }
 
     #[tokio::test]

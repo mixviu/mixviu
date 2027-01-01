@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use wayland_client::Proxy;
 
@@ -572,9 +572,32 @@ async fn answer(client: &SupervisedClient, command: &IncomingCommand) {
     let _ = client.respond(command, rc, &body.to_string()).await;
 }
 
+/// Follow the window and answer requests side by side. Following never waits
+/// for a reply: a stalled socket must not hold up the window frame.
 async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
+    owner: &FollowerOwner,
+    comp: &str,
+    surface: u32,
+    server_pid: u32,
+) {
+    let (requests, mut queue) = mpsc::channel(32);
+    let replies = async {
+        while let Some(request) = queue.recv().await {
+            let _ = tokio::time::timeout(Duration::from_secs(2), answer(client, &request)).await;
+        }
+    };
+    tokio::select! {
+        () = track(client, incoming, &requests, owner, comp, surface, server_pid) => {}
+        () = replies => {}
+    }
+}
+
+async fn track(
+    client: &SupervisedClient,
+    incoming: &mut BoundedIncomingReceiver,
+    requests: &mpsc::Sender<IncomingCommand>,
     owner: &FollowerOwner,
     comp: &str,
     surface: u32,
@@ -670,21 +693,20 @@ async fn follow(
                 {
                     continue;
                 }
-                if let BoundedIncomingEvent::Command(command) = &event
-                    && !command.is_topic_delivery() && command.id.is_some()
-                {
-                    // A stalled socket must not hold up the window frame.
-                    let _ = tokio::time::timeout(deadline, answer(client, command)).await;
-                    continue;
-                }
+                // A full queue drops the request; its caller has a deadline.
+                let event = match event {
+                    BoundedIncomingEvent::Command(command)
+                        if !command.is_topic_delivery() && command.id.is_some() =>
+                    {
+                        let _ = requests.try_send(command);
+                        continue;
+                    }
+                    event => event,
+                };
                 if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
-                    let requests = drain_stale(incoming);
-                    let _ = tokio::time::timeout(deadline, async {
-                        for request in &requests {
-                            answer(client, request).await;
-                        }
-                    })
-                    .await;
+                    for request in drain_stale(incoming) {
+                        let _ = requests.try_send(request);
+                    }
                     run = Run::default();
                 } else {
                     run.record();
