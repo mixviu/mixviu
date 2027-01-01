@@ -3,6 +3,30 @@
 $protocol=require("protocol.mix")
 $arg=require("arguments.mix")
 
+fn refusal()
+  return {rc:10,body:{error_code:"HELD",message:"This email still has a held send.",
+    hint:"Use email.held.stop with the held email key to stop sending."}}
+end
+
+-- A raw ID may be off the current page, including in the legacy Inbox list.
+-- Check the submission before any batch can change an email on a maild server.
+fn pending_send($entry,$session,$ids,$transport=nil)
+  $limit=min(500,$protocol.object_limit($session,"maxObjectsInGet"))
+  $at=0
+  while $at<len($ids)
+    $part=slice($ids,$at,$at+$limit)
+    $answer=$protocol.call($entry,$session,"EmailSubmission/query",
+      {filter:{emailIds:$part,undoStatus:"pending"},limit:1},$transport)
+    if ($answer.accountId!=$session.account or type($answer.ids)!="list" or len($answer.ids)>1 or
+        any($answer.ids,fn($id)=type($id)!="string" or $id=="")) then
+      raise("SERVER","Could not check whether these emails have a held send.")
+    end
+    if len($answer.ids)>0 then return true end
+    $at=$at+$limit
+  end
+  return false
+end
+
 fn execute($entry,$session,$command,$args,$transport=nil)
   $update={};$update[$args.submission]={undoStatus:"canceled"}
   $patch={update:$update}

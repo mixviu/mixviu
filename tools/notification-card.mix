@@ -40,7 +40,7 @@ fn card_nodes($spec)
     background: "panel.raised",
     children: [$ids.col],
     on_click: $spec.card_click,
-    padding: "design.space_md",
+    padding: "design.popup_card_inset",
     radius: "design.control_radius",
     widget: "row"
   }, $spec.card_extra ?? {})

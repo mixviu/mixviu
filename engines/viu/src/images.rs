@@ -48,6 +48,29 @@ pub(crate) struct Svg {
     pub catalogue: Option<(viu::icons::Icon, f32)>,
 }
 
+impl Svg {
+    pub(crate) fn is_brand(&self) -> bool {
+        self.bytes.as_ref() == BRAND
+    }
+
+    /// The same ring and red eye, with the ring and its edge reversed for
+    /// a selected tile whose paired ink is dark.
+    pub(crate) fn dark_brand(&self) -> Self {
+        static DARK: std::sync::LazyLock<Arc<[u8]>> = std::sync::LazyLock::new(|| {
+            std::str::from_utf8(BRAND)
+                .expect("embedded brand is UTF-8")
+                .replace("#000000", "white")
+                .replace("#FFFFFF", "black")
+                .into_bytes()
+                .into()
+        });
+        Self {
+            bytes: DARK.clone(),
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Asset {
     Svg(Svg),
@@ -1047,6 +1070,20 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         assert!(pixels.pixels.iter().any(|p| p.r() > 100
             && p.r() > p.g().saturating_mul(2)
             && p.r() > p.b().saturating_mul(2)));
+        let dark = rasterise(&svg.dark_brand(), 64, 64).unwrap();
+        assert_eq!(dark.size, pixels.size);
+        assert_eq!(
+            pixels
+                .pixels
+                .iter()
+                .filter(|pixel| **pixel == egui::Color32::WHITE)
+                .count(),
+            dark.pixels
+                .iter()
+                .filter(|pixel| **pixel == egui::Color32::BLACK)
+                .count(),
+        );
+        assert!(dark.pixels.contains(&egui::Color32::RED));
         assert_eq!(fallback_image("launcher_text"), Some("launcher_icon"));
     }
 

@@ -249,6 +249,15 @@ impl Palette {
         well(self.field, self.chrome, self.text)
     }
 
+    /// A hover over the house well deepens its wash.
+    pub fn well_hover(&self) -> Color32 {
+        if self.field == self.chrome {
+            self.text.gamma_multiply(WELL_HOVER_ALPHA)
+        } else {
+            self.hover
+        }
+    }
+
     /// The 1 pt stroke of every widget state (§1.4): a bevelled style draws
     /// its dark bevel edge (authored as `text_dim`) where the others draw
     /// the role.
@@ -658,6 +667,7 @@ pub fn style(theme: &Theme) -> Style {
 
 /// How much of the ink a resting control's fill takes.
 const WELL_ALPHA: f32 = 0.12;
+const WELL_HOVER_ALPHA: f32 = 0.20;
 
 /// The fill of a resting control. The house `control` role is the window's own
 /// surface, so without an outline the control would vanish: a wash of the ink

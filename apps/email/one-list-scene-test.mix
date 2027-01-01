@@ -29,7 +29,7 @@ surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key]
 $scene=email_scene_model()
 check($scene.values["mixed-selection-line"]=="2 selected · No shared actions","mixed selection reports its size and shared actions")
 $menu=filter($actions.registry(action_context()),fn($a)=$a.id=="mail.delete" or $a.id=="mail.move")
-check(all($menu,fn($a)=not $a.enabled),"mixed selection hides mail-only actions")
+check(not $menu[0].enabled and $menu[1].enabled,"mixed selection offers Delete's notice and hides Move")
 check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete still gives a read-only notice")
 verify_scene("mixed selection")
 

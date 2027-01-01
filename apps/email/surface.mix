@@ -336,6 +336,7 @@ fn surface_mailbox($account,$id)
 end
 fn surface_intent($a)
   global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_open,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data,$pane_compact
+  global $rows,$mail_emails,$total,$offset,$revision
   if $a.id=="workspace" then
     if $a.value.compact!=nil then $pane_compact=$a.value.compact
     elif $a.value.focus!=nil then $pane=if $a.value.focus=="left" then "tree" elif $a.value.focus=="right" then "reader" else "list" end
@@ -371,7 +372,8 @@ fn surface_intent($a)
     if $kind=="near-end" and $current.one_list!=nil then return one_list_more("past") end
     if $kind=="action" and $current.one_list!=nil then
       if $p.id=="ahead-toggle" then return one_list_toggle() end
-      if $p.id=="ahead-more" and $current.ahead_expanded==true then return one_list_more("ahead") end
+      if $p.id=="ahead-more" then return one_list_more("ahead") end
+      if $p.id=="past-more" then return one_list_more("past") end
     end
     $shown=$now_scene.display_rows($rows,$current)
     $keys=map(filter($shown,fn($r)=$r.action==nil and $r.divider==nil),fn($r)=$r.key)
@@ -405,13 +407,25 @@ fn surface_intent($a)
       end
     elif $kind=="cancel" then selection_cancel($active,true)
     elif $kind=="sort" then
+      if $p.sort.column=="date" and $p.sort.order=="ascending" and $current.chat_show=="events" and one_list_show_available() then
+        $refusal=wire_refuse("DISABLED","The ascending Inbox query does not include events.")
+        $refusal.body.hint="Choose All or Mail before sorting by date ascending."
+        return $refusal
+      end
+      $previous=$mail_sort
       $mail_sort=$p.sort
-      $sort_args=if chat_switch_visible() then surface_list_position(0) else {mailbox:$box,limit:$mail_settings.page_size,sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending"} end
-      wire_start("email.list",$sort_args,nil,"list")
+      $position=surface_list_position(0)
+      $requested=wire_start("email.list",$position,nil,"list")
+      if $requested.rc!=0 then $mail_sort=$previous;return $requested end
+      if not deep_eq($previous,$mail_sort) then
+        one_list_cancel_clock($active)
+        $wire_data[$active]=merge($wire_data[$active] ?? {},{one_list:nil,mixed:nil,items:nil,emails:[],total:0,offset:0,list_args:$position})
+        $wire_data[$active].table=merge($wire_data[$active].table ?? {},{sort:$mail_sort})
+        $rows=[];$mail_emails=[];$total=0;$offset=0;$revision=$revision+1
+      end
     elif $kind=="page" then
       $position=$p.page*$mail_settings.page_size
-      $page_args=if chat_switch_visible() then surface_list_position($position) else {mailbox:$box,limit:$mail_settings.page_size,offset:$position} end
-      wire_start("email.list",$page_args,nil,"list")
+      wire_start("email.list",surface_list_position($position),nil,"list")
     elif $kind=="width" then $mail_widths[$p.column]=$p.width
     elif $kind=="visible" then $mail_hidden_columns=if $p.visible then filter($mail_hidden_columns,fn($c)=$c!=$p.column) else unique(concat($mail_hidden_columns,[$p.column])) end
     elif $kind=="density" then $mail_density=$p.density
@@ -432,8 +446,7 @@ fn surface_intent($a)
     if $a.action=="submit" then
       pane_list_show()
       selection_cancel($active);$mail_everything=false
-      $search_args=if chat_switch_visible() then surface_list_position(0,$search_text,true) else {mailbox:$box,query:$search_text,limit:$mail_settings.page_size} end
-      return wire_start("email.list",$search_args,nil,"list")
+      return wire_start("email.list",surface_list_position(0,$search_text,true),nil,"list")
     end
   elif contains(["open-settings","open-settings-again"],$a.id) then return execute_email("file.accounts","ui")
   else return wire_refuse("INVALID_ARGUMENT","Unknown mail intent") end

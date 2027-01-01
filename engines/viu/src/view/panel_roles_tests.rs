@@ -5,7 +5,7 @@ use super::*;
 fn recalibrated_house_panel_colours() {
     // S7 PR1 pins the intended panel change to the retained house colours.
     // Columns: muted, faint, hover, pressed, border, strong border, separator,
-    // selected (opaque, after the renderer's quantised wash composition).
+    // selected collection fill (opaque, after the quantised wash composition).
     let expected = [
         [
             "#032935", "#50717b", "#cce2ea", "#d2e6ec", "#a7bfc7", "#799098", "#b2ced7", "#b2dce7",
@@ -72,7 +72,12 @@ fn recalibrated_house_panel_colours() {
             .into_iter()
             .enumerate()
             {
-                let actual = scene_colour(&theme, &format!("panel.{name}")).unwrap();
+                let actual = if name == "selected" {
+                    let roles = roles(&theme, design::scale::DEFAULT_STRENGTH).unwrap();
+                    linear(roles.colour(name).unwrap())
+                } else {
+                    scene_colour(&theme, &format!("panel.{name}")).unwrap()
+                };
                 let mut expected =
                     design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
                         .unwrap();
@@ -113,7 +118,7 @@ fn recalibrated_house_panel_colours() {
 }
 
 #[test]
-fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
+fn selected_row_paints_an_outline_only_in_high_contrast() {
     fn has_border(shape: &egui::Shape, colour: Color32) -> bool {
         match shape {
             egui::Shape::Rect(rect) => rect.stroke.width == 1.0 && rect.stroke.color == colour,
@@ -154,11 +159,12 @@ fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
             } else {
                 "panel.selected-border"
             };
-            assert!(
+            assert_eq!(
                 output
                     .shapes
                     .iter()
                     .any(|s| has_border(&s.shape, scene_colour(&theme, name).unwrap())),
+                contrast == design::Contrast::High,
                 "{mode:?} {contrast:?} frame={frame}"
             );
             if frame == 1 {
@@ -330,9 +336,12 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                     "accent.ink" => "accent",
                     other => other,
                 };
-                let new = scene_colour(&after, &format!("panel.{alias}"))
-                    .unwrap()
-                    .to_array();
+                let new = if *name == "selected" {
+                    linear(actual.colour(name).unwrap())
+                } else {
+                    scene_colour(&after, &format!("panel.{alias}")).unwrap()
+                }
+                .to_array();
                 let mut old = linear(value.colour).to_array();
                 let context_name = format!("{}/{}", scheme.name(), mode.name());
                 if let Some(change) = fitted[&context_name].get(*name) {
@@ -387,16 +396,16 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
             // The house context normalises accent inputs to the scheme tint.
             for theme in [&blue, &red] {
                 let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
-                for (alias, role) in [
-                    ("selected", "selected"),
-                    ("selected-hover", "selected.hover"),
-                    ("selected-foreground", "selected.ink"),
-                    ("selected-border", "selected.border"),
-                    ("selected-hover-border", "selected.hover.border"),
+                for (alias, colour) in [
+                    ("selected", expected.control_selection().fill),
+                    ("selected-hover", expected.control_selection().hover),
+                    ("selected-foreground", expected.control_selection().ink),
+                    ("selected-border", expected.values["selected.border"].colour),
+                    ("selected-hover-border", expected.values["selected.hover.border"].colour),
                 ] {
                     assert_eq!(
                         scene_colour(theme, &format!("panel.{alias}")),
-                        Some(linear(expected.values[role].colour)),
+                        Some(linear(colour)),
                         "{scheme:?}/{mode:?} {alias} accent={:?}",
                         theme.context().accent
                     );

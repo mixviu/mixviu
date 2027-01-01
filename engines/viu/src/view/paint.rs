@@ -561,7 +561,9 @@ pub(crate) fn paint(
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
-                        let border = if selected {
+                        let border = if selected
+                            && scene.panel.theme.contrast() == design::Contrast::High
+                        {
                             panel_colour(
                                 &scene.panel,
                                 if hovered {
@@ -1183,10 +1185,21 @@ fn paint_image(
                 (height * ppp).ceil().max(1.0) as u32,
             );
             let logical_size = viu::icons::logical_size(width.min(height));
-            let cache = (svg.id, pw, ph, logical_size.to_bits());
+            let dark_brand = svg.is_brand()
+                && port_text(node, "color") == "panel.selected-foreground"
+                && ink == Color32::BLACK;
+            let variant = if dark_brand { 0 } else { logical_size.to_bits() };
+            let cache = (svg.id, pw, ph, variant);
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
                 None => {
+                    let dark;
+                    let svg = if dark_brand {
+                        dark = svg.dark_brand();
+                        &dark
+                    } else {
+                        svg
+                    };
                     let image = crate::images::rasterise_at(svg, pw, ph, logical_size)?;
                     let handle = ui.ctx().load_texture(
                         format!("scene-svg-{}-{pw}x{ph}", svg.id),
