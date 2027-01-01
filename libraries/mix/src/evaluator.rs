@@ -27,7 +27,7 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
-use crate::native_events::is_native_event;
+use crate::native_events::{is_connection_event, is_native_event};
 #[cfg(feature = "native-workers")]
 use crate::native_workers::is_worker_event as is_native_worker_event;
 
@@ -39,7 +39,15 @@ fn is_native_worker_event(_: &str) -> bool {
 /// Whether a service handles `command` itself though the script has an `on` for
 /// it. Such a name is no command of the service, so no list of them holds it.
 fn is_local_event(command: &str, native_workers: bool) -> bool {
-    is_native_event(command) || native_workers && is_native_worker_event(command)
+    is_native_event(command)
+        || is_connection_event(command)
+        || native_workers && is_native_worker_event(command)
+}
+
+/// A Bus message with the name of an event that this process makes itself.
+fn claims_native_name(event: &IncomingEvent) -> bool {
+    is_native_event(&event.command)
+        || is_connection_event(&event.command) && !event.headers.is_empty()
 }
 
 /// The broker's word that it dropped records of a topic.
@@ -7167,11 +7175,11 @@ impl Evaluator {
 
     /// Refuse a Bus message that has the name of an event this process makes
     /// itself, such as `timer.tick`. A handler for it acts on its own timer,
-    /// watch or child, and can't tell a message with that name apart.
+    /// watch, child or connection, and can't tell a message with that name apart.
     /// A drop marker goes on: it speaks of the whole topic, and only its
     /// command is that of a lost record. The dispatch keeps it from the handler.
     async fn refuse_native_name(&self, event: &IncomingEvent) -> bool {
-        if !is_native_event(&event.command) || is_drop_marker(event) {
+        if !claims_native_name(event) || is_drop_marker(event) {
             return false;
         }
         tracing::debug!(command = %event.command, "a Bus message named like a native event");
@@ -7497,7 +7505,7 @@ impl Evaluator {
                     handlers
                         .get(&event.command)
                         .filter(|_| event.command != TOPIC_FALLBACK)
-                        .filter(|_| !(is_drop_marker && is_native_event(&event.command)))
+                        .filter(|_| !(is_drop_marker && claims_native_name(&event)))
                 })
                 .or_else(|| {
                     (is_topic || is_drop_marker)
@@ -20843,12 +20851,13 @@ mod invocation_reply_tests {
         assert_eq!(bus.incoming_polls.get(), open_polls);
     }
 
-    /// The names of `native_events::is_native_event`, sent over the Bus: once
-    /// while the script sleeps and once while it waits for events.
+    /// The names of `native_events`, sent over the Bus: once while the script
+    /// sleeps and once while it waits for events. What the process itself says
+    /// of its connection has no headers, and runs the handler.
     #[cfg(all(feature = "tokio-sleep", target_os = "linux"))]
     #[tokio::test]
     async fn a_bus_message_never_runs_the_handler_of_a_native_event() {
-        const NAMES: [&str; 9] = [
+        const NAMES: [&str; 11] = [
             "timer.tick",
             "fs.changed",
             "proc.exited",
@@ -20858,6 +20867,8 @@ mod invocation_reply_tests {
             "net.changed",
             "uevent.received",
             "audio.changed",
+            "bus.connected",
+            "bus.disconnected",
         ];
         let (send, receive) = tokio::sync::mpsc::unbounded_channel();
         let mut bus = RecordingReplyHandler::new();
@@ -20881,6 +20892,12 @@ mod invocation_reply_tests {
             marker.headers.insert("topic".into(), "other.news".into());
             marker.headers.insert("gap".into(), "true".into());
             marker
+        };
+        let connection = |command: &str| {
+            let mut own = message(command, "event");
+            own.headers.clear();
+            own.body = r#"{"tag":"link"}"#.into();
+            own
         };
         struct Published(RefCell<Vec<String>>);
         impl super::ServeRuntime for Published {
@@ -20921,6 +20938,7 @@ mod invocation_reply_tests {
             send.send(message(name, "event")).unwrap();
         }
         send.send(marker()).unwrap();
+        send.send(connection("bus.connected")).unwrap();
         eval.execute_script_source("sleep(0.5)").await.unwrap();
         assert_eq!(bus.calls.borrow().len(), NAMES.len(), "asked in a sleep");
         eval.execute_script_source("$slept = join($ran, \" \")")
@@ -20928,7 +20946,7 @@ mod invocation_reply_tests {
             .unwrap();
         let slept = eval.get_global("slept");
         assert!(
-            matches!(&slept, Some(super::Value::String(s)) if s == "gap"),
+            matches!(&slept, Some(super::Value::String(s)) if s == "gap link"),
             "{slept:?}"
         );
 
@@ -20937,6 +20955,7 @@ mod invocation_reply_tests {
             send.send(message(name, "event")).unwrap();
         }
         send.send(marker()).unwrap();
+        send.send(connection("bus.disconnected")).unwrap();
         // The real tick of the timer that this command starts still arrives.
         send.send(message("own.command", "event")).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), eval.run_event_pump())
@@ -20948,7 +20967,7 @@ mod invocation_reply_tests {
             .unwrap();
         let seen = eval.get_global("seen");
         assert!(
-            matches!(&seen, Some(super::Value::String(s)) if s == "gap gap command own"),
+            matches!(&seen, Some(super::Value::String(s)) if s == "gap link gap link command own"),
             "{seen:?}"
         );
         let mut names = published.0.borrow().clone();

@@ -11,6 +11,11 @@
   event is dropped, and `HELP` and the list of commands leave these names out.
   A broker's drop marker still reaches `on bus.gap` or `topic.*`.
 
+- The same goes for a Bus message named `bus.connected` or `bus.disconnected`.
+  Any client could make a service believe that its connection was lost or new.
+  What `mix --serve` itself says of the connection arrives as before, and the
+  two names are no longer listed as commands.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
