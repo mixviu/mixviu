@@ -331,7 +331,8 @@ fn the_text_of_a_bash_heredoc_never_runs() {
 fn an_unclosed_mix_loop_with_a_semicolon_keeps_its_parse_error() {
     let source = r#"for $f in glob("/etc/host*") if is_file($f) then print($f); print(len(read_lines($f))) end"#;
     let (code, out, err) = run(&["-c", source]);
-    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("incomplete input"), "{err}");
     assert!(
         err.contains("missing `end` for `for` opened on line 1"),
         "{err}"
@@ -378,6 +379,31 @@ fn an_unclosed_loop_names_its_opening_line_and_a_final_if_end() {
         );
         assert!(!err.contains("closed the"), "{err}");
     }
+}
+
+#[test]
+fn every_unclosed_loop_names_itself_and_its_opening_line() {
+    for (head, name) in [
+        ("for $i = 1 to 2", "for"),
+        ("for each $i in [1]", "for"),
+        ("while false", "while"),
+        ("loop", "loop"),
+        ("on demo.ping", "on"),
+    ] {
+        let source = format!("print(0)\n{head}\nprint(1)");
+        let (code, out, err) = run(&["-c", &source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source}: {err}");
+        assert!(
+            err.contains(&format!("missing `end` for `{name}` opened on line 2")),
+            "{source}: {err}"
+        );
+    }
+    let (code, out, err) = run(&["-c", "print(0)\ntry\nprint(1)"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("`try` opened on line 2 needs `catch` or `finally`, then `end`"),
+        "{err}"
+    );
 }
 
 #[test]

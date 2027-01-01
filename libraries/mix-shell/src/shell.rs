@@ -1235,6 +1235,54 @@ mod prop_tests {
     }
 
     #[test]
+    fn every_open_block_waits_for_its_next_line() {
+        for (open, rest) in [
+            ("if true then", "end"),
+            ("if true then\nprint(1)\nelse", "end"),
+            ("for $i = 1 to 2", "print($i)\nend"),
+            ("for $i in [5,6]", "print($i)\nend"),
+            ("for $n, $i in [5,6]", "print($i)\nend"),
+            ("for each $i in [5,6]", "print($i)\nend"),
+            ("for $i in [5,6]; print($i)", "end"),
+            ("for $i in [5,6]\nif $i == 5 then print($i) end", "end"),
+            ("for $i in [5,6]\nwhile false", "end\nend"),
+            ("while false", "print(1)\nend"),
+            ("while false; print(1)", "end"),
+            ("loop", "break\nend"),
+            ("on demo.ping", "return 1\nend"),
+            ("try", "print(1)\ncatch $e\nend"),
+            ("try\nprint(1)", "finally\nprint(2)\nend"),
+            ("try\nprint(1)\ncatch $e", "end"),
+            ("fn f($x)", "return $x\nend"),
+            ("select 1", "when 1 then\nprint(1)\nend"),
+            ("select 1\nwhen 1 then", "end"),
+        ] {
+            assert!(
+                matches!(classify_input(open, &HashMap::new()), InputKind::Incomplete),
+                "{open:?} must wait for its `end`"
+            );
+            let whole = format!("{open}\n{rest}");
+            assert!(
+                matches!(classify_input(&whole, &HashMap::new()), InputKind::MixCode(_)),
+                "{whole:?} is complete"
+            );
+        }
+        // More lines would not mend these, so the prompt must not wait.
+        for wrong in [
+            "for f in a b; do",
+            "for $i in [5,6]; do",
+            "for $i = 1",
+            "while true; do",
+            "try\nprint(1)\nend",
+        ] {
+            assert!(
+                !matches!(classify_input(wrong, &HashMap::new()), InputKind::Incomplete),
+                "{wrong:?} must be refused at once"
+            );
+        }
+    }
+
+    #[test]
     fn explicit_command_continuation_is_spliced_before_classification() {
         assert!(matches!(
             classify_input("echo one \\", &HashMap::new()),

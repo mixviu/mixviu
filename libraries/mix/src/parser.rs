@@ -347,7 +347,31 @@ impl Parser {
     /// usual "expected X, got Y" parse error. Keeps the warning
     /// side-channel in one place — callers shouldn't try to
     /// eprintln! their own deprecations.
-    fn expect_end_or_legacy(&mut self, construct: &str, legacy: &Token) -> MixResult<()> {
+    /// Close a loop or handler block. At the end of the input the block is only
+    /// unfinished, so the error is typed: the prompt waits for the next line.
+    fn expect_end_or_legacy(
+        &mut self,
+        construct: &str,
+        legacy: &Token,
+        opening_line: usize,
+        body: &[Stmt],
+    ) -> MixResult<()> {
+        if self.is_at_end() {
+            // A final standalone if statement always ends in its own `end`.
+            let hint = if matches!(
+                body.last().map(|stmt| &stmt.kind),
+                Some(StmtKind::If { .. })
+            ) {
+                " (the last `end` closed the `if`)"
+            } else {
+                ""
+            };
+            let keyword = construct.trim_end_matches(" each");
+            return Err(MixError::IncompleteInput {
+                msg: format!("missing `end` for `{keyword}` opened on line {opening_line}{hint}"),
+                span: self.peek_span(),
+            });
+        }
         if self.check(&Token::End) {
             self.advance();
             return Ok(());
@@ -1149,7 +1173,7 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Next, Token::End])?;
-        self.expect_end_or_legacy("for", &Token::Next)?;
+        self.expect_end_or_legacy("for", &Token::Next, opening_line, &body)?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::For {
@@ -1189,22 +1213,7 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Next, Token::End])?;
-        if self.is_at_end() {
-            // A final standalone if statement always ends in its own `end`.
-            let hint = if matches!(
-                body.last().map(|stmt| &stmt.kind),
-                Some(StmtKind::If { .. })
-            ) {
-                " (the last `end` closed the `if`)"
-            } else {
-                ""
-            };
-            return Err(MixError::ParseError {
-                msg: format!("missing `end` for `for` opened on line {opening_line}{hint}"),
-                span: self.peek_span(),
-            });
-        }
-        self.expect_end_or_legacy("for each", &Token::Next)?;
+        self.expect_end_or_legacy("for each", &Token::Next, opening_line, &body)?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::ForEach {
@@ -1217,6 +1226,7 @@ impl Parser {
     }
 
     fn parse_while(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'while'
         let condition = self.parse_expression()?;
 
@@ -1224,7 +1234,7 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Done, Token::End])?;
-        self.expect_end_or_legacy("while", &Token::Done)?;
+        self.expect_end_or_legacy("while", &Token::Done, opening_line, &body)?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::While {
@@ -1235,13 +1245,14 @@ impl Parser {
     }
 
     fn parse_loop(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'loop'
 
         let label = self.parse_optional_label()?;
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Done, Token::End])?;
-        self.expect_end_or_legacy("loop", &Token::Done)?;
+        self.expect_end_or_legacy("loop", &Token::Done, opening_line, &body)?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::Loop { body, label })
@@ -1469,6 +1480,7 @@ impl Parser {
     }
 
     fn parse_try_catch(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'try'
         self.skip_statement_separators();
         // The try body ends at `catch`, `finally`, or `end` (0.30.0:
@@ -1508,6 +1520,14 @@ impl Parser {
         // At least one of catch/finally must be present (a bare
         // `try … end` is meaningless).
         if catch.is_none() && finally_body.is_none() {
+            if self.is_at_end() {
+                return Err(MixError::IncompleteInput {
+                    msg: format!(
+                        "`try` opened on line {opening_line} needs `catch` or `finally`, then `end`"
+                    ),
+                    span: self.peek_span(),
+                });
+            }
             return Err(MixError::ParseError {
                 msg: "try requires a catch and/or finally clause".to_string(),
                 span: self.peek_span(),
@@ -2087,6 +2107,7 @@ impl Parser {
     /// identifier — it is NOT a global reserved word, so existing
     /// scripts/vars named `async` keep working everywhere else.
     fn parse_on(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'on'
 
         // Dotted command name, same shape as send/emit command parsing:
@@ -2198,7 +2219,7 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::Done, Token::End])?;
-        self.expect_end_or_legacy("on", &Token::Done)?;
+        self.expect_end_or_legacy("on", &Token::Done, opening_line, &body)?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::On {
