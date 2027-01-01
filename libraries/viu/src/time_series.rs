@@ -305,6 +305,87 @@ mod adapter_tests {
         let moved = (left + 60.0) / 20.0 * f64::from(plot.width());
         assert!((moved + 40.0).abs() < 0.01, "moved {moved} points");
     }
+    #[test]
+    fn a_plain_wheel_turn_scrolls_the_page_and_ctrl_zooms_the_chart() {
+        let ctx = egui::Context::default();
+        let values = [1.0; 101];
+        let mut time = 0.0;
+        // One frame of a chart above a page too long for its window: how far
+        // the page is scrolled, and the time range that the chart shows.
+        let mut frame = |events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(500.0, 300.0),
+                )),
+                time: Some(time),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let mut shown = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let page = egui::ScrollArea::vertical().show(ui, |ui| {
+                    let series = [Series {
+                        name: "Example",
+                        legend_label: None,
+                        hue: Hue::Accent,
+                        values: &values,
+                    }];
+                    let chart = Chart {
+                        series: &series,
+                        samples: 101,
+                        interval_s: 1.0,
+                        scale: Scale::Percent,
+                        format: percent,
+                    };
+                    let output = render(ui, "chart", Vec2::new(400.0, 200.0), chart);
+                    ui.add_space(900.0);
+                    let bounds = output.transform.bounds();
+                    (
+                        output.transform.frame().center(),
+                        bounds.max()[0] - bounds.min()[0],
+                    )
+                });
+                shown = Some((page.state.offset.y, page.inner.0, page.inner.1));
+            });
+            out.textures_delta.clear();
+            shown.unwrap()
+        };
+        let none = egui::Modifiers::NONE;
+        frame(Vec::new(), none);
+        let (_, centre, full) = frame(Vec::new(), none);
+        let mut turn = |points: f32, modifiers: egui::Modifiers| {
+            let mut shown = frame(
+                vec![
+                    egui::Event::PointerMoved(centre),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, points),
+                        modifiers,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                modifiers,
+            );
+            for _ in 0..40 {
+                shown = frame(Vec::new(), modifiers);
+            }
+            (shown.0, shown.2)
+        };
+        let (offset, span) = turn(-50.0, none);
+        assert!(offset > 40.0, "the page moved {offset}");
+        assert!((span - full).abs() < 1e-6, "{span} of {full} s");
+        let (kept, span) = turn(50.0, egui::Modifiers::COMMAND | egui::Modifiers::CTRL);
+        assert!((kept - offset).abs() < 1e-3, "{offset} to {kept}");
+        assert!(span < full * 0.95, "{span} of {full} s");
+        // Zoomed in, a plain turn is still for the page.
+        let (offset, after) = turn(50.0, none);
+        assert!(offset < 1.0, "the page moved back to {offset}");
+        assert!((after - span).abs() < 1e-6, "{after} of {span} s");
+    }
 }
 
 pub struct Series<'a> {
@@ -819,11 +900,11 @@ fn render_custom(
         {
             let fraction = f64::from((pointer.x - rect.left()) / rect.width().max(1.0));
             let pivot = range.left + fraction * range.span();
-            let factor = plot_ui.ctx().input_mut(|input| {
-                let wheel = input.smooth_scroll_delta;
-                input.smooth_scroll_delta = Vec2::ZERO;
-                f64::from(input.zoom_delta_2d().x) * (f64::from(wheel.x + wheel.y) * 0.01).exp()
-            });
+            // Ctrl+wheel and pinch only. A plain turn is for the page the
+            // chart sits on, which may have brought it under the pointer.
+            let factor = plot_ui
+                .ctx()
+                .input(|input| f64::from(input.zoom_delta_2d().x));
             range = range.zoom(factor, pivot, window, minimum);
         }
         if reset {
