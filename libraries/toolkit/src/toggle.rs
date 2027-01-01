@@ -527,7 +527,7 @@ mod tests {
     fn a_long_label_ends_where_its_row_ends() {
         let ctx = egui::Context::default();
         chrome::install(&ctx, &Chrome::for_theme(&crate::Theme::embedded()));
-        let label = "Show the traffic of every service on this desk";
+        let long = "Show the traffic of every service on this desk";
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0));
         let row = egui::Layout::left_to_right(egui::Align::Center);
         for layout in [
@@ -536,11 +536,13 @@ mod tests {
             egui::Layout::top_down(egui::Align::Min),
         ] {
             // Down to a row with no room for anything but the control.
-            for (taken, switch) in (120..=244)
-                .step_by(4)
-                .flat_map(|taken| [(taken, true), (taken, false)])
-            {
-                if switch && taken > 224 {
+            for (taken, switch, label) in (120..=244).step_by(4).flat_map(|taken| {
+                [true, false].map(|switch| (taken, switch, long)).into_iter()
+                    .chain([true, false].map(|switch| (taken, switch, "W")))
+            }) {
+                let control = if switch { 32 } else { 16 };
+                let left = 260 - taken;
+                if left < control {
                     continue;
                 }
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -555,7 +557,7 @@ mod tests {
                             ui.add(Checkbox::new(&mut on, label)).rect
                         };
                         assert!(rect.right() <= area.right() + 0.5, "{layout:?} {rect}");
-                        if layout.main_wrap {
+                        if layout.main_wrap && label == long {
                             assert!(rect.top() >= 20.0 && rect.width() > 200.0);
                         }
                     });
@@ -569,7 +571,8 @@ mod tests {
                     }
                 }
                 // Only a row that can't wrap runs out of room.
-                let tight = layout.is_horizontal() && !layout.main_wrap && taken > 190;
+                let tight =
+                    layout.is_horizontal() && !layout.main_wrap && left < control + 4 + 16;
                 assert!(drawn || tight, "{layout:?} {taken} {switch}");
                 output.drop_without_applying_deltas();
             }
