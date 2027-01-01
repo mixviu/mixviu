@@ -218,7 +218,11 @@ fn bus_command($s,$e)
       return refused($s,"CONFLICT","The only tab is an unused document","placeholder",{command:"ced.tabs",body:{},reason:"ced.tabs marks this tab placeholder: true"})
     end
     if $a.id=="file.exit" then
-      if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
+      if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then
+        $why="Save or discard mail document changes before quitting"
+        if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$why,{}) end
+        return refused($s,"CONFLICT",$why)
+      end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
