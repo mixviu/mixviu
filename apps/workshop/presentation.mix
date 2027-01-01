@@ -78,7 +78,7 @@ fn project_dirty($s,$old,$dirty,$now=nil)
   $values["agent-error"]=$extra.agent_error;$values["agent-title"]=$extra.agent_title;$values["agent-cap"]=$extra.agent_cap
   $values["stream-title"]=$extra.stream_title;$values["stream-error"]=$extra.stream_error
   $values["agent-new-error"]=$extra.agent_error;$values["agent-session-error"]=$extra.agent_error
-  for $key in ["age","loss","observe_error","nodes_error","inspector_title","local_text","ping_text"] $values["mesh-"..replace($key,"_","-")]=$extra["mesh_"..$key] end
+  for $key in ["age","loss","observe_error","nodes_error","inspector_title","local_text","ping_text","history_error","flows_title"] $values["mesh-"..replace($key,"_","-")]=$extra["mesh_"..$key] end
   $out={details_key:$s.row_key ?? "",values:$values,split:$s.split,axis:if $s.window_width<640 then "vertical" else "horizontal" end,inspector_placements:{traffic:$placement,content:{edge:"fill",native_panel:true}},
     placements:{services:{edge:if $s.window_width<640 then "top" else "left" end,native_panel:true,name:if $s.window_width<640 then "services-top" else "services" end,fraction:if $s.window_width<640 then $s.split_v else $s.split end,resizable:true,minimum:if $s.window_width<640 then 0.25 else 0.1 end,maximum:0.8},inspector:{edge:"fill",passthrough:true}},
     services_hidden:not $s.services_open,

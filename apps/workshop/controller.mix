@@ -3,7 +3,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("../../libraries/viu/mix/theme.mix")
 $macros=require("macro.mix")
-$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$counter=require("counter.mix")
+$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$history_flow=require("history-flow.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
 $projection=require("presentation.mix")
 fn result($s,$body) return {state:$s,rc:0,body:$body,deferred:false} end
@@ -48,12 +48,17 @@ fn select_row($s,$key)
   if $r.kind!="macro" then $s.macro_selected=nil end
   if $r.kind=="macro" then $s=$macros.enqueue($s,"macros.open",{app:$r.app,id:$r.macro_id},nil) end
   if $r.kind=="agent_session" then $s=$agents.select_session($s,$r.node,$r.session)
-  elif $r.kind=="mesh_map" then $s=$mesh_flow.ensure($mesh_flow.refresh($s))
+  elif $r.kind=="mesh_map" then $s.mesh_history.error=nil;$s=$history_flow.turn($mesh_flow.ensure($mesh_flow.refresh($s)),$mesh.now_ms())
   elif $r.kind=="stream" then $s=$streams.pick($s,$r.stream)
   elif $r.kind=="streams" then $s=$streams.refresh($s)
   elif $r.kind=="agents" then $s=$agents.refresh($s)
   elif $r.kind=="agents_node" then $s=$agents.refresh_node($s,$r.node) end
   return result($s,{row_key:$s.row_key,selection:$s.selection})
+end
+-- Replay belongs to the Mesh page, so asking for one shows that page.
+fn show_replay($s,$on,$minutes,$speed)
+  if $on and $s.row_key!="nodes:mesh" then $s=select_row($s,"nodes:mesh").state end
+  return $history_flow.replay($s,$on,$minutes,$speed)
 end
 fn execute($s,$id,$origin)
   $s.busy=$m.busy($s);$matches=filter($actions.registry($s),fn($a)=$a.id==$id)
@@ -74,6 +79,7 @@ fn execute($s,$id,$origin)
   elif $id=="help.shortcuts" then $s.dialog="shortcuts"
   elif $id=="view.traffic" then $s.dock_open=not $s.dock_open
   elif $id=="mesh.ping" then return $mesh_flow.ping($s)
+  elif $id=="mesh.replay" then $s=show_replay($s,not $history_flow.replaying($s),nil,nil)
   elif $id=="bus.observe" then $s=$mesh_flow.queue($s,"observe",{on:$s.subscription==nil},nil)
   elif starts_with($id,"view.traffic.") then $s.dock_side=strip_prefix($id,"view.traffic.")
   else
@@ -92,7 +98,13 @@ fn request($s,$event)
   if $cmd=="workshop.mesh" or $cmd=="workshop.mesh.ping" then
     if len($a)!=0 then return refused($s,"ARGUMENT","expected an empty object") end
     if $cmd=="workshop.mesh.ping" then return $mesh_flow.ping($s) end
-    return result($s,$mesh.snapshot($s.mesh,$mesh.now_ms()))
+    return result($s,merge($mesh.snapshot($s.mesh,$mesh.now_ms()),{history:$history_flow.answer($s)}))
+  elif $cmd=="workshop.mesh.replay" then
+    $why=$history_flow.refuse_replay($a)
+    if $why!=nil then return refused($s,"ARGUMENT",$why) end
+    if not $s.connected then return refused($s,"DISCONNECTED","Workshop is not connected to noded, which names the history file") end
+    $s=show_replay($s,$a.on ?? true,$a.minutes,$a.speed)
+    return result($s,{replaying:$history_flow.replaying($s)})
   elif $cmd=="workshop.traffic" then
     if any(keys($a),fn($k)=not contains(["limit","filter"],$k)) or (has_key($a,"limit") and (type($a.limit)!="number" or $a.limit<0 or $a.limit>1024 or floor($a.limit)!=$a.limit)) or (has_key($a,"filter") and type($a.filter)!="string") then return refused($s,"INVALID_ARGUMENT","invalid traffic arguments") end
     return result($s,{rows:$traffic.rows($s,$a.limit ?? 100,$a.filter ?? ""),dropped:$s.dropped,ignored_observations:$s.ignored_observations,observe:$s.observe})
@@ -208,6 +220,7 @@ fn received($s,$d)
   end
   if $task.owner=="macros" then return $work.launch($macros.received($s,$task,$d)) end
   if $task.owner=="mesh" then return $mesh_flow.received($s,$task,$d) end
+  if $task.owner=="history" then return $work.launch($history_flow.received($s,$task,$d)) end
   if $task.owner=="agents" and $task.departed!=true then return $work.launch($agents.received($s,$task,$d)) end
   if $task.owner=="streams" then return $work.launch($streams.received($s,$task,$d)) end
   if $task.owner=="activation" then
@@ -246,6 +259,8 @@ fn notice($s,$event)
     $s=$discovery.begin($s,nil);$s=$agents.refresh($s);$s=$streams.refresh($s);$s=$macros.enqueue($s,"catalogues",{},nil);$s=$mesh_flow.refresh($s)
     if $s.mesh.resume_observe or not $s.mesh.ever_connected then $s=$mesh_flow.ensure($s) end
     $s.mesh.ever_connected=true
+    -- noded may have restarted: its names and its file are read afresh.
+    $s.mesh_history=merge($history_flow.initial(),{next:$s.mesh_history.next})
     if $s.startup_macro!=nil then $s=$macros.enqueue($s,"macros.open",$s.startup_macro,nil);$s.startup_macro=nil end
   elif $cmd=="bus.disconnected" then
     $s.connected=false;$s.status="Disconnected — requests are never replayed";$s=$mesh_flow.disconnect($s)
