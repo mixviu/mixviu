@@ -160,23 +160,41 @@ fn quit_pending($s)
   $wait=$s.placeholder_exit_wait==true
   return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish","light-apply"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
-fn begin_exit($s)
-  $ced_session=require("session.mix")
-  $s=refresh_tabs($s)
+fn begin_exit($s,$bus=false,$anyway=false)
   $s.exit_after_save=true
-  $s=$ced_session.session_changed($s)
-  -- One try for one Close. Were the next pump to try again and succeed, the
-  -- window would stay open with the reason gone.
-  $s.exit_refused=$s.session_error!=nil
+  $s.exit_dialog=false
+  $s.exit_bus=$bus
+  $s.exit_anyway=$anyway
+  $s.exit_skip_write=false
+  return $s
+end
+fn prepare_exit($s)
   -- After a late key the tab is an ordinary one while its close is still running.
   $closing=any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.placeholder==true)
-  if $s.exit_after_save and ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
+  if ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
     -- Give editd a brief chance to clean up, even if its open is in flight.
     $s.placeholder_exit_wait=true
     viu_timer("placeholder-exit",500,{kind:"placeholder-exit"})
     $s.queue=filter($s.queue,fn($j)=not ($j.kind=="open" and $j.payload.document==$s.placeholder))
     $s=close_placeholder($s)
   end
+  return $s
+end
+fn finish_exit($s)
+  if not $s.exit_after_save or $s.window_close then return $s end
+  if $s.session_dirty and $s.session_error!=nil then
+    if not $s.exit_anyway or len($session.unsaved($s))>0 then
+      $s.exit_dialog=not $s.exit_bus
+      $s.exit_after_save=$s.exit_dialog
+      $s.exit_anyway=false
+      $s.exit_skip_write=false
+      return $s
+    end
+    if quit_pending($s) then return $s end
+    eprint("Ced closed without saving open files and positions: "..json_encode($s.session_error))
+  elif $s.session_dirty then return $s end
+  $s.exit_dialog=false
+  if not quit_pending($s) then $s.window_close=true end
   return $s
 end
 fn finish_restore($s)
@@ -298,6 +316,18 @@ fn pump($s)
       if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then $tab=viu_document("state",$key,{});$s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
     end
   end
+  if $s.exit_save_op!=nil and $s.outcomes[$s.exit_save_op]!=nil then
+    if $s.outcomes[$s.exit_save_op].ok then $s=begin_exit($s) end
+    $s.exit_save_op=nil
+  end
+  -- Nested actions can pump more than once for one intent. Leave a failed
+  -- write for the next event, including when the action is Close anyway.
+  if not $s.intent_pumped and not $s.exit_skip_write then
+    $s=$ced_session.session_changed($s,true)
+    if $s.exit_anyway and $s.session_error!=nil then $s.exit_skip_write=true end
+  end
+  if $s.intent_pumped!=nil then $s.intent_pumped=true end
+  if $s.exit_after_save and not $s.session_dirty then $s=prepare_exit($s) end
   $s=front_first($s)
   while len($s.queue)>0 and len(keys($s.running))<4
     $job=$s.queue[0];$s.queue=slice($s.queue,1)
@@ -308,10 +338,7 @@ fn pump($s)
     $s.running[$job.id]=$job
   end
   $s=refresh_tabs($s)
-  if $s.exit_refused ?? false then $s.exit_refused=false else $s=$ced_session.session_changed($s) end
-  $s=$ced_bus.check_calls($s)
-  if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
-  return $s
+  return $ced_bus.check_calls(finish_exit($s))
 end
 fn notify_ced($s,$tab,$text,$level)
   $text=basename($tab.path ?? "untitled-"..$tab.document)..": "..$text

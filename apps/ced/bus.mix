@@ -79,6 +79,15 @@ fn call_timer($s,$token)
   end
   return finish_call(close_call_dialog($s,$token),$token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"})
 end
+fn quit_failure($s,$action)
+  $session=require("session.mix")
+  $dirty=$session.unsaved($s)
+  $hint=if $action==nil then {command:"app.quit",body:{close_anyway:true}} else {command:"ced.execute",body:{id:"file.exit",params:{args:{close_anyway:true}}}} end
+  $hint.reason="Close without saving the list of open files and positions"
+  $message=$s.session_error ?? "Could not save open files and positions"
+  if len($dirty)>0 then $message=$message..". Save first: "..$session.unsaved_names($dirty) end
+  return {error_code:"UNAVAILABLE",message:$message,reason:"session_save",hint:$hint}
+end
 fn check_calls($s)
   $ced_core=require("core.mix")
   for $token in keys($s.waits)
@@ -115,12 +124,27 @@ fn check_calls($s)
     elif $w.kind=="close" and $i<0 then
       if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
       else $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil}) end
-    elif $w.kind=="quit" and not $ced_core.quit_pending($s) then
-      if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
-      else $s=finish_call($s,$token,0,if $w.action!=nil then {id:$w.action,ok:true,result:nil} else {quitting:true} end,true) end
+    elif $w.kind=="quit" then
+      if $s.window_close then $s=finish_call($s,$token,0,if $w.action!=nil then {id:$w.action,ok:true,result:nil} else {quitting:true} end,true)
+      elif not $s.exit_after_save then $s=finish_call($s,$token,10,quit_failure($s,$w.action)) end
     end
   end
   return $s
+end
+fn quit_call($s,$e,$args,$action=nil)
+  $core=require("core.mix")
+  $session=require("session.mix")
+  $anyway=$args.close_anyway ?? false
+  if type($anyway)!="bool" then return refused($s,"INVALID_ARGUMENT","close_anyway must be boolean","bad_args") end
+  $dirty=$session.unsaved($s)
+  if any($dirty,fn($r)=$s.mail[$r.document]!=nil) or ($anyway and len($dirty)>0) then
+    $why="Save before quitting: "..$session.unsaved_names($dirty)
+    if from_comp($e.headers) then $s=require("actions.mix").failed($s,$action,$why,{},true) end
+    return refused($s,"CONFLICT",$why,"dirty")
+  end
+  if $s.exit_after_save and not $s.exit_dialog then return refused($s,"CONFLICT","Ced is already closing","busy") end
+  if $action!=nil then $s=$core.queue_job($s,"action-publish",{body:viu_action_event($action,"bus",$e.args.params,nil)}) end
+  return $core.pump(hold_call($core.begin_exit($s,true,$anyway),$e,{kind:"quit",action:$action,timeout_ms:30000}))
 end
 fn bus_command($s,$e)
   $ced_core=require("core.mix")
@@ -129,8 +153,10 @@ fn bus_command($s,$e)
   $ced_dialogs=require("dialogs.mix")
   $s=$ced_core.refresh_tabs($s);$a=$e.args;$command=$e.command
   if $command=="ced.dialog" then
+    $exit=$s.exit_dialog and type($a)=="map" and ($a.answer!=nil or has_key($a,"open"))
     try $s=$ced_dialogs.dialog_apply($s,$a);reply(0,json_encode({dialog:$ced_dialogs.dialog_view($s)}))
     catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+    if $exit then return $s end
     return $ced_core.pump($s)
   end
   if type($a)!="map" then return refused($s,"INVALID_ARGUMENT","Expected an object","bad_args") end
@@ -157,8 +183,7 @@ fn bus_command($s,$e)
   elif $command=="app.describe" then
     reply(0,json_encode({contract:"ctk-app-control.v0",app:"ced",title:"MixViu Editor",view:if len($s.tabs)>0 then tab_row($ced_core.current($s)).name else "" end,version:$ctx.version ?? "0.1.2",description:"The MixViu Editor: a viu editor over the edit Bus service",controls:[],commands:$s.commands}));return $s
   elif $command=="app.quit" then
-    if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
-    return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",timeout_ms:30000}))
+    return quit_call($s,$e,$a)
   elif $command=="ced.show" then
     -- Four sequential sends have 15-second bounds; leave time for completion. An
     -- open file requester adds a fifth, 15 seconds to raise it and two sends that
@@ -219,15 +244,7 @@ fn bus_command($s,$e)
     if $a.id=="file.close" and $ced_core.lone_placeholder($s) then
       return refused($s,"CONFLICT","The only tab is an unused document","placeholder",{command:"ced.tabs",body:{},reason:"ced.tabs marks this tab placeholder: true"})
     end
-    if $a.id=="file.exit" then
-      if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then
-        $why="Save or discard mail document changes before quitting"
-        if from_comp($e.headers) then $s=$ced_actions.failed($s,$a.id,$why,{},true) end
-        return refused($s,"CONFLICT",$why)
-      end
-      $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
-      return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
-    end
+    if $a.id=="file.exit" then return quit_call($s,$e,$params.args ?? {},$a.id) end
     $args=$params.args ?? {}
     -- Behind a menu pick that a program made, the person is asked about unsaved
     -- changes too: nobody would see the refusal.
