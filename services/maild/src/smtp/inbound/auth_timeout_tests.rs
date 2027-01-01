@@ -89,13 +89,7 @@ async fn signed_message() -> Vec<u8> {
 }
 
 fn txt(value: &str) -> RData {
-    RData::TXT(TXT::new(
-        value
-            .as_bytes()
-            .chunks(200)
-            .map(|chunk| String::from_utf8(chunk.to_vec()).unwrap())
-            .collect(),
-    ))
+    RData::TXT(TXT::try_new(value.as_bytes().chunks(200)).unwrap())
 }
 
 async fn serve_dns(socket: UdpSocket, stalled: &[&str]) {
