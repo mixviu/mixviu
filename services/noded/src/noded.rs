@@ -7816,9 +7816,8 @@ async fn handle_noded_command(
 
         _ => {
             let mut resp = respond("10");
-            let message = format!("Unknown noded command: '{command}'");
-            resp.set("error", &message);
-            resp.body = control::unknown(&message);
+            resp.set("error", &format!("Unknown noded command: '{command}'"));
+            resp.body = control::unknown("noded", command);
             let _ = tx.try_send(resp.to_wire());
         }
     }

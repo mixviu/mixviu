@@ -33,11 +33,13 @@ fn discovery_reply(command: &str, observer: bool) -> (u8, String) {
     match command {
         "HELP" | "app.describe" if observer => (0, "[]".into()),
         "HELP" | "app.describe" => (0, control::describe(Surface::Log)),
-        _ => (
-            10,
-            control::unknown(&format!("Unknown logger command: '{command}'")),
-        ),
+        _ => (10, control::unknown("logger", command)),
     }
+}
+
+/// Events and topic deliveries get no answer, even when they carry an ID.
+fn expects_reply(cmd: &bus::native_client::IncomingCommand) -> bool {
+    cmd.header("type") != Some("event") && !cmd.is_topic_delivery()
 }
 
 #[derive(serde::Deserialize)]
@@ -204,7 +206,7 @@ async fn run_in(
             return;
         };
         while let Some(cmd) = rx.recv().await {
-            if cmd.header("type") == Some("event") {
+            if !expects_reply(&cmd) {
                 continue;
             }
             if !control::VERBS
@@ -265,6 +267,7 @@ async fn run_in(
             .ok_or_else(|| anyhow::anyhow!("Logger observer has no incoming stream"))?;
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         let mut last_warning = None;
+        let mut last_full: Option<Instant> = None;
         loop {
             tokio::select! {
                 _ = &mut shutdown => break,
@@ -280,11 +283,15 @@ async fn run_in(
                     // observation and local delivery; only broker-built
                     // events can arrive with the bare source `noded`.
                     if cmd.command != "noded.observe.event" || cmd.from != "noded" {
-                        if cmd.header("type") != Some("event")
+                        if expects_reply(&cmd)
                             && let Some(id) = cmd.id.filter(|id| !id.is_empty())
                             && replies.try_send((cmd.from, cmd.command, id)).is_err()
+                            && last_full.is_none_or(|t| t.elapsed().as_secs() >= 60)
                         {
-                            tracing::warn!("Observer reply queue full");
+                            tracing::warn!(
+                                "Observer reply queue full (warnings limited to once per minute)"
+                            );
+                            last_full = Some(Instant::now());
                         }
                         continue;
                     }
@@ -2050,7 +2057,28 @@ mod tests {
                     assert!(value["hint"].as_str().unwrap().contains("HELP"));
                 }
             }
+            let long = "x".repeat(bus::MAX_MANIFEST_NAME_BYTES + 1);
+            let (rc, body, _) = client
+                .call_with_headers_raw(service, &long, &Default::default(), "{}")
+                .await
+                .unwrap();
+            assert_eq!(rc, 10);
+            assert!(!body.contains(&long));
+            // A topic delivery can carry an ID. Silence is the right answer.
+            let topic = [("topic".to_string(), "example.changed".to_string())].into();
+            let wait = std::time::Duration::from_millis(300);
+            for command in ["HELP", "example.unknown"] {
+                let answer = client
+                    .call_with_headers_raw_within(service, command, &topic, "{}", wait)
+                    .await;
+                assert!(answer.is_err(), "{service} {command}: {answer:?}");
+            }
         }
+        let (rc, _, _) = client
+            .call_with_headers_raw(&observer, "log.props.list", &Default::default(), "{}")
+            .await
+            .unwrap();
+        assert_eq!(rc, 10, "the observer serves no logger commands");
         assert!(
             client
                 .call("log", "log.props.list", json!({}))

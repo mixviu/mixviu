@@ -134,7 +134,13 @@ pub(crate) fn describe(surface: Surface) -> String {
     serde_json::to_string(&rows).expect("static command descriptors")
 }
 
-pub(crate) fn unknown(message: &str) -> String {
+pub(crate) fn unknown(service: &str, command: &str) -> String {
+    // The caller chose this text. A name too long to be a command stays out.
+    let message = if command.len() > bus::MAX_MANIFEST_NAME_BYTES {
+        format!("Unknown {service} command")
+    } else {
+        format!("Unknown {service} command: '{command}'")
+    };
     serde_json::json!({
         "error_code": "UNKNOWN_COMMAND",
         "message": message,
