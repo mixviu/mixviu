@@ -27,7 +27,8 @@ regular file owned by agentd's uid, mode 0600 or 0400, under direct directories
 owned by that uid or root and not writable by group or others. Each spawn
 merges it over `env`. Every value is exported unchanged; only values of at
 least 8 characters are scrubbed from payload text and stderr before logging
-or publication. Shorter flags and model names are not scrubbed. Routing ids,
+or publication; of a value of several lines, each line that long as well.
+Shorter flags and model names are not scrubbed. Routing ids,
 map keys and private resume state (agent ids and directories) remain intact.
 
 | Service: purpose; registered Bus name(s) | Listens on | Needs root / capabilities | Reads credentials or secrets | Touches the host | Laptop |

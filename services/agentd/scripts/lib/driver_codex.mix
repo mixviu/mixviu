@@ -253,7 +253,9 @@ fn _edit_text($changes)
     if $c.kind.move_path != nil and ($c.kind.type != "update" or type($c.kind.move_path) != "string") then return nil end
   end
   $files = map($changes, fn($c) = $c.kind.type .. " " .. json_encode($c.path) .. (if $c.kind.move_path != nil then ", move to " .. json_encode($c.kind.move_path) else "" end))
-  $diffs = map($changes, fn($c) = json_encode($c.path) .. (if $c.diff == "" then ": (empty)" else ":\n|" .. _marked(re_replace($c.diff, "\n$", "")) end))
+  -- An added file comes as its content, not as a diff that says how it ends.
+  $diffs = map($changes, fn($c) = json_encode($c.path) .. (if $c.diff == "" then ": (empty)" else ":\n|" .. _marked(re_replace($c.diff, "\n$", "")) end)
+    .. (if $c.kind.type == "add" and $c.diff != "" and not ends_with($c.diff, "\n") then "\n(no newline at the end)" else "" end))
   return join($files, "\n") .. "\n\n" .. join($diffs, "\n\n")
 end
 
@@ -393,7 +395,7 @@ fn ingress($st, $line)
   elif $method == "item/completed" and type($p.item) == "map" then
     $item = $p.item
     $st.calls = delete($st.calls, to_string($item.id))
-    $st.edits = delete($st.edits, to_string($item.id))
+    if type($item.id) == "string" then $st.edits = delete($st.edits, $item.id) end
     if $item.type == "agentMessage" then
       $key = to_string($item.id)
       if $st.streamed[$key] == true then

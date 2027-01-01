@@ -56,6 +56,11 @@ try
   check("short values are exported unchanged and only 8+ characters scrubbed",
     $r.env.ONE == "0" and $r.env.SEVEN == "model-7" and $r.env.EIGHT == "token-88" and
     $a.redact("0 model-7 token-88", $r.secrets) == "0 model-7 [redacted]")
+  write_file($path, data_encode({KEY: "-----BEGIN KEY-----\nabcdefgh1234\r\n  ijklmnop5678\nq==\n"}))
+  $r = $a.instance_env($c)
+  check("a line of a secret of several lines is scrubbed on its own", $a.redact("got ijklmnop5678, q==", $r.secrets) == "got [redacted], q==")
+  check("also with a diff's marks", $a.redact("+-----BEGIN KEY-----\n+abcdefgh1234\n", $r.secrets) == "+[redacted]\n+[redacted]\n")
+  check("the whole secret is still one", $a.redact("<" .. $r.env.KEY .. ">", $r.secrets) == "<[redacted]>")
   for each $bad in ["relative.conf.mix", "/tmp/env.json", 5]
     refused("conf validates env_file path", fn() = $a.check_conf({agents: {x: {argv: ["fake"], roots: [$tmp], env_file: $bad}}}))
   end

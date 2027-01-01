@@ -268,6 +268,13 @@ $escaped = $a.ask_card("c", {title: "note: " .. json_encode({key: "a\"b\\c"})}, 
 check("a secret leaves JSON text too", ends_with($escaped.body, "note: {\"key\":\"[redacted]\"}"))
 $escaped = $a.permission_topic("s1", "1", {toolCall: {title: json_encode({key: "a\"b"})}}, ["a\"b"])
 check("and the Bus event", $escaped.title == "{\"key\":\"[redacted]\"}")
+-- The card marks each line of a change or a reason, so a secret of several short lines has the marks in it.
+for each $mark in ["|", "|+", "|-", "| "]
+  $title = "Edit files:\n" .. $mark .. "ab\n" .. $mark .. "cd\n" .. $mark .. "ef"
+  for $s in ["ab\ncd\nef", "ab\ncd\nef\n"]
+    check("a secret of several lines leaves a marked text: " .. json_encode([$mark, $s]), ends_with($a.ask_card("c", {title: $title}, "s1", "/w", [$s]).body, "Edit files:\n" .. $mark .. "[redacted]") and $a.permission_topic("s1", "1", {toolCall: {title: $title}}, [$s]).title == "Edit files:\n" .. $mark .. "[redacted]")
+  end
+end
 $named = [{optionId: "a", name: "Allow a\\\"b", kind: "allow_once"}]
 check("a secret leaves an option's name in JSON form too", $a.permission_buttons($named, ["a\"b"])[0].label == "Allow [redacted]" and $a.permission_topic("s1", "1", {options: $named}, ["a\"b"]).options[0].name == "Allow [redacted]")
 $odd = $a.permission_buttons([{optionId: "a", name: "Allow\u{202e}x", kind: "allow_once"}, {optionId: "b", name: repeat("red", 30), kind: "reject_once"}, {optionId: "c", name: " ", kind: "reject_once"}], ["red"])

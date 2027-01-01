@@ -118,6 +118,7 @@ end
 
 -- Pure driver checks.
 $dcx = require("../scripts/lib/driver_codex.mix")
+$lib = require("../scripts/lib/agent.mix")
 $st0 = $dcx.argv({argv: ["codex"]}, nil).state
 $e = $dcx.egress($st0, {jsonrpc: "2.0", id: 7, method: "session/new", params: {cwd: "/w", mcpServers: [{name: "web", type: "http", url: "http://192.0.2.1/"}]}})
 check("codex: an http MCP server is refused, not dropped", len($e.lines) == 0 and len($e.inject) == 1 and contains(to_string($e.inject[0].error.message), "web"))
@@ -338,6 +339,17 @@ end
 for each $odd in [nil, "x", [], [1], [{path: "/w/a", kind: {type: "update"}}], [{path: 5, kind: {type: "add"}, diff: "x"}], [$two[0], {path: "/w/b", diff: "x"}],
     [{path: "/w/a", kind: {type: "chmod", mode: "0777"}, diff: ""}], [{path: "/w/a", kind: {type: "update", move_path: ["/w/c"]}, diff: "x"}], [{path: "/w/a", kind: {type: "add", move_path: "/w/c"}, diff: "x"}]]
   check("codex: a change that can't be read whole is not shown in part: " .. json_encode($odd), edit_title([announced($odd)]) == "Edit files (this card doesn't show the change)")
+end
+check("codex: an added file without a newline at its end says so", ends_with(edit_title([announced([{path: "/w/a", kind: {type: "add"}, diff: "x"}])]), "\n|x\n(no newline at the end)"))
+$five = announced($two)
+$five.params.item.id = "5"
+check("codex: an end of a change without a text id ends none", edit_title([$five, {method: "item/completed", params: {item: {type: "fileChange", id: 5, changes: $two}}}], {itemId: "5"}) == $shown)
+-- The whole way: what Codex sends, to what the card and the Bus event show.
+$key = "line1\nline2"
+for $frames in [[announced([{path: "/w/a", kind: {type: "add"}, diff: "k:" .. $key .. "\n"}])], [announced([{path: "/w/a", kind: {type: "update"}, diff: "@@ -0,0 +1,2 @@\n+line1\n+line2\n"}])]]
+  $call = {title: edit_title($frames, {reason: "use " .. $key})}
+  $texts = $lib.ask_card("codex", $call, "s1", "/w", [$key]).body .. $lib.permission_topic("s1", "1", {toolCall: $call}, [$key]).title
+  check("codex: a secret of several lines leaves a change and a reason", not contains($texts, "line1") and not contains($texts, "line2") and len(split($texts, "[redacted]")) == 5)
 end
 check("codex: an empty file is called empty", ends_with(edit_title([announced([{path: "/w/a", kind: {type: "add"}, diff: ""}])]), "\n\n\"/w/a\": (empty)"))
 check("codex: a wish for a folder that can't be read shows as it came", starts_with(edit_title([announced($two)], {grantRoot: ["/w"]}), "Write anywhere under [\"/w\"] until"))

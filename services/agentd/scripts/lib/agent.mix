@@ -155,7 +155,18 @@ fn instance_env($c)
   -- Export every value unchanged; scrub only values of at least 8 characters.
   -- Short flags and model names otherwise erase ordinary output without
   -- protecting credentials.
-  return {env: merge($c.env, $data), secrets: filter(values($data), fn($v) = len($v) >= 8)}
+  return {env: merge($c.env, $data), secrets: secret_texts(values($data))}
+end
+
+-- What to scrub for these values: each one whole, and each line of one that has
+-- several. stderr comes line by line, and a diff marks every line, so a key of
+-- several lines would match nowhere as a whole.
+fn secret_texts($values)
+  $out = filter($values, fn($v) = len($v) >= 8)
+  for $v in filter($out, fn($v) = contains($v, "\n"))
+    $out = concat($out, filter(map(split($v, "\n"), fn($l) = trim($l)), fn($l) = len($l) >= 8))
+  end
+  return $out
 end
 
 -- Scrub child diagnostics and protocol data before retention/publication.
@@ -734,10 +745,19 @@ fn literal_text($s, $max)
   return {text: join($out, ""), missing: len($s) - $used}
 end
 
--- A title or an option's name can hold JSON, where a secret has its escapes.
+-- A title or an option's name can hold JSON, where a secret has its escapes. It
+-- can also hold text that a driver marked with | line by line, maybe a diff: there
+-- a secret of several lines has the marks in it, also when its lines are too
+-- short to be scrubbed each on its own.
 fn _with_escaped($secrets)
-  $more = filter(map($secrets, fn($s) = slice(json_encode($s), 1, len(json_encode($s)) - 1)), fn($s) = not contains($secrets, $s))
-  return concat($secrets, $more)
+  $out = concat($secrets, filter(map($secrets, fn($s) = slice(json_encode($s), 1, len(json_encode($s)) - 1)), fn($s) = not contains($secrets, $s)))
+  for $s in $secrets
+    $whole = re_replace($s, "\n+$", "")
+    if contains($whole, "\n") then
+      $out = concat($out, map(["|", "|+", "|-", "| "], fn($mark) = replace($whole, "\n", "\n" .. $mark)))
+    end
+  end
+  return $out
 end
 
 -- The notification for a permission request: {summary, body}. The title is the
