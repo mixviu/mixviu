@@ -345,13 +345,12 @@ impl Fixture {
             assert!(reply.to_string().contains("no_keyboard_target"), "{reply}");
             Value::Null
         } else {
-            let row = self.row(name);
-            assert_eq!(row["activated"], true);
-            target(&row)
+            target(&self.row(name))
         };
         assert_eq!(self.keyboard("human"), wanted);
         for row in self.rows().as_array().unwrap() {
             assert_eq!(row["focused"], row["id"] == wanted["id"], "{row}");
+            assert_eq!(row["activated"], row["id"] == wanted["id"], "{row}");
         }
         let remaining = |stack: Value| {
             let mut ids = stack.as_array().unwrap().clone();
@@ -364,6 +363,101 @@ impl Fixture {
         );
     }
 }
+
+map_test!(placement_focus_51_remap_after_return, {
+    let mut f = Fixture::new("close-remap", false, 0, "titlebar");
+    assert!(f.a.state.activated);
+    let order = f.survivors("a");
+    f.a.unmap();
+    f.check_receiver("b", order);
+    assert!(f.b.state.activated);
+    f.a.map_again();
+    f.check_receiver("b", f.without(&Value::Null));
+    // Check the actual xdg configures as well as the published focus rows.
+    assert!(!f.a.state.activated);
+    assert!(f.b.state.activated);
+});
+
+map_test!(placement_focus_52_layer_relinquishes_keyboard, {
+    for locked in [false, true] {
+        let mut f = Fixture::new("close-layer", false, 0, "titlebar");
+        let order = f.survivors("a");
+        let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+        let lock = locked.then(|| f.b.lock_session());
+        f.a.destroy_window();
+        role.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        f.a.roundtrip();
+        if let Some(lock) = lock {
+            lock.unlock_and_destroy();
+            f.b.roundtrip();
+        }
+        f.check_receiver("b", order);
+    }
+});
+
+map_test!(placement_focus_53_popup_outlasts_latch, {
+    let mut f = Fixture::new("close-latch-popup", false, 0, "titlebar");
+    let order = f.survivors("a");
+    let (_reporter, layer, role) = f.launch_panel(KeyboardInteractivity::Exclusive);
+    f.bottom_press();
+    let (surface, popup) = f.a.layer_popup_grabbed(&role, true);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    f.a.destroy_window();
+    role.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+    f.a.roundtrip();
+    f.pump_for(70);
+    let keys = f.a.state.keys;
+    f.type_key();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    assert_eq!(f.a.state.keys, keys + 2);
+    assert!(!f.b.state.activated, "popup still has the keyboard");
+    popup.destroy();
+    surface.destroy();
+    f.a.roundtrip();
+    f.check_receiver("b", order);
+    assert!(f.b.state.activated);
+});
+
+map_test!(placement_focus_54_lock_refuses_visibility_changes, {
+    let mut f = Fixture::new("close-locked-dialog", false, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.focus("b", true);
+    f.focus("a", false);
+    f.type_key();
+    let (surface, xdg, dialog) = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(70);
+    let row = f.app_row("example.dialog").unwrap();
+    assert_eq!(f.keyboard("human"), target(&row));
+    let order = f.without(&row);
+    assert_eq!(order.stacks[0][1], f.row("b")["id"]);
+    let lock = f.b.lock_session();
+    let mut hide = target(&row);
+    hide["visible"] = json!(false);
+    let mut send = target(&row);
+    send["index"] = json!(2);
+    for (op, args) in [
+        ("comp.window.place", hide),
+        ("comp.window.minimize", target(&row)),
+        ("comp.window.send_to_workspace", send),
+    ] {
+        let reply = f.bus.request(COMP, op, args);
+        assert!(reply.to_string().contains("locked"), "{op}: {reply}");
+    }
+    dialog.destroy();
+    xdg.destroy();
+    surface.destroy();
+    f.a.roundtrip();
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+    f.check_receiver("a", order);
+});
 
 map_test!(placement_focus_42_destroy_unmap_and_withdraw, {
     use smithay::reexports::x11rb::protocol::xproto::ConnectionExt;
