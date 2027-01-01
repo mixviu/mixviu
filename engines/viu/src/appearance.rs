@@ -163,4 +163,33 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn unknown_and_out_of_range_tunes_keep_known_tunes_and_look() {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.scheme = "forest".into();
+        let mut base = snapshot_of(desktop);
+        base.values.insert("tune.style.radius".into(), 5.into());
+        base.values
+            .insert("tune.chrome.accent".into(), "#336699".into());
+        base.effective =
+            settings::resolve::values::resolve(&base.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+
+        let mut unknown = base.clone();
+        unknown
+            .values
+            .insert("tune.style.no_such_size_viu".into(), 32.into());
+        let look = build(&unknown).expect("unknown tune must not reject viu look");
+        assert_eq!(look.theme.scheme(), design::Scheme::Forest);
+        assert_eq!(look.length_style.radius, 5);
+
+        let mut out_of_range = base;
+        out_of_range
+            .values
+            .insert("tune.style.space_md".into(), 9999.into());
+        let look = build(&out_of_range).expect("out-of-range tune must not reject viu look");
+        assert_eq!(look.theme.scheme(), design::Scheme::Forest);
+        assert_eq!(look.length_style.radius, 5);
+    }
 }

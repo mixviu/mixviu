@@ -301,12 +301,35 @@ fn geometry_tokens(
         .collect()
 }
 
-/// The session's tunes (R5 step 4) as overlay entries. A tune with no token
-/// form is skipped, never the look: the store validated it, so this is a
-/// second line.
+fn warn_skipped_tune(name: &str, reason: &str) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if seen.contains(name) || seen.len() >= 1024 {
+        return;
+    }
+    seen.insert(name.to_owned());
+    logging::warn!(tune = name, reason, "session look: skipping tune");
+}
+
+/// The session's tunes (R5 step 4) as overlay entries, filtered to the
+/// tunes this build knows and accepts. Unknown or invalid tunes are skipped
+/// individually and logged once per name, never discarding the rest.
 fn tunes(look: &Look) -> Overlay {
+    let usable = settings::registry::usable_tunes(
+        look.tune
+            .0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value)),
+    );
+    for (name, error) in &usable.skipped {
+        warn_skipped_tune(name, &format!("{}: {}", error.code, error.message));
+    }
     let mut overlay = Overlay::default();
-    for (name, value) in &look.tune.0 {
+    for (name, value) in &usable.accepted {
         if let Some(token) = name.strip_prefix("style.") {
             let value = match value {
                 serde_json::Value::Bool(flag) => design::StyleValueSource::Flag(*flag),
@@ -335,23 +358,53 @@ fn tunes(look: &Look) -> Overlay {
 
 /// `theme` with `base` (the font choices, and any overrides beneath the
 /// look), then the geometry over `theme`'s style, then the tunes, which
-/// beat the geometry. A layer the style refuses is dropped, the tunes
-/// first, so a bad tune never costs the look its geometry or fonts.
+/// beat the geometry. Unknown or invalid tunes are skipped individually; if
+/// the combined style overlay still fails a cross-token constraint, each
+/// tune is applied on its own so only the offending one is skipped.
 fn lay(theme: Theme, base: Overlay, look: &Look) -> Theme {
     let mut geometry = base.clone();
     geometry
         .style
         .extend(geometry_tokens(look, theme.raw_style()));
-    let mut tuned = geometry.clone();
     let tunes = tunes(look);
-    tuned.style.extend(tunes.style);
-    tuned.chrome.extend(tunes.chrome);
-    for overlay in [tuned, geometry, base] {
-        if let Ok(laid) = theme.clone().with_overlay(overlay) {
-            return laid;
+    let mut tuned = geometry.clone();
+    tuned.style.extend(tunes.style.clone());
+    tuned.chrome.extend(tunes.chrome.clone());
+    if let Ok(laid) = theme.clone().with_overlay(tuned) {
+        return laid;
+    }
+    let mut current = if theme.clone().with_overlay(geometry.clone()).is_ok() {
+        geometry
+    } else if theme.clone().with_overlay(base.clone()).is_ok() {
+        base
+    } else {
+        Overlay::default()
+    };
+    for (token, value) in tunes.style {
+        let mut trial = current.clone();
+        trial.style.insert(token.clone(), value.clone());
+        match theme.clone().with_overlay(trial) {
+            Ok(_) => {
+                current.style.insert(token, value);
+            }
+            Err(error) => {
+                warn_skipped_tune(&format!("style.{token}"), &error.to_string());
+            }
         }
     }
-    theme
+    for (role, colour) in tunes.chrome {
+        let mut trial = current.clone();
+        trial.chrome.insert(role.clone(), colour);
+        match theme.clone().with_overlay(trial) {
+            Ok(_) => {
+                current.chrome.insert(role, colour);
+            }
+            Err(error) => {
+                warn_skipped_tune(&format!("chrome.{role}"), &error.to_string());
+            }
+        }
+    }
+    theme.clone().with_overlay(current).unwrap_or(theme)
 }
 
 #[cfg(test)]
@@ -917,5 +970,164 @@ mod tests {
         let overlay = Overlay::from_appearance(&bad);
         assert_eq!(overlay, Overlay::default());
         assert!(theme(&bad).is_some(), "a bad choice never breaks the theme");
+    }
+
+    fn capture_warns<F: FnOnce()>(f: F) -> Vec<String> {
+        use logging::tracing::{Event, Metadata, Subscriber, field::Visit, span};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        struct Collector(String);
+        impl Visit for Collector {
+            fn record_debug(
+                &mut self,
+                field: &logging::tracing::field::Field,
+                value: &dyn std::fmt::Debug,
+            ) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                self.0.push_str(&format!("{}={value:?}", field.name()));
+            }
+        }
+
+        impl Subscriber for Capture {
+            fn enabled(&self, meta: &Metadata<'_>) -> bool {
+                *meta.level() <= logging::tracing::Level::WARN
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, event: &Event<'_>) {
+                if *event.metadata().level() <= logging::tracing::Level::WARN {
+                    let mut collector = Collector(String::new());
+                    event.record(&mut collector);
+                    self.0.lock().unwrap().push(collector.0);
+                }
+            }
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Capture(lines.clone());
+        logging::tracing::subscriber::with_default(subscriber, f);
+        lines.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn unknown_tune_is_skipped_alone_and_known_tunes_apply() {
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        let expected_accent = look(&l, None).unwrap().tuned_colour("accent");
+        assert!(expected_accent.is_some());
+        let expected_raw = design::family::style::StyleColour([0x33, 0x66, 0x99, 0xff]);
+        l.tune
+            .0
+            .insert("style.no_such_size_toolkit".into(), 32.into());
+        let first = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5, "known size tune must apply");
+            assert_eq!(
+                theme.overlay().chrome.get("accent"),
+                Some(&expected_raw),
+                "known colour tune must reach overlay"
+            );
+            assert_eq!(
+                theme.tuned_colour("accent"),
+                expected_accent,
+                "known colour tune must apply"
+            );
+        });
+        assert_eq!(
+            first
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_toolkit"))
+                .count(),
+            1,
+            "unknown tune must log once: {first:?}"
+        );
+        // A later settings change does not log the same skipped name again.
+        l.appearance.mode = "light".into();
+        let second = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5);
+            assert_eq!(theme.overlay().chrome.get("accent"), Some(&expected_raw));
+        });
+        assert_eq!(
+            second
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_toolkit"))
+                .count(),
+            0,
+            "unknown tune must not re-log on subsequent changes: {second:?}"
+        );
+
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        l.tune
+            .0
+            .insert("chrome.no_such_role_toolkit".into(), "#112233".into());
+        let theme = look(&l, None).expect("drawable");
+        assert_eq!(theme.style().radius, 5);
+        assert_eq!(theme.overlay().chrome.get("accent"), Some(&expected_raw));
+        assert_eq!(theme.tuned_colour("accent"), expected_accent);
+    }
+
+    #[test]
+    fn out_of_range_tune_is_skipped_alone_and_known_tunes_apply() {
+        let base_space_md = look(&look_of(&[]), None).unwrap().style().space_md;
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        let expected_accent = look(&l, None).unwrap().tuned_colour("accent");
+        assert!(expected_accent.is_some());
+        let expected_raw = design::family::style::StyleColour([0x33, 0x66, 0x99, 0xff]);
+        l.tune.0.insert("style.space_md".into(), 9999.into());
+        let first = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5, "known size tune must apply");
+            assert_eq!(
+                theme.overlay().chrome.get("accent"),
+                Some(&expected_raw),
+                "known colour tune must reach overlay"
+            );
+            assert_eq!(
+                theme.tuned_colour("accent"),
+                expected_accent,
+                "known colour tune must apply"
+            );
+            assert_eq!(theme.style().space_md, base_space_md);
+        });
+        assert_eq!(
+            first
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
+            1,
+            "out-of-range tune must log once: {first:?}"
+        );
+        l.appearance.mode = "light".into();
+        let second = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5);
+        });
+        assert_eq!(
+            second
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
+            0,
+            "out-of-range tune must not re-log on subsequent changes: {second:?}"
+        );
     }
 }
