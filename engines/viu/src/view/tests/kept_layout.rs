@@ -572,16 +572,27 @@ fn row_pass(
         let mut commands = Vec::new();
         let raw = egui::RawInput {
             events,
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 240.))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 240.),
+            )),
             ..Default::default()
         };
         let out = ctx.run_ui(raw, |ui| {
             if app {
-                commands.extend(view.show(ui).into_iter().map(|event| (event.command, event.body)));
+                commands.extend(
+                    view.show(ui)
+                        .into_iter()
+                        .map(|event| (event.command, event.body)),
+                );
             } else {
                 let mut emit = Vec::new();
                 scene.show(ui, &mut emit);
-                commands.extend(emit.iter().filter_map(event_of).map(|(_, c, body)| (c.to_owned(), body)));
+                commands.extend(
+                    emit.iter()
+                        .filter_map(event_of)
+                        .map(|(_, c, body)| (c.to_owned(), body)),
+                );
             }
         });
         (out, commands)
@@ -599,12 +610,15 @@ citizen: test
 root: {widget:list, row:tile, rows:[{id:one}], scroll:false, row_height:48, on_click:pick, on_context:menu}
 tile: {widget:row, children:[label,inner], height:48, gap:20, motion:false}
 label: {widget:text, text:Item}
-inner: {widget:row, children:[caption], on_click:details, motion:false EXTRA}
+inner: {widget:row, children:[caption], on_click:details, on_hover:over, on_leave:away, motion:false EXTRA}
 caption: {widget:text, text:Details}
 ```
 "#;
     for app in [false, true] {
-        for (extra, menu, owner) in [("", "menu", "root"), (", on_context:options", "options", "inner")] {
+        for (extra, menu, owner) in [
+            ("", "menu", "root"),
+            (", on_context:options", "options", "inner"),
+        ] {
             let source = source.replace(" EXTRA", extra);
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
@@ -623,19 +637,29 @@ caption: {widget:text, text:Details}
                 events
             };
             let check = |events: RowEvents, command: &str, node: &str| {
-                assert_eq!(events.len(), 1, "app={app} expected={command} got={events:?}");
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "app={app} expected={command} got={events:?}"
+                );
                 assert_eq!(events[0].0, command, "app={app}");
                 assert_eq!(events[0].1["node"], node);
                 assert_eq!(events[0].1["item"]["id"], "one");
             };
             let key = |key| egui::Event::Key {
-                key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default()
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
             };
             // Locate the inner stop by its bounds, independent of Tab order.
             for _ in 0..2 {
                 pass(vec![key(egui::Key::Tab)]);
                 pass(vec![]);
-                let hit = ctx.read_response(ctx.memory(|m| m.focused()).unwrap()).unwrap();
+                let hit = ctx
+                    .read_response(ctx.memory(|m| m.focused()).unwrap())
+                    .unwrap();
                 if hit.rect.contains(inner) && !hit.rect.contains(outer) {
                     break;
                 }
@@ -643,16 +667,24 @@ caption: {widget:text, text:Details}
             check(pass(vec![key(egui::Key::Space)]), "details", "inner");
             let mut click = |pos, button| {
                 let press = |pressed| egui::Event::PointerButton {
-                    pos, button, pressed, modifiers: Default::default()
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
                 };
-                pass(vec![egui::Event::PointerMoved(pos)]);
+                let moved = pass(vec![egui::Event::PointerMoved(pos)]);
                 let mut events = pass(vec![press(true)]);
                 events.extend(pass(vec![press(false)]));
-                events
+                (moved, events)
             };
-            check(click(outer, egui::PointerButton::Primary), "pick", "root");
-            check(click(inner, egui::PointerButton::Primary), "details", "inner");
-            check(click(inner, egui::PointerButton::Secondary), menu, owner);
+            let (_, picked) = click(outer, egui::PointerButton::Primary);
+            check(picked, "pick", "root");
+            let (over, details) = click(inner, egui::PointerButton::Primary);
+            check(details, "details", "inner");
+            check(over, "over", "inner");
+            let (_, context) = click(inner, egui::PointerButton::Secondary);
+            check(context, menu, owner);
+            check(pass(vec![egui::Event::PointerMoved(outer)]), "away", "inner");
         }
     }
 }
