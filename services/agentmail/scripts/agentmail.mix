@@ -614,9 +614,15 @@ end
 on bus.gap
   check_all()
 end
-on noded.props.changed
-  if $event.args.path == "services.registered" and contains($event.args.new ?? [], "agent") and not contains($event.args.old ?? [], "agent") then check_all() end
-  if $event.args.path == "services.registered" and contains($event.args.new ?? [], "notify") and not contains($event.args.old ?? [], "notify") then
+-- A fast restart leaves both lists alike; noded names it in `reregistered`.
+fn arrived($e, $name)
+  return contains($e.reregistered ?? [], $name) or (contains($e.new ?? [], $name) and not contains($e.old ?? [], $name))
+end
+-- The topic is noded.props.changed, the command in the message props.changed.
+on props.changed
+  if ($event.headers ?? {}).topic != "noded.props.changed" or $event.args.path != "services.registered" then return end
+  if arrived($event.args, "agent") then check_all() end
+  if arrived($event.args, "notify") then
     for $key in keys($S.notices) send_notice($key) end
   end
 end
