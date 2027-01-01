@@ -19,6 +19,42 @@ fn release_read($label, $errors = 0)
   $t.check(len($t.rows("disk")) == $errors and len($t.published("disk")) == $errors, $label)
 end
 
+fn queued($id = "burst") = $t.call("scout", "fixture.queue", {scout: $id}).causes
+
+fn publish_burst()
+  for $i = 1 to 16
+    $t.event("example.tick", {})
+  end
+end
+
+fn burst()
+  $scout = $t.scout("burst", ["example.tick"], $t.disk()["scouts.disk.check"])
+  $t.define([$scout, {"scouts.burst.actions.read": ["example.disk"], "scouts.burst.schedule.every_s": 60}], 3)
+  hold_read()
+  $t.call("scout", "fixture.tick")
+  publish_burst()
+  $causes = queued()
+  $t.check(deep_eq($causes, ["topic", "timer"]), "the waiting timer covers the burst " .. json_encode($causes))
+  for $i = 1 to 2
+    $t.call("meter", "fixture.manual", {scout: "burst"})
+    $t.until(fn() = len(queued()) == 2 + $i, "manual caller queued")
+  end
+  $t.event("example.tick", {})
+  $t.call("scout", "fixture.tick")
+  $t.check(deep_eq(queued(), ["topic", "timer", "run_now", "run_now"]), "each caller keeps its place")
+  $t.call("meter", "fixture.set")
+  $t.until(fn() = len(seen().manual) == 2, "both manual answers")
+  $s = seen()
+  $t.check($s.peak == 1 and len($s.calls) == 4 and len(queued()) == 0, "only four serial reads reached the service")
+  $runs = filter($t.rows("burst"), fn($r) = $r.kind == "triggered")
+  $t.check(deep_eq(map($runs, fn($r) = $r.data.cause), ["topic", "timer", "run_now", "run_now"]),
+    "without cooldown each sent read records its original cause")
+  $ids = map($s.manual, fn($r) = $r.run)
+  $t.check($ids[0] != $ids[1] and deep_eq(sort($ids), sort([$runs[2].ref, $runs[3].ref])), "each caller gets its own run")
+  $t.execute("scout.delete", {scout: "burst"})
+  $t.until(fn() = len($t.execute("scout.list").scouts) == 2, "burst Scout removed")
+end
+
 fn handover($ctx)
   hold_read()
   $other = $t.serve($ctx, "other", "fixtures/meter.mix")
@@ -36,10 +72,12 @@ fn handover($ctx)
     release_read("the old owner's answer is dropped", 2)
     $t.check($t.summary("disk").last_run == nil, "the stale answer did not update the summary")
     hold_read("other")
-    $t.event("example.tick", {})
+    publish_burst()
+    $t.check(deep_eq(queued("disk"), ["topic", "topic"]), "a read in flight still needs one follow-up")
     $t.call("other", "fixture.set")
-    $t.check($t.manual().value.fired and seen("other").peak == 1 and len(seen("other").calls) == 3,
-      "one read at a time, each wake served by the new owner")
+    $answer = $t.manual().value
+    $t.check($answer.fired and not $answer.escalated and seen("other").peak == 1 and len(seen("other").calls) == 3,
+      "one follow-up for a topic burst and a separate manual read in cooldown")
     $t.check(len($t.rows("disk")) == 4 and $t.rows("disk")[2].data.cause == "topic", "only the new owner triggered")
   finally
     kill($other, 9)
@@ -47,6 +85,7 @@ fn handover($ctx)
 end
 
 fn late($ctx)
+  burst()
   $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
   hold_read()
   $t.execute("scout.pause", {scout: "disk"})
@@ -81,6 +120,8 @@ fn ordered($ctx)
   -- Both changes finish inside one serial handler, before either notice is processed.
   $src = $t.scout_source() .. "\n$finished = 0\non scout.read\n  $finished = $finished + 1\nend\n" ..
     "on fixture.finished\n  reply(0, json_encode({total: $finished}))\nend\n" ..
+    "on fixture.queue\n  reply(0, json_encode({causes: map($pending[$event.args.scout] ?? [], fn($j) = $j.cause)}))\nend\n" ..
+    "on fixture.tick\n  tick({tag: \"burst\", id: $timers.burst.token, due_at: 60, now: 60})\n  reply(0, \"{}\")\nend\n" ..
     "on fixture.redeclare\n  send meter fixture.declare body={names: [\"fixture.declare\"]}\n" ..
     "  if $rc != 0 then reply($rc, \"{}\"); return end\n" ..
     "  send meter fixture.declare body={names: [\"fixture.declare\", \"fixture.set\", \"fixture.seen\", \"example.disk\"]}\n" ..

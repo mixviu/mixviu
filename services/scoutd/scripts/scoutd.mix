@@ -486,8 +486,12 @@ end
 
 fn start_read($id, $cause)
   global $pending
-  $job = {scout: $id, cause: $cause, key: uuid()}
-  $pending[$id] = concat($pending[$id] ?? [], [$job])
+  -- Only the head can have started. An unsent read at the tail will see
+  -- this wake too and keeps its cause. Each manual caller needs its own key.
+  $queue = $pending[$id] ?? []
+  if $cause != "run_now" and $queue[-1]?.started == false then return end
+  $job = {scout: $id, cause: $cause, key: uuid(), started: false}
+  $pending[$id] = concat($queue, [$job])
   if len($pending[$id]) == 1 then task_start("scout.read", json_encode($job)) end
   return $job.key
 end
@@ -503,6 +507,7 @@ on scout.read async
   $job = $event.args
   if not current_read($job) then return end
   $id = $job.scout
+  $pending[$id][0].started = true
   $d = $scouts[$id].definition
   if obstacle($d) != nil then return end
   $verb = $d.check.read.verb

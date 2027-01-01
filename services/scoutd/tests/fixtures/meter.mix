@@ -5,6 +5,7 @@ $calls = []
 $held = false
 $waiting = 0
 $peak = 0
+$manual = []
 -- Change just the manifest without a registration or a settings change.
 on fixture.declare
   send noded noded.commands.set body=json_encode($event.args.names)
@@ -16,7 +17,16 @@ on fixture.set
   reply(0, "{}")
 end
 on fixture.seen kind "query"
-  reply(0, json_encode({calls: $calls, waiting: $waiting, peak: $peak}))
+  reply(0, json_encode({calls: $calls, waiting: $waiting, peak: $peak, manual: $manual}))
+end
+-- Let the test keep publishing while callers wait for their own reads.
+on fixture.manual
+  task_start("fixture.caller", json_encode($event.args))
+  reply(0, "{}")
+end
+on fixture.caller async
+  send scout scout.execute body={id: "scout.run_now", params: $event.args} timeout=5
+  push($manual, $reply)
 end
 on example.disk kind "query" async
   push($calls, $event.args)
