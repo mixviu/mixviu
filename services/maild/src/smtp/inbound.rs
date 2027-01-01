@@ -1493,12 +1493,19 @@ mod doorway_tests {
             Canon, DkimAlgorithm, DkimSignerConfig, Domain, HeaderSpec, MailAuthSigner, Signer,
         };
 
+        enum FixtureDkim {
+            Pass,
+            NoHeaders,
+            Any,
+        }
+        use FixtureDkim::{Any, NoHeaders, Pass};
+
         let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
         let domain = Domain::new("example.org");
-        for sign_subject in [true, false] {
+        for sign_subject in [false, true] {
             let mut headers = vec![
                 HeaderSpec::Single("From".into()),
-                HeaderSpec::Oversign("To".into()),
+                HeaderSpec::Single("To".into()),
                 HeaderSpec::Single("Cc".into()),
             ];
             if sign_subject {
@@ -1522,33 +1529,45 @@ mod doorway_tests {
             let mut signed = raw.to_vec();
             signer.sign_dkim(&mut signed, &domain).await.unwrap();
             let end = signed.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
-            let variants: &[(&str, usize, &[u8])] = if sign_subject {
-                &[
-                    ("untouched", end, b""),
-                    ("Cc before-colon space", end, b"Cc : bob@example.org\r\n"),
-                    ("To before-colon tab", end, b"To\t: bob@example.org\r\n"),
-                    ("Subject before-colon space", end, b"Subject : Example\r\n"),
-                    ("other before-colon space", end, b"X-Note : example\r\n"),
-                    ("folded first line", 0, b"\tExample\r\n"),
-                    ("missing colon", end, b"Example\r\n"),
-                    ("bare CR", end, b"X-Note: one\rtwo\r\n"),
-                    ("bare LF", end, b"X-Note: one\n"),
-                    ("non-ASCII name", end, b"X-\xff: example\r\n"),
-                    ("non-ASCII value", end, b"X-Note: \xff\r\n"),
-                    ("empty name", end, b": Example\r\n"),
+            let insert_at = |offset: usize, line: &[u8]| {
+                [&signed[..offset], line, &signed[offset..]].concat()
+            };
+            let variants = if sign_subject {
+                let prepend = |line: &[u8]| insert_at(0, line);
+                let append = |line: &[u8]| insert_at(end, line);
+                let hidden_fields = String::from_utf8(prepend(
+                    b"Subject: Other\r\nTo: other@example.org\r\n",
+                ))
+                .unwrap()
+                .replace("\r\nTo: bob@", "\r\nResent-Date: -Z\r\nTo: bob@")
+                .replace("\r\nSubject: Example", "\r\nResent-Date: -Z\r\nSubject: Example")
+                .into_bytes();
+                vec![
+                    ("untouched", signed.clone(), Pass),
+                    ("Cc before-colon space", append(b"Cc : bob@example.org\r\n"), Pass),
+                    ("To before-colon tab", append(b"To\t: bob@example.org\r\n"), Pass),
+                    ("Subject before-colon space", append(b"Subject : Example\r\n"), Pass),
+                    ("other before-colon space", append(b"X-Note : example\r\n"), Any),
+                    ("folded first line", prepend(b"\tExample\r\n"), NoHeaders),
+                    ("missing colon", append(b"Example\r\n"), Any),
+                    ("bare CR", append(b"X-Note: one\rtwo\r\n"), Any),
+                    ("bare LF", append(b"X-Note: one\n"), Any),
+                    ("non-ASCII name", append(b"X-\xff: example\r\n"), Any),
+                    ("non-ASCII value", append(b"X-Note: \xff\r\n"), Any),
+                    ("empty name", append(b": Example\r\n"), Any),
                     (
                         "mbox separator",
-                        0,
-                        b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n",
+                        prepend(b"From alice@example.org Thu Jan  1 00:00:00 2026\r\n"),
+                        Any,
                     ),
-                    ("CR before line end", end, b"X-Note: example\r\r\n"),
-                    ("whitespace within name", end, b"X-No te: example\r\n"),
+                    ("CR before line end", append(b"X-Note: example\r\r\n"), Any),
+                    ("whitespace within name", append(b"X-No te: example\r\n"), Any),
+                    ("duplicate fields after obsolete zones", hidden_fields, Pass),
                 ]
             } else {
-                &[("unsigned subject", end, b"")]
+                vec![("unsigned subject", signed, Pass)]
             };
-            for &(label, offset, line) in variants {
-                let data = [&signed[..offset], line, &signed[offset..]].concat();
+            for (label, data, expected) in variants {
                 let envelope = "alice@example.org";
                 let mut verify = synthesize_temperror_verify(
                     "mail.example.org",
@@ -1556,22 +1575,24 @@ mod doorway_tests {
                     envelope,
                     "example.org",
                 );
-                verify.dkim = maild_auth::verify_dkim_fixture(
+                let dkim = maild_auth::verify_dkim_fixture(
                     &data,
                     "2026a._domainkey.example.org.",
                     include_bytes!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt"),
                 )
-                .await
-                .unwrap();
-                if line.is_empty()
-                    || matches!(
-                        label,
-                        "Cc before-colon space"
-                            | "To before-colon tab"
-                            | "Subject before-colon space"
-                    )
-                {
-                    assert_eq!(verify.dkim.overall, DkimOutcome::Pass, "{label}");
+                .await;
+                match expected {
+                    NoHeaders => assert!(
+                        matches!(dkim, Err(maild_auth::Error::Internal(ref error))
+                            if error == "DKIM fixture has no headers"),
+                        "{label}: {dkim:?}"
+                    ),
+                    Pass | Any => {
+                        verify.dkim = dkim.unwrap_or_else(|error| panic!("{label}: {error}"));
+                        if matches!(expected, Pass) {
+                            assert_eq!(verify.dkim.overall, DkimOutcome::Pass, "{label}");
+                        }
+                    }
                 }
                 let mx = FromEvidence::Mx {
                     verify: &verify,
