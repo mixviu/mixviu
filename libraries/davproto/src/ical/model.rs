@@ -19,19 +19,27 @@ const TEXT: [(&str, &str); 4] = [
     ("status", "STATUS"),
 ];
 const TIMES: [(&str, &str); 3] = [("start", "DTSTART"), ("due", "DUE"), ("done", "COMPLETED")];
-const ALARM_FIELDS: [&str; 6] = [
+const ALARM_FIELDS: [&str; 8] = [
     "ACTION",
     "TRIGGER",
     "DESCRIPTION",
     "SUMMARY",
     "REPEAT",
     "DURATION",
+    "ACKNOWLEDGED",
+    "UID",
 ];
 
 pub struct Schedule {
     pub event: bool,
+    pub kind: &'static str,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
+    pub due: Option<WrittenTime>,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub stamp: Option<i64>,
     pub duration: Option<String>,
     pub rule: Option<String>,
     pub excluded: Vec<WrittenTime>,
@@ -47,6 +55,10 @@ pub struct Change {
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub cancelled: bool,
+    pub finished: bool,
+    pub completed_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub due: Option<WrittenTime>,
 }
 
 impl Schedule {
@@ -55,6 +67,9 @@ impl Schedule {
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
+        let timestamp = |component, name| {
+            time_property(component, name).and_then(|time| zones.instant(&time, false))
+        };
         let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
         let rule = master.value("RRULE").map(str::to_owned);
         let mut unsupported = master
@@ -102,6 +117,11 @@ impl Schedule {
                     start: time_property(component, "DTSTART"),
                     duration: duration(component, &zones),
                     cancelled: cancelled(component),
+                    finished: finished(component),
+                    completed_at: timestamp(component, "COMPLETED"),
+                    modified_at: timestamp(component, "LAST-MODIFIED")
+                        .or_else(|| timestamp(component, "DTSTAMP")),
+                    due: time_property(component, "DUE"),
                 });
             } else {
                 unsupported = true;
@@ -110,8 +130,14 @@ impl Schedule {
         let duration = duration(master, &zones);
         Ok(Self {
             event: master.kind == "VEVENT",
-            zones,
+            kind: kind(master),
             start,
+            due: time_property(master, "DUE"),
+            finished: finished(master),
+            completed_at: timestamp(master, "COMPLETED"),
+            modified_at: timestamp(master, "LAST-MODIFIED"),
+            stamp: timestamp(master, "DTSTAMP"),
+            zones,
             duration,
             rule,
             excluded,
@@ -124,13 +150,22 @@ impl Schedule {
     }
 }
 
+fn finished(component: &Component) -> bool {
+    component.kind == "VTODO"
+        && (cancelled(component)
+            || component.value("STATUS").map_or_else(
+                || time_property(component, "COMPLETED").is_some(),
+                |status| status.eq_ignore_ascii_case("COMPLETED"),
+            ))
+}
+
 fn cancelled(component: &Component) -> bool {
     component
         .value("STATUS")
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
 }
 
-fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
+pub(super) fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
     component.property(name).and_then(WrittenTime::property)
 }
 
@@ -314,12 +349,28 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
         for property in item
             .properties
             .iter()
-            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE"))
+            .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE" | "CONTACT"))
         {
-            addresses.push(property.value.clone());
+            if property.name == "CONTACT" {
+                let text = unescape_text(&property.value);
+                addresses.extend(contact_address(&text).map(str::to_owned));
+            } else {
+                addresses.push(property.value.clone());
+            }
         }
     }
     Ok(addresses)
+}
+
+pub fn contact_address(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (local, domain) = text.split_once('@')?;
+    (!local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !text.contains([':', '<', '>', ',', ';'])
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(text)
 }
 
 pub(super) fn kind(component: &Component) -> &'static str {
@@ -467,6 +518,27 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
     if !guests.is_empty() {
         item["guests"] = json!(guests);
     }
+    for (key, name) in [
+        ("contacts", "CONTACT"),
+        ("links", "LINK"),
+        ("relatedTo", "RELATED-TO"),
+    ] {
+        let values: Vec<_> = component
+            .properties
+            .iter()
+            .filter(|p| p.name == name && (name != "LINK" || p.uri_link()))
+            .map(|p| {
+                if name == "LINK" {
+                    p.value.clone()
+                } else {
+                    unescape_text(&p.value)
+                }
+            })
+            .collect();
+        if !values.is_empty() {
+            item[key] = json!(values);
+        }
+    }
     let index = document
         .components
         .iter()
@@ -491,7 +563,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 more |= extra_parameters(
                     p,
                     if p.name == "TRIGGER" {
-                        &["RELATED"]
+                        &["RELATED", "VALUE"]
                     } else {
                         &[]
                     },
@@ -499,7 +571,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 if p.name == "TRIGGER"
                     && let Some(related) = p.parameter("RELATED")
                 {
-                    alarm.insert("related".to_owned(), json!(related));
+                    alarm.insert("related".to_owned(), json!(related.to_ascii_uppercase()));
                 }
             } else {
                 more = true;
@@ -529,6 +601,9 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         "RDATE",
         "ORGANIZER",
         "ATTENDEE",
+        "CONTACT",
+        "LINK",
+        "RELATED-TO",
         "RECURRENCE-ID",
     ];
     let mut seen = HashSet::new();
@@ -541,9 +616,20 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
             "ORGANIZER" | "ATTENDEE" => &["CN", "ROLE", "PARTSTAT"],
             _ => &[],
         };
+        // `links` shows a URI whole; its VALUE=URI, which we write, says nothing more.
+        let extra = if name == "LINK" {
+            !p.uri_link()
+                || p.parameters()
+                    .any(|(key, _)| !key.eq_ignore_ascii_case("VALUE"))
+        } else {
+            extra_parameters(p, allowed)
+        };
         !known.contains(&name)
-            || extra_parameters(p, allowed)
-            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE") && !seen.insert(name)
+            || extra
+            || !matches!(
+                name,
+                "EXDATE" | "RDATE" | "ATTENDEE" | "CONTACT" | "LINK" | "RELATED-TO"
+            ) && !seen.insert(name)
     });
     item["more"] = json!(more);
     item
@@ -634,6 +720,9 @@ fn edit_fields(
             "added" => "RDATE",
             "organiser" => "ORGANIZER",
             "guests" => "ATTENDEE",
+            "contacts" => "CONTACT",
+            "links" => "LINK",
+            "relatedTo" => "RELATED-TO",
             "kind" | "uid" | "more" | "changes" | "alarms" | "recurrenceStatus" => continue,
             key => TEXT
                 .iter()
@@ -687,6 +776,35 @@ fn edit_fields(
                     }
                     for value in guests {
                         lines.push(person_line(property, value)?);
+                    }
+                }
+                "contacts" | "links" | "relatedTo" => {
+                    let saved_contacts: HashSet<_> = component
+                        .into_iter()
+                        .flat_map(|component| &component.properties)
+                        .filter(|p| key == "contacts" && p.name == "CONTACT")
+                        .map(|p| unescape_text(&p.value))
+                        .collect();
+                    for entry in value
+                        .as_array()
+                        .context("expected calendar property list")?
+                    {
+                        let entry = entry.as_str().context("expected calendar string")?;
+                        ensure!(!entry.is_empty(), "empty calendar property");
+                        ensure!(!entry.contains('\0'), "invalid calendar property");
+                        if key == "contacts" {
+                            ensure!(
+                                contact_address(entry) == Some(entry)
+                                    || saved_contacts.contains(entry),
+                                "expected a contact address"
+                            );
+                        }
+                        if key == "links" {
+                            ensure!(!entry.contains(['\r', '\n']), "invalid calendar URI");
+                            lines.push(format!("LINK;VALUE=URI:{entry}"));
+                        } else {
+                            lines.push(format!("{property}:{}", esc_text(entry)));
+                        }
                     }
                 }
                 _ => lines.push(format!(
@@ -797,7 +915,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     }
     let mut spans = Vec::new();
     Document::patch_properties(master, &edits, &mut spans);
-    if let Some(alarms) = patch.get("alarms") {
+    let alarms = if let Some(alarms) = patch.get("alarms") {
         let alarms = alarms.as_array().context("expected calendar alarms")?;
         ensure!(alarms.len() <= MAX_ALARMS, ItemLimit("alarm"));
         let mut blocks = Vec::new();
@@ -818,6 +936,8 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                         "{name}:{}",
                         esc_text(value.as_str().context("expected alarm text")?)
                     ));
+                } else if name == "TRIGGER" && super::alarm::fixed(token(value)?) {
+                    block.push(format!("{name};VALUE=DATE-TIME:{}", token(value)?));
                 } else if name == "TRIGGER"
                     && let Some(related) = alarm.get("related")
                 {
@@ -829,12 +949,21 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                 }
             }
             block.push("END:VALARM".to_owned());
-            blocks.extend(block);
+            blocks.push(block);
         }
-        doc.replace_children(master, "VALARM", blocks, &mut spans);
-    }
+        doc.replace_children(master, "VALARM", blocks.concat(), &mut spans);
+        blocks
+    } else {
+        super::alarm::blocks(&doc, master)
+    };
     if patch.get("changes").is_some() {
-        patch_changes(&doc, master, &zones, patch, &edits, &mut spans)?;
+        // A new changed occurrence rings like the others.
+        let alarms: Vec<_> = alarms
+            .into_iter()
+            .filter(|alarm| super::alarm::relative(alarm))
+            .flatten()
+            .collect();
+        patch_changes(&doc, master, &zones, patch, &edits, &alarms, &mut spans)?;
     }
     let result = doc.splice(spans);
     Document::parse(&result)?.master()?;
@@ -865,6 +994,7 @@ fn patch_changes(
     zones: &Zones,
     patch: &Value,
     master_edits: &[(&str, Vec<String>)],
+    alarms: &[String],
     spans: &mut Vec<Splice>,
 ) -> Result<()> {
     let changes = patch["changes"]
@@ -908,7 +1038,8 @@ fn patch_changes(
     }
 
     let mut seen = HashSet::new();
-    let mut appended = Vec::new();
+    let mut appended = Vec::<String>::new();
+    let mut size = 0;
     for (key, change) in changes {
         let original = if matches!(start, WrittenTime::Date(_)) {
             WrittenTime::Date(key.parse()?)
@@ -996,6 +1127,7 @@ fn patch_changes(
                 &mut edits,
             )?;
         }
+        let from = appended.len();
         appended.extend([
             format!("BEGIN:{}", master.kind),
             format!("UID:{uid}"),
@@ -1013,7 +1145,13 @@ fn patch_changes(
             appended.push(format!("DURATION:{duration}"));
         }
         appended.extend(edits.into_iter().flat_map(|(_, lines)| lines));
+        if !cancel {
+            appended.extend_from_slice(alarms);
+        }
         appended.push(format!("END:{}", master.kind));
+        // Each new date copies the alarms: stop before they fill the memory.
+        size += appended[from..].iter().map(String::len).sum::<usize>();
+        super::check_size(size)?;
     }
     if !appended.is_empty() {
         Document::append_lines(&doc.components[0], appended, spans);
@@ -1024,6 +1162,50 @@ fn patch_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_list_edits_preserve_retained_lines_and_emit_uri_links() {
+        let kept = concat!(
+            "contact;X-CLIENT=Phone:friend@example.org\r\n",
+            "RELATED-TO;RELTYPE=CHILD:child\r\n",
+            "LINK;LINKREL=RELATED;LABEL=Mail;FMTTYPE=message/rfc822:mid:old@exam\r\n ple.org\r\n",
+            "LINK;VALUE=UID:calendar-uid\r\n",
+            "LINK;VALUE=XML-REFERENCE:https://example.org/doc#ref\r\n",
+        );
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:note\r\n{kept}LINK:mid:removed@example.org\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n"
+        );
+        let patched = patch_item(
+            &raw,
+            &json!({
+                "contacts":["friend@example.org","new@example.org"],
+                "relatedTo":["child","another"],
+                "links":["mid:old@example.org","mid:new@example.org"]
+            }),
+        )
+        .unwrap();
+        assert!(patched.contains(kept), "{patched}");
+        assert!(!patched.contains("removed@example.org"));
+        assert!(patched.contains("LINK;VALUE=URI:mid:new@example.org\r\n"));
+        assert_eq!(
+            item_model(&patched).unwrap()["links"],
+            json!(["mid:old@example.org", "mid:new@example.org"])
+        );
+        assert_eq!(item_model(&patched).unwrap()["more"], true);
+        assert!(patch_item(&raw, &json!({"contacts":[" new@example.org"]})).is_err());
+        let ours = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:todo\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let ours = patch_item(
+            ours,
+            &json!({"links":["mid:new@example.org"],"contacts":["new@example.org"]}),
+        )
+        .unwrap();
+        assert!(ours.contains("LINK;VALUE=URI:"));
+        assert_eq!(item_model(&ours).unwrap()["more"], false);
+        let cleared = patch_item(&patched, &json!({"links":null})).unwrap();
+        assert!(cleared.contains("LINK;VALUE=UID:calendar-uid\r\n"));
+        assert!(cleared.contains("LINK;VALUE=XML-REFERENCE:"));
+        assert!(item_model(&cleared).unwrap()["links"].is_null());
+    }
 
     fn series(exception: &str) -> String {
         format!(
@@ -1109,6 +1291,95 @@ mod tests {
                 Some(WrittenTime::Utc(_))
             ));
         }
+    }
+
+    #[test]
+    fn calendar_alarm_edit_keeps_its_uid_and_seen_mark() {
+        let alarm = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "UID:bell\r\nACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarm}END:VEVENT"), 1);
+        let item = item_model(&raw).unwrap();
+        assert_eq!(item["more"], false);
+        let mut alarms = item["alarms"].clone();
+        alarms[0]["description"] = json!("New");
+        let patched = patch_item(&raw, &json!({"alarms": alarms})).unwrap();
+        for line in [
+            "UID:bell\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\n",
+            "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "DESCRIPTION:New\r\n",
+        ] {
+            assert!(patched.contains(line), "{patched}");
+        }
+    }
+
+    #[test]
+    fn calendar_alarm_trigger_is_written_as_what_it_is() {
+        let raw = series("");
+        for (alarm, line) in [
+            (
+                json!({"trigger":"20260101T000000Z","related":"START"}),
+                "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            ),
+            (json!({"trigger":"20260101"}), "TRIGGER:20260101\r\n"),
+            (
+                json!({"trigger":"-PT5M","related":"END"}),
+                "TRIGGER;RELATED=END:-PT5M\r\n",
+            ),
+        ] {
+            let mut alarm = alarm;
+            alarm["action"] = json!("DISPLAY");
+            let patched = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap();
+            assert!(patched.contains(line), "{patched}");
+        }
+        // Another client may write the name in small letters.
+        let small = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\n",
+            "trigger;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{small}END:VEVENT"), 1);
+        let moved = json!({"changes":{"2026-01-02T09:00:00":{"patch":{"title":"Moved"}}}});
+        let patched = patch_item(&raw, &moved).unwrap();
+        assert!(patched.contains("RECURRENCE-ID"), "{patched}");
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 1, "{patched}");
+    }
+
+    #[test]
+    fn calendar_moved_occurrence_keeps_the_alarms_of_its_series() {
+        let alarms = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nX-NOTE:kept\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n",
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarms}END:VEVENT"), 1);
+        let key = "2026-01-02T09:00:00";
+        let moved = json!({"changes":{(key):{"patch":{
+            "start":{"local":"2026-01-02T15:00:00","zone":"Australia/Sydney"}
+        }}}});
+        let its = |raw: &str| item_model(raw).unwrap()["changes"][key]["patch"]["alarms"].clone();
+        let patched = patch_item(&raw, &moved).unwrap();
+        // The alarm at a fixed moment stays with the series.
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT10M","acknowledged":"20260101T000100Z"}])
+        );
+        assert_eq!(patched.matches("X-NOTE:kept\r\n").count(), 2);
+        // Moved again, it keeps what it has.
+        let again = patch_item(&patched, &moved).unwrap();
+        assert_eq!(its(&again), its(&patched));
+        // Alarms set in the same edit are the ones it gets.
+        let mut both = moved.clone();
+        both["alarms"] = json!([{"action":"DISPLAY","trigger":"-PT5M"}]);
+        let patched = patch_item(&raw, &both).unwrap();
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT5M"}])
+        );
+        let cancelled = json!({"changes":{(key):{"cancelled":true}}});
+        let patched = patch_item(&raw, &cancelled).unwrap();
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 2);
     }
 
     #[test]

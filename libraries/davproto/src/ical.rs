@@ -6,14 +6,16 @@
 use datetime::{DateTime, Utc};
 use icalendar::{Calendar, Component, Event, EventLike};
 
+mod alarm;
 mod document;
 mod model;
 mod time;
 mod zones;
 
+pub use alarm::{Alarm, Trigger, acknowledge_alarm, alarms};
 pub use model::{
-    Change, Schedule, component_kind, create_item, dav_component, item_addresses, item_model,
-    item_model_in, patch_item, patch_item_in, read_kind,
+    Change, Schedule, component_kind, contact_address, create_item, dav_component, item_addresses,
+    item_model, item_model_in, patch_item, patch_item_in, read_kind,
 };
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 pub use zones::{Zones, known_zone, system_zone_name, utc_time, weekday, zone_data_version};
@@ -374,6 +376,33 @@ pub fn patch_ics_in(
         model::validate_end(updated.master()?, &zones)?;
     }
     Ok(patched)
+}
+
+pub fn stamp_item_edit(
+    previous: &str,
+    updated: String,
+    now: DateTime<Utc>,
+) -> anyhow::Result<String> {
+    if previous == updated {
+        return Ok(updated);
+    }
+    let doc = document::Document::parse(&updated)?;
+    let master = doc.master()?;
+    let status = master.value("STATUS");
+    if master.kind == "VJOURNAL"
+        || master.kind == "VTODO"
+            && status
+                != document::Document::parse(previous)?
+                    .master()?
+                    .value("STATUS")
+    {
+        let stamp = now.format("%Y%m%dT%H%M%SZ");
+        return Ok(doc.patch(
+            master,
+            &[("LAST-MODIFIED", vec![format!("LAST-MODIFIED:{stamp}")])],
+        ));
+    }
+    Ok(updated)
 }
 
 pub fn legacy_text_patch(data: &serde_json::Value) -> serde_json::Value {
