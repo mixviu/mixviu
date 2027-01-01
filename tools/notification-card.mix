@@ -24,12 +24,15 @@ end
 
 -- Build the shared notification card nodes and their deterministic order.
 -- Notes uses this inside a list row ($item.cells[0..2]); Toast uses it as
--- the scene root ($model.app / summary / body).
+-- the scene root ($model.app / summary / body). $spec.lead: [id, node] pairs
+-- drawn before the app name in the card head.
 fn card_nodes($spec)
   $ids = $spec.ids
   $expr = $spec.expr
   $buttons = map([0, 1, 2, 3], fn($i) = $ids.button_prefix .. to_string($i))
-  $head_children = $ids.more != nil ? [$ids.app, $ids.more, $ids.head_fill, $ids.close] : [$ids.app, $ids.head_fill, $ids.close]
+  $lead = $spec.lead ?? []
+  $lead_ids = map($lead, fn($pair) = $pair[0])
+  $head_children = concat($lead_ids, $ids.more != nil ? [$ids.app, $ids.more, $ids.head_fill, $ids.close] : [$ids.app, $ids.head_fill, $ids.close])
 
   $app = {color: "panel.muted", elide: true, size: "design.text_caption", text: "= " .. $expr.app, widget: "text"}
   if $spec.app_max_width != nil then $app.max_width = $spec.app_max_width end
@@ -46,6 +49,9 @@ fn card_nodes($spec)
   }, $spec.card_extra ?? {})
   $nodes[$ids.col] = {children: [$ids.head, $ids.text, $ids.actions], fill: true, gap: "design.space_snug", widget: "column"}
   $nodes[$ids.head] = {align: "center", children: $head_children, gap: "design.space_md", max_height: "design.control_small", min_height: "design.control_small", shrink: 0, widget: "row"}
+  for $pair in $lead
+    $nodes[$pair[0]] = $pair[1]
+  end
   $nodes[$ids.app] = $app
   if $ids.more != nil then
     $nodes[$ids.more] = {color: "panel.muted", size: "design.text_caption", text: "= " .. $expr.more, widget: "text"}
@@ -54,7 +60,7 @@ fn card_nodes($spec)
   $nodes[$ids.close] = $controls.dismiss_button($spec.close_label, $spec.close_click)
   $nodes[$ids.text] = {align_self: "stretch", children: [$ids.sum, $ids.body], gap: "design.space_snug", hidden: "= " .. $expr.summary .. " == '' and " .. $expr.body .. " == ''", widget: "column"}
   $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.body_size", text: "= " .. $expr.summary, widget: "text"}
-  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.body_size", text: "= " .. $expr.body, widget: "text", wrap: true}
+  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: "= " .. $expr.lines, size: "design.body_size", text: "= " .. $expr.body, widget: "text", wrap: true}
   $nodes[$ids.actions] = {align: "center", align_self: "stretch", children: $buttons, gap: "design.space_md", hidden: "= not " .. $expr.shown .. "[0]", justify: "end", shrink: 0, widget: "row", wrap: true}
   for $i = 0 to 3
     $idx = to_string($i)
@@ -63,7 +69,7 @@ fn card_nodes($spec)
     $nodes[$buttons[$i]] = $btn
   end
 
-  $order = [$ids.row, $ids.col, $ids.head, $ids.app]
+  $order = concat([$ids.row, $ids.col, $ids.head], $lead_ids, [$ids.app])
   if $ids.more != nil then push($order, $ids.more) end
   $order = concat($order, [$ids.head_fill, $ids.close, $ids.text, $ids.sum, $ids.body, $ids.actions])
   $order = concat($order, $buttons)
@@ -71,12 +77,13 @@ fn card_nodes($spec)
 end
 
 fn notes_scene_source()
-  $shell_order = ["root", "nh", "nh_t", "nh_fill", "nh_clear", "n_empty", "n_list", "n_pager", "n_newer", "n_older"]
+  $shell_order = ["root", "nh", "nh_t", "nh_fill", "nh_filter", "nh_clear", "n_empty", "n_list", "n_pager", "n_newer", "n_older"]
   $shell = {
     root: {background: "panel.background", children: ["nh", "n_empty", "n_list", "n_pager"], fill: true, gap: "design.space_mid", motion: false, padding: "design.space_lg", scroll: true, scroll_key: "= $model.place", widget: "column"},
-    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", max_height: "design.notes_header_height", shrink: 0, widget: "row"},
+    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_filter", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", max_height: "design.notes_header_height", shrink: 0, widget: "row"},
     nh_t: merge($controls.heading({color: "panel.foreground", text: "Notifications"}), {elide: true, min_width: "design.spacing_none", shrink: 1}),
     nh_fill: {widget: "spacer"},
+    nh_filter: {button_style: "panel", height: "design.notes_header_height", hidden: "= $model.open == 0", label: "= $model.filter_label", on_click: "notes_toggle", selected: "= $model.only_open", widget: "button"},
     nh_clear: {button_style: "panel", context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", label: "Clear all", on_click: "notes_clear", widget: "button"},
     n_empty: {color: "panel.muted", hidden: "= not $model.empty", size: "design.text_caption", text: "No notifications", widget: "text"},
     n_list: {fill: true, gap: "design.space_snug", hidden: "= $model.empty", on_click: "note_body", row: "n_row", row_fit: true, rows: "= $model.rows", scroll: false, widget: "list"},
@@ -86,7 +93,11 @@ fn notes_scene_source()
   }
   $card = card_nodes({
     ids: {row: "n_row", col: "n_col", head: "n_head", app: "n_app", more: nil, head_fill: "n_head_fill", close: "n_dismiss", text: "n_text", sum: "n_sum", body: "n_body", actions: "n_buttons", button_prefix: "n_button"},
-    expr: {app: "$item.cells[0]", summary: "$item.cells[1]", body: "$item.cells[2]", labels: "$item.labels", shown: "$item.shown"},
+    expr: {app: "$item.cells[0]", summary: "$item.cells[1]", body: "$item.cells[2]", lines: "$item.lines", labels: "$item.labels", shown: "$item.shown"},
+    lead: [
+      ["n_dot", {background: "panel.accent", children: [], height: "design.space_md", hidden: "= not $item.open", min_width: "design.space_md", radius: "design.radius_pill", widget: "row"}],
+      ["n_open", {color: "panel.accent", hidden: "= not $item.open", size: "design.text_caption", text: "Open", widget: "text"}]
+    ],
     card_click: "note_body",
     card_extra: {context_menu: [{id: "note_close", label: "Dismiss notification"}], hover: "panel.hover"},
     close_label: "Dismiss",
@@ -97,14 +108,14 @@ fn notes_scene_source()
     name: "notes",
     citizen: "scene-notes",
     window: {chrome: false, edge: "right", kind: "edge", title: "Notifications", w: 380},
-    model: {count: 0, empty: true, newer: false, older: false, place: "", rows: []}
+    model: {empty: true, filter_label: "", newer: false, older: false, only_open: false, open: 0, place: "", rows: []}
   }, concat($shell_order, $card.order), merge($shell, $card.nodes))
 end
 
 fn toast_scene_source()
   $card = card_nodes({
     ids: {row: "root", col: "card", head: "head", app: "t_app", more: "t_more", head_fill: "head_fill", close: "t_close", text: "t_text", sum: "t_sum", body: "t_body", actions: "t_actions", button_prefix: "b"},
-    expr: {app: "$model.app", more: "$model.more", summary: "$model.summary", body: "$model.body", labels: "$model.labels", shown: "$model.shown"},
+    expr: {app: "$model.app", more: "$model.more", summary: "$model.summary", body: "$model.body", lines: "$model.lines", labels: "$model.labels", shown: "$model.shown"},
     app_max_width: 220,
     card_click: "toast.open",
     card_extra: {fill: true, min_height: "design.spacing_none"},
@@ -116,7 +127,7 @@ fn toast_scene_source()
     name: "toast",
     citizen: "scene-toast",
     window: {chrome: false, h: 240, kind: "toast", title: "Notification", w: 360},
-    model: {app: "", body: "", id: 0, labels: ["", "", "", ""], more: "", shown: [false, false, false, false], summary: ""}
+    model: {app: "", body: "", id: 0, labels: ["", "", "", ""], lines: 3, more: "", shown: [false, false, false, false], summary: ""}
   }, $card.order, $card.nodes)
 end
 

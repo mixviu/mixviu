@@ -2,6 +2,7 @@
 -- version: 0.1.0
 $theme=require("../../libraries/viu/mix/theme.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$record=require("recording.mix")
 $definitions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $tools=["select","crop","arrow","line","rectangle","ellipse","pen","highlighter","redact","text","number"]
@@ -13,8 +14,11 @@ $icons={"file.open":"folder-open","file.save":"save","file.copy":"copy","capture
 $hit_tolerance=6
 fn reason($s,$id)
   $modal=$s.ui.dialog!=nil;$doc=$s.document!=nil
-  $idle=not $s.busy and not $modal and not $s.quitting
+  $idle=not $s.busy and not $modal and not $s.quitting and $s.record_phase!="recording"
   $editable=$doc and $idle
+  if $s.video!=nil and (starts_with($id,"tool.") or starts_with($id,"edit.") or starts_with($id,"annotate.") or $id=="file.copy") then
+    return "Drawing, crop and image copying are available for pictures"
+  end
   if contains(["edit.undo","edit.redo","edit.annotate","edit.move","edit.delete","edit.crop"],$id) then
     if $modal then return "dialog open" end
     if $s.busy or $s.quitting then return "busy" end
@@ -25,6 +29,7 @@ fn reason($s,$id)
   end
   $enabled=true
   if $id=="file.open" then $enabled=$idle and not ($s.headless ?? false)
+  elif $id=="file.show_video" then $enabled=$idle and $s.video!=nil
   elif $id=="file.save_as" then $enabled=$editable and not ($s.headless ?? false)
   elif contains(["file.save","file.save_as","file.copy"],$id) then $enabled=$editable
   elif $id=="file.quit" then $enabled=not $modal and not $s.quitting
@@ -33,7 +38,12 @@ fn reason($s,$id)
   elif $id=="edit.deselect" then $enabled=$s.ui.selected!=nil
   elif contains(["capture.take","capture.region","capture.screen"],$id) then $enabled=$idle and $s.connected
   elif $id=="capture.window" then $enabled=$idle and $s.connected and $s.ui.window!=nil
-  elif $id=="capture.cancel" then $enabled=$s.busy and $s.job=="capture"
+  elif $id=="capture.cancel" then $enabled=$s.busy and contains(["capture","record-start","record-video"],$s.job)
+  elif $id=="record.start" then $enabled=$idle and $s.connected and $s.take==nil and ($s.ui.mode!="window" or $s.ui.window!=nil)
+  elif $id=="record.stop" then $enabled=$record.can_stop($s) and $s.connected and not $s.busy
+  elif $id=="record.retry" then $enabled=$idle and contains(["waiting","checking"],$s.record_phase)
+  elif $id=="record.discard" then $enabled=$idle and $s.record_phase=="waiting"
+  elif starts_with($id,"record.") then $enabled=$idle
   elif $id=="capture.output.next" then $enabled=not $s.busy and not $modal and len($s.outputs)>1
   elif $id=="capture.pointer" then $enabled=not $s.busy and not $modal
   elif $id=="capture.refresh" then $enabled=$s.connected
@@ -50,6 +60,8 @@ fn checked($s,$id)
   if starts_with($id,"capture.mode.") then return slice($id,13)==$s.ui.mode end
   if starts_with($id,"capture.delay.") then return to_number(slice($id,14))==$s.ui.delay end
   if $id=="capture.pointer" then return $s.ui.cursor end
+  if starts_with($id,"record.format.") then return slice($id,14)==($s.ui.record_format ?? "webm") end
+  if $id=="record.full" then return $s.ui.record_full ?? false end
   if $id=="capture.output.pointer" then return $s.ui.output==nil end
   if starts_with($id,"annotate.colour.") then return deep_eq($inks[slice($id,16)],$s.ui.colour) end
   if starts_with($id,"annotate.width.") then return $widths[slice($id,15)]==$s.ui.width end
@@ -82,6 +94,7 @@ end
 fn item($s,$id,$icons_only)
   $row=entry($s,$id)
   $item={id:$id,label:$row.label,enabled:$row.enabled,checked:$row.checked,shortcut:$row.shortcut,icon_only:$icons_only}
+  if $row.reason!=nil and $row.reason!="disabled" then $item.tooltip=$row.reason end
   if $icons[$id]!=nil then $item.icon=$icons[$id] end
   return $item
 end

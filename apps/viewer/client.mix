@@ -13,10 +13,14 @@ fn request($args,$cwd)
   return if len($paths)==1 then {path:$paths[0],fullscreen:$full} else {paths:$paths,index:0,fullscreen:$full} end
 end
 
+fn chooser_filters()
+  return [
+    {name:"Viewer pictures and videos",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]","*.[wW][eE][bB][mM]"],mime_types:[]}
+  ]
+end
+
 fn choose_image()
-  send files files.choose body={mode:"open",title:"Open image",filters:[
-    {name:"Viewer images",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]"],mime_types:[]}
-  ]} timeout=5
+  send files files.choose body={mode:"open",title:"Open picture or video",filters:chooser_filters()} timeout=5
   if $rc!=0 or type($reply?.request)!="string" then
     raise("CHOOSE_UNAVAILABLE","Could not open Viewer’s file chooser ("..to_string($reply?.message ?? $result).."). Open an image from Dopus or pass its path to viewer.")
   end

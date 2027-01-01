@@ -61,6 +61,12 @@ An owner opting into both channels must avoid processing the key and text
 halves of the same printable input twice. Characters without a native logical
 key variant, such as numpad `*`, arrive only through text.
 
+An app with `keyboard_events` that wants the repeats of a held key names the
+keys in `keyboard_repeat`, for example `["Comma","Period"]`. Each repeat is a
+`viu.key` with `repeat:true`; the first press has no such field. Repeats stop
+while a text input is active and with `keyboard_capture`. The app sets the
+pace: the rate is that of the person's keyboard.
+
 Direct Rust layouts call Widgets::begin_frame once, widget once per control,
 then finish_frame once. Geometry clears at begin_frame, and the completed map
 remains available until the next frame. SceneView performs that lifecycle.
@@ -108,6 +114,19 @@ The gallery deliberately keeps its fixed 40-command catalogue. Its scene fixes
 IDs/order; inconsistent published definitions refuse instead of diverging from
 that catalogue. A dynamic application registry is a later scope. Existing native
 Bus ingress bounds, NOT_READY/BUSY and model-ready reply boundaries remain.
+
+Bus events wait for a busy app, up to 1,024 of them or 4 MiB; a larger one is
+taken when no other event waits. What does not fit is lost, and one
+`on bus.overflow` says so where the loss was, with the count in
+`$event.args.dropped`. An app that follows changes reads its state again there.
+After a loss the queue takes no event until it is half empty. The host's own notices
+`bus.connected`, `bus.disconnected` and `bus.overflow` are not events in this
+sense: they are always kept and count toward neither limit.
+
+A loss in the Bus client, which has two small queues of its own, can be told
+ahead of older events that still wait there. With `bus_metadata_v2` that client
+also loses every event over 64 KiB, and it can report several lost events as
+one, so the count is then only a lower bound.
 
 This adapter is isolated lab code. Existing viud, production/reference apps
 and the preserved VT4 binaries remain available. No viud split, replacement
@@ -405,3 +424,55 @@ available width, with `gap` between both columns and rows. Instances retain
 their natural width and wrap onto subsequent lines. Item-bound `control`
 definitions are validated after instantiation, including their node ID,
 widget properties and model. Every instance uses its own UI scope.
+
+## Video control and `viu_video`
+
+Control kind `video` plays a local video file through the sibling `av-play`
+helper process (looked up strictly beside the `viu` executable, never on
+`PATH`). Pictures cross through a parent-owned shared memory file into the
+shared I420 GPU upload path, and each slot is released straight after the
+copy. At most one active player exists per window. Starting, reading from and
+ending the helper never block the paint thread.
+
+Value fields (all required; unknown fields are refused):
+
+- `source`: absolute file path (at most 4096 bytes), `""`, or `null`.
+- `token`: nonnegative whole number. Changing `source` or `token` ends the
+  old helper and opens the new file; no other field restarts it.
+- `autoplay`: boolean.
+- `fit`: `"fill"`, `"fit"`, `"centre"`, `"tile"`, or `"stretch"`.
+- `colour`: `"design.canvas"`, `"design.dock"`, `"design.base"`, or an RGB
+  triple `[0..255, 0..255, 0..255]`.
+- `controls`: boolean. When `true`, draws a transport bar (play/pause,
+  elapsed/total time, scrubber, mute) using design tokens and shared widgets.
+- `enabled`: boolean.
+- `empty_text`: string (at most 4096 bytes).
+
+Events arrive through `on_intent` only on a change, each with `position_ms`:
+`ready`, `playing`, `paused` (`reason`: `user`, `hidden`, `other`, `stall`),
+`seeking`, `seeked` (`exact`), `ended`, `sound` (`status`: `ok`, `none`,
+`unavailable`, `lost`), and `error` (`message`, `hint`). User gestures
+(`toggle`, `seek`, `fullscreen`, `mute`) are sent through `on_intent` and Mix
+decides; the control does not act on them itself. When a window is hidden,
+minimised or covered, playback pauses with reason `hidden` and resumes only
+if that pause was automatic. Starting playback in one window pauses any other
+playing window in the same process with reason `other`. When the helper fails,
+the last picture stays on screen, `error` arrives once with a usable message
+and hint, and `viu_video("play", id)` retries.
+
+Embedded Mix drives a `video` control through `viu_video(action, id[, options])`:
+
+- `viu_video("play", id)` and `viu_video("pause", id)` (no options). In a
+  hidden window `play` waits: the reply has `starts_when_shown: true`.
+- `viu_video("seek", id, {ms, mode?})`: `mode` is `"auto"` (default),
+  `"exact"`, or `"keyframe"`.
+- `viu_video("step", id, {frames})`: non-zero whole number, paused only.
+- `viu_video("volume", id, {level})`: finite number in `0..=1`.
+- `viu_video("mute", id, {on})`: boolean.
+- `viu_video("state", id)`: read in-process (position from shared memory, no
+  Bus traffic), returning `phase`, `position_ms`, `duration_ms`, `width`,
+  `height`, `fps`, `has_sound`, `sound`, `volume`, `muted`, `chapters`,
+  `dropped_frames`, and `error` (`{message, hint}` or `null`).
+
+Unknown actions or invalid options are refused with the allowed names. `viu_video`
+is unavailable during configuration-only startup (`startup.mix`).

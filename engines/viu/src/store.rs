@@ -733,6 +733,7 @@ impl SceneStore {
             | SceneCommand::Stats
             | SceneCommand::WindowMenu
             | SceneCommand::Layout
+            | SceneCommand::LaunchToken
             | SceneCommand::List
             | SceneCommand::DialogShow
             | SceneCommand::DialogHide

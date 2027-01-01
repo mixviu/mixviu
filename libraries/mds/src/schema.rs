@@ -34,6 +34,7 @@ const DATA_V1_6_SQL: &str = include_str!("schema/v1_6.sql");
 const DATA_V1_7_SQL: &str = include_str!("schema/v1_7.sql");
 const DATA_V1_8_SQL: &str = include_str!("schema/v1_8.sql");
 const DATA_V1_9_SQL: &str = include_str!("schema/v1_9.sql");
+const DATA_V1_10_SQL: &str = include_str!("schema/v1_10.sql");
 const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 
 /// Latest per-set `data.sqlite` schema version.
@@ -64,7 +65,8 @@ const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 ///   v10 — v1.9 (mail_retrain_outbox.created_us: microsecond enqueue
 ///        instant so maild can supersede only the queued rows OLDER than
 ///        an inline training event; NULL on pre-existing rows).
-const DATA_LATEST: u32 = 10;
+///   v11 — v1.10 (nullable mail_envelopes.verified_from).
+pub(crate) const DATA_LATEST: u32 = 11;
 const BLOBS_LATEST: u32 = 1;
 
 pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
@@ -85,6 +87,7 @@ pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
             8 => Some(DATA_V1_7_SQL),
             9 => Some(DATA_V1_8_SQL),
             10 => Some(DATA_V1_9_SQL),
+            11 => Some(DATA_V1_10_SQL),
             _ => None,
         },
     )
@@ -1050,6 +1053,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn old_envelopes_have_no_verified_from_after_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mail_envelopes DROP COLUMN verified_from;
+             PRAGMA user_version = 10;
+             INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
+             INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.com');",
+        )
+        .unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        let proof: Option<String> = conn.query_row(
+            "SELECT verified_from FROM mail_envelopes WHERE item_id='i1' AND from_addr='old@example.com'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(proof, None);
+    }
+
     /// v9→v10 adds a nullable `created_us`; rows queued before the
     /// migration keep NULL (read by maild as "older than any event").
     #[test]
@@ -1090,7 +1113,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, DATA_LATEST);
         let old: Option<i64> = conn
             .query_row(
                 "SELECT created_us FROM mail_retrain_outbox WHERE stamp_id = 's1';",

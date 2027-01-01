@@ -61,6 +61,8 @@ try
   end
   launch("services/agentd/tests/fixtures/approval_host.mix", "test-host", $local)
   $id = question($t.session)
+  $asked = rpc("notify", "notify.get", {id: $id})
+  check($asked.literal == true and ends_with($asked.body, "\nWrite file") and ends_with($asked.summary, " wants to change files"), "the card has the request as its own line, shown as it is")
   $press = rpc($own, "impostor.call", {service: "notify", command: "notify.action", body: {id: $id, action: "allow"}})
   if $press.rc == 0 then
     $answer = $case.wait_event($t, "permission_answered")
