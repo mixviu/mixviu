@@ -21,6 +21,7 @@ fn control($row, $action, $active)
       return if $active then "cancelling" else "cancelled" end
     end
     if not $active and $row.error_code != nil and contains(["publishing", "deleting_source"], $state) then
+      if $state == "publishing" and ($row.intent ?? {}).replacement_deleted then return "needs_review" end
       return "cancelled"
     end
   end
@@ -134,6 +135,10 @@ end
 -- §12.2. passes and renames count durably recorded earlier checks and sends.
 -- A recheck after exhausting the rename budget can grant one more send.
 fn settle_remote($intent, $temporary, $target, $check)
+  $wrong_size = $temporary.present == true and $temporary.size != nil and $temporary.size != $intent.temporary.size
+  if $wrong_size and $intent.replacement_deleted then
+    return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+  end
   if not $check.reachable then
     return {next: "publishing", code: "UNAVAILABLE", pass: false}
   end
@@ -141,7 +146,7 @@ fn settle_remote($intent, $temporary, $target, $check)
   if $temporary.present == true and $temporary.type != nil and $temporary.type != "file" then
     return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
   end
-  if $temporary.present == true and $temporary.size != nil and $temporary.size != $verified.size then
+  if $wrong_size then
     return {next: "discard_temporary", code: nil, pass: false}
   end
   if ($temporary.present == nil or $target.present == nil
@@ -167,8 +172,11 @@ end
 
 -- §12.3. A recorded pause or cancel can observe a completed publication,
 -- but authorises neither a further rename nor cleanup during settlement.
-fn interrupted_publication($state, $decision)
+fn interrupted_publication($state, $decision, $replacement_deleted = false)
   if contains(["continue_publication", "discard_temporary"], $decision.next) then
+    if $replacement_deleted and contains(["pausing", "cancelling"], $state) then
+      return merge($decision, {next: "needs_review", code: "PUBLICATION_UNCERTAIN"})
+    end
     if $state == "pausing" then return merge($decision, {next: "paused"}) end
     if $state == "cancelling" then return merge($decision, {next: "cancelled"}) end
   end

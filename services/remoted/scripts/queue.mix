@@ -139,7 +139,21 @@ fn add($state, $p, $digest)
 end
 
 fn result($row)
-  return {item_id: $row.item_id, state: $row.state, attempt: $row.attempt, partial: $row.partial != nil}
+  $body = {item_id: $row.item_id, state: $row.state, attempt: $row.attempt, partial: $row.partial != nil}
+  if $row.state == "needs_review" and $row.intent.replacement_deleted then
+    $body.error_code = $row.error_code
+    $body.hint = "The old file may be gone. The new file may still have its temporary name. Use recheck to finish replacement or keep to leave both names unchanged."
+  end
+  return $body
+end
+
+fn review_entry($path, $seen)
+  return {path: $path, present: $seen.present, size: $seen.size, mtime_utc: $seen.mtime_utc}
+end
+
+fn review_patch($row, $temp, $target)
+  return {state: "needs_review", settled: true, interrupted_state: nil, error_code: "PUBLICATION_UNCERTAIN",
+    review: {temporary: review_entry($row.partial.path, $temp), final: review_entry($row.destination.path, $target)}}
 end
 
 fn release($state, $row)
@@ -222,6 +236,7 @@ fn control($state, $action, $p)
   $logged = $s.checked_record($state, $op, "accepted", $required)
   $patch = {state: $next}
   if $next == "paused" and $row.state == "waiting" then $patch.error_code = $row.question_code end
+  if $command == "cancel" and $next == "needs_review" then $patch = review_patch($row, {}, {}) end
   if $next == "cancelled" then $patch = cancel_intent($row, $patch) end
   if $next == "queued" then
     $patch = merge($patch, {error_code: nil, budget: 3, due: nil, settled: false,
@@ -253,15 +268,16 @@ fn control($state, $action, $p)
   if $needs_io then
     $state.queue_work[$row.item_id] = {action: $command, op_id: $op.op_id}
   else
-    if contains(["paused", "cancelled"], $next) then
+    if contains(["paused", "cancelled", "needs_review"], $next) then
       $state = forget_question($state, $row)
       $state = release($state, $row)
+      $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
       $transfer = $state.ops[$row.op_id]
       if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
         if $next == "paused" then
           $state = $s.phase($state, $transfer, "paused")
         end
-        $state = $s.finish($state, $transfer, nil, "CANCELLED")
+        $state = $s.finish($state, $transfer, nil, if $next == "needs_review" then $row.error_code else "CANCELLED" end)
       end
     end
     $state = $s.finish($state, $op, result($row))

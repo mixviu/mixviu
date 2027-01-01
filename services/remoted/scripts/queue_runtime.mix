@@ -307,10 +307,6 @@ fn send_rename($state, $saved, $seen)
     expected_target: $seen, expected_temporary: $intent.temporary})
 end
 
-fn review_entry($path, $seen)
-  return {path: $path, present: $seen.present, size: $seen.size, mtime_utc: $seen.mtime_utc}
-end
-
 fn finish_work($state, $row, $code = nil)
   $work = $state.queue_work[$row.item_id]
   if $work == nil then return $state end
@@ -319,10 +315,8 @@ fn finish_work($state, $row, $code = nil)
 end
 
 fn review($state, $saved, $temp, $target)
-  $row = $saved.row
-  $detail = {temporary: review_entry($row.partial.path, $temp), final: review_entry($row.destination.path, $target)}
-  $row = $store.save($state.db, $saved, {state: "needs_review", settled: true,
-    error_code: "PUBLICATION_UNCERTAIN", review: $detail}, []).row
+  $patch = $q.review_patch($saved.row, $temp, $target)
+  $row = $store.save($state.db, $saved, $patch, []).row
   $state = terminal_op($q.release($state, $row), $row, "PUBLICATION_UNCERTAIN")
   return finish_work($state, $row, "PUBLICATION_UNCERTAIN")
 end
@@ -364,6 +358,7 @@ end
 
 fn after_discard($state, $saved, $body, $code, $stop)
   $row = $saved.row
+  if ($row.intent ?? {}).replacement_deleted then return review($state, $saved, {}, {}) end
   if $stop then return $q.release($state, $row) end
   $left = $row.leftovers
   if $code != "NOT_FOUND" and not contains(["Deleted", "NotFound"], $body.outcome) then
@@ -391,7 +386,7 @@ fn settlement($state, $saved, $body)
       passes: $intent.passes, renames: $intent.renames,
       recheck_grant: ($state.queue_work[$row.item_id] ?? {}).action == "recheck" and not $row.recheck_spent})
   end
-  $result = $policy.interrupted_publication($row.interrupted_state ?? $row.state, $result)
+  $result = $policy.interrupted_publication($row.interrupted_state ?? $row.state, $result, $intent.replacement_deleted)
   if $result.pass then
     $intent.passes = $intent.passes + 1
     $saved = $store.save($state.db, $saved, {intent: $intent}, [])
@@ -498,9 +493,7 @@ end
 
 fn after_replace_delete($state, $saved, $body)
   if $body.guard != nil then
-    $intent = merge($saved.row.intent, {replacement_deleted: false})
-    $saved = $store.save($state.db, $saved, {intent: $intent}, [])
-    if $body.guard == "target" then return guard_publication($state, $saved, $body.target) end
+    -- The recorded replacement must not reuse approval for a changed target.
     return recheck_publication($state, $saved)
   end
   if contains(["Deleted", "NotFound"], $body.outcome) then
@@ -542,6 +535,12 @@ fn reconcile_terminal($state, $saved, $job, $body, $code, $stopping)
   if $stage == "confirm_sync" and $code == nil then return published($state, $saved, $stopping) end
   if $stage == "settled_sync" and $code == nil then return closed_copy($state, $saved) end
   if $stage == "source_check" and $code == nil then return source_checked($state, $saved, $body) end
+  -- A definite second refusal survives stop. No further request is needed
+  -- to decide it, and a lost connection cannot turn it into another rename.
+  if ($stage == "rename" and $row.intent.replacement_deleted
+    and contains(["Refused", "TargetExists", "PermissionDenied", "Unsupported"], $body.outcome)) then
+    return review($state, $saved, {}, {})
+  end
   if $stopping then return $q.release($state, $row) end
   if $stage == "rename" and $code == "SOURCE_CHANGED" then return publish_failure($state, $saved, $code) end
   if $code != nil then
