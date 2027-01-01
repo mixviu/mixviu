@@ -303,6 +303,10 @@ pub(crate) fn check_service(
     env: Option<&str>,
     free: Option<&str>,
 ) -> Result<(), String> {
+    // The Bus trims a name, so one with a space at its end must not pass.
+    if env.is_some_and(|env| !service_name(env)) {
+        return Err("MIX_VIU_SERVICE is an invalid service name; change or unset it".into());
+    }
     let service = env.unwrap_or(asked);
     if !is_host_name(service) {
         return Ok(());
@@ -324,6 +328,18 @@ pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
 pub(crate) fn load_with_bundle_read(
     root: &Path,
     args: &[String],
+    bundle_read: impl FnOnce(),
+) -> Result<Bundle, String> {
+    let env = std::env::var_os("MIX_VIU_SERVICE");
+    let env = env.as_deref().map(std::ffi::OsStr::to_string_lossy);
+    load_as(root, args, env.as_deref(), bundle_read)
+}
+
+/// `env` is `MIX_VIU_SERVICE`, as a test gives it.
+fn load_as(
+    root: &Path,
+    args: &[String],
+    env: Option<&str>,
     bundle_read: impl FnOnce(),
 ) -> Result<Bundle, String> {
     let options = parse(args)?;
@@ -390,13 +406,10 @@ pub(crate) fn load_with_bundle_read(
     if !fits(&bundle.manifest.service) {
         return Err("invalid service name".into());
     }
+    let may = |free: &str| service_name(free) && !is_host_name(free) && fits(free);
     let free = Some(format!("{}-2", bundle.manifest.app()))
-        .filter(|free| bundle.manifest.allow_native_overrides && !is_host_name(free) && fits(free));
-    check_service(
-        &bundle.manifest.service,
-        std::env::var("MIX_VIU_SERVICE").ok().as_deref(),
-        free.as_deref(),
-    )?;
+        .filter(|free| bundle.manifest.allow_native_overrides && may(free));
+    check_service(&bundle.manifest.service, env, free.as_deref())?;
     bundle.manifest.bus_url = options.url;
     if let Some(title) = options.title {
         bundle.manifest.title = title;
@@ -450,9 +463,14 @@ mod tests {
         .unwrap();
         assert_eq!(bundle.manifest.service, "term");
         for name in ["viu", "viu.second"] {
-            let refused = super::load(&root, &["--service", name].map(String::from));
+            let args = ["--service", name].map(String::from);
+            let refused = super::load_as(&root, &args, None, || {});
             let refused = refused.err().expect("a name of the host");
             assert!(refused.contains("--service term-2"), "{refused}");
+            let args = ["--service", "term-2"].map(String::from);
+            let refused = super::load_as(&root, &args, Some(name), || {});
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("unset MIX_VIU_SERVICE"), "{refused}");
         }
         assert_eq!(bundle.manifest.app(), "term");
         assert_eq!(super::app_id(&bundle), "mix.term");
@@ -473,6 +491,10 @@ mod tests {
             assert!(refused.contains(name), "{refused}");
             assert!(refused.ends_with("unset MIX_VIU_SERVICE"), "{refused}");
             assert!(check_service(name, Some("files"), None).is_ok());
+        }
+        for name in [" viu", "viu ", "viu\n", ""] {
+            let refused = check_service("files", Some(name), None).unwrap_err();
+            assert!(refused.contains("invalid service name"), "{refused}");
         }
         for name in ["files", "viu-2", "viul.a", "my.viu"] {
             assert!(check_service(name, None, None).is_ok(), "{name}");
