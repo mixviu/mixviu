@@ -1197,6 +1197,21 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     #[test]
+    fn local_agreement_checks_each_recorded_identity_field() {
+        let expected = json!({"present":true,"type":"file","device":"1","inode":"2",
+            "size":"3","mtime_utc":"time","changed":"4.0"});
+        assert!(agrees(&expected, &expected));
+        for key in ["inode", "device", "changed", "type"] {
+            let mut seen = expected.clone();
+            seen[key] = json!("different");
+            assert!(!agrees(&seen, &expected), "{key}");
+        }
+        let mut seen = expected.clone();
+        seen["type"] = json!("directory");
+        assert!(!verified(&seen, &expected));
+    }
+
+    #[test]
     fn local_replacement_delete_rejects_in_place_rewrites() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("target");

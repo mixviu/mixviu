@@ -278,6 +278,24 @@ check($queue.settle_remote($deleted, $complete_file, $agreed, $first_check).next
   "an entry which appears after deletion is not the one agreed")
 $inode = merge($complete_file, {device: "2", inode: "17"})
 $local = {temporary: $inode, agreed: $agreed}
+$approved = merge($agreed, {type: "file", device: "2", inode: "18", changed: "123.456"})
+$replacement = merge($local, {agreed: $approved})
+check($queue.agreed_target($approved, $approved, false), "unchanged local identity")
+for $change in [{inode: "19"}, {device: "3"}, {type: "directory"}, {inode: nil}, {changed: "124.456"}]
+  $other = merge($approved, $change)
+  check(not $queue.agreed_target($other, $approved, false), "same size and time cannot transfer approval")
+  check($queue.settle_local($replacement, $inode, $other).next == "needs_review", "stale local approval on restart")
+  check($queue.rename_reply("Refused", $replacement, $inode, $other).next != "delete_agreed_target",
+    "refused rename cannot delete a substituted target")
+end
+check($queue.settle_local(merge($replacement, {replacement_deleted: true}), $inode, $approved).next == "needs_review",
+  "approval is spent after replacement deletion")
+check($queue.settle_local($local, $absent, merge($inode, {mtime_utc: nil})).next == "needs_review",
+  "same inode and extent with changed time cannot confirm a local copy")
+check($queue.settle_remote($intent, $absent, merge($complete_file, {type: "directory"}), $first_check).next == "needs_review",
+  "a directory cannot confirm a file upload")
+check($queue.rename_reply("Refused", $replacement, merge($inode, {inode: "19"}), $approved).next == "check_publication",
+  "refused rename cannot use a substituted partial")
 check($queue.settle_local($local, $absent, $inode).next == "sync_and_finish", "local final matches inode and extent")
 check($queue.settle_local($local, $absent, $complete_file).next == "needs_review", "local size and time alone never prove publication")
 check($queue.settle_local($local, $absent, merge($inode, {size: "10"})).next == "needs_review", "local wrong extent needs review")

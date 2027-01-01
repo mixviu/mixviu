@@ -1532,6 +1532,69 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
 }
 
 #[tokio::test]
+async fn queue_same_stamp_swap_before_approval_is_detected() {
+    check_same_stamp_swap(false).await;
+}
+
+#[tokio::test]
+async fn queue_same_stamp_swap_before_rename_is_detected() {
+    check_same_stamp_swap(true).await;
+}
+
+async fn check_same_stamp_swap(before_rename: bool) {
+    let mut fixture = Fixture::new();
+    if before_rename {
+        fixture.fault = Some("before_rename");
+    }
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let target = fixture.dir.path().join("target");
+    let other = fixture.dir.path().join("other");
+    fs::write(&target, b"old").unwrap();
+    fs::write(&other, b"new").unwrap();
+    let modified = target.metadata().unwrap().modified().unwrap();
+    let replacement = fs::File::open(&other).unwrap();
+    replacement.set_modified(modified).unwrap();
+    let ticket = execute(
+        client,
+        "queue.add",
+        json!({"request_id":req(),"kind":"move","entries":[{
+            "source":location(&site,json!({"b64":"L3ZpZGVvL/8="})),
+            "destination":local_operand(&target)
+        }]}),
+    )
+    .await;
+    let id = &ticket["item_ids"][0];
+    let waiting = wait_queue(client, id, "waiting").await;
+    let approval = question(client, &waiting).await;
+    if !before_rename {
+        fs::rename(&other, &target).unwrap();
+    }
+    execute(client, "overwrite.answer", accept(&approval)).await;
+    if before_rename {
+        wait_for_transfer_fault(&fixture.state_home(), "before_rename").await;
+        fs::rename(&other, &target).unwrap();
+        fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    }
+    let waiting = wait_queue(client, id, "waiting").await;
+    let fresh = question(client, &waiting).await;
+    assert_ne!(approval["challenge_id"], fresh["challenge_id"]);
+    assert_eq!(approval["details"], fresh["details"]);
+    execute(
+        client,
+        "overwrite.answer",
+        json!({"request_id":req(),"challenge_id":fresh["challenge_id"],"decision":"refuse"}),
+    )
+    .await;
+    let failed = wait_queue(client, id, "failed").await;
+    assert_eq!(failed["source_deleted"], false);
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+}
+
+#[tokio::test]
 async fn queue_fresh_look_protects_late_target_and_changed_source() {
     for changed_source in [false, true] {
         let mut fixture = Fixture::new();
