@@ -119,9 +119,10 @@ fn status_notice_keeps_its_origin_without_a_connection_mark() {
     let origin = |icon: Option<&str>| {
         let source = scene(json!({
             "root":{"widget":"control","definition":{"id":"root","kind":"status-line","label":"",
-                "initial":{"left":"Ready","right":[],"icon":icon,"reserve_icon":true},"properties":{}}}
+                "initial":{"left":"","right":[]},"properties":{}}}
         }));
-        let mut view = SceneView::new(&source).unwrap();
+        let status = json!({"left":"Ready","right":[],"icon":icon,"reserve_icon":true});
+        let mut view = SceneView::with_model(&source, json!({"values":{"root":status}})).unwrap();
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
         viu::icons::install(&ctx);
@@ -443,7 +444,11 @@ fn look_walk_workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
             .find(|w| w["id"] == id)
             .unwrap()
     };
-    assert_eq!(row("traffic-controls")["row_children"][0], "traffic-toggle");
+    assert_eq!(
+        row("tools")["row_children"],
+        json!(["services-toggle", "traffic-toggle", "traffic-side"])
+    );
+    let switch = view.geometry["services-toggle"];
     let toggle = view.geometry["traffic-toggle"];
     let side = view.geometry["traffic-side"];
     let services = view.geometry["services"];
@@ -452,14 +457,16 @@ fn look_walk_workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
         (services.top() - inspector.top()).abs() <= 0.5,
         "{services:?} {inspector:?}"
     );
-    let slot = &row("inspector")["parts"][0];
+    let slot = &row("root")["parts"][0];
     assert_eq!(slot["part"], "sidebar-slot/services");
     assert_eq!(slot["rect"]["y"], row("services")["rect"]["y"]);
     assert!(
         (toggle.center().y - side.center().y).abs() <= 0.5,
         "{toggle:?} {side:?}"
     );
-    assert!((toggle.left() - view.geometry["filter"].left()).abs() <= 0.5);
+    assert!(switch.left() >= services.right());
+    assert!((switch.center().y - toggle.center().y).abs() <= 0.5);
+    assert!((services.bottom() - inspector.bottom()).abs() <= 0.5);
 }
 
 #[test]
