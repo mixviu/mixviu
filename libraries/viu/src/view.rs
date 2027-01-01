@@ -1332,17 +1332,33 @@ impl SceneView {
             .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        let row_target = row_context.map(|(list,_,item)| {
-            Cell::id(ui,&self.tree.name,list,item["id"].as_str().unwrap_or_default()).with(self.cell_scope)
+        let row_target = row_context.map(|(list, _, item)| {
+            Cell::id(
+                ui,
+                &self.tree.name,
+                list,
+                item["id"].as_str().unwrap_or_default(),
+            )
+            .with(self.cell_scope)
         });
         let mut row_hit = None;
-        let activate = |ui:&egui::Ui, scene:&str, hit:&egui::Response, rect:egui::Rect, events:&mut Vec<Event>| {
-            if let Some((_,list,_)) = row_context {
+        let activate = |ui: &egui::Ui,
+                        scene: &str,
+                        hit: &egui::Response,
+                        rect: egui::Rect,
+                        events: &mut Vec<Event>| {
+            if let Some((_, list, _)) = row_context {
                 if list.ports.contains_key("on_click") {
-                    crate::list_cells::label(hit,node,nodes);
+                    crate::list_cells::label(hit, node, nodes);
                 }
             } else if route.is_none() && node.ports.contains_key("on_click") {
-                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes, false)));
+                hit.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        hit.enabled(),
+                        clickable_name(node, nodes, false),
+                    )
+                });
             }
             if hit.has_focus() && hit.enabled() {
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
@@ -1351,12 +1367,19 @@ impl SceneView {
             }
             // clicked includes native Enter, Space and accessibility activation.
             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
-            let pointer_press = on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
-            if pointer_press || (hit.clicked() && (!on_press || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)))) {
+            let pointer_press =
+                on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
+            if pointer_press
+                || (hit.clicked()
+                    && (!on_press
+                        || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))))
+            {
                 let start = events.len();
                 route_event(scene, id, node, route, events);
                 if pointer_press {
-                    for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
+                    for event in &mut events[start..] {
+                        event.body["activation"] = json!("pointer");
+                    }
                 }
             }
         };
@@ -2333,13 +2356,17 @@ impl SceneView {
         }
         if let Some(target) = row_target
             && matches!(node.family.as_str(), "text" | "image" | "spacer")
-            && row_context.is_some_and(|(_,list,_)| list.ports.contains_key("on_click") || list.ports.contains_key("on_context") || crate::native_menu::has_context_menu(list))
+            && row_context.is_some_and(|(_, list, _)| {
+                list.ports.contains_key("on_click")
+                    || list.ports.contains_key("on_context")
+                    || crate::native_menu::has_context_menu(list)
+            })
         {
-            if node.family=="spacer" {
+            if node.family == "spacer" {
                 if ui.layout().is_vertical() {
-                    response.rect.max.x=allocated.right();
+                    response.rect.max.x = allocated.right();
                 } else {
-                    response.rect.max.y=allocated.bottom();
+                    response.rect.max.y = allocated.bottom();
                 }
             }
             let cell = Cell {
@@ -2347,7 +2374,7 @@ impl SceneView {
                 clip: ui.clip_rect(),
             };
             let hit = cell.interact(ui, target, None);
-            activate(ui,&self.tree.name,&hit,response.rect,events);
+            activate(ui, &self.tree.name, &hit, response.rect, events);
             row_hit = Some(hit);
         }
         let own_context =
@@ -2363,10 +2390,12 @@ impl SceneView {
                 || source.ports.contains_key("on_context"))
         {
             let entries = context_entries(source);
-            let at = if let Some(hit)=&row_hit {
-                hit.secondary_clicked().then(||hit.interact_pointer_pos()).flatten()
-            } else {ui
-                .input(|i| {
+            let at = if let Some(hit) = &row_hit {
+                hit.secondary_clicked()
+                    .then(|| hit.interact_pointer_pos())
+                    .flatten()
+            } else {
+                ui.input(|i| {
                     i.pointer
                         .secondary_clicked()
                         .then(|| i.pointer.interact_pos())
@@ -2376,8 +2405,13 @@ impl SceneView {
                     !self.context_claimed
                         && response.rect.intersect(ui.clip_rect()).contains(*pos)
                         && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
-                })};
-            self.context_claimed |= at.is_some();
+                })
+            };
+            // A release over a replacement is not a click. Don't let the
+            // enclosing list reinterpret it as a background context event.
+            self.context_claimed |= at.is_some() || row_hit.as_ref().is_some_and(|hit| {
+                ui.input(|i| i.pointer.secondary_clicked() && i.pointer.interact_pos().is_some_and(|pos|hit.interact_rect.contains(pos)))
+            });
             let item = route.map(|(_, _, item)| item);
             if entries.is_empty() {
                 if at.is_some()
@@ -2388,9 +2422,16 @@ impl SceneView {
                         body: context_body(&self.tree.name, owner, item),
                     });
                 }
-            } else if let Some(command) =
-                toolkit::menu::context_over(ui, row_hit.as_ref().unwrap_or(&response).id.with("context-menu"), at, &entries)
-            {
+            } else if let Some(command) = toolkit::menu::context_over(
+                ui,
+                row_hit
+                    .as_ref()
+                    .unwrap_or(&response)
+                    .id
+                    .with("context-menu"),
+                at,
+                &entries,
+            ) {
                 events.push(Event {
                     command: command.into_owned(),
                     body: item.map_or_else(

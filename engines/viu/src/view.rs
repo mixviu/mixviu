@@ -404,6 +404,7 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
+    missing_images: std::collections::BTreeSet<crate::images::ImageKey>,
     /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
     /// Catalogue sizes use the shared bounded half-point buckets.
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
@@ -456,6 +457,7 @@ impl SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
             images: Default::default(),
+            missing_images: Default::default(),
             content: authored.clone(),
             lengths: None,
             text: text::Text::default(),
@@ -515,6 +517,7 @@ impl SceneUi {
             self.responsive_layouts = RefCell::default();
         }
         self.images = images;
+        self.missing_images.clear();
     }
 
     /// Stage content and appearance together. A refused revision must not
@@ -545,8 +548,8 @@ impl SceneUi {
         let line_scale = f64::from(scale) * f64::from(theme.interface_size_scale());
         style.notification_line_height *= line_scale;
         style.notification_summary_height *= line_scale;
-        let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
-            crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
+        let images = |tree: &ResolvedScene, _: &crate::templates::PreparedLists| {
+            crate::images::prepare(tree, None, toolkit::icons::stroke_width(&theme))
         };
         let lengths = viu::lengths::Lengths::new(&style);
         if next.is_some() || scale != self.text_scale() || self.lengths.as_ref() != Some(&lengths) {

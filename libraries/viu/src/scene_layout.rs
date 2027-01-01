@@ -33,16 +33,11 @@ impl Geometry {
         if !rect.is_finite() || rect.is_negative() {
             return;
         }
-        if list.starts_with('@') {
-            let next = self.paint_order.len();
-            self.paint_order.entry(list.into()).or_insert(next);
+        let instances = self.rows.entry(list.into()).or_default();
+        if cell && list.starts_with('@') && !self.paint_order.contains_key(list) {
+            self.paint_order.insert(list.into(),self.paint_order.len());
         }
-        let row = self
-            .rows
-            .entry(list.into())
-            .or_default()
-            .entry(item.into())
-            .or_default();
+        let row = instances.entry(item.into()).or_default();
         if cell {
             row.rect = Some(rect);
         } else {
@@ -169,22 +164,35 @@ group: {widget:column, children:[actions]}
 actions: {widget:list, rows:[{id:go}], row:tile}
 tile: {widget:text, text:Go}
 ```
-"#.replace("ROWS",&(0..500).map(|i|format!("{{id:r{i}}}")).collect::<Vec<_>>().join(","));
+"#
+    .replace(
+        "ROWS",
+        &(0..500)
+            .map(|i| format!("{{id:r{i}}}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     let tree = scene::resolve(&scene::parse(&source).unwrap()).unwrap();
     let lists = crate::templates::validate_templates(&tree).unwrap();
     let mut geometry = Geometry::default();
-    for list in ["z","a"] {
+    for list in ["z", "a"] {
         for item in rows(&tree.nodes[list]) {
             let item = item["id"].as_str().unwrap();
-            let inner = crate::templates::nested_key(list,item,"actions");
-            geometry.row_node(&inner,"go","tile",true,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(10.,10.)));
+            let inner = crate::templates::nested_key(list, item, "actions");
+            geometry.row_node(
+                &inner,
+                "go",
+                "tile",
+                true,
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(10., 10.)),
+            );
         }
     }
-    geometry.complete(&tree,&lists);
-    let (_,reply) = geometry.reply(TSTransform::IDENTITY,None);
-    geometry.complete(&tree,&PreparedLists::new());
+    geometry.complete(&tree, &lists);
+    let (_, reply) = geometry.reply(TSTransform::IDENTITY, None);
+    geometry.complete(&tree, &PreparedLists::new());
     let last = &reply["actions"][500]["ancestors"][0]["list"];
-    assert_eq!(last,"a");
+    assert_eq!(last, "a");
     assert!(geometry.parents.is_empty());
     assert!(geometry.paint_order.is_empty());
 }

@@ -511,21 +511,36 @@ pub(crate) fn inline_widths(
     // A weak reference distinguishes revisions even if an address is recycled.
     let width = ui.available_width();
     let gap = ui.spacing().item_spacing.x;
-    let constraints = egui::Id::unique((width.to_bits(),gap.to_bits(),ui.ctx().pixels_per_point().to_bits(),crate::view::font_state_key(ui)));
+    let constraints = egui::Id::unique((
+        width.to_bits(),
+        gap.to_bits(),
+        ui.ctx().pixels_per_point().to_bits(),
+        crate::view::font_state_key(ui),
+    ));
     let slot = ui.make_persistent_id("cell-widths");
     let revision = Arc::downgrade(lists);
-    if let Some(saved) = ui.ctx().data(|d|d.get_temp::<InlineWidths>(slot))
-        && saved.constraints == constraints && saved.revision.ptr_eq(&revision)
+    if let Some(saved) = ui.ctx().data(|d| d.get_temp::<InlineWidths>(slot))
+        && saved.constraints == constraints
+        && saved.revision.ptr_eq(&revision)
     {
         return saved.widths;
     }
-    let save = |widths:Option<Arc<[f32]>>| {
-        ui.ctx().data_mut(|d|d.insert_temp(slot,InlineWidths { revision,constraints,widths:widths.clone() }));
+    let save = |widths: Option<Arc<[f32]>>| {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                slot,
+                InlineWidths {
+                    revision,
+                    constraints,
+                    widths: widths.clone(),
+                },
+            )
+        });
         widths
     };
     if !plan
-            .iter()
-            .any(|(_, _, nodes)| number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.))
+        .iter()
+        .any(|(_, _, nodes)| number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.))
     {
         return save(None);
     }

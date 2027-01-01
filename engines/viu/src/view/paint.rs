@@ -386,9 +386,13 @@ pub(crate) fn paint(
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
-        if !item.cell && item.source != Source::Tree && node.family=="list" {
+        if !item.cell && item.source != Source::Tree && node.family == "list" {
             // Behind inner cells and above the outer row, including gaps.
-            ui.interact(visible,id,Sense::click()-Sense::focusable_noninteractive());
+            ui.interact(
+                visible,
+                id,
+                Sense::click() - Sense::focusable_noninteractive(),
+            );
         }
         if item.cell {
             // The whole row is the list's click target (Quoin's ClickRow).
@@ -988,6 +992,23 @@ fn paint_image(
         Source::Tree => (String::new(), String::new(), item.id.clone()),
         Source::Row { list, item: row } => (list.clone(), row.clone(), item.id.clone()),
     };
+    // Only document pictures can affect layout (panel substitutions).
+    // Resolve row assets after clipping, once per content or look change.
+    if let Source::Row { list, item: row } = &item.source
+        && !scene.images.contains_key(&key) && !scene.missing_images.contains(&key)
+    {
+        let tree = &scene.content.tree;
+        let lists = &scene.content.lists;
+        let app = lists[list].owner(tree,lists)
+            .and_then(|owner| crate::templates::rows(owner).iter().find(|v|v["id"].as_str()==Some(row.as_str())))
+            .and_then(|v|v["app_id"].as_str()).unwrap_or(row);
+        let image = crate::images::RowImage{key:&key,node,app};
+        let assets=crate::images::prepare(tree,Some(image),toolkit::icons::stroke_width(&scene.panel.theme));
+        if assets.is_empty() {
+            scene.missing_images.insert(key.clone());
+        }
+        scene.images.extend(assets);
+    }
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.

@@ -78,7 +78,16 @@ tile: {widget:row, children:[label], min_width:300, height:32, motion:false}
 label: {widget:text, text:"= $item.name"}
 EXTRA
 ```
-"#.replace("[label]", if child.is_empty() {"[label]"} else {"[label,action]"}).replace("EXTRA",child);
+"#
+    .replace(
+        "[label]",
+        if child.is_empty() {
+            "[label]"
+        } else {
+            "[label,action]"
+        },
+    )
+    .replace("EXTRA", child);
     let model = |ids: &[&str]| json!({"rows": ids.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()});
     let mut view = SceneView::with_model(&source, model(&["Alpha", "Beta"])).unwrap();
     let ctx = egui::Context::default();
@@ -107,21 +116,30 @@ EXTRA
     let focus = ctx.memory(|m| m.focused()).unwrap();
     if same_slot {
         let rect = view.geometry["Alpha#tile"];
-        let pos = egui::pos2(rect.right()-8.,rect.center().y);
+        let pos = egui::pos2(rect.right() - 8., rect.center().y);
         for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
-            let press = |pressed| egui::Event::PointerButton {pos, button, pressed, modifiers:Default::default()};
-            draw(&mut view,vec![egui::Event::PointerMoved(pos)]);
-            draw(&mut view,vec![press(true)]);
-            assert_eq!(draw(&mut view,vec![press(false)]).1[0].body["item"]["id"],"Alpha");
-            draw(&mut view,vec![press(true)]);
-            view.apply_model(model(&["Delta","Beta"])).unwrap();
-            assert!(draw(&mut view,vec![press(false)]).1.is_empty(),"{button:?} clicked replacement");
-            draw(&mut view,vec![]);
-            assert_ne!(ctx.memory(|m|m.focused()),Some(focus));
-            assert!(draw(&mut view,vec![key(egui::Key::Enter)]).1.is_empty());
-            view.apply_model(model(&["Alpha","Beta"])).unwrap();
-            draw(&mut view,vec![]);
-            assert_ne!(ctx.memory(|m|m.focused()),Some(focus));
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            };
+            draw(&mut view, vec![egui::Event::PointerMoved(pos)]);
+            draw(&mut view, vec![press(true)]);
+            assert_eq!(
+                draw(&mut view, vec![press(false)]).1[0].body["item"]["id"],
+                "Alpha"
+            );
+            draw(&mut view, vec![press(true)]);
+            view.apply_model(model(&["Delta", "Beta"])).unwrap();
+            let release = draw(&mut view, vec![press(false)]).1;
+            assert!(release.is_empty(), "{button:?} clicked replacement: {:?}",release[0].body);
+            draw(&mut view, vec![]);
+            assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
+            assert!(draw(&mut view, vec![key(egui::Key::Enter)]).1.is_empty());
+            view.apply_model(model(&["Alpha", "Beta"])).unwrap();
+            draw(&mut view, vec![]);
+            assert_ne!(ctx.memory(|m| m.focused()), Some(focus));
         }
         return;
     }
@@ -154,16 +172,63 @@ EXTRA
 }
 
 #[test]
+fn round_two_reserved_row_clips_both_buttons() {
+    let source = r#"---
+scene: 1
+name: clipped
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:[{id:one}], on_click:pick, on_context:menu}
+tile: {widget:row, children:[child], min_height:720, min_width:240, motion:false}
+child: {widget:button, label:Go, on_click:child}
+```
+"#;
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    let draw = |view:&mut SceneView,events| {
+        let mut events_out=Vec::new();
+        ctx.run_ui(egui::RawInput{events,..Default::default()},|ui|events_out.extend(view.show(ui))).drop_without_applying_deltas();
+        events_out
+    };
+    draw(&mut view,vec![]);
+    draw(&mut view,vec![]);
+    let viewport = view.scroll_layouts.last().unwrap().1;
+    let row = view.geometry["one#tile"];
+    let inside=egui::pos2(row.right()-10.,viewport.center().y);
+    let outside=egui::pos2(inside.x,viewport.bottom()+30.);
+    assert!(row.contains(outside));
+    for button in [egui::PointerButton::Primary,egui::PointerButton::Secondary] {
+        for pos in [inside,outside] {
+            let click=|pressed|egui::Event::PointerButton{pos,pressed,button,modifiers:Default::default()};
+            draw(&mut view,vec![egui::Event::PointerMoved(pos)]);
+            draw(&mut view,vec![click(true)]);
+            let result=draw(&mut view,vec![click(false)]);
+            assert_eq!(result.len(),usize::from(pos==inside),"{button:?} {pos:?}");
+        }
+    }
+}
+
+#[test]
 fn round_two_distinct_mounts() {
-    egui::Context::default().run_ui(Default::default(), |ui| {
-        let target = |ui:&mut egui::Ui| Cell::id(ui,"same","list","item");
-        assert_ne!(ui.push_id("left",target).inner,ui.push_id("right",target).inner);
-    }).drop_without_applying_deltas();
+    egui::Context::default()
+        .run_ui(Default::default(), |ui| {
+            let target = |ui: &mut egui::Ui| Cell::id(ui, "same", "list", "item");
+            assert_ne!(
+                ui.push_id("left", target).inner,
+                ui.push_id("right", target).inner
+            );
+        })
+        .drop_without_applying_deltas();
 }
 
 #[test]
 fn round_two_leaf_roots() {
-    for leaf in ["text, text:Go","image, src:\"icon:bell\", w:24, h:24","spacer, size:24"] {
+    for leaf in [
+        "text, text:Go",
+        "image, src:\"icon:bell\", w:24, h:24",
+        "spacer, size:24",
+    ] {
         let source = r#"---
 scene: 1
 name: leaves
@@ -175,34 +240,68 @@ box: {widget:column, children:[inner]}
 inner: {widget:list, rows:[{id:one}], row:tile, on_click:pick, on_context:menu, scroll:false}
 tile: {widget:LEAF}
 ```
-"#.replace("LEAF",leaf);
+"#
+        .replace("LEAF", leaf);
         let mut view = SceneView::new(&source).unwrap();
         let ctx = egui::Context::default();
         let mut draw = |events| {
             let mut out = Vec::new();
-            ctx.run_ui(egui::RawInput{events,..Default::default()}, |ui| out.extend(view.show(ui))).drop_without_applying_deltas();
-            (view.geometry.iter().find(|(k,_)|k.ends_with("tile")).unwrap().1.center(),out)
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| out.extend(view.show(ui)),
+            )
+            .drop_without_applying_deltas();
+            (
+                view.geometry
+                    .iter()
+                    .find(|(k, _)| k.ends_with("tile"))
+                    .unwrap()
+                    .1
+                    .center(),
+                out,
+            )
         };
-        let key = |key| egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()};
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
         draw(vec![]);
         draw(vec![key(egui::Key::Tab)]);
-        let (pos,_) = draw(vec![]);
+        let (pos, _) = draw(vec![]);
         let mut enter = draw(vec![key(egui::Key::Enter)]).1;
         if enter.is_empty() {
             draw(vec![key(egui::Key::Tab)]);
             draw(vec![]);
-            enter=draw(vec![key(egui::Key::Enter)]).1;
+            enter = draw(vec![key(egui::Key::Enter)]).1;
         }
-        let click = |pressed|egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Secondary,modifiers:Default::default()};
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: Default::default(),
+        };
         draw(vec![egui::Event::PointerMoved(pos)]);
         draw(vec![click(true)]);
         let menu = draw(vec![click(false)]).1;
-        eprintln!("{leaf} at {pos:?}: Enter {}, menu {}",enter.len(),menu.len());
-        for (events,command) in [(enter,"pick"),(menu,"menu")] {
-            assert_eq!(events.len(),1,"{leaf} {command}");
-            assert_eq!(events[0].command,command);
-            assert_eq!(events[0].body["node"],"inner");
-            assert_eq!(events[0].body["ancestors"],json!([{"list":"root","item":"group"}]));
+        eprintln!(
+            "{leaf} at {pos:?}: Enter {}, menu {}",
+            enter.len(),
+            menu.len()
+        );
+        for (events, command) in [(enter, "pick"), (menu, "menu")] {
+            assert_eq!(events.len(), 1, "{leaf} {command}");
+            assert_eq!(events[0].command, command);
+            assert_eq!(events[0].body["node"], "inner");
+            assert_eq!(
+                events[0].body["ancestors"],
+                json!([{"list":"root","item":"group"}])
+            );
         }
     }
 }
@@ -222,18 +321,21 @@ tile: {widget:row, children:[caption], height:32, motion:false}
 caption: {widget:text, text:"= $item.id"}
 ```
 "#;
-    let model = |ids:[&str;2]|json!({"groups":ids.map(|id|json!({"id":id,"target":{"id":if id=="a" {"19"}else{"0"}},"entries":(0..20).map(|i|json!({"id":i.to_string()})).collect::<Vec<_>>()}))});
-    let mut view = SceneView::with_model(source,model(["a","b"])).unwrap();
+    let model = |ids: [&str; 2]| json!({"groups":ids.map(|id|json!({"id":id,"target":{"id":if id=="a" {"19"}else{"0"}},"entries":(0..20).map(|i|json!({"id":i.to_string()})).collect::<Vec<_>>()}))});
+    let mut view = SceneView::with_model(source, model(["a", "b"])).unwrap();
     let ctx = egui::Context::default();
-    for ids in [["a","b"],["b","a"]] {
+    for ids in [["a", "b"], ["b", "a"]] {
         view.apply_model(model(ids)).unwrap();
         for _ in 0..4 {
             view.scroll_layouts.clear();
-            ctx.run_ui(Default::default(),|ui| {view.show(ui);}).drop_without_applying_deltas();
+            ctx.run_ui(Default::default(), |ui| {
+                view.show(ui);
+            })
+            .drop_without_applying_deltas();
         }
-        assert_eq!(view.scroll_layouts.len(),2);
-        for (key,_,_,y) in &view.scroll_layouts {
-            assert_eq!(*y>100.,key=="a#actions","{key} {y}");
+        assert_eq!(view.scroll_layouts.len(), 2);
+        for (key, _, _, y) in &view.scroll_layouts {
+            assert_eq!(*y > 100., key == "a#actions", "{key} {y}");
         }
     }
 }
@@ -250,18 +352,29 @@ root: {widget:list, flow:horizontal, row:tile, rows:"= $model.rows"}
 tile: {widget:row, children:[], grow:"= $item.grow"}
 ```
 "#;
-    let rows = (0..500).map(|i|json!({"id":i.to_string(),"grow":i%2})).collect::<Vec<_>>();
-    let view = SceneView::with_model(source,json!({"rows":rows})).unwrap();
+    let rows = (0..500)
+        .map(|i| json!({"id":i.to_string(),"grow":i%2}))
+        .collect::<Vec<_>>();
+    let view = SceneView::with_model(source, json!({"rows":rows})).unwrap();
     let lists = &view.measurement_nodes.as_ref().unwrap().2;
-    let plan = Cells::new(&view.tree.nodes["root"],&lists["root"],Viewport::Expanded);
+    let plan = Cells::new(&view.tree.nodes["root"], &lists["root"], Viewport::Expanded);
     let ctx = egui::Context::default();
     for frame in 0..2 {
         let mut calls = 0;
-        ctx.run_ui(Default::default(),|ui| {
-            assert_eq!(crate::flex::inline_widths(ui,&plan,lists,|_,_| {calls+=1; 1.}).unwrap().len(),500);
-        }).drop_without_applying_deltas();
+        ctx.run_ui(Default::default(), |ui| {
+            assert_eq!(
+                crate::flex::inline_widths(ui, &plan, lists, |_, _| {
+                    calls += 1;
+                    1.
+                })
+                .unwrap()
+                .len(),
+                500
+            );
+        })
+        .drop_without_applying_deltas();
         eprintln!("fixed measurements {frame}: {calls}");
-        assert_eq!(calls,if frame==0 {250}else{0});
+        assert_eq!(calls, if frame == 0 { 250 } else { 0 });
     }
 }
 
