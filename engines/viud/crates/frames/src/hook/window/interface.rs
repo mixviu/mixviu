@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
+use dispatcher::wire::trait_::surface_event::SurfaceHandle;
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use policy::window::LaunchFocus;
 use protocols::window::find;
 use protocols::window::ident;
 use protocols::window::shell;
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Size};
 use uuid::Uuid;
 use world::camera::transform::translate::slot;
@@ -17,13 +19,13 @@ use world::window::lifecycle::event::WindowLifecycleEvent;
 /// `activate`): raise + activate + give it keyboard focus.
 ///
 /// The camera is pinned to identity, so activation does not move the view.
-fn activate_window(_loop: &mut Loop, window: Window) {
+fn activate_window(_loop: &mut Loop, window: Window) -> bool {
     if window
         .uuid()
         .and_then(|uuid| _loop.inner.comp.registry.id_for_uuid(uuid))
         .is_some_and(|id| !_loop.inner.comp.visual(id).visible)
     {
-        return;
+        return false;
     }
     // An override-redirect X11 window is never activated or focused (a dock or
     // xdg-activation cannot reach one through the registry; this is the
@@ -32,13 +34,13 @@ fn activate_window(_loop: &mut Loop, window: Window) {
         .x11_surface()
         .is_some_and(|x11| x11.is_override_redirect())
     {
-        return;
+        return false;
     }
     // Placement may run before this pass's lock/latch arbitration. Consult
     // live policy, including a layer mapped in the same protocol batch, so
     // activation cannot switch worlds or deliver a keyboard enter while held.
     if world::comp::session_lock::active(_loop) || world::comp::latch::blocks_window_focus(_loop) {
-        return;
+        return false;
     }
     // Cross-world activation: if the window lives on another world, switch to it FIRST.
     let hosted = _loop.inner.worlds.spawn_target();
@@ -74,6 +76,7 @@ fn activate_window(_loop: &mut Loop, window: Window) {
     // has only just mapped (and, by timing, at map itself). Such a window is focused
     // when Xwayland associates its surface instead: the latch below is taken in
     // dispatcher `surface_associated` (viud, nested_smoke 14q).
+    _loop.state.hover.clear_dialog();
     let surface = ident::surface(&window);
     // No surface yet (an X11 window Xwayland has not associated): the focus
     // lands at `surface_associated` instead (dispatcher), if this window is
@@ -85,8 +88,10 @@ fn activate_window(_loop: &mut Loop, window: Window) {
     }
     if let Some(keyboard) = _loop.state.seat.seat.get_keyboard() {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        _loop.state.focus_keyboard(&keyboard, surface, serial);
+        _loop.state.focus_keyboard(&keyboard, surface.clone(), serial);
+        return keyboard.current_focus() == surface;
     }
+    false
 }
 
 /// Generally all hooks are temporary - they indicate something immediate is being deferred(due to complex ownership.)
@@ -314,21 +319,88 @@ fn _apply_toplevel_drag_moves(state: &mut Loop) {
     }
 }
 
-/// Only a recent press since the Human keyboard entered this toplevel can
-/// carry focus to a related window. Pointer position plays no part.
-fn related_map(state: &mut Loop, window: &Window) -> bool {
-    use smithay::reexports::wayland_server::Resource;
-
-    let comp = &state.inner.comp;
-    if !window
-        .uuid()
-        .and_then(|uuid| comp.registry.id_for_uuid(uuid))
-        .and_then(|id| comp.registry.get(id))
-        .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
-    {
-        return false;
+fn same_client(child: &Window, parent: &Window) -> bool {
+    if let (Some(a), Some(b)) = (child.toplevel(), parent.toplevel()) {
+        return a
+            .wl_surface()
+            .client()
+            .zip(b.wl_surface().client())
+            .is_some_and(|(a, b)| a.id() == b.id());
     }
-    if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
+    // All X clients share Xwayland's Wayland connection.
+    child.x11_surface().zip(parent.x11_surface()).is_some_and(|(a, b)| {
+        same_x_client_base(a.x_client_base(), b.x_client_base())
+    })
+}
+
+fn dialog_parent(window: &Window) -> Option<SurfaceHandle> {
+    if let Some(top) = window.toplevel() {
+        return top.parent().as_ref().map(SurfaceHandle::wl);
+    }
+    window.x11_surface()?.is_transient_for().map(SurfaceHandle::X11)
+}
+
+fn map_target(state: &Loop, window: &Window) -> bool {
+    let comp = &state.inner.comp;
+    !window.x11_surface().is_some_and(|x| x.is_override_redirect())
+        && window
+            .uuid()
+            .and_then(|uuid| comp.registry.id_for_uuid(uuid))
+            .and_then(|id| comp.registry.get(id))
+            .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
+        && world::comp::initial_map_is_live(comp, &state.inner.space_state().state, window)
+}
+
+/// Draw order decides between siblings. Every link must belong to the app:
+/// an xdg-foreign import or WM_TRANSIENT_FOR alone grants no focus.
+fn topmost_dialog(state: &Loop, root: &Window) -> Option<Window> {
+    let space = &state.inner.space_state().state;
+    let windows: std::collections::HashMap<_, _> = space
+        .elements()
+        .filter_map(|w| Some((SurfaceHandle::of_window(w)?, w)))
+        .collect();
+    let registry = &state.inner.comp.registry;
+    state.inner.drawable_order().into_iter().find_map(|uuid| {
+        let record = registry.get(registry.id_for_uuid(uuid)?)?;
+        let &candidate = windows.get(record.handle())?;
+        if candidate == root || !map_target(state, candidate) {
+            return None;
+        }
+        let mut child = candidate;
+        // A malformed parent cycle cannot outlast the number of windows.
+        for _ in 0..windows.len() {
+            let &parent = windows.get(&dialog_parent(child)?)?;
+            if !same_client(child, parent) {
+                return None;
+            }
+            if parent == root {
+                return Some(candidate.clone());
+            }
+            child = parent;
+        }
+        None
+    })
+}
+
+fn activate_map(state: &mut Loop, window: &Window) {
+    if let Some(dialog) = topmost_dialog(state, window) {
+        activate_window(state, dialog);
+    } else if activate_window(state, window.clone())
+        && let Some(keyboard) = state.state.seat.seat.get_keyboard()
+    {
+        let enter = keyboard.current_focus().and_then(|_| keyboard.last_enter());
+        state.state.hover.grant_dialog(window, enter, state.inner.comp.clock.now());
+    }
+}
+
+/// A recent press can still open a peer. Without one, only a direct
+/// dialog may inherit a launch or first-map enter.
+fn related_map(state: &mut Loop, window: &Window) -> bool {
+    if !map_target(state, window)
+        || state.state.in_popup_grab()
+        || seat::pointer::input::hover::focus_guarded(state)
+        || world::comp::latch::blocks_window_focus(state)
+    {
         return false;
     }
     let Some(keyboard) = state.state.seat.seat.get_keyboard() else {
@@ -340,25 +412,14 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
     let Some(owner) = find::in_space(&state.inner.space_state().state, &focus) else {
         return false;
     };
+    if !same_client(window, &owner) {
+        return false;
+    }
     let x11 = owner.x11_surface().map(|x| x.window_id());
-    if !state.state.hover.permits_map(&focus, x11, enter) {
-        return false;
-    }
-    if let (Some(top), Some(_)) = (window.toplevel(), owner.toplevel()) {
-        return top.parent().as_ref() == Some(&focus)
-            || top
-                .wl_surface()
-                .client()
-                .zip(focus.client())
-                .is_some_and(|(a, b)| a.id() == b.id());
-    }
-    // Xwayland shares one Wayland connection. WM_TRANSIENT_FOR alone
-    // can name another X client's window, so also compare resource bases.
-    let (Some(child), Some(parent)) = (window.x11_surface(), owner.x11_surface()) else {
-        return false;
-    };
-    child.is_transient_for() == Some(parent.window_id())
-        && same_x_client_base(child.x_client_base(), parent.x_client_base())
+    let direct = dialog_parent(window) == SurfaceHandle::of_window(&owner);
+    let hover = &state.state.hover;
+    (direct && hover.permits_dialog(enter, state.inner.comp.clock.now()))
+        || ((direct || x11.is_none()) && hover.permits_map(&focus, x11, enter))
 }
 
 fn same_x_client_base(child: Option<u32>, parent: Option<u32>) -> bool {
@@ -391,8 +452,7 @@ fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
             .request_activation(window.clone(), ActivationOrigin::Map);
         return false;
     }
-    activate_window(state, window.clone());
-    true
+    activate_window(state, window.clone())
 }
 
 fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
@@ -450,7 +510,7 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
             }
             LaunchFocus::Grant => {
                 grant.spend();
-                activate_window(state, window.clone());
+                activate_map(state, window);
                 return LaunchFocus::Grant;
             }
         }
@@ -724,7 +784,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         if launch == LaunchFocus::Defer {
             world::state::raise_window(state, &window, false);
         } else if launch == LaunchFocus::Reject && visible && !pointer_focus {
-            activate_window(state, window.clone());
+            activate_map(state, &window);
         } else if launch == LaunchFocus::Reject && visible && !grant_map_focus(state, &window) {
             world::state::raise_window(state, &window, false);
         }
