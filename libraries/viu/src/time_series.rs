@@ -312,7 +312,7 @@ mod adapter_tests {
         let mut time = 0.0;
         // One frame of a chart above a page too long for its window: how far
         // the page is scrolled, and the time range that the chart shows.
-        let mut frame = |events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+        let mut frame = |events: Vec<egui::Event>| {
             time += 1.0 / 60.0;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -320,7 +320,6 @@ mod adapter_tests {
                     Vec2::new(500.0, 300.0),
                 )),
                 time: Some(time),
-                modifiers,
                 events,
                 ..Default::default()
             };
@@ -354,24 +353,22 @@ mod adapter_tests {
             shown.unwrap()
         };
         let none = egui::Modifiers::NONE;
-        frame(Vec::new(), none);
-        let (_, centre, full) = frame(Vec::new(), none);
+        frame(Vec::new());
+        let (_, centre, full) = frame(Vec::new());
         let mut turn = |points: f32, modifiers: egui::Modifiers| {
-            let mut shown = frame(
-                vec![
-                    egui::Event::PointerMoved(centre),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: Vec2::new(0.0, points),
-                        modifiers,
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Wheel,
-                    },
-                ],
-                modifiers,
-            );
+            let mut shown = frame(vec![
+                egui::Event::PointerMoved(centre),
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, points),
+                    modifiers,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ]);
             for _ in 0..40 {
-                shown = frame(Vec::new(), modifiers);
+                shown = frame(Vec::new());
             }
             (shown.0, shown.2)
         };
