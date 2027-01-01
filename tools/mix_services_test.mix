@@ -12,7 +12,7 @@ $bin = realpath($g.opts.bin)
 -- About 6 seconds on a quiet worker. Its output goes straight through, so a failure keeps its reason.
 $stage = run_argv([$mix, "tools/release_stage_test.mix"], {timeout:180, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix}})
 if not $stage.ok then
-  raise("RELEASE_STAGE", if $stage.timed_out then "no answer in 180 seconds" else "release_stage_test failed: rc=" .. to_string($stage.exit_code ?? "none, signal " .. to_string($stage.signal)) end)
+  raise("RELEASE_STAGE", if $stage.timed_out then "no answer in 180 seconds" else "release_stage_test failed: rc=" .. to_string($stage.exit_code ?? "none, " .. to_string($stage.error ?? "signal " .. to_string($stage.signal))) end)
 end
 $lifetime = run_argv([$mix, "tests/private_bus_parent_death_test.mix"], {timeout:15,
   env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"},
