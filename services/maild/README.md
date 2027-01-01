@@ -213,6 +213,11 @@ account may send as that address. A verified result contains the lower-case
 For outside mail, **verification proves the domain, not the person**.
 The exact From domain must pass DKIM with From, To, Cc and Subject named
 in the signature, even when a field is absent, or pass MAIL FROM SPF.
+The signature must also cover `Date` and every Content-Type,
+Content-Transfer-Encoding, Content-Disposition, Sender and Bcc line of the
+mail's own header: they decide how the signed body is read and which people
+are shown, so whoever holds the mail could otherwise change what it says. Its
+`Date` may be at most 7 days before the arrival and 1 day after it.
 DKIM takes precedence when the header block has unambiguous field names
 and boundaries. Addresses use lower-case DNS A-labels for the domain.
 Copies and moves within the account retain the result.

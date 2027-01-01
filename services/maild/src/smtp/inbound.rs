@@ -1157,6 +1157,8 @@ enum FromEvidence<'a> {
     Mx {
         verify: &'a VerifyResult,
         raw_data: &'a [u8],
+        /// When the mail arrived, in seconds.
+        arrived: i64,
     },
     Local(LocalSubmitter<'a>),
 }
@@ -1172,6 +1174,8 @@ pub(crate) async fn verified_from(
             IngressAuth::ExternalUnverified => FromEvidence::Mx {
                 verify: route.verify,
                 raw_data: route.raw_data,
+                // Outside mail is judged in its own SMTP session, never later.
+                arrived: datetime::Utc::now().timestamp(),
             },
             IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
                 email,
@@ -1194,7 +1198,11 @@ impl FromEvidence<'_> {
         let (local_part, domain) = address.rsplit_once('@')?;
         let address = format!("{local_part}@{}", spf_domain(domain)?);
         let how = match self {
-            Self::Mx { verify, raw_data } => external_method(verify, &address, raw_data)?,
+            Self::Mx {
+                verify,
+                raw_data,
+                arrived,
+            } => external_method(verify, &address, raw_data, *arrived)?,
             Self::Local(local) => {
                 crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
                     .await
@@ -1205,27 +1213,52 @@ impl FromEvidence<'_> {
     }
 }
 
+/// A signature is believed for this long after the mail's Date.
+const SIGNED_FOR: i64 = 7 * 86_400;
+const CLOCKS_APART: i64 = 86_400;
+
 fn external_method(
     verify: &VerifyResult,
     address: &str,
     raw_data: &[u8],
+    arrived: i64,
 ) -> Option<VerificationMethod> {
     let required = if verify.dkim.overall == DkimOutcome::Pass {
         super::headers::unambiguous_dkim_headers(raw_data)
             .filter(|raw| {
                 MessageParser::default()
                     .parse_headers(raw_data)
-                    .is_some_and(|message| raw.matches_parser(message.headers()))
+                    .is_some_and(|message| {
+                        raw.matches_parser(message.headers())
+                            && message.date().is_some_and(|date| {
+                                let age = arrived.saturating_sub(date.to_timestamp());
+                                (-CLOCKS_APART..=SIGNED_FOR).contains(&age)
+                            })
+                    })
             })
-            .map(|raw| ["From", "To", "Cc", "Subject"].map(|name| (name, raw.count(name).max(1))))
+            .map(|raw| {
+                let shown = ["From", "To", "Cc", "Subject", "Date"]
+                    .map(|name| (name, raw.count(name).max(1)));
+                // The first three decide how the signed body is read, the others
+                // are shown as people. Absent, they say nothing.
+                let read = [
+                    "Content-Type",
+                    "Content-Transfer-Encoding",
+                    "Content-Disposition",
+                    "Sender",
+                    "Bcc",
+                ]
+                .map(|name| (name, raw.count(name)));
+                shown.into_iter().chain(read).collect::<Vec<_>>()
+            })
     } else {
         None
     };
     strict_verification(verify, address, |signature| {
         // Each h= occurrence covers one field, from the bottom up. Require
         // absent fields too, so an unsigned recipient cannot be added later.
-        required.is_some_and(|fields| {
-            fields.into_iter().all(|(name, count)| {
+        required.as_ref().is_some_and(|fields| {
+            fields.iter().all(|&(name, count)| {
                 signature
                     .signed_headers
                     .iter()
@@ -1413,9 +1446,12 @@ pub(crate) async fn local_filter_target(
 mod doorway_tests {
     use super::*;
 
+    /// Fri, 1 Jan 2027 10:00:00 +0000
+    const ARRIVED: i64 = 1_798_797_600;
+
     #[tokio::test]
     async fn empty_envelope_sender_excludes_verified_from_even_with_passing_dkim() {
-        let data = b"From: alice@example.com\r\nTo: bob@example.org\r\n\r\nBody";
+        let data = b"From: alice@example.com\r\nTo: bob@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
         let mut verify = synthesize_temperror_verify(
             "mail.example.org",
             "192.0.2.1".parse().unwrap(),
@@ -1430,11 +1466,14 @@ mod doorway_tests {
                 d: "example.com".into(),
                 s: "test".into(),
                 result: maild_auth::DkimSignatureOutcome::Pass,
-                signed_headers: vec!["From".into(), "To".into(), "Cc".into(), "Subject".into()],
+                signed_headers: ["From", "To", "Cc", "Subject", "Date"]
+                    .map(String::from)
+                    .to_vec(),
             });
         let mx = FromEvidence::Mx {
             verify: &verify,
             raw_data: data,
+            arrived: ARRIVED,
         };
         assert_eq!(
             mx.verify("alice@example.com", data).await,
@@ -1455,11 +1494,11 @@ mod doorway_tests {
             "bounce@example.com",
             "example.com",
         );
-        let data = b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\n\r\nBody";
+        let data = b"From: Owner <User@News.Example.COM>\r\nTo: me@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
         let message = MessageParser::default().parse_headers(data).unwrap();
         let from = canonical_single_from(&message).unwrap();
         assert_eq!(from, "user@news.example.com");
-        let method = |result: &VerifyResult| external_method(result, &from, data);
+        let method = |result: &VerifyResult| external_method(result, &from, data, ARRIVED);
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.com".into(),
@@ -1474,12 +1513,13 @@ mod doorway_tests {
         };
         let domain = "news.example.com";
         verify.dkim.signatures = vec![
-            signature("example.com", "from:to:cc:subject"),
-            signature("sub.news.example.com", "from:to:cc:subject"),
-            signature(domain, "from:cc:subject"),
-            signature(domain, "from:to:subject"),
-            signature(domain, "to:cc:subject"),
-            signature(domain, "from:to:cc"),
+            signature("example.com", "from:to:cc:subject:date"),
+            signature("sub.news.example.com", "from:to:cc:subject:date"),
+            signature(domain, "from:cc:subject:date"),
+            signature(domain, "from:to:subject:date"),
+            signature(domain, "to:cc:subject:date"),
+            signature(domain, "from:to:cc:date"),
+            signature(domain, "from:to:cc:subject"),
         ];
         assert_eq!(method(&verify), None);
         verify.spf = SpfCheck::MailFrom {
@@ -1490,10 +1530,69 @@ mod doorway_tests {
         verify
             .dkim
             .signatures
-            .push(signature(domain, "FROM:to:Cc:SUBJECT"));
+            .push(signature(domain, "FROM:to:Cc:SUBJECT:Date"));
         assert_eq!(method(&verify), Some(Dkim));
-        let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\n\r\nBody";
-        assert_eq!(external_method(&verify, &from, extra), Some(Spf));
+        let extra = b"From: user@news.example.com\r\nTo: one@example.org\r\nTo: two@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
+        assert_eq!(external_method(&verify, &from, extra, ARRIVED), Some(Spf));
+
+        // What decides how the body is read must be signed, each line of it.
+        let mail = |lines: &str| {
+            format!(
+                "From: user@news.example.com\r\nTo: one@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n{lines}\r\nBody"
+            )
+        };
+        let read = |verify: &VerifyResult, lines: &str| {
+            external_method(verify, &from, mail(lines).as_bytes(), ARRIVED)
+        };
+        assert_eq!(read(&verify, ""), Some(Dkim));
+        for (line, name) in [
+            ("Content-Type: text/html\r\n", "content-type"),
+            (
+                "Content-Transfer-Encoding: base64\r\n",
+                "content-transfer-encoding",
+            ),
+            (
+                "Content-Disposition: attachment; filename=\"note\"\r\n",
+                "content-disposition",
+            ),
+            ("Sender: Boss <boss@example.org>\r\n", "sender"),
+            ("Bcc: three@example.org\r\n", "bcc"),
+        ] {
+            assert_eq!(read(&verify, line), Some(Spf), "{name}");
+            let covers = format!("from:to:cc:subject:date:{name}");
+            let mut covered = verify.clone();
+            covered.dkim.signatures = vec![signature(domain, &covers)];
+            assert_eq!(read(&covered, line), Some(Dkim), "{name}");
+            assert_eq!(read(&covered, &line.repeat(2)), Some(Spf), "{name}");
+            // One signature alone covers all of it, not two together.
+            covered.dkim.signatures = vec![
+                signature(domain, "from:to:cc:subject:date"),
+                signature(domain, &format!("from:date:{name}")),
+            ];
+            assert_eq!(read(&covered, line), Some(Spf), "{name}");
+        }
+        assert_eq!(read(&verify, "MIME-Version: 1.0\r\n"), Some(Dkim));
+
+        // A signature is believed for a week.
+        let sent = ARRIVED - 60;
+        for (arrived, how) in [
+            (sent + 7 * 86_400, Dkim),
+            (sent + 7 * 86_400 + 1, Spf),
+            (sent - 86_400, Dkim),
+            (sent - 86_401, Spf),
+        ] {
+            assert_eq!(
+                external_method(&verify, &from, data, arrived),
+                Some(how),
+                "{arrived}"
+            );
+        }
+        for date in ["", "Date: soon\r\n"] {
+            let undated =
+                format!("From: user@news.example.com\r\nTo: one@example.org\r\n{date}\r\nBody");
+            let how = external_method(&verify, &from, undated.as_bytes(), ARRIVED);
+            assert_eq!(how, Some(Spf), "{date}");
+        }
     }
 
     #[tokio::test]
@@ -1509,13 +1608,14 @@ mod doorway_tests {
         }
         use FixtureDkim::{Any, NoHeaders, Pass};
 
-        let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
+        let raw = b"From: Alice <alice@example.org>\r\nTo: bob@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\nSubject: Example\r\n\twith folding\r\n\r\nBody\r\n";
         let domain = Domain::new("example.org");
         for sign_subject in [false, true] {
             let mut headers = vec![
                 HeaderSpec::Single("From".into()),
                 HeaderSpec::Single("To".into()),
                 HeaderSpec::Single("Cc".into()),
+                HeaderSpec::Single("Date".into()),
             ];
             if sign_subject {
                 headers.push(HeaderSpec::Single("Subject".into()));
@@ -1552,14 +1652,26 @@ mod doorway_tests {
                             "\r\nResent-Date: -Z\r\nSubject: Example",
                         )
                         .into_bytes();
-                let mut trace = b"Date: Fri, 1 Jan 2027 10:00:00 Z\r\n".to_vec();
-                trace.extend(
-                    b"Received: from mail.example.org by mx.example.org; Fri, 1 Jan 2027 10:00:00 +0000\r\n"
-                        .repeat(32),
-                );
+                let trace = b"Received: from mail.example.org by mx.example.org; Fri, 1 Jan 2027 10:00:00 +0000\r\n"
+                    .repeat(32);
                 vec![
                     ("untouched", signed.clone(), Pass),
-                    ("folded with date and trace fields", append(&trace), Pass),
+                    ("folded with trace fields", append(&trace), Pass),
+                    (
+                        "a second date",
+                        append(b"Date: Fri, 1 Jan 2027 09:59:00 +0000\r\n"),
+                        Any,
+                    ),
+                    (
+                        "a file name from somebody else",
+                        append(b"Content-Disposition: attachment; filename=\"note\"\r\n"),
+                        Pass,
+                    ),
+                    (
+                        "another reading of the body",
+                        append(b"Content-Type: multipart/mixed; boundary=inner\r\n"),
+                        Pass,
+                    ),
                     (
                         "Cc before-colon space",
                         append(b"Cc : bob@example.org\r\n"),
@@ -1633,10 +1745,11 @@ mod doorway_tests {
                 let mx = FromEvidence::Mx {
                     verify: &verify,
                     raw_data: &data,
+                    arrived: ARRIVED,
                 };
                 assert_eq!(
                     mx.verify(envelope, &data).await.map(|proof| proof.how),
-                    matches!(label, "untouched" | "folded with date and trace fields")
+                    matches!(label, "untouched" | "folded with trace fields")
                         .then_some(VerificationMethod::Dkim),
                     "{label}",
                 );
@@ -1661,6 +1774,7 @@ mod doorway_tests {
         let mx = FromEvidence::Mx {
             verify: &verify,
             raw_data: data,
+            arrived: ARRIVED,
         };
         assert_eq!(
             mx.verify(envelope, data).await,
