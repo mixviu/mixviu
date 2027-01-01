@@ -64,9 +64,13 @@ end
 
 fn withdraw($key)
   $r = notify_call("notify.close", {id: $S.open[$key].id})
-  if not contains([0, 14, 15], $r.rc) then return false end
-  $S.open = delete($S.open, $key)
-  return true
+  if contains([0, 14], $r.rc) then
+    $S.open = delete($S.open, $key)
+    return true
+  end
+  -- 15: somebody was faster, and what was pressed counts.
+  if $r.rc == 15 then settled($key) else $S.open[$key].unsure = true end
+  return $S.open[$key] == nil
 end
 
 -- Retire buttons first. Keep the old count until notifyd accepts a

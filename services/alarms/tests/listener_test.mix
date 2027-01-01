@@ -192,6 +192,17 @@ try
   until_ok(fn() = status().ringing == 4, "rings on after off and on")
   cards(8)
   check(not any(notes(), fn($n) = $n.summary == "a"), "a dismissed card stays away after off and on")
+  -- The account goes off, and Seen is pressed before the listener hears of it.
+  $marks = len(control().marks)
+  $stopped = kill($pid, 19)
+  set_accounts([merge($account, {name: "Changed", enabled: false})])
+  $one = filter(notes(), fn($n) = $n.summary == "b")[0]
+  check(ask("notify", "notify.action", {id: $one.id, action: "seen"}) != nil, "pressed in between")
+  $stopped = kill($pid, 18)
+  until_ok(fn() = status().state == "off", "off")
+  set_accounts([merge($account, {name: "Changed"})])
+  until_ok(fn() = any(notes(), fn($n) = $n.summary == "b" and contains($n.body, "Couldn't mark")), "a press on the way is told later")
+  check(len(control().marks) == $marks, "and not sent by itself")
   $opens = control().opens
   for $path in glob("/proc/" .. to_string($pid) .. "/task/*/children")
     for $child in split(trim(read_file($path)), " ")
