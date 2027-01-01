@@ -113,7 +113,9 @@ impl Desk {
             .unwrap()
             .current_focus()
             .unwrap();
-        let token = state.mint_launch_token(focus.client().unwrap().id()).unwrap();
+        let token = state
+            .mint_launch_token(focus.client().unwrap().id())
+            .unwrap();
 
         let (previous, _, _) = self.h.mapped_toplevel(80, 60);
         let app = if deferred {
@@ -211,21 +213,40 @@ fn another_clients_press_cancels_the_handoff() {
         d.service(drain_lifecycle);
         let handle = d.h.handle_of_client(other, &peer);
         d.service(|lp| {
-            let target = lp.inner.host_space().state.elements().find_map(|w| {
-                let s = protocols::window::ident::surface(w)?;
-                (SurfaceHandle::wl(&s) == handle).then_some(s)
-            }).unwrap();
+            let target = lp
+                .inner
+                .host_space()
+                .state
+                .elements()
+                .find_map(|w| {
+                    let s = protocols::window::ident::surface(w)?;
+                    (SurfaceHandle::wl(&s) == handle).then_some(s)
+                })
+                .unwrap();
             let pointer = lp.state.seat.seat.get_pointer().unwrap();
             pointer.motion(
                 &mut lp.state,
                 Some((target, (0., 0.).into())),
-                &MotionEvent { location: (5., 5.).into(), serial: SERIAL_COUNTER.next_serial(), time: 0 },
+                &MotionEvent {
+                    location: (5., 5.).into(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: 0,
+                },
             );
             if pressed {
                 for state in [ButtonState::Pressed, ButtonState::Released] {
                     let serial = SERIAL_COUNTER.next_serial();
-                    lp.state.hover.forwarding = Some(dispatcher::hover::Forwarding::Button(state, serial));
-                    pointer.button(&mut lp.state, &ButtonEvent { serial, time: 0, button: 272, state });
+                    lp.state.hover.forwarding =
+                        Some(dispatcher::hover::Forwarding::Button(state, serial));
+                    pointer.button(
+                        &mut lp.state,
+                        &ButtonEvent {
+                            serial,
+                            time: 0,
+                            button: 272,
+                            state,
+                        },
+                    );
                     lp.state.hover.forwarding = None;
                 }
             }
@@ -245,7 +266,10 @@ fn foreign_parent_link_never_conveys_keyboard_authority() {
     let mut d = Desk::new();
     let (root, top) = d.map(None, None);
     let h = &mut d.h;
-    let native = Arc::new(Native { conn: h.client.connection(), surface: root.clone() });
+    let native = Arc::new(Native {
+        conn: h.client.connection(),
+        surface: root.clone(),
+    });
     let export = while_pumping(h, move || toolkit::window_parent::Export::new(native)).unwrap();
     let other = h.add_client();
     let child = h.extra_clients[other].create_surface();
@@ -258,7 +282,10 @@ fn foreign_parent_link_never_conveys_keyboard_authority() {
     h.roundtrip_client(other);
     d.service(drain_lifecycle);
     let foreign = d.h.handle_of_client(other, &child);
-    assert_eq!(d.h.record(&foreign).unwrap().transient_for(), Some(&d.h.handle_of(&root)));
+    assert_eq!(
+        d.h.record(&foreign).unwrap().transient_for(),
+        Some(&d.h.handle_of(&root))
+    );
     assert_eq!(d.focus(), d.h.handle_of(&root));
     let (own, _) = d.map(Some(&top), None);
     assert_eq!(d.focus(), d.h.handle_of(&own), "own dialog still eligible");
