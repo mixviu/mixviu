@@ -884,17 +884,20 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
         .values()
         .filter_map(|panel| panel.id)
         .collect();
+    let panel_focused = current.is_some_and(|id| held.contains(&id));
     // Surface teardown prunes its own returns. Reconciliation can also retire
     // a holder while the layer is still alive (for example on output removal).
     panels.released_returns.retain(|id| {
         if held.contains(id) {
-            true
+            // A grab can still return to a panel. Once it ends on a window
+            // or nowhere, a duplicate release must not wait for a new click.
+            guarded || panel_focused || panels.keyboard_returns.contains_key(id)
         } else {
             panels.keyboard_returns.remove(id);
             false
         }
     });
-    if !guarded && current.is_some_and(|id| held.contains(&id)) {
+    if !guarded && panel_focused {
         for id in std::mem::take(&mut panels.released_returns) {
             release_keyboard(lp, id);
         }
@@ -953,7 +956,9 @@ fn a_menu_taking_focus_after_the_bar_returns_it_displaces_the_window() {
     let panels = &mut lp.inner.comp.panels;
     panels.keyboard_returns.insert(bar, (1, Some(window)));
     let (_, prior) = panels.keyboard_returns.remove(&bar).unwrap();
-    panels.popup_restores.insert(menu.0, PopupRestore::default());
+    panels
+        .popup_restores
+        .insert(menu.0, PopupRestore::default());
     note_popup_focus(&mut lp, Some(menu.0), prior.map(|id| id.0));
     release_keyboard_return(&mut lp.inner.comp.panels, bar, Some((menu, 1)));
     note_popup_focus(&mut lp, None, Some(menu.0));
@@ -1006,7 +1011,9 @@ fn closing_the_displaced_window_during_a_popup_keeps_the_panels_release() {
         .take_role(handle.clone(), SurfaceRole::Toplevel, None)
         .unwrap();
     let (panel, popup) = (SurfaceId(10), SurfaceId(11));
-    comp.panels.keyboard_returns.insert(panel, (1, Some(window)));
+    comp.panels
+        .keyboard_returns
+        .insert(panel, (1, Some(window)));
     comp.panels.note_departure(Some(panel.0), true);
     comp.apply(SurfaceEvent::Destroyed(handle));
     release_keyboard_return(&mut comp.panels, panel, Some((popup, 1)));

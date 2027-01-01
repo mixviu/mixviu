@@ -339,21 +339,35 @@ fn a_popup_after_the_window_regains_focus_does_not_restore_the_closed_bar() {
 }
 
 #[test]
-fn a_duplicate_bar_release_under_lock_does_not_spend_the_next_press() {
+fn a_duplicate_bar_release_during_a_lock_or_prompt_does_not_spend_the_next_press() {
     if !inactive_fixture_available() {
         return;
     }
-    let (mut fixture, reporter, _left) = closed_launcher();
-    let lock = fixture.bottom.lock_session();
-    fixture.release_bar(&reporter);
-    fixture.prior.roundtrip();
-    let enters = fixture.prior.state.keyboard_enters;
-    lock.unlock_and_destroy();
-    fixture.bottom.roundtrip();
-    wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
-    hover_panel(&fixture.bus, true);
-    fixture.press();
-    fixture.acquire(&reporter, 0);
+    for lock in [true, false] {
+        let (mut fixture, reporter, _left) = closed_launcher();
+        let enters = fixture.prior.state.keyboard_enters;
+        if lock {
+            let session = fixture.bottom.lock_session();
+            fixture.release_bar(&reporter);
+            session.unlock_and_destroy();
+        } else {
+            let before = fixture.bottom.state.keyboard_enters;
+            let (surface, role) = fixture.bottom.layer("prompt", Layer::Overlay, 0xff213243);
+            role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            surface.commit();
+            wait_keyboard_return(&mut [&mut fixture.bottom, &mut fixture.prior], before);
+            fixture.release_bar(&reporter);
+            fixture.bottom.roundtrip();
+            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&surface));
+            role.destroy();
+            surface.destroy();
+        }
+        fixture.bottom.roundtrip();
+        wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
+        hover_panel(&fixture.bus, true);
+        fixture.press();
+        fixture.acquire(&reporter, 0);
+    }
 }
 
 #[test]
