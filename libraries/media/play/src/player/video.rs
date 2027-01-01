@@ -2,9 +2,15 @@
 use super::Facts;
 use crate::{DecodedFrame, Result, Source, VideoDecoder, decoder::timestamp_ns, hint};
 use std::{
+    collections::VecDeque,
     io::{Read, Seek},
     sync::Arc,
 };
+
+/// What the pictures before the one on screen may take: 15 of them in 4K,
+/// 61 in HD.
+const KEPT_BYTES: usize = 192 << 20;
+const KEPT_PICTURES: usize = 600;
 
 #[derive(Clone)]
 pub(super) struct Picture {
@@ -12,9 +18,51 @@ pub(super) struct Picture {
     pub pixels: Arc<DecodedFrame>,
 }
 
+/// The pictures straight before the one on screen, oldest first. Only a whole
+/// pass from a key picture can give an earlier one, so a pass leaves these.
+#[derive(Default)]
+pub(super) struct Kept(VecDeque<Picture>);
+
+impl Kept {
+    pub fn push(&mut self, picture: Picture) {
+        self.0.push_back(picture);
+        while self.0.len() > KEPT_PICTURES || self.bytes() > KEPT_BYTES {
+            self.0.pop_front();
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<Picture> {
+        self.0.pop_back()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Pictures that stand still share their pixels and count once.
+    fn bytes(&self) -> usize {
+        let mut last = None;
+        self.0
+            .iter()
+            .filter(|picture| {
+                let pixels = Arc::as_ptr(&picture.pixels);
+                last.replace(pixels) != Some(pixels)
+            })
+            .map(|picture| picture.pixels.planes.iter().map(Vec::len).sum::<usize>())
+            .sum()
+    }
+}
+
 pub(super) struct Video<R> {
     pub source: Source<R>,
     pub pending: Option<Picture>,
+    /// After `pending`: pictures a step back has returned. They are only
+    /// there while `pending` is.
+    ahead: VecDeque<Picture>,
     pub eof: Option<u64>,
     pub truncated: bool,
     decoder: VideoDecoder,
@@ -33,6 +81,7 @@ impl<R: Read + Seek> Video<R> {
             decoder: source.video_decoder(threads)?,
             source,
             pending: None,
+            ahead: VecDeque::new(),
             eof: None,
             truncated: false,
             reference: None,
@@ -42,6 +91,18 @@ impl<R: Read + Seek> Video<R> {
             last_interval: 0,
             threads,
         })
+    }
+
+    pub fn take(&mut self) -> Option<Picture> {
+        let next = self.ahead.pop_front();
+        std::mem::replace(&mut self.pending, next)
+    }
+
+    /// Make `picture` the next one again.
+    pub fn put_back(&mut self, picture: Picture) {
+        if let Some(next) = self.pending.replace(picture) {
+            self.ahead.push_front(next);
+        }
     }
 
     pub fn restart(&mut self, target: u64) -> Result<()> {
@@ -57,6 +118,7 @@ impl<R: Read + Seek> Video<R> {
     fn reset(&mut self) -> Result<()> {
         self.decoder = self.source.video_decoder(self.threads)?;
         self.pending = None;
+        self.ahead.clear();
         self.reference = None;
         self.eof = None;
         self.truncated = false;
