@@ -300,6 +300,65 @@ mod focus_ring_tests {
     use super::*;
 
     #[test]
+    fn filtered_sidebar_outline_scrolls_at_the_pane_edge() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let rows: Vec<_> = (0..60)
+            .map(|i| json!({"key":i.to_string(),"cells":["Item"]}))
+            .collect();
+        let value = json!({"key":"items","rows":rows,"columns":[{"id":"name","label":""}]});
+        for saved in [true, false] {
+            let mut widget = Widget::new("items", "tree-table", "", json!({}));
+            widget.properties = json!({"style":"outline"});
+            if saved {
+                widget.properties["saved_scroll"] = json!("items");
+            }
+            let mut edge = 0.;
+            for pass in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 260.))),
+                        time: Some(f64::from(pass) + if saved { 0. } else { 4. }),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        edge = ui.available_rect_before_wrap().right();
+                        crate::settings_browser::sidebar_section(
+                            ui,
+                            "items",
+                            false,
+                            Some("Items"),
+                            |ui| {
+                                ui.label("Filter");
+                                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                            },
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                if pass == 3 {
+                    let right = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.height() > r.rect.width() && r.rect.width() > 0. =>
+                            {
+                                Some(r.rect.right())
+                            }
+                            _ => None,
+                        })
+                        .fold(0.0, f32::max);
+                    assert!(
+                        (edge - right).abs() <= 0.5,
+                        "saved {saved} edge {edge} bar {right}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gold_renderer_samples_with_one_font_per_cell() {
         let ctx = egui::Context::default();
         crate::appearance::install(&ctx);
@@ -599,7 +658,7 @@ $model=$core.project($s)"#,
             1180.,
             r#"$core=require("core.mix")
 $view=require("view.mix")
-$model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","shell","shell.scene.patch","call","0","ok","12","2048"]}])"#,
+$model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","shell","shell.scene.patch","request","0","broker_handled","12","2048"]}])"#,
         );
     }
 
@@ -641,7 +700,12 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
         widget.properties = table["properties"].clone();
         let value = &table["initial"];
         let ctx = egui::Context::default();
-        for text_scale in [1.0, 1.5, 2.0] {
+        let scales: &[f64] = if app == "bustap" {
+            &[0.5, 1.0, 1.5, 2.0, 3.0]
+        } else {
+            &[1.0, 1.5, 2.0]
+        };
+        for &text_scale in scales {
             let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
                 text_scale,
                 ..Default::default()
@@ -661,7 +725,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             let columns = value["columns"].as_array().unwrap();
             let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
             if text_scale == 1.0 {
-                // Header rectangles recorded at the default widths on 801db8129.
+                // Default header rectangles, including the measured vocabulary.
                 let baseline: &[(f32, f32)] = if app == "monitor" {
                     &[
                         (0., 240.),
@@ -678,10 +742,10 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                         (120., 196.),
                         (204., 304.),
                         (312., 412.),
-                        (420., 790.),
-                        (798., 862.),
-                        (870., 910.),
-                        (918., 1028.),
+                        (420., 768.),
+                        (776., 846.),
+                        (854., 894.),
+                        (902., 1028.),
                         (1036., 1096.),
                         (1104., 1174.),
                     ]
@@ -716,7 +780,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             let expected: &[&str] = if app == "monitor" && text_scale == 1.5 {
                 &["62582", "12.3", "103 MiB"]
             } else if app == "bustap" {
-                &["shell.scene.patch"]
+                &["shell.scene.patch", "request", "broker_handled"]
             } else {
                 &[]
             };
@@ -1630,6 +1694,11 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
     }
     let mut column_keys = BTreeSet::new();
     for column in columns {
+        if let Some(fixed) = column.get("fixed_samples")
+            && (!fixed.is_boolean() || (fixed == true && (gold || !column["samples"].is_array())))
+        {
+            return Err("fixed_samples requires grid column samples".into());
+        }
         if let Some(samples) = column.get("samples")
             && samples.as_array().is_none_or(|samples| {
                 samples.len() > 64
@@ -2344,8 +2413,14 @@ fn draw_grid(
             .enumerate()
             .map(|(index, column)| {
                 let min = number(column, "min_width", 50.0) * text_scale;
-                let measured = sample_width(ui, id, column, rows, index).unwrap_or(0.0);
-                let width = if column["samples"].is_array() {
+                // A closed vocabulary is independent of the current page.
+                // Reserve it before sharing out the remaining width.
+                let fixed = column["fixed_samples"] == true;
+                let measured = sample_width(ui, id, column, if fixed { &[] } else { rows }, index)
+                    .unwrap_or(0.0);
+                let width = if fixed {
+                    Width::Fixed(measured.ceil())
+                } else if column["samples"].is_array() {
                     Width::Preferred {
                         initial: measured,
                         min,
@@ -2378,7 +2453,33 @@ fn draw_grid(
             widths: ui.data(|d| d.get_temp(saved_widths)).unwrap_or_default(),
             ..Default::default()
         };
-        let fitted = datatable::column_widths(&sizes, &state, available, gap);
+        // The table normally compresses even fixed columns below their minimum
+        // in a narrow pane. Fit the other columns in the space the words leave.
+        let mut fitted = datatable::column_widths(&sizes, &state, available, gap);
+        if sizes
+            .iter()
+            .zip(&fitted)
+            .any(|(c, w)| matches!(c.width, Width::Fixed(size) if size > *w))
+        {
+            let mut room = available;
+            let mut flexible = Vec::new();
+            for column in &sizes {
+                if let Width::Fixed(width) = column.width {
+                    room -= width + gap;
+                } else {
+                    flexible.push(column.clone());
+                }
+            }
+            if room > gap * flexible.len() as f32 {
+                let mut widths = datatable::column_widths(&flexible, &state, room, gap).into_iter();
+                for (column, width) in sizes.iter().zip(&mut fitted) {
+                    *width = match column.width {
+                        Width::Fixed(size) => size,
+                        _ => widths.next().unwrap(),
+                    };
+                }
+            }
+        }
         let handles = (0..columns.len())
             .map(|index| {
                 ui.ctx()
@@ -3018,7 +3119,7 @@ fn draw_outline(
         )
         .inner_rect
     } else {
-        area.show(ui, &mut draw).inner_rect
+        toolkit::pane_scroll::show(ui, area, &mut draw).inner_rect
     };
     ui.interact(rect, ui.scope_id().with((id, "outline")), Sense::hover())
 }

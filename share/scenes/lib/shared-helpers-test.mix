@@ -306,6 +306,13 @@ check(deep_eq($hd.checked_addresses("192.0.2.10/24, 198.51.100.2/24"), {addresse
 -- 15. Generated scenes and fixtures stay in step with their single source.
 check(read_file($root .. "/share/scenes/volume/scene.mix") == $vol_view.scene_source(),
   "share/scenes/volume/scene.mix differs from lib/volume-nodes.mix")
+$volume_nodes = require("volume-nodes.mix")
+for $id in ["v_out", "v_in", "v_stream"]
+  check($volume_nodes[$id].padding == "design.popup_card_inset", $id .. " uses the card inset")
+end
+for $id in ["vo_row", "vi_row", "vs_row"]
+  check($volume_nodes[$id].padding_x == "design.popup_card_inset", $id .. " uses the card inset")
+end
 check(read_file($root .. "/services/sound/tests/volume-model.json") ==
   json_encode($vol_view.model(require($root .. "/services/sound/tests/fixture.mix"))) .. "\n",
   "services/sound/tests/volume-model.json differs from lib/volume-view.mix")
