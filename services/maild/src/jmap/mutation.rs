@@ -5,12 +5,35 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod state_write;
+
 pub(super) async fn call(
+    state: &AppState,
+    account: i32,
+    method: &str,
+    args: Value,
+    ids: &mut HashMap<String, String>,
+) -> Result<(Value, Option<(String, Value)>)> {
+    call_inner(
+        state,
+        account,
+        method,
+        args,
+        ids,
+        #[cfg(test)]
+        std::future::ready(()),
+    )
+    .await
+}
+
+pub(super) async fn call_inner(
     state: &AppState,
     account: i32,
     method: &str,
     mut args: Value,
     ids: &mut HashMap<String, String>,
+    #[cfg(test)] after_check: impl Future<Output = ()>,
 ) -> Result<(Value, Option<(String, Value)>)> {
     // These methods validate the signed-in account themselves. Item/query
     // includes a recovery hint and Account/set edits a scalar account setting.
@@ -135,6 +158,8 @@ pub(super) async fn call(
         }
         .into());
     }
+    #[cfg(test)]
+    after_check.await;
     if method == "EmailSubmission/set" && !updates.is_empty() {
         let scheduled_keys: Vec<_> = creates
             .iter()

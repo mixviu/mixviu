@@ -19,7 +19,7 @@ use crate::submission_guard::{self, Refusal};
 mod release;
 pub(crate) use release::spawn;
 #[cfg(test)]
-mod tests;
+pub(in crate::jmap) mod tests;
 
 const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
