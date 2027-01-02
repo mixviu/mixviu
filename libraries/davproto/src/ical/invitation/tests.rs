@@ -395,14 +395,13 @@ fn full_request_replaces_one_detached_date_without_spreading_its_alarm() {
     let stored = prepare(&only, Some((ME, Answer::Yes)))
         .unwrap()
         .replace("END:VEVENT", &format!("{ALARM}END:VEVENT"));
-    for (version, answer) in [
-        ("DTSTAMP:20251202T000000Z", Answer::Yes),
-        ("SEQUENCE:1", Answer::Unanswered),
-    ] {
+    // The answer was to this date, never to the series.
+    for (version, answers) in [("DTSTAMP:20251202T000000Z", 1), ("SEQUENCE:1", 0)] {
         let full = request(&format!("{version}\r\n{FIRST}{RULE}{HOST}{GUEST}"));
         assert_eq!(compare(&stored, &full, None).unwrap(), Ordering::Greater);
         let result = apply(&stored, &full, Some(ME), None).unwrap();
-        let master = prepare(&full, Some((ME, answer))).unwrap();
+        assert_eq!(result.matches("PARTSTAT=ACCEPTED").count(), answers);
+        let master = prepare(&full, Some((ME, Answer::Unanswered))).unwrap();
         assert!(result.starts_with(master.strip_suffix("END:VCALENDAR\r\n").unwrap()));
         let alarms = ical::alarms(&result, None).unwrap();
         assert_eq!(alarms.len(), 1);
@@ -622,6 +621,10 @@ fn first_change_of_a_date_goes_by_its_stamp() {
     let saved = apply(&stored, &moved(LATER), Some(ME), None).unwrap();
     assert!(saved.contains(MOVED));
     assert_eq!(compare(&stored, &moved(LATER), None).unwrap(), Ordering::Greater);
+    let same = moved(STAMP);
+    assert_eq!(compare(&stored, &same, None).unwrap(), Ordering::Less);
+    let same = same.replace("SEQUENCE:1", "SEQUENCE:5");
+    assert_eq!(compare(&stored, &same, None).unwrap(), Ordering::Greater);
     let early = "DTSTAMP:20251130T000000Z\r\n";
     assert_eq!(apply(&stored, &moved(early), Some(ME), None).unwrap(), stored);
     let gone = calendar("CANCEL", &component(&format!("{SECOND}{LATER}SEQUENCE:1\r\n")));
