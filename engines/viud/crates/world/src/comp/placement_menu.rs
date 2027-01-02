@@ -9,7 +9,7 @@ use smithay::{
     desktop::{Window, WindowSurfaceType, layer_map_for_output},
     input::keyboard::{GrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode, ModifiersState},
     reexports::calloop::timer::{TimeoutAction, Timer},
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::input_method::InputMethodSeat as _,
 };
@@ -206,18 +206,22 @@ pub(super) fn close(lp: &mut Loop) {
     if super::session_lock::active(lp) || super::latch::blocks_window_focus(lp) {
         return;
     }
-    let target = menu
+    if menu
         .focus
-        .filter(|surface| {
-            surface.is_alive()
-                && !lp.inner.comp.hidden_id(menu.id)
-                && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
-                    record.mapped() && record.generation() == menu.state.generation
-                })
-        })
-        .or_else(|| super::latch::fallback(lp));
-    lp.state
-        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+        .as_ref()
+        .is_some_and(|surface| super::focus_return::can_restore(lp, surface))
+        && lp
+            .inner
+            .comp
+            .registry
+            .get(menu.id)
+            .is_some_and(|record| record.generation() == menu.state.generation)
+    {
+        lp.state
+            .focus_keyboard_guarded(&keyboard, menu.focus, SERIAL_COUNTER.next_serial());
+    } else {
+        super::focus_return::give_back(lp, None);
+    }
 }
 
 fn dismiss(comp: &mut CompState) {

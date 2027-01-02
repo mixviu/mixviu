@@ -909,6 +909,10 @@ impl Pattern {
     }
 
     pub fn popup(&mut self, grab: bool) -> (WlSurface, XdgPopup) {
+        self.popup_on(&self.xdg.clone(), grab)
+    }
+
+    pub fn popup_on(&mut self, parent: &XdgSurface, grab: bool) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -918,7 +922,7 @@ impl Pattern {
         positioner.set_gravity(Gravity::BottomRight);
         positioner.set_offset(180, 40);
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
-        let popup = xdg.get_popup(Some(&self.xdg), &positioner, &qh, ());
+        let popup = xdg.get_popup(Some(parent), &positioner, &qh, ());
         if grab {
             let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
             popup.grab(&seat, serial);
@@ -1090,6 +1094,11 @@ impl Pattern {
 
     pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
         let lock = self.request_lock();
+        self.wait_locked(deadline);
+        lock
+    }
+
+    pub fn wait_locked(&mut self, deadline: Instant) {
         while !self.state.locked {
             assert!(
                 Instant::now() < deadline,
@@ -1098,7 +1107,6 @@ impl Pattern {
             self.pump();
             thread::sleep(Duration::from_millis(5));
         }
-        lock
     }
 
     /// Ask for a lock and give it up in the same breath: the compositor reads
@@ -1108,7 +1116,7 @@ impl Pattern {
         self.pump();
     }
 
-    fn request_lock(&mut self) -> ExtSessionLockV1 {
+    pub fn request_lock(&mut self) -> ExtSessionLockV1 {
         self.state.locked = false;
         let (n, _, v) = self
             .state
