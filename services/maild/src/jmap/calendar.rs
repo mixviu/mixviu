@@ -276,7 +276,7 @@ pub async fn event_get(
             .filter_map(|id| id.as_str()?.parse::<Uuid>().ok())
             .collect::<Vec<_>>()
     });
-    let (events, has_more) =
+    let (events, has_more, histories) =
         db::calendar::get_readable_events(&db.conn, account_id, uuids.as_deref()).await?;
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
@@ -296,8 +296,7 @@ pub async fn event_get(
     )
     .await?;
     // Only an event with an organiser needs to know who the account is.
-    let conn = db.conn.clone();
-    let (events, organised, histories) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (events, organised) = tokio::task::spawn_blocking(move || {
         let organised = events.iter().any(|event| {
             event.document().is_ok_and(|raw| {
                 raw.lines().any(|line| {
@@ -306,13 +305,9 @@ pub async fn event_get(
                 })
             })
         });
-        let conn = conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("calendar unavailable"))?;
-        let histories = db::calendar::invitation::histories(&conn, &events)?;
-        Ok((events, organised, histories))
+        (events, organised)
     })
-    .await??;
+    .await?;
     let addresses = if organised {
         super::invitation::account_addresses(db, account_id).await?
     } else {
@@ -398,7 +393,7 @@ pub(super) fn event_item(
     let model = if invitation {
         ical::invitation::item(raw, zone)
     } else {
-        ical::item_model_in(raw, zone)
+        ical::item_model_in(raw, zone).or_else(|_| ical::invitation::stored_item(raw, zone))
     };
     let mut item = model.unwrap_or_else(
         |_| serde_json::json!({"kind": ical::read_kind(raw).unwrap_or("event"), "more": true}),

@@ -108,32 +108,17 @@ pub(super) fn reconcile(tx: &Connection, id: &str, raw: &str, zone: Option<&str>
     history.save(tx, id)
 }
 
-pub(crate) fn histories(
-    conn: &Connection,
-    events: &[CalendarEvent],
-) -> Result<BTreeMap<String, History>> {
-    let mut result = BTreeMap::new();
-    let mut stmt =
-        conn.prepare_cached("SELECT data FROM calendar_invitations WHERE event_id=?1")?;
-    for event in events {
-        if let Some(raw) = stmt
-            .query_row([&event.id], |r| r.get::<_, String>(0))
-            .optional()?
-        {
-            result.insert(event.id.clone(), serde_json::from_str(&raw)?);
-        }
-    }
-    Ok(result)
-}
-
 pub(crate) fn destination(
     conn: &Connection,
     account: i32,
     calendar: &str,
 ) -> Result<Option<Option<String>>> {
     let zone = collection_zone(conn, account, calendar)?;
-    if zone.is_some() && check_kind(conn, calendar, "event").is_err() {
-        return Ok(None);
+    if zone.is_some() && let Err(error) = check_kind(conn, calendar, "event") {
+        if error.is::<KindNotAllowed>() {
+            return Ok(None);
+        }
+        return Err(error);
     }
     Ok(zone)
 }

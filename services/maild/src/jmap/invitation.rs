@@ -520,7 +520,7 @@ pub(super) async fn cards(
     for (id, mail) in mail {
         let (state, event) = state(&mail, &events, &addresses, now);
         let mut offer = answer::offer(&mail, &events, &addresses, now);
-        if actions && offer.allowed && offer.answer.is_ok() {
+        if actions && offer.would_send() {
             offer.allowed = answer::allowed(db, account, &mail, now).await?;
         }
         cards.insert(
@@ -600,17 +600,16 @@ fn text_only(value: &mut Value) {
 }
 
 impl Summary {
-    fn document(&self, message: &Message<'_>, zone: Option<&str>) -> Option<String> {
+    fn document(&self, message: &Message<'_>, zone: Option<&str>) -> Option<(String,itip::Invitation)> {
         let raw = decoded(message.parts.get(self.part)?)?;
-        let item = super::calendar::event_item(&raw, zone, None, true).ok()?;
-        (item["uid"] == self.uid).then(|| raw.into_owned())
+        let invite = itip::read(&raw, zone).ok()?;
+        (invite.uid == self.uid).then(|| (raw.into_owned(), invite))
     }
 }
 
 impl Card {
     pub(super) fn project(self, message: &Message<'_>) -> Option<Value> {
-        let raw = self.mail.document(message, self.zone.as_deref())?;
-        let invitation = itip::read(&raw, self.zone.as_deref()).ok()?;
+        let (raw,invitation) = self.mail.document(message, self.zone.as_deref())?;
         let can = self.offer.can(&invitation, &self.event);
         let mut item = super::calendar::event_item(&raw, self.zone.as_deref(), None, true).ok()?;
         if item["uid"] != self.mail.uid {
