@@ -839,6 +839,23 @@ expires it after three seconds and spends it on one opening. A Bus-driven
 scene event clears the citizen's activation. The page can still open when
 focus is refused. The compositor still requires current input authority.
 
+For an open panel with an empty field after typing, correlate the opening
+activation, focus request and first input with monotonic timestamps:
+
+* In the scene host, record the activation source and age, the page and
+  content revision, the panel ticket, and when the reveal reaches full
+  visibility. Record an absent or expired activation, an undispatched
+  request, and the reply code and refusal reason from `comp.panel.focus`.
+* In the compositor, record the input serial, claimed panel surface and
+  generation, whether it was mapped and acknowledged, the grant source,
+  and the resulting keyboard focus target. These distinguish first
+  registration and map timing from a later input superseding the press.
+* In the host, record Wayland keyboard enter/leave, whether the search node
+  was present when a grant was applied, the text-edit focus ID, and whether
+  the next key reached it. Record when a filter or submit event was emitted
+  and when the subsequent model was applied. Event names and query lengths
+  suffice. Search strings and key contents are unnecessary.
+
 Authority and saved returns are revoked on layer unmap or role teardown. A new
 role on the same `wl_surface` cannot inherit them. During concurrent destruction,
 only the incarnation that held keyboard focus leaves a pending displaced-window

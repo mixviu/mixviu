@@ -106,6 +106,27 @@ $scoped=[{app:"fixture",rule:"height",a_pattern:"^controls$",b_pattern:"^design\
 expect_layout(len($rules.report($desk_widgets,$desk,$scoped,"fixture").findings)==0,"scoped exception")
 expect_layout(len($rules.report($desk_widgets,$desk,$scoped,"other").findings)==1,"exception cannot affect other apps")
 
+$traffic={id:"traffic",kind:"row",window:$window,rect:{x:8,y:0,w:120,h:24},row_children:["switch","side"]}
+$switch={id:"switch",kind:"toggle",window:$window,rect:{x:8,y:6,w:65,h:16}}
+$side_button={id:"side",kind:"button",window:$window,rect:{x:80,y:0,w:24,h:24}}
+catches([$traffic,$switch,$side_button],"row-centre",2)
+$switch.rect.y=4
+expect_layout(len($rules.findings([$traffic,$switch,$side_button],$sizes))==0,"centred controls")
+$switch.rect.y=28
+expect_layout(len($rules.findings([$traffic,$switch,$side_button],$sizes))==0,"wrapped controls")
+
+$scroll={id:"scroll",kind:"column",window:$window,rect:{x:0,y:0,w:33,h:42},
+  scroll:{viewport:{x:0,y:0,w:28,h:42},offset_y:0,children:["tools"]},
+  parts:[{part:"scrollbar",rect:{x:28,y:0,w:5,h:35}}]}
+$tools={id:"tools",kind:"command-bar",bar_layout:"vertical",window:$window,rect:{x:0,y:0,w:32,h:55},parts:[
+  {part:"first",rect:{x:0,y:0,w:32,h:24}},{part:"last",rect:{x:0,y:30,w:24,h:24}}]}
+catches([$scroll,$tools],"scrollbar-overlap",4)
+catches([$scroll,$tools],"control-clipped",12)
+$scroll.scroll.offset_y=12
+expect_layout(len(filter($rules.findings([$scroll,$tools],$sizes),fn($f)=$f.rule=="control-clipped"))==0,"scrolled away from rest")
+$tools.parts[0].rect.w=24
+expect_layout(len($rules.findings([$scroll,$tools],$sizes))==0,"reserved gutter")
+
 -- Run the unmodified entry script. Only its Bus module is replaced.
 $mix=realpath("/proc/self/exe")
 $dir=dirname(script_path())
