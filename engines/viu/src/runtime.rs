@@ -4957,6 +4957,50 @@ mod idle_tests {
     }
 
     #[test]
+    fn a_waiting_keyboard_release_keeps_the_newest_serial() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        let key = ("example".into(), "right".into());
+        for (serial, expected) in [
+            (Some(u32::MAX), u32::MAX),
+            (None, u32::MAX),
+            (Some(1), 1),
+            (Some(u32::MAX), 1),
+        ] {
+            state.keyboard_requested.insert(key.clone());
+            page_hold(&mut state, json!({"held":false,"release_serial":serial}));
+            assert_eq!(state.keyboard_releases[&key], Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_page_return_and_keyboard_release_send_the_newest_serial() {
+        for (keyboard, page, expected) in [
+            (None, Some(18), Some(18)),
+            (Some(17), Some(18), Some(18)),
+            (Some(19), Some(18), Some(19)),
+            (Some(19), None, Some(19)),
+            (None, None, None),
+        ] {
+            let (mut bar, mut receive) = bar_with_calendar();
+            let key = ("example".into(), "top".into());
+            {
+                let mut state = bar.state.lock().unwrap();
+                state.keyboard_releases.insert(key.clone(), keyboard);
+                page_hold(&mut state, json!({"held":false,"release_serial":page}));
+            }
+            paint_bar(&mut bar, true, false);
+            assert!(matches!(receive.try_recv(), Ok(Outgoing::Register(..))));
+            let Ok(Outgoing::PanelRelease(edge, serial)) = receive.try_recv() else {
+                panic!("expected one keyboard return");
+            };
+            assert_eq!(edge, key);
+            assert_eq!(serial, expected);
+            assert!(receive.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn the_last_page_returns_the_persons_keyboard_from_the_bar_at_paint() {
         let (mut bar, mut receive) = bar_with_calendar();
         let top = ("example".into(), "top".into());

@@ -266,6 +266,26 @@ mod tests {
     }
 
     #[test]
+    fn a_second_release_has_its_serial_after_a_shared_pass() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        let human = Some(HUMAN_SEAT);
+        origin.pressed(11);
+        pass(&ctx, &mut origin, vec![(human, button(true))]);
+        origin.released();
+        origin.pressed(12);
+        pass(
+            &ctx,
+            &mut origin,
+            vec![(human, button(false)), (human, button(true))],
+        );
+        assert_eq!(press_serial(&ctx), None);
+        origin.released();
+        pass(&ctx, &mut origin, vec![(human, button(false))]);
+        assert_eq!(press_serial(&ctx), Some(12));
+    }
+
+    #[test]
     fn a_release_and_the_next_press_in_one_pass_keep_both_serials() {
         let ctx = egui::Context::default();
         let mut origin = Origin::default();

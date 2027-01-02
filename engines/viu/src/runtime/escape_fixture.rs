@@ -275,6 +275,32 @@ fn clock_and_escape_name_their_own_press() {
 }
 
 #[test]
+fn mixed_seat_bar_return_follows_only_the_human_release() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    let pos = egui::pos2(450.0, 18.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+        data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(51_u32));
+    });
+    bar.draw(vec![egui::Event::PointerMoved(pos), button(true)]);
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    let calls = bar.draw(vec![egui::Event::PointerMoved(pos), button(false)]);
+    assert!(calls.iter().any(|(_, cmd, args)| {
+        cmd == "comp.panel.focus" && args["release_serial"] == 51
+    }));
+
+    let agent = bar.draw(vec![button(true), button(false)]);
+    assert!(!agent.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+}
+
+#[test]
 fn empty_press_and_cancelled_button_return_on_release() {
     for on_button in [false, true] {
         let mut bar = Bar::new(PanelInput::Pin);
