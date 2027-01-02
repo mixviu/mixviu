@@ -640,13 +640,23 @@ mod tests {
         let why = write_back(&p, "two\n", base(&p)).unwrap();
         assert!(why.is_some_and(|w| w.contains("hard links")), "{why:?}");
         assert_eq!(fs::read_to_string(&other).unwrap(), "two\n");
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2, "no copy left");
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            2,
+            "no copy left"
+        );
     }
 
     /// Only one file opens the editor; the exact edit keeps its three.
     #[test]
     fn the_editor_takes_one_file_and_a_position() {
-        for args in [&["f"][..], &["+12", "f"], &["+12,5", "f"], &["--", "-f"], &[]] {
+        for args in [
+            &["f"][..],
+            &["+12", "f"],
+            &["+12,5", "f"],
+            &["--", "-f"],
+            &[],
+        ] {
             assert!(Target::parse(&s(args)).is_some(), "{args:?}");
         }
         for args in [

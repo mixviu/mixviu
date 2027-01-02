@@ -130,7 +130,10 @@ pub struct Editor {
 /// `LINE`, `LINE,COLUMN` or `,COLUMN`.
 pub fn parse_position(s: &str) -> Option<(Option<i64>, Option<usize>)> {
     let (line, column) = match s.trim().split_once([',', ':']) {
-        Some((l, c)) => (l.trim(), Some(c.trim().parse::<usize>().ok().filter(|c| *c > 0)?)),
+        Some((l, c)) => (
+            l.trim(),
+            Some(c.trim().parse::<usize>().ok().filter(|c| *c > 0)?),
+        ),
         None => (s.trim(), None),
     };
     let line = match line {
@@ -664,9 +667,9 @@ impl Editor {
                     }),
                 );
             }
-            Err(Error::Disk(
-                e @ (SaveError::Changed | SaveError::Gone | SaveError::Appeared),
-            )) if s.expect != Expect::Anything => {
+            Err(Error::Disk(e @ (SaveError::Changed | SaveError::Gone | SaveError::Appeared)))
+                if s.expect != Expect::Anything =>
+            {
                 self.ask(
                     format!("Careful: {e}. Write yours over it? [y/N]"),
                     Yes::Save(Saving {
@@ -935,10 +938,7 @@ impl Editor {
                     return self.stop_replacing(&r);
                 };
                 let after = at.start + r.with.len();
-                if let Err(e) = self
-                    .doc
-                    .replace(vec![(at.clone(), r.with.clone())], after)
-                {
+                if let Err(e) = self.doc.replace(vec![(at.clone(), r.with.clone())], after) {
                     self.message = e.to_string();
                     return;
                 }
@@ -1025,7 +1025,7 @@ impl Editor {
             editor_model::model::content_end(text, here.line),
         );
         let before = characters(text, caret);
-        let percent = |n: usize, of: usize| if of == 0 { 100 } else { n * 100 / of };
+        let percent = |n: usize, of: usize| (n * 100).checked_div(of).unwrap_or(100);
         let out = format!(
             "line {}/{} ({}%), col {}/{}, char {}/{} ({}%)",
             here.line,
@@ -1174,7 +1174,8 @@ impl Editor {
         out.truncate(rows);
         Frame {
             rows: out,
-            cursor: cursor.map(|(column, row)| (column.min(columns - 1), (edge + row).min(rows - 1))),
+            cursor: cursor
+                .map(|(column, row)| (column.min(columns - 1), (edge + row).min(rows - 1))),
         }
     }
 }

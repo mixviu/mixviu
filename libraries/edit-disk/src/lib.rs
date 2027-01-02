@@ -77,9 +77,7 @@ impl Base {
     /// The same file holding the same bytes. A changed time alone (`touch`,
     /// a restored backup of the same content) is not a change.
     fn same(&self, now: &Base) -> bool {
-        self.stat.dev == now.stat.dev
-            && self.stat.ino == now.stat.ino
-            && self.blake3 == now.blake3
+        self.stat.dev == now.stat.dev && self.stat.ino == now.stat.ino && self.blake3 == now.blake3
     }
 }
 
@@ -236,7 +234,9 @@ fn read_open(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
     let mut bytes = Vec::new();
     // Positioned reads leave the descriptor's offset alone.
     let mut from = At { file, offset: 0 };
-    (&mut from).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    (&mut from)
+        .take(max.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -538,7 +538,11 @@ fn save_with(
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        match dir.open(&candidate, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode) {
+        match dir.open(
+            &candidate,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            mode,
+        ) {
             Ok(file) => {
                 break (
                     file,

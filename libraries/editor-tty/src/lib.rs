@@ -74,9 +74,7 @@ pub fn available() -> bool {
 pub fn run(target: &Target) -> Result<Option<String>, String> {
     let shown = |path: &Path| path.display().to_string();
     let doc = match &target.path {
-        Some(path) => {
-            Document::open_or_new(path).map_err(|e| format!("{}: {e}", shown(path)))?
-        }
+        Some(path) => Document::open_or_new(path).map_err(|e| format!("{}: {e}", shown(path)))?,
         None => Document::new("", "text").map_err(|e| e.to_string())?,
     };
     let mut editor = Editor::new(doc);

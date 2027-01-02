@@ -50,7 +50,10 @@ fn seen(e: &mut Editor, columns: usize, rows: usize) -> Vec<String> {
     let Frame { rows: out, cursor } = e.frame(columns, rows);
     assert_eq!(out.len(), rows);
     if let Some((x, y)) = cursor {
-        assert!(x < columns && y < rows, "cursor {x},{y} in {columns}x{rows}");
+        assert!(
+            x < columns && y < rows,
+            "cursor {x},{y} in {columns}x{rows}"
+        );
     }
     out.iter()
         .map(|r| r.replace("\x1b[7m", "").replace("\x1b[27m", ""))
@@ -61,26 +64,46 @@ fn seen(e: &mut Editor, columns: usize, rows: usize) -> Vec<String> {
 #[test]
 fn typing_newlines_and_deleting() {
     assert_eq!(after("", "ab\rc\x7fd"), "ab\nd");
-    assert_eq!(after("  x\n", "\x1b[F\ry"), "  x\ny\n", "no automatic indent");
+    assert_eq!(
+        after("  x\n", "\x1b[F\ry"),
+        "  x\ny\n",
+        "no automatic indent"
+    );
     assert_eq!(after("ab\n", "\t"), "\tab\n");
     assert_eq!(after("ab\n", "\x04"), "b\n");
     assert_eq!(after("one two\n", "\x05\x1b\x7f"), "one \n");
-    assert_eq!(after("a\r\nb\r\n", "\x05\rx"), "a\r\nx\r\nb\r\n", "CRLF kept");
+    assert_eq!(
+        after("a\r\nb\r\n", "\x05\rx"),
+        "a\r\nx\r\nb\r\n",
+        "CRLF kept"
+    );
 }
 
 #[test]
 fn cuts_in_a_row_gather_and_paste_as_one() {
     assert_eq!(after("1\n2\n3\n", "\x0b\x0b\x15\x15"), "1\n2\n1\n2\n3\n");
-    assert_eq!(after("1\n2\n3\n", "\x0b\x0e\x0b\x15"), "2\n3\n", "a move between");
+    assert_eq!(
+        after("1\n2\n3\n", "\x0b\x0e\x0b\x15"),
+        "2\n3\n",
+        "a move between"
+    );
     assert_eq!(after("1\n2", "\x0e\x0b\x15\x15"), "1\n2\n2\n", "last line");
-    assert_eq!(after("1\n2\n", "\x1b6\x1b6\x15"), "1\n2\n1\n2\n", "copies too");
+    assert_eq!(
+        after("1\n2\n", "\x1b6\x1b6\x15"),
+        "1\n2\n1\n2\n",
+        "copies too"
+    );
 }
 
 #[test]
 fn a_mark_follows_the_text_and_typing_never_replaces_it() {
     // Mark at b, go back to the start, type, then cut to the mark.
     assert_eq!(after("abcd\n", "\x06\x1ba\x01X\x0b"), "Xbcd\n");
-    assert_eq!(after("abcd\n", "\x1b[1;2C\x1b[1;2C\x0b"), "cd\n", "Shift+arrows");
+    assert_eq!(
+        after("abcd\n", "\x1b[1;2C\x1b[1;2C\x0b"),
+        "cd\n",
+        "Shift+arrows"
+    );
     assert_eq!(after("abcd\n", "\x1b[1;2C\x1b[1;2CX"), "abXcd\n");
     assert_eq!(after("abcd\n", "\x1ba\x0b"), "abcd\n", "nothing marked yet");
 }
@@ -308,9 +331,8 @@ fn the_caret_stays_in_sight() {
 
 #[test]
 fn arguments() {
-    let t = |args: &[&str]| {
-        Target::parse(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
-    };
+    let t =
+        |args: &[&str]| Target::parse(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
     assert_eq!(
         t(&["+12,5", "f"]),
         Some(Target {
@@ -321,7 +343,13 @@ fn arguments() {
     );
     assert_eq!(t(&["+,5", "f"]).unwrap().column, Some(5));
     assert_eq!(t(&["--", "-f"]).unwrap().path, Some("-f".into()));
-    for bad in [&["+0", "f"][..], &["+", "f"], &["+2", "--", "f"], &["-f"], &["f", "g"]] {
+    for bad in [
+        &["+0", "f"][..],
+        &["+", "f"],
+        &["+2", "--", "f"],
+        &["-f"],
+        &["f", "g"],
+    ] {
         assert_eq!(t(bad), None, "{bad:?}");
     }
 }

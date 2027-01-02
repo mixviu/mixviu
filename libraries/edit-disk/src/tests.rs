@@ -121,7 +121,10 @@ fn a_changed_deleted_or_replaced_file_is_refused_untouched() {
         Err(SaveError::Changed)
     ));
     fs::remove_file(&path).unwrap();
-    assert!(matches!(save(&path, b"mine", &expect), Err(SaveError::Gone)));
+    assert!(matches!(
+        save(&path, b"mine", &expect),
+        Err(SaveError::Gone)
+    ));
     assert!(names(dir.path()).is_empty());
     save(&path, b"mine", &Expect::Anything).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"mine");
@@ -270,7 +273,10 @@ fn copies_are_private_and_never_replace_one_another() {
     let path = seed(dir.path(), "a.conf", "original");
     let one = save_copy(&path, b"one").unwrap();
     let two = save_copy(&path, b"two").unwrap();
-    assert_eq!(names(dir.path()), ["a.conf", "a.conf.save", "a.conf.save.1"]);
+    assert_eq!(
+        names(dir.path()),
+        ["a.conf", "a.conf.save", "a.conf.save.1"]
+    );
     assert_eq!(fs::read(&one).unwrap(), b"one");
     assert_eq!(fs::read(&two).unwrap(), b"two");
     assert_eq!(fs::metadata(&one).unwrap().mode() & 0o777, 0o600);

@@ -146,10 +146,7 @@ impl Row {
 
 /// A short text as the editor's own text type, one line, for measuring.
 pub fn one_line(s: &str) -> Text {
-    let clean: String = s
-        .chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .collect();
+    let clean: String = s.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
     Text::from_text(&clean).unwrap_or_else(|_| Text::from_text("").expect("empty text"))
 }
 
@@ -160,7 +157,15 @@ pub fn width(s: &str) -> usize {
 
 /// `s` in at most `columns` cells, with its control characters drawn.
 pub fn fit(s: &str, columns: usize) -> String {
-    line(&one_line(s), &MeasureCfg::default(), 1, 0, columns, &[], false)
+    line(
+        &one_line(s),
+        &MeasureCfg::default(),
+        1,
+        0,
+        columns,
+        &[],
+        false,
+    )
 }
 
 /// The end of `s` in at most `columns` cells: what matters in a path.
