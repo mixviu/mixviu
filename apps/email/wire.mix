@@ -71,6 +71,9 @@ fn wire_schedule($command,$args,$event,$purpose,$target)
       $args=$list.args
     end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
+    if $command=="email.event.create" and $purpose!="event-save" then
+      $args=delete(delete($args,"_event_uid"),"_event_retry")
+    end
     if $command=="email.contact.create" then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
     if $command=="email.ids" and (($wire_data[$id] ?? {}).person!=nil or ($wire_data[$active] ?? {}).person!=nil) then return wire_refuse("DISABLED","Select rows on this page.") end
     if $command=="email.ids" then

@@ -6,7 +6,7 @@
 $forms_layout=require("../../libraries/viu/mix/layout.mix")
 $form_addresses=require("addresses.mix")
 $form_item_key=require("item-key.mix")
-$mail_form=nil;$form_serial=0;$form_pim=require("pim.mix")
+$mail_form=nil;$form_serial=0;$form_pim=require("event-item.mix")
 fn form_info()
   if $mail_form==nil then return nil end
   $f=delete(delete($mail_form,"generation"),"instance")
@@ -48,7 +48,7 @@ fn form_submit($choice)
     if $f.kind=="event" then
       if trim($f.title)=="" then raise("INVALID_ARGUMENT","A title is needed") end
       $a=merge($a,{calendar:$f.calendar,title:trim($f.title),start:trim($f.start),end:trim($f.end),location:trim($f.location)})
-      $form_pim.event_patch($a,true);$command="email.event.create"
+      $form_pim.patch($a,true);$command="email.event.create"
     elif $f.kind=="contact" then
       if trim($f.name)=="" then raise("INVALID_ARGUMENT","A name is needed") end
       $emails=map($form_addresses.decode($f.email),fn($email)=$email.email)

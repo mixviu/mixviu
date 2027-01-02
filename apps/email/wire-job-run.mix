@@ -105,12 +105,13 @@ fn execute($a,$transport=nil)
       end
       $answer=$protocol.batch($e,$s,$command,$p,$ids,$transport)
     elif contains(["email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$command) then $answer=$protocol.mailbox_write($e,$s,$command,$p)
-    elif contains(["email.calendars","email.events","email.event.get","email.event.create","email.event.update","email.event.delete","contacts.books","email.contact.create","email.contact.update","email.contact.delete","email.group.create","email.group.update","email.group.delete"],$command) then $answer=$pim.dispatch($e,$s,$command,$p)
+    elif contains(["email.calendars","email.events","email.event.get","email.event.create","email.event.update","email.event.delete","contacts.books","email.contact.create","email.contact.update","email.contact.delete","email.group.create","email.group.update","email.group.delete"],$command) then $answer=$pim.dispatch($e,$s,$command,$p,$transport)
     else raise("UNKNOWN_COMMAND","Unknown Email command") end
     return {rc:0,body:$answer,session:$protocol.receipt($e,$s)}
   catch $message,$error
     $code=if contains(["UNKNOWN_ACCOUNT","NO_PASSWORD","NOT_FOUND","INVALID_ARGUMENT","SETTINGS","SECRETS","REFUSED","UNAVAILABLE","CONFLICT","OUTCOME_UNKNOWN"],$error.code) then $error.code else "SERVER" end
     $refused={error_code:$code,message:$message}
+    if starts_with($a.command,"email.event.") then $refused.hint=require("event-item.mix").hint($message) end
     if $a.command=="email.account.connect" and $error.code=="UNREACHABLE" then $refused.retry=true end
     return {rc:10,body:$refused}
   end
