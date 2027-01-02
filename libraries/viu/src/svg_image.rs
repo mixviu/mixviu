@@ -5,6 +5,8 @@ pub struct Svg {
     svg: svg_image::Svg,
     pub text: bool,
     pub size: [u32; 2],
+    #[cfg(test)]
+    pub before_render: std::sync::OnceLock<Box<dyn Fn([u32; 2]) + Send + Sync>>,
 }
 pub fn looks_like(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|s| {
@@ -26,10 +28,16 @@ impl Svg {
             text: svg.has_text,
             svg,
             size,
+            #[cfg(test)]
+            before_render: Default::default(),
         })
     }
 
     pub fn render(&self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        #[cfg(test)]
+        if let Some(before) = self.before_render.get() {
+            before(size);
+        }
         let data = self.svg.render((size[0], size[1]))?;
         image::RgbaImage::from_raw(size[0], size[1], data).ok_or("SVG pixel shape".into())
     }
@@ -60,6 +68,40 @@ fn check(size: [u32; 2]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual release timing for the image viewer"]
+    fn svg_redraw_cost() {
+        use std::fmt::Write;
+        use std::time::Instant;
+
+        let mut doc =
+            String::from("<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'>");
+        for row in 0..45 {
+            for col in 0..80 {
+                let x = col * 16 + 1;
+                let y = row * 16 + 8;
+                write!(
+                    doc,
+                    "<path d='M{x} {y}c3 -9 11 -9 14 0c-3 9 -11 9 -14 0z' fill='#3689ad'/>"
+                )
+                .unwrap();
+            }
+        }
+        doc.push_str("</svg>");
+        let svg = Svg::parse(doc.as_bytes()).unwrap();
+        for size in [[2560, 1440], [3840, 2160]] {
+            assert_eq!(fit_budget(size), size);
+            let start = Instant::now();
+            let rgba = svg.render(size).unwrap();
+            let render = start.elapsed();
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied(size.map(|n| n as usize), rgba.as_raw());
+            std::hint::black_box(&image);
+            let total = start.elapsed();
+            eprintln!("{size:?} 3600 paths: render {render:?}, including ColorImage {total:?}");
+        }
+    }
 
     #[test]
     fn svg_text_is_ignored_and_still_reported() {
