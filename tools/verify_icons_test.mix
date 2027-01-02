@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- verify-icons.mix names every fault in one run. Each is made on a small copy,
+-- so the tree never holds a broken file.
+$mix=env("MIX_TEST_MIX_EXE",realpath("/proc/self/exe"))
+$repo=dirname(dirname(script_path()))
+$temp=trim(run_argv_must(["mktemp","-d"]))
+$assets=$temp.."/libraries/icons/assets/"
+$list=$temp.."/provenance/icons.json"
+$top={source:"markc/mixos",revision:"0123456789abcdef",scope:"fixture"}
+
+fn entry($name,$source)
+  return {path:"libraries/icons/assets/"..$name,sha256:hash_file($assets..$name,"sha256"),source:$source}
+end
+fn verify($manifest)
+  write_file($list,json_encode($manifest))
+  $r=run_argv([$mix,$temp.."/tools/verify-icons.mix"],{timeout:10})
+  return {ok:$r.ok,text:$r.stdout..$r.stderr}
+end
+fn check($ok,$why) if not $ok then raise("VERIFY_ICONS_TEST",$why) end end
+fn named($r,$faults)
+  check(not $r.ok,"a fault must fail the check")
+  for $fault in $faults check(contains($r.text,$fault),"not named: "..$fault.."\n"..$r.text) end
+end
+
+try
+  for $dir in ["/tools","/provenance","/libraries/icons/assets"] mkdir($temp..$dir) end
+  write_file($temp.."/tools/verify-icons.mix",read_file($repo.."/tools/verify-icons.mix"))
+  for $name in ["kept.svg","changed.svg","gone.svg","silent.svg","vague.svg"] write_file($assets..$name,"<svg id='"..$name.."'/>") end
+  $good=map(["kept.svg","changed.svg","gone.svg","silent.svg"],fn($name)=entry($name,"libs/icons/assets/"..$name))
+  $good=concat($good,[entry("vague.svg","https://example.com/vague.svg")])
+  $r=verify(merge($top,{files:$good}))
+  check($r.ok and contains($r.text,"icon assets verified: 5"),"a complete list passes: "..$r.text)
+
+  $bad=$good
+  $bad[3].source=""
+  $bad[4].source="a friend"
+  write_file($assets.."changed.svg","<svg/>")
+  remove($assets.."gone.svg")
+  write_file($assets.."new.svg","<svg/>")
+  $r=verify(merge($top,{files:$bad}))
+  named($r,["changed.svg is not the file that is listed","gone.svg is listed and not there","silent.svg has no source","vague.svg has a source that names no place","new.svg has no entry"])
+  check(not contains($r.text,"kept.svg"),"a good file is not named")
+
+  named(verify({files:$good}),["no top-level source","no top-level revision"])
+  for $file in ["changed.svg","gone.svg"] write_file($assets..$file,"<svg id='"..$file.."'/>") end
+  remove($assets.."new.svg")
+  $linked=map($good,fn($file)=merge($file,{source:"https://example.com/icon.svg"}))
+  $r=verify({files:$linked})
+  check($r.ok,"addresses alone need no top level: "..$r.text)
+  for $prefix in ["https://","https://example.com","libs/"]
+    $linked[0].source=$prefix
+    named(verify(merge($top,{files:$linked})),["kept.svg has a source that names no place"])
+  end
+  remove_dir($assets)
+  named(verify(merge($top,{files:$good})),["kept.svg is listed and not there","libraries/icons/assets is not there"])
+  print("PASS verify_icons")
+finally
+  remove_dir($temp)
+end

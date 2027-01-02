@@ -1,7 +1,36 @@
--- version: 0.1.0
+-- version: 0.4.0
+-- verify-icons.mix: every file in libraries/icons/assets (the icons and their
+-- licence) is in provenance/icons.json with its source, and its bytes are the
+-- ones listed there. A new file needs an entry. Names every fault in one run.
+-- A source is an https address, or a path that begins with libs/: that is a
+-- file of the repository and revision named at the top level of the list.
 $repo=dirname(dirname(script_path()))
-$manifest=json_parse(read_file($repo.."/provenance/icons.json"))
-for $file in $manifest.files
-  if hash_file($repo.."/"..$file.path,"sha256")!=$file.sha256 then raise("ICON_IMPORT_CHANGED",$file.path) end
+$list="provenance/icons.json"
+$dir="libraries/icons/assets"
+$manifest=json_parse(read_file($repo.."/"..$list))
+$faults=[]
+$from_list=any($manifest.files,fn($file)=starts_with($file.source ?? "","libs/"))
+for $key in if $from_list then ["source","revision"] else [] end
+  if ($manifest[$key] ?? "")=="" then push($faults,$list.." has no top-level "..$key..": a source that begins with libs/ needs it") end
 end
+for $file in $manifest.files
+  $path=$repo.."/"..$file.path
+  $source=$file.source ?? ""
+  if $source=="" then
+    push($faults,$file.path.." has no source: add it in "..$list)
+  elif not re_match($source,"^(https://[^/]+/.+|libs/.+)$") then
+    push($faults,$file.path.." has a source that names no place: write its https address in "..$list)
+  end
+  if not is_file($path) then
+    push($faults,$file.path.." is listed and not there: restore it, or remove its entry from "..$list)
+  elif hash_file($path,"sha256")!=$file.sha256 then
+    push($faults,$file.path.." is not the file that is listed: restore it, or update its sha256 and source in "..$list)
+  end
+end
+$listed=map($manifest.files,fn($file)=$file.path)
+if not is_dir($repo.."/"..$dir) then push($faults,$dir.." is not there: restore it") end
+for $name in if is_dir($repo.."/"..$dir) then ls($repo.."/"..$dir) else [] end
+  if not contains($listed,$dir.."/"..$name) then push($faults,$dir.."/"..$name.." has no entry: add its path, sha256 and source to "..$list) end
+end
+if len($faults)>0 then raise("ICONS",join($faults,"\n")) end
 print("icon assets verified: "..to_string(len($manifest.files)))
