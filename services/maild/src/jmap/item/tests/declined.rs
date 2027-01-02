@@ -238,7 +238,12 @@ async fn calendar_answers_use_the_guest_for_the_selected_date() {
             format!("ORGANIZER:mailto:owner@example.org\r\n{own_no}"),
             json!("no"),
         ),
-        ("no-host", own_no, json!("no")),
+        ("no-host", own_no.clone(), json!("no")),
+        (
+            "empty-host",
+            format!("ORGANIZER:mailto:\r\n{own_no}"),
+            json!("no"),
+        ),
         ("other-guest", format!("{HOST}{other_no}"), Value::Null),
         ("no-guests", HOST.to_owned(), Value::Null),
         (
@@ -258,7 +263,7 @@ async fn calendar_answers_use_the_guest_for_the_selected_date() {
         }),
     )
     .await;
-    assert_eq!(page["total"], 6);
+    assert_eq!(page["total"], 7);
     let rows = query(&db, &store, 1, json!({"show":["event"],"sides":["ahead"]}))
         .await
         .unwrap();
@@ -275,7 +280,7 @@ async fn calendar_answers_use_the_guest_for_the_selected_date() {
             assert_eq!(row["answer"], expected.remove(id).unwrap());
         }
     }
-    assert_eq!(rows["ahead"]["total"], 6);
+    assert_eq!(rows["ahead"]["total"], 7);
     assert!(expected.is_empty());
 }
 

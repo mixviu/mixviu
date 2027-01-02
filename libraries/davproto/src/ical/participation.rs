@@ -36,7 +36,12 @@ impl ParticipationByItem {
         if master.kind != "VEVENT" {
             return Ok(Self::default());
         }
-        let host = |item: &super::document::Component| item.property("ORGANIZER").map(mailbox);
+        // An empty line names nobody, like none at all.
+        let host = |item: &super::document::Component| {
+            item.property("ORGANIZER")
+                .map(mailbox)
+                .filter(|host| !host.is_empty())
+        };
         let main_host = if detached { None } else { host(master) };
         let components: Vec<_> = doc
             .items()

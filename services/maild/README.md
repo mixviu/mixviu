@@ -45,6 +45,9 @@ Cancelled dates and dates the account declined on someone else's event are
 omitted from both sides of `Item/query` and from windowed calendar queries.
 The person's list also omits these events unless another date is visible.
 Their documents remain in CalDAV and `CalendarEvent/get`.
+A series the account did not decline as a whole stays in the person's list
+and keeps its alarm at a fixed moment, even if each date was declined by
+itself.
 A changed date that lists guests without answers asks again and can appear
 even when the series was declined. A changed date without guest lines follows
 the series. A saved invitation can also contain just one or more dates of a
