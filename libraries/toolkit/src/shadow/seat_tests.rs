@@ -223,6 +223,7 @@ fn exercise(names: &[&'static str], scenario: Scenario) {
     guest.display().sync(&queue.handle(), ());
     let mut globals = Globals::default();
     let ctx = egui::Context::default();
+    crate::decorations::initialise_frame(&ctx);
     ctx.set_zoom_factor(ZOOM);
     let owner = egui::Id::unique("test menu");
     let entries = ["First", "Last"].map(|id| Entry::Row(Row::command(id, id, None, true)));
@@ -362,9 +363,15 @@ fn exercise(names: &[&'static str], scenario: Scenario) {
         (Coalesce, &[person]),
         (Leave, &[person, agent]),
     ] {
+        // Make each step a real move, even when reopening at the same row.
         pass(&[("seat0", first)], Draw);
         pass(&[], Open);
+        assert!(pass(&[], Return).is_none(), "{step:?} starts unselected");
         pass(moves, step);
+        if step == Leave {
+            assert!(ctx.pointer_latest_pos().is_none());
+            assert!(ctx.pointer_interact_pos().is_some());
+        }
         assert_eq!(pass(&[], Return).as_deref(), Some("Last"), "{step:?}");
     }
 }
