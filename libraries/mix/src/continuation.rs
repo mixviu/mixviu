@@ -25,6 +25,9 @@ pub struct SplicedContinuations<'a> {
     sites: Vec<ContinuationSite>,
     /// One-based logical line numbers containing at least one splice.
     pub(crate) continued_lines: Vec<usize>,
+    /// Logical lines that end in a comment whose last character is a `\`. To a
+    /// shell, `--all \` is no comment and goes on in the next line.
+    pub(crate) commented_lines: Vec<usize>,
 }
 
 impl SplicedContinuations<'_> {
@@ -62,8 +65,14 @@ enum State {
 /// input so interactive callers retain their accumulator without matching
 /// diagnostic prose.
 pub(crate) fn continuation_sites(source: &str) -> MixResult<Vec<ContinuationSite>> {
+    Ok(scan(source)?.0)
+}
+
+/// The continuation sites, and the `commented_lines` of [`SplicedContinuations`].
+fn scan(source: &str) -> MixResult<(Vec<ContinuationSite>, Vec<usize>)> {
     let chars: Vec<char> = source.chars().collect();
     let mut sites = Vec::new();
+    let mut commented_lines = Vec::new();
     let mut state = State::Normal;
     let mut pending_heredoc: Option<String> = None;
     let mut i = 0;
@@ -220,6 +229,10 @@ pub(crate) fn continuation_sites(source: &str) -> MixResult<Vec<ContinuationSite
             }
             State::LineComment => {
                 if chars[i] == '\n' {
+                    if chars[..i].ends_with(&['\\']) || chars[..i].ends_with(&['\\', '\r']) {
+                        // Each site so far took one line end out.
+                        commented_lines.push(line - sites.len());
+                    }
                     state = State::Normal;
                     i += 1;
                     line += 1;
@@ -236,7 +249,7 @@ pub(crate) fn continuation_sites(source: &str) -> MixResult<Vec<ContinuationSite
         }
     }
 
-    Ok(sites)
+    Ok((sites, commented_lines))
 }
 
 /// Remove every explicit continuation marker and its physical newline.
@@ -244,12 +257,13 @@ pub(crate) fn continuation_sites(source: &str) -> MixResult<Vec<ContinuationSite
 /// The returned source is the logical input that must be classified and, for
 /// shell dispatch, executed. No allocation occurs when no continuation exists.
 pub fn splice_with_metadata(source: &str) -> MixResult<SplicedContinuations<'_>> {
-    let sites = continuation_sites(source)?;
+    let (sites, commented_lines) = scan(source)?;
     if sites.is_empty() {
         return Ok(SplicedContinuations {
             source: Cow::Borrowed(source),
             sites,
             continued_lines: Vec::new(),
+            commented_lines,
         });
     }
 
@@ -280,6 +294,7 @@ pub fn splice_with_metadata(source: &str) -> MixResult<SplicedContinuations<'_>>
         source: Cow::Owned(out),
         sites,
         continued_lines,
+        commented_lines,
     })
 }
 

@@ -157,6 +157,14 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
             "C:\\\n1\n--a\nend\n",
         ),
         ("false 'C:\\' || echo a \\\nb\n", "a b\n"),
+        // To Mix, the first two are texts and comments, and valid.
+        ("echo --all \\\nb\n", "--all b\n"),
+        ("echo --a \\\n  --b \\\n  c\n", "--a --b c\n"),
+        (
+            "$s = <<END\necho --all \\\nb\nEND\nprint($s)\n",
+            "echo --all \\\nb\n",
+        ),
+        ("-- a \\\n# b \\\nprint(1) -- c \\\nprint(2)\n", "1\n2\n"),
         ("alias sayit = \"echo --said\"\nsayit \\\nb\n", "--said b\n"),
     ] {
         let file = dir.write("lines.mix", source);

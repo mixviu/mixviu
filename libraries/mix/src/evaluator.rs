@@ -6460,8 +6460,7 @@ impl Evaluator {
     /// classification.
     pub async fn execute_script_source(&mut self, source: &str) -> MixResult<Value> {
         let logical = crate::continuation::splice_with_metadata(source)?;
-        let forced_shell_lines =
-            self.continued_lines_classified_as_shell(&logical.source, &logical.continued_lines);
+        let forced_shell_lines = self.joined_lines_classified_as_shell(&logical);
         let parsed = crate::lexer::Lexer::new(source)
             .tokenize()
             .and_then(|tokens| {
@@ -6488,7 +6487,7 @@ impl Evaluator {
                 self.exec_source_per_line(source, marker).await
             }
             Err(error)
-                if !logical.continued_lines.is_empty()
+                if !(logical.continued_lines.is_empty() && forced_shell_lines.is_empty())
                     && self.globals.borrow().shell_handler.is_some() =>
             {
                 self.exec_source_per_line(source, error).await
@@ -6497,16 +6496,16 @@ impl Evaluator {
         }
     }
 
-    /// Continued logical lines are the only successful-Mix parses for which a
+    /// Lines joined by a `\` are the only successful-Mix parses for which a
     /// script file must still let the shell-first classifier win. Otherwise,
-    /// `ls -d \\` followed by `/tmp` parses as arithmetic. Track literal
-    /// aliases on the way so the decision matches the fallback's Phase 1 view.
-    fn continued_lines_classified_as_shell(
+    /// `ls -d \` followed by `/tmp` parses as arithmetic, and `ls --all \`
+    /// followed by `x` as a comment between two texts. Track literal aliases
+    /// on the way so the decision matches the fallback's Phase 1 view.
+    fn joined_lines_classified_as_shell(
         &self,
-        content: &str,
-        continued_lines: &[usize],
+        logical: &crate::continuation::SplicedContinuations<'_>,
     ) -> Vec<usize> {
-        if continued_lines.is_empty() {
+        if logical.continued_lines.is_empty() && logical.commented_lines.is_empty() {
             return Vec::new();
         }
         let Some(handler) = self.globals.borrow().shell_handler.clone() else {
@@ -6514,7 +6513,7 @@ impl Evaluator {
         };
         let mut aliases = self.globals.borrow().aliases.clone();
         let mut shell_lines = Vec::new();
-        for (idx, raw) in content.lines().enumerate() {
+        for (idx, raw) in logical.source.lines().enumerate() {
             let line_no = idx + 1;
             let line = raw.trim_end_matches('\r');
             if line.trim().is_empty() {
@@ -6525,9 +6524,10 @@ impl Evaluator {
                 .and_then(|tokens| {
                     crate::parser::Parser::new_speculative(tokens, line).parse_program()
                 });
-            if continued_lines.binary_search(&line_no).is_ok()
-                && matches!(handler.classify(line, &aliases), Ok(ShellLineKind::Shell))
-            {
+            let joined = logical.continued_lines.binary_search(&line_no).is_ok()
+                || (logical.commented_lines.binary_search(&line_no).is_ok()
+                    && handler.joins_next_line(line));
+            if joined && matches!(handler.classify(line, &aliases), Ok(ShellLineKind::Shell)) {
                 shell_lines.push(line_no);
             }
             if let Ok(stmts) = parsed {
@@ -19239,10 +19239,7 @@ impl Evaluator {
         })?;
         let logical_content = crate::continuation::splice_with_metadata(&content)?;
         let forced_shell_lines = if dedup_key.is_none() {
-            self.continued_lines_classified_as_shell(
-                &logical_content.source,
-                &logical_content.continued_lines,
-            )
+            self.joined_lines_classified_as_shell(&logical_content)
         } else {
             Vec::new()
         };
