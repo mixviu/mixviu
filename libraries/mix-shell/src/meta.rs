@@ -1698,15 +1698,11 @@ fn check_mixrc(path: &str, label: &str) -> bool {
             return false;
         }
     };
-    // As the loader does before it looks for shell lines: a line that ends in
-    // a backslash goes on in the next one.
-    let logical = match mix::continuation::splice_explicit_continuations(&source) {
-        Ok(logical) => logical,
-        Err(e) => {
-            eprintln!("{}: {}", label, e);
-            return false;
-        }
-    };
+    // The loader stops here too when the last line ends in a `\`.
+    if let Err(e) = mix::continuation::splice_explicit_continuations(&source) {
+        eprintln!("{}: {}", label, e);
+        return false;
+    }
 
     // Whole-file pure-Mix parse first — the cheap common case for a
     // `.mixrc` with no bareword shell lines. Authoritative: `check` was
@@ -1741,8 +1737,13 @@ fn check_mixrc(path: &str, label: &str) -> bool {
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
-    for (idx, raw) in logical.lines().enumerate() {
-        let line = raw.trim_end_matches('\r');
+    let lines: Vec<&str> = source.lines().collect();
+    let mut at = 0;
+    while at < lines.len() {
+        let (line, taken) = mix::evaluator::logical_line(&handler, &aliases, &lines[at..]);
+        let line = line.as_str();
+        let line_no = at + 1;
+        at += taken;
         if line.trim().is_empty() {
             continue;
         }
@@ -1767,10 +1768,10 @@ fn check_mixrc(path: &str, label: &str) -> bool {
                 // static checks `execute_shell` does, minus the
                 // process spawn and `$VAR` expansion.
                 if let Err(msg) = handler.validate_shell(line, &aliases) {
-                    classify_errors.push((idx + 1, msg));
+                    classify_errors.push((line_no, msg));
                 }
             }
-            Err(msg) => classify_errors.push((idx + 1, msg.clone())),
+            Err(msg) => classify_errors.push((line_no, msg.clone())),
         }
         // Best-effort alias tracking — same shape as
         // `evaluator::exec_source_per_line` Phase 1.

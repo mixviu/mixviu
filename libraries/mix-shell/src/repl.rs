@@ -544,13 +544,13 @@ pub fn run_repl() -> i32 {
                     kind,
                     InputKind::Empty
                         | InputKind::Incomplete
-                        | InputKind::OpenQuote(_)
+                        | InputKind::OpenCommand(_)
                         | InputKind::ParseError(_)
                 );
                 let mut _timer = shell::TimeGuard::armed(timed && executing);
                 let _evaluation = crate::session_state::evaluation(executing);
                 match kind {
-                    InputKind::Incomplete | InputKind::OpenQuote(_) => {
+                    InputKind::Incomplete | InputKind::OpenCommand(_) => {
                         // An admitted submission may not open a continuation:
                         // §3 refuses a continuation prompt as BUSY, so leaving
                         // one standing would put the shell in a state remote

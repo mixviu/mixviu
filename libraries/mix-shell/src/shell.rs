@@ -32,9 +32,10 @@ pub enum InputKind {
     },
     Empty,
     Incomplete,
-    /// A shell command line whose quote is still open. The prompt waits for the
-    /// rest as for [`InputKind::Incomplete`]; `-c` prints the refusal it carries.
-    OpenQuote(String),
+    /// A shell command line whose quote is still open, or that ends in a `\`. The
+    /// prompt waits for the rest as for [`InputKind::Incomplete`]; `-c` prints the
+    /// refusal it carries.
+    OpenCommand(String),
     /// Input that was definitively Mix (structurally) but failed to lex/parse.
     /// Carries the real lexer/parser error so the caller surfaces it instead of
     /// masking it as a missing external command (the `print(0755)` footgun: a
@@ -80,7 +81,7 @@ pub fn classify_input(line: &str, aliases: &HashMap<String, String>) -> InputKin
 }
 
 /// Classify a line (see `classify_line`), and never pass on a shell command
-/// whose quote is still open. Asked here, of the finished answer, so that every
+/// whose quote is still open or that ends in a `\`. Asked here, of the finished answer, so that every
 /// route to the shell is covered.
 pub fn classify_input_fns(
     line: &str,
@@ -89,15 +90,31 @@ pub fn classify_input_fns(
 ) -> InputKind {
     let kind = classify_line(line, aliases, functions);
     if let InputKind::ExternalCommand(command) = &kind
-        && let Err(refusal) = exec::refuse_open_quote(command)
+        && let Err(refusal) =
+            exec::refuse_open_quote(command).and_then(|()| exec::refuse_open_join(command))
     {
         return match exec::refuse_bash_heredoc(command) {
             // More lines can't mend a heredoc.
             Err(refusal) => InputKind::ParseError(refusal),
-            Ok(()) => InputKind::OpenQuote(refusal),
+            Ok(()) => InputKind::OpenCommand(refusal),
         };
     }
     kind
+}
+
+/// The text of a shell command as typed in `line`, its alias expanded. Comments
+/// and joined lines may still be in it ([`exec::strip_shell_comments`]).
+///
+/// It starts from the line itself, not from Mix's logical line: a shell reads
+/// quotes and comments its own way, so only it can say which lines a `\` joins
+/// (Mix takes the `\'` in `'C:\'` for an escape, and `--all \` for a comment).
+pub(crate) fn shell_text(line: &str, aliases: &HashMap<String, String>) -> String {
+    if line.contains("\\\n") || line.contains("\\\r\n") {
+        // The join comes first: it may stand inside the alias name.
+        expand_alias(&exec::strip_shell_comments(line), aliases)
+    } else {
+        expand_alias(line, aliases)
+    }
 }
 
 /// Classify a line, honouring `functions` — the names of user-defined Mix
@@ -143,7 +160,8 @@ fn classify_line(
     // Expand aliases on the first word
     let expanded = expand_alias(&logical.source, aliases);
     let work = expanded.trim();
-    let command = exec::strip_shell_comments(&expanded);
+    let shell_source = shell_text(line, aliases);
+    let command = exec::strip_shell_comments(&shell_source);
     let shell_work = command.trim();
     if shell_work.is_empty() {
         return InputKind::Empty;

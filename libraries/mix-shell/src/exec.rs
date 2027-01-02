@@ -382,6 +382,26 @@ pub fn refuse_open_quote(source: &str) -> Result<(), String> {
     ))
 }
 
+/// Whether the last line of a shell command ends in a `\` that joins it to the
+/// next one: not in a comment, not in single quotes and not itself escaped.
+pub fn ends_in_join(source: &str) -> bool {
+    let clean = strip_comments(source);
+    let run = clean.len() - clean.trim_end_matches('\\').len();
+    source.ends_with('\\')
+        && run % 2 == 1
+        && !open_quote(&clean).is_some_and(|tail| tail.starts_with('\''))
+}
+
+/// Refuse a shell command whose last line ends in a `\` with nothing behind it.
+pub fn refuse_open_join(source: &str) -> Result<(), String> {
+    if !ends_in_join(source) {
+        return Ok(());
+    }
+    Err("the last line ends in a `\\`, which joins it to a next line, and there is none. \
+         None of it was run."
+        .to_string())
+}
+
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
 /// their newlines, and join the lines that a backslash at a line end joins.
 /// Substitutions own their contents. Every shell command comes through here

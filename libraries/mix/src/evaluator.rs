@@ -2229,6 +2229,41 @@ pub trait ShellHandler {
     /// "this line would dispatch cleanly assuming runtime variable
     /// values exist"; `Err` means definitively broken.
     fn validate_shell(&self, line: &str, aliases: &HashMap<String, String>) -> Result<(), String>;
+
+    /// Whether a `Shell` line ends in a `\` that joins it to the next one. The
+    /// default reads quotes and comments as Mix does.
+    fn joins_next_line(&self, line: &str) -> bool {
+        crate::continuation::continuation_sites(line).is_err()
+    }
+}
+
+/// The logical line that starts `lines`, and how many of them it takes.
+///
+/// Mix and a shell read quotes and comments differently (`'C:\'`, `--all`), so
+/// the language a line is in says whether its last `\` joins the next one. The
+/// joins stay in the text: the lexer and the shell handler make them.
+pub fn logical_line(
+    handler: &dyn ShellHandler,
+    aliases: &HashMap<String, String>,
+    lines: &[&str],
+) -> (String, usize) {
+    let mut text = lines[0].trim_end_matches('\r').to_string();
+    let mut taken = 1;
+    while text.ends_with('\\')
+        && let Some(next) = lines.get(taken)
+    {
+        let joins = match handler.classify(&text, aliases) {
+            Ok(ShellLineKind::Shell) => handler.joins_next_line(&text),
+            _ => crate::continuation::continuation_sites(&text).is_err(),
+        };
+        if !joins {
+            break;
+        }
+        text.push('\n');
+        text.push_str(next.trim_end_matches('\r'));
+        taken += 1;
+    }
+    (text, taken)
 }
 
 /// `$rc` value for a delivered+accepted `send` (RPC reply in `$result`).
@@ -6450,15 +6485,13 @@ impl Evaluator {
                         file: None,
                     },
                 };
-                self.exec_source_per_line(&logical.source, marker, &forced_shell_lines)
-                    .await
+                self.exec_source_per_line(source, marker).await
             }
             Err(error)
                 if !logical.continued_lines.is_empty()
                     && self.globals.borrow().shell_handler.is_some() =>
             {
-                self.exec_source_per_line(&logical.source, error, &forced_shell_lines)
-                    .await
+                self.exec_source_per_line(source, error).await
             }
             Err(error) => Err(error),
         }
@@ -19282,13 +19315,10 @@ impl Evaluator {
                 // still restores the caller's file/line bracket before
                 // resuming the panic.
                 if dedup_key.is_none() && self.globals.borrow().shell_handler.is_some() {
-                    let outcome = std::panic::AssertUnwindSafe(self.exec_source_per_line(
-                        &logical_content.source,
-                        e,
-                        &forced_shell_lines,
-                    ))
-                    .catch_unwind()
-                    .await;
+                    let outcome =
+                        std::panic::AssertUnwindSafe(self.exec_source_per_line(&content, e))
+                            .catch_unwind()
+                            .await;
                     self.ctx.current_file = old_file;
                     self.ctx.current_line = old_line;
                     return match outcome {
@@ -19638,16 +19668,15 @@ impl Evaluator {
     /// trait doc for the contract.
     ///
     /// **Phase 1 — unambiguous-shell probe with evolving aliases.**
-    /// Walk every non-blank line carrying a working copy of the
-    /// caller's aliases. A line is treated as unambiguous shell
+    /// Walk every non-blank logical line ([`logical_line`]) carrying a
+    /// working copy of the caller's aliases. A line is treated as unambiguous shell
     /// **only when** `classify` returns `Shell` AND the same line
     /// does not also parse standalone as Mix. (A bareword that
     /// exists on `PATH` but is also a valid Mix identifier — e.g.
     /// `ls` — is ambiguous; treating it as proof of shell content
     /// would let a syntax-invalid pure-Mix file partial-execute
-    /// the bareword before failing on a later line.) A line named in
-    /// `forced_shell_lines` is the explicit-continuation exception: the
-    /// complete logical command must reach the shell classifier even when it
+    /// the bareword before failing on a later line.) A line joined by a `\`
+    /// is the exception: the complete logical command must reach the shell classifier even when it
     /// is also valid Mix arithmetic. Along the way
     /// we extract literal `alias name "value"` Mix statements into
     /// the working alias map so a line of the form `gg world`
@@ -19669,7 +19698,6 @@ impl Evaluator {
         &mut self,
         content: &str,
         original_err: MixError,
-        forced_shell_lines: &[usize],
     ) -> MixResult<Value> {
         // SPEC 18 Phase 2 WS3-C.5 — clone the handle out so the
         // `Ref` drops at end of this `let` statement. The downstream
@@ -19687,41 +19715,32 @@ impl Evaluator {
             .expect("exec_source_per_line called without shell_handler")
             .clone();
 
-        // Materialize lines once so Phase 1 and Phase 2 walk the
-        // same view of the file (no double-tokenize of `\r`-stripped
-        // boundaries).
-        let lines: Vec<(usize, String)> = content
-            .lines()
-            .enumerate()
-            .filter_map(|(idx, raw)| {
-                let s = raw.trim_end_matches('\r').to_string();
-                if s.trim().is_empty() {
-                    None
-                } else {
-                    Some((idx + 1, s))
-                }
-            })
-            .collect();
+        let lines: Vec<&str> = content.lines().collect();
 
         // Phase 1: probe for an UNAMBIGUOUS shell line while
         // tracking alias evolution from literal `alias` statements
         // in earlier Mix lines.
         let mut probe_aliases = self.globals.borrow().aliases.clone();
         let mut has_unambiguous_shell = false;
-        for (line_no, line) in &lines {
-            let classified = handler.classify(line, &probe_aliases);
+        let mut at = 0;
+        while at < lines.len() {
+            let (line, taken) = logical_line(&*handler, &probe_aliases, &lines[at..]);
+            at += taken;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let classified = handler.classify(&line, &probe_aliases);
             // Pre-parse once: used by both the unambiguous-shell
             // gate (Mix-parseable lines are ambiguous) and the
             // alias-evolution scan below. Speculative — this is a
             // routing probe over lines that may turn out to be
             // shell, and the line is reparsed for execution below.
-            let parsed = crate::lexer::Lexer::new(line)
+            let parsed = crate::lexer::Lexer::new(&line)
                 .tokenize()
                 .and_then(|tokens| {
-                    crate::parser::Parser::new_speculative(tokens, line).parse_program()
+                    crate::parser::Parser::new_speculative(tokens, &line).parse_program()
                 });
-            if matches!(classified, Ok(ShellLineKind::Shell))
-                && (parsed.is_err() || forced_shell_lines.binary_search(line_no).is_ok())
+            if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || taken > 1)
             {
                 has_unambiguous_shell = true;
                 break;
@@ -19751,7 +19770,15 @@ impl Evaluator {
 
         // Phase 2: interleaved strict pass.
         let mut last_value = Value::Nil;
-        for (line_no, line) in lines {
+        let mut at = 0;
+        while at < lines.len() {
+            let (line, taken) =
+                logical_line(&*handler, &self.globals.borrow().aliases, &lines[at..]);
+            let line_no = at + 1;
+            at += taken;
+            if line.trim().is_empty() {
+                continue;
+            }
             self.ctx.current_line = line_no;
             let kind = handler
                 .classify(&line, &self.globals.borrow().aliases)

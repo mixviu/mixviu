@@ -48,8 +48,9 @@ const SOURCE_EXEC_ERROR: &str =
     "shell exec is not supported in sourced files; use exec_argv([...]) in Mix code";
 
 /// A file's shell lines run one by one, so a quote can't go on in the next line.
-fn refuse_open_quote(command: &str) -> Result<(), String> {
+fn refuse_open_command(command: &str) -> Result<(), String> {
     exec::refuse_bash_heredoc(command)?;
+    exec::refuse_open_join(command)?;
     exec::refuse_open_quote(command).map_err(|refusal| {
         format!(
             "{refusal} A shell line in a file ends where its line ends: pass a text of several \
@@ -163,11 +164,11 @@ impl ReplShellHandler {
         aliases: &HashMap<String, String>,
         vars: &dyn ShellVarResolver,
     ) -> Result<(ShellExecResult, Vec<String>), String> {
-        let aliased = shell::expand_alias(line, aliases);
+        let aliased = shell::shell_text(line, aliases);
         let command = exec::strip_shell_comments(&aliased);
         // Split the command list only after alias expansion. Each selected
         // branch reports the same expanded command head as the `-c` path.
-        refuse_open_quote(&command)?;
+        refuse_open_command(&command)?;
         let items = exec::split_command_list(&command)?;
 
         if items.len() == 1 {
@@ -235,6 +236,10 @@ impl Default for ReplShellHandler {
 }
 
 impl ShellHandler for ReplShellHandler {
+    fn joins_next_line(&self, line: &str) -> bool {
+        exec::ends_in_join(line)
+    }
+
     fn classify(
         &self,
         line: &str,
@@ -245,9 +250,12 @@ impl ShellHandler for ReplShellHandler {
             return Ok(ShellLineKind::Empty);
         }
 
-        let expanded = shell::expand_alias(trimmed, aliases);
+        let logical = mix::continuation::splice_explicit_continuations(trimmed)
+            .unwrap_or(std::borrow::Cow::Borrowed(trimmed));
+        let expanded = shell::expand_alias(&logical, aliases);
         let work = expanded.trim();
-        let command = exec::strip_shell_comments(work);
+        let shell_source = shell::shell_text(trimmed, aliases);
+        let command = exec::strip_shell_comments(&shell_source);
         let shell_work = command.trim();
         if shell_work.is_empty() {
             return Ok(ShellLineKind::Empty);
@@ -374,9 +382,9 @@ impl ShellHandler for ReplShellHandler {
         // (1) UNSUPPORTED_BUILTINS that classify as Shell but
         // `execute_shell` rejects, and (2) malformed pipelines that
         // `exec::parse_pipeline` rejects.
-        let aliased = shell::expand_alias(line, aliases);
+        let aliased = shell::shell_text(line, aliases);
         let command = exec::strip_shell_comments(&aliased);
-        refuse_open_quote(&command)?;
+        refuse_open_command(&command)?;
         let items = exec::parse_command_list(&command, &exec::NoVars)?;
         if items.iter().any(|(_, pipeline)| pipeline.has_exec()) {
             return Err(SOURCE_EXEC_ERROR.to_string());
