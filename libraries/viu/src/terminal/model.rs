@@ -48,6 +48,45 @@ fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
     Terminal::assert_pending_input_and_notice();
 }
 #[test]
+fn first_signal_key_keeps_the_shell_alive_for_typeahead() {
+    let home = tempfile::tempdir().unwrap();
+    for chord in ['c', '\\', 'z'] {
+        let mut terminal = Terminal::empty(80, 24, 100);
+        terminal.hold_launch();
+        terminal.key(Key::Control(chord), Instant::now()).unwrap();
+        let command = r#"print("FIRST_" .. "KEY")"#;
+        for c in command.chars() {
+            terminal.key(Key::Char(c), Instant::now()).unwrap();
+        }
+        terminal.key(Key::Enter, Instant::now()).unwrap();
+        terminal
+            .launch_in(
+                crate::terminal::config::Settings {
+                    config: Default::default(),
+                    term: "xterm-256color".into(),
+                },
+                None,
+                1,
+                Some(home.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !terminal.snapshot().contains("FIRST_KEY") {
+            assert!(
+                !terminal.listener.quit.load(Ordering::Acquire) && Instant::now() < deadline,
+                "Ctrl+{chord} lost the shell or its typeahead: {}",
+                terminal.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            terminal.stats.lock().unwrap().input_written,
+            command.len() as u64 + 1
+        );
+        terminal.shutdown();
+    }
+}
+#[test]
 fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
     let home = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::empty(80, 24, 100);
