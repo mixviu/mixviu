@@ -39,9 +39,15 @@ fn is_native_worker_event(_: &str) -> bool {
 /// Whether a service handles `command` itself though the script has an `on` for
 /// it. Such a name is no command of the service, so no list of them holds it.
 fn is_local_event(command: &str, native_workers: bool) -> bool {
-    is_native_event(command)
+    is_topic_handler(command)
+        || is_native_event(command)
         || is_connection_event(command)
         || native_workers && is_native_worker_event(command)
+}
+
+/// A handler for topic deliveries. A message can't name it as its command.
+fn is_topic_handler(name: &str) -> bool {
+    name == TOPIC_FALLBACK || name == TOPIC_GAP
 }
 
 /// A Bus message with the name of an event that this process makes itself.
@@ -51,9 +57,17 @@ fn claims_native_name(event: &IncomingEvent) -> bool {
 }
 
 /// The broker's word that it dropped records of a topic.
+///
+/// Any client can send an event with `topic` and `gap` of its own. The broker
+/// stamps `broker_origin` on every delivery, and the sender's connection on a
+/// local client's. Its own marker is local and names no connection.
 fn is_drop_marker(event: &IncomingEvent) -> bool {
     let header = |name: &str| event.headers.get(name).map(String::as_str);
-    header("topic").is_some() && header("gap") == Some("true") && header("type") == Some("event")
+    header("topic").is_some()
+        && header("gap") == Some("true")
+        && header("type") == Some("event")
+        && header("broker_origin") == Some("local")
+        && header("broker_connection").is_none()
 }
 
 impl Evaluator {
@@ -7294,10 +7308,7 @@ impl Evaluator {
                 let handler_commands: Vec<HelpCommand> = if event.command == "HELP" {
                     g.handlers
                         .iter()
-                        .filter(|(cmd, _)| {
-                            cmd.as_str() != TOPIC_FALLBACK
-                                && !is_local_event(cmd, runtime.supports_native_workers())
-                        })
+                        .filter(|(cmd, _)| !is_local_event(cmd, runtime.supports_native_workers()))
                         .map(|(cmd, entries)| HelpCommand {
                             name: cmd,
                             doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
@@ -7538,7 +7549,7 @@ impl Evaluator {
                 .or_else(|| {
                     handlers
                         .get(&event.command)
-                        .filter(|_| event.command != TOPIC_FALLBACK)
+                        .filter(|_| !is_topic_handler(&event.command))
                         .filter(|_| !(is_drop_marker && claims_native_name(&event)))
                 })
                 .or_else(|| {
@@ -7734,10 +7745,7 @@ impl Evaluator {
                 globals
                     .handlers
                     .iter()
-                    .filter(|(name, _)| {
-                        name.as_str() != TOPIC_FALLBACK
-                            && !is_local_event(name, runtime.supports_native_workers())
-                    })
+                    .filter(|(name, _)| !is_local_event(name, runtime.supports_native_workers()))
                     // A command is free only if every handler explicitly
                     // declares it a query.
                     .map(|(name, entries)| (name.clone(), HandlerEntry::declared_kind(entries)))
@@ -20978,6 +20986,17 @@ mod invocation_reply_tests {
             marker.headers.insert("topic".into(), "other.news".into());
             marker.headers.insert("gap".into(), "true".into());
             marker
+                .headers
+                .insert("broker_origin".into(), "local".into());
+            marker
+        };
+        // The same from a client, with the stamp the broker gives it.
+        let forged = || {
+            let mut forged = marker();
+            forged
+                .headers
+                .insert("broker_connection".into(), "c-1".into());
+            forged
         };
         let connection = |command: &str| {
             let mut own = message(command, "event");
@@ -21023,6 +21042,7 @@ mod invocation_reply_tests {
             send.send(message(name, "request")).unwrap();
             send.send(message(name, "event")).unwrap();
         }
+        send.send(forged()).unwrap();
         send.send(marker()).unwrap();
         send.send(connection("bus.connected")).unwrap();
         eval.execute_script_source("sleep(0.5)").await.unwrap();
@@ -21040,6 +21060,7 @@ mod invocation_reply_tests {
             send.send(message(name, "request")).unwrap();
             send.send(message(name, "event")).unwrap();
         }
+        send.send(forged()).unwrap();
         send.send(marker()).unwrap();
         send.send(connection("bus.disconnected")).unwrap();
         // The real tick of the timer that this command starts still arrives.
@@ -21058,15 +21079,14 @@ mod invocation_reply_tests {
         );
         let mut names = published.0.borrow().clone();
         names.sort();
-        assert_eq!(names, ["bus.gap", "own.command"]);
+        assert_eq!(names, ["own.command"]);
         let calls = bus.calls.borrow();
         assert_eq!(calls.len(), 2 * NAMES.len());
         for (call, name) in calls.iter().zip(NAMES.iter().cycle()) {
             assert_eq!((call.command.as_str(), call.rc), (*name, 10));
             assert!(call.body.contains("UNKNOWN_COMMAND"), "{}", call.body);
             assert!(
-                call.body
-                    .contains(r#""available":["bus.gap","own.command"]"#),
+                call.body.contains(r#""available":["own.command"]"#),
                 "{}",
                 call.body
             );
@@ -21096,6 +21116,7 @@ mod invocation_reply_tests {
                     ("type".into(), "event".into()),
                     ("topic".into(), "other.news".into()),
                     ("gap".into(), "true".into()),
+                    ("broker_origin".into(), "local".into()),
                 ]
                 .into(),
                 body: r#"{"gap":true,"lost_count":3}"#.into(),

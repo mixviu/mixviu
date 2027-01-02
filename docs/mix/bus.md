@@ -857,6 +857,13 @@ such as `timer.tick`, its handler is passed over, and `topic.*` gets the marker.
 marker runs one of these, never two. As with any delivery, a reserved command
 such as `HELP` never reaches a handler.
 
+Only the broker's own marker counts: its `broker_origin` is `local` and it has no
+`broker_connection`. An event that a client sends with `topic` and `gap` headers
+is treated like any other event. `bus.gap` is no command, so no message reaches
+the handler by that name, and no list of commands holds it. A handler that tests
+`$event.headers.gap` itself sees the sender's header there, so prefer
+`on bus.gap`.
+
 While a subscriber stays behind, markers may be all it gets. Never wait for the
 next record to put things right. Keep one read in flight, and let the markers
 that arrive meanwhile ask for one more.
