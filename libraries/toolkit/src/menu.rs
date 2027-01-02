@@ -4027,6 +4027,18 @@ mod tests {
     }
 
     #[test]
+    fn seat_choice_enter_keeps_a_hovered_submenu_sized() {
+        let mut nav = opened();
+        let menus = menus();
+        nav.hover(0, 3, &menus);
+        assert!(nav.state[1].just_opened);
+        nav.state[1].just_opened = false;
+        nav.key(NavKey::Right, &menus);
+        assert_eq!(nav.depth(), 1);
+        assert!(!nav.state[1].just_opened);
+    }
+
+    #[test]
     fn right_enters_a_submenu_or_opens_the_next_menu() {
         let m = menus();
         let mut nav = opened();

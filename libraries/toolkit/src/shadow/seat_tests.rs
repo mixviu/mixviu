@@ -147,12 +147,40 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Host {
 
 #[test]
 fn seat_choice_follows_activity_on_the_shared_display() {
-    exercise(&["seat0", "agent"]);
+    exercise(&["seat0", "agent"], Scenario::Activity);
 }
 
 #[test]
 fn seat_choice_on_a_single_seat_without_viud_names() {
-    exercise(&["default"]);
+    exercise(&["default"], Scenario::Activity);
+}
+
+#[test]
+fn seat_choice_survives_an_agent_leaving() {
+    exercise(&["seat0", "agent"], Scenario::AgentLeaves);
+}
+
+#[test]
+fn seat_choice_tracks_motion_while_closed() {
+    exercise(&["seat0", "agent"], Scenario::Closed);
+}
+
+#[test]
+fn seat_choice_survives_a_scale_change() {
+    exercise(&["seat0", "agent"], Scenario::Scale);
+}
+
+#[test]
+fn seat_choice_counts_a_return_after_motion_and_leave() {
+    exercise(&["seat0", "agent"], Scenario::Reenter);
+}
+
+enum Scenario {
+    Activity,
+    AgentLeaves,
+    Closed,
+    Scale,
+    Reenter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,9 +192,12 @@ enum Step {
     Ahead,
     Coalesce,
     Leave,
+    MoveAndLeave,
+    Up,
+    Scale,
 }
 
-fn exercise(names: &[&'static str]) {
+fn exercise(names: &[&'static str], scenario: Scenario) {
     use Step::*;
     use wayland_server::Resource;
 
@@ -195,6 +226,7 @@ fn exercise(names: &[&'static str]) {
     ctx.set_zoom_factor(ZOOM);
     let owner = egui::Id::unique("test menu");
     let entries = ["First", "Last"].map(|id| Entry::Row(Row::command(id, id, None, true)));
+    let mut scale = 1.0;
     let mut pass = |moves: &[(&str, egui::Pos2)], step: Step| {
         for &(seat, pos) in moves {
             let pos = pos.to_vec2() * ZOOM;
@@ -209,6 +241,9 @@ fn exercise(names: &[&'static str]) {
                         pointer.motion(1, 0.0, 0.0);
                     }
                     pointer.motion(2, pos.x.into(), pos.y.into());
+                    if step == MoveAndLeave {
+                        pointer.leave(3, surface);
+                    }
                 }
                 pointer.frame();
             }
@@ -223,19 +258,30 @@ fn exercise(names: &[&'static str]) {
         if step == Coalesce {
             host.0.remove(0);
         }
-        if step == Return {
+        if matches!(step, Return | Up) {
             host.0.push(egui::Event::Key {
-                key: egui::Key::Enter,
+                key: if step == Up {
+                    egui::Key::ArrowUp
+                } else {
+                    egui::Key::Enter
+                },
                 physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        let raw = egui::RawInput {
+        let mut raw = egui::RawInput {
             events: std::mem::take(&mut host.0),
             ..Default::default()
         };
+        if step == Scale {
+            scale = 1.05;
+        }
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
         let surface = server.surface.as_ref().map_or(0, |s| s.id().protocol_id());
         if step == Ahead {
             globals.begin_input(&mut queue, &ctx, &egui::RawInput::default(), surface);
@@ -263,11 +309,45 @@ fn exercise(names: &[&'static str]) {
     if names.len() == 1 {
         return;
     }
-    pass(&[], Open);
-    pass(&[("agent", first)], Enter);
     let person = ("seat0", last);
     let agent = ("agent", first + egui::Vec2::X);
+    let jitter = ("seat0", last + egui::Vec2::X * 0.25);
+    if matches!(scenario, Scenario::Closed) {
+        pass(&[person], Draw);
+        pass(&[], Open);
+        pass(&[], Up);
+        pass(&[], Up);
+        pass(&[jitter], Draw);
+        assert_eq!(pass(&[], Return).as_deref(), Some("First"));
+        return;
+    }
+    pass(&[], Open);
+    pass(&[("agent", first)], Enter);
     pass(&[person], Draw);
+    match scenario {
+        Scenario::AgentLeaves => {
+            pass(&[], Up);
+            pass(&[agent], Leave);
+            pass(&[jitter], Draw);
+            assert_eq!(pass(&[], Return).as_deref(), Some("First"));
+            return;
+        }
+        Scenario::Scale => {
+            pass(&[], Up);
+            pass(&[], Scale);
+            pass(&[("seat0", (jitter.1.to_vec2() / 1.05).to_pos2())], Draw);
+            assert_eq!(pass(&[], Return).as_deref(), Some("First"));
+            return;
+        }
+        Scenario::Reenter => {
+            pass(&[person], MoveAndLeave);
+            pass(&[], Up);
+            pass(&[person], Enter);
+            assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
+            return;
+        }
+        _ => {}
+    }
     pass(&[agent], Draw);
     assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
     pass(&[], Open);
@@ -275,13 +355,14 @@ fn exercise(names: &[&'static str]) {
     assert!(pass(&[], Return).is_none());
     pass(&[person, ("agent", last)], Draw);
     assert!(pass(&[], Return).is_none());
-    pass(&[agent, person], Draw);
+    pass(&[agent, ("seat0", last + egui::Vec2::X)], Draw);
     assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
     for (step, moves) in [
         (Ahead, &[person][..]),
         (Coalesce, &[person]),
         (Leave, &[person, agent]),
     ] {
+        pass(&[("seat0", first)], Draw);
         pass(&[], Open);
         pass(moves, step);
         assert_eq!(pass(&[], Return).as_deref(), Some("Last"), "{step:?}");

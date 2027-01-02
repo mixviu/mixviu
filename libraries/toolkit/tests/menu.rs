@@ -274,6 +274,26 @@ fn seat_choice_only_reentry_overrides_the_arrow_at_the_same_position() {
 }
 
 #[test]
+fn seat_choice_changes_after_four_quarter_pixel_moves() {
+    let mut h = window();
+    other_seat(&h.ctx, false);
+    open_file(&mut h);
+    let open = h.get_by_label("Open…").rect().center();
+    h.hover_at(open);
+    h.run();
+    press(&mut h, Key::ArrowUp);
+    for n in 1..=4 {
+        let dx = n as f32 * 0.25 / h.ctx.pixels_per_point();
+        h.event(Event::PointerMoved(open + egui::vec2(dx, 0.0)));
+        h.run();
+        let label = if n < 4 { "New…" } else { "Open…" };
+        assert_eq!(path(&h), labels("File", &[Some(label)]));
+    }
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ran, ["file.open"]);
+}
+
+#[test]
 fn foreign_hover_cannot_choose_an_app_command() {
     for key in [Key::Enter, Key::Space] {
         let mut h = window();
