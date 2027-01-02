@@ -199,11 +199,18 @@ pub(crate) fn fallback_reference(tree: &scene::ResolvedScene, id: &str) -> Optio
     Some(target)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn prepare(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
     stroke: f32,
 ) -> Prepared {
+    #[cfg(test)]
+    REQUESTS.set(REQUESTS.get() + 1);
     // Embedded catalogue sources do not depend on XDG or the filesystem.
     // Keep the shell's fixed glyphs off the search-path validation path too.
     let templates = crate::templates::template_ids(tree);

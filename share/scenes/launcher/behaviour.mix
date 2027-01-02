@@ -206,8 +206,7 @@ fn model()
   elif $state.result != "" then $state.result
   else unchecked_text() end
   $empty_text = if not $state.listed then unread_text() elif $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: $state.listed ? to_string(len($rows)) .. " apps" : "", rows: $rows, status: $status, update_all: update_all_label(),
-    tabs: {mixviu: $m.chip($state.tab == "mixviu"), craft: $m.chip($state.tab == "craft"), other: $m.chip($state.tab == "other")}}
+  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: $state.listed ? to_string(len($rows)) .. " apps" : "", rows: $rows, status: $status, update_all: update_all_label()}
 end
 
 -- `shown`: the loader has taken a model of the newest list.

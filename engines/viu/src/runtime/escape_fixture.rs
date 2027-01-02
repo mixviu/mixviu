@@ -121,7 +121,7 @@ impl Bar {
     }
 
     pub(crate) fn click_clock(&mut self) {
-        let pos = self.program.views["test"].1.layout().nodes["clock"].center();
+        let pos = self.program.views["test"].view.layout().nodes["clock"].center();
         self.draw(vec![egui::Event::PointerMoved(pos)]);
         let calls = self.draw(vec![egui::Event::PointerButton {
             pos,
@@ -249,7 +249,7 @@ fn activate_apps(bar: &Bar, activation: &str) {
     opener.program.state = bar.program.state.clone();
     toolkit::drive::install(&opener.ctx, "shell");
     opener.draw(vec![]);
-    let layout = opener.program.views["test"].1.layout();
+    let layout = opener.program.views["test"].view.layout();
     let button = layout
         .placed
         .iter()
@@ -361,7 +361,7 @@ fn launcher_autofocus_waits_for_reveal_and_grant() {
             grants
         );
         if !grants {
-            let pos = bar.program.views["test"].1.layout().nodes["search"].center();
+            let pos = bar.program.views["test"].view.layout().nodes["search"].center();
             for pressed in [true, false] {
                 bar.draw(vec![
                     egui::Event::PointerMoved(pos),
@@ -652,7 +652,7 @@ fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
 fn press_inside_the_panel_keeps_the_keyboard_across_a_page_change() {
     let mut bar = launcher();
     let (key, _) = grant_launcher_keyboard(&mut bar);
-    let pos = bar.program.views["test"].1.layout().nodes["tab_craft"].center();
+    let pos = bar.program.views["test"].view.layout().nodes["tab_craft"].center();
     bar.draw(vec![egui::Event::PointerMoved(pos)]);
     let calls: Vec<_> = [true, false]
         .into_iter()

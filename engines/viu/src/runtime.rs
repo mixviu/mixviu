@@ -1118,11 +1118,89 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     ));
 }
 
+/// Each surface projects a little local state into the authored content
+/// (the Bus indicator or the toast scroll target). Only acknowledge what
+/// was applied. A new look or projection can make a refused revision usable.
+struct SurfaceView<P> {
+    name: String,
+    view: SceneUi,
+    look_revision: u64,
+    projection: P,
+    refused: Option<(u64, u64, P)>,
+}
+
+impl<P: Copy + Eq> SurfaceView<P> {
+    fn mount<'a>(
+        slot: std::collections::btree_map::Entry<'a, String, Self>,
+        ctx: &egui::Context,
+        name: &str,
+        content: Arc<Content>,
+        look: Option<Arc<appearance::Look>>,
+        look_revision: u64,
+        projection: P,
+    ) -> &'a mut Self {
+        let create = || {
+            let mut view = SceneUi::with_session(content.clone(), look.clone());
+            view.setup(ctx);
+            Self {
+                name: name.into(),
+                view,
+                look_revision,
+                projection,
+                refused: None,
+            }
+        };
+        let entry = slot.or_insert_with(create);
+        if entry.name != name {
+            *entry = create();
+        } else {
+            entry.sync(content, look, look_revision, projection);
+        }
+        entry
+    }
+
+    fn needs_content(&self, revision: u64, look_revision: u64, projection: P) -> bool {
+        (self.view.revision() != revision || self.projection != projection)
+            && self.refused != Some((revision, look_revision, projection))
+    }
+
+    fn sync(
+        &mut self,
+        content: Arc<Content>,
+        look: Option<Arc<appearance::Look>>,
+        look_revision: u64,
+        projection: P,
+    ) {
+        let key = (content.revision, look_revision, projection);
+        let replace = self.needs_content(content.revision, look_revision, projection);
+        let restyle = self.look_revision != look_revision;
+        if self.refused == Some(key) || !(replace || restyle) {
+            return;
+        }
+        let appearance = restyle.then_some(look).flatten();
+        if self
+            .view
+            .refresh(replace.then_some(content), appearance.clone())
+        {
+            self.refused = None;
+            self.look_revision = look_revision;
+            self.projection = projection;
+        } else {
+            self.refused = Some(key);
+            // The new content may be the only problem. Keep the previous
+            // revision interactive and give it the pending look immediately.
+            if replace && appearance.is_some() && self.view.refresh(None, appearance) {
+                self.look_revision = look_revision;
+            }
+        }
+    }
+}
+
 struct Program {
     edge: String,
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
+    views: BTreeMap<String, SurfaceView<bool>>,
     last: BTreeMap<String, (String, u64)>,
     surface_origins: BTreeMap<String, egui::Vec2>,
     cold: bool,
@@ -1581,8 +1659,8 @@ impl LayerProgram for Program {
         }
         if !has_content || !snap.mapped {
             state.clear_panel_tip(output, &self.edge);
-            if let Some((_, view, _, _)) = self.views.get_mut(output) {
-                view.update(SceneMessage::ForgetTip);
+            if let Some(entry) = self.views.get_mut(output) {
+                entry.view.update(SceneMessage::ForgetTip);
             }
         }
         if let Some((size, margin)) = popup {
@@ -1647,37 +1725,24 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (
-            name,
-            content,
-            same_scene,
-            refresh,
-            bus_down,
-            look,
-            look_revision,
-            fully_visible,
-            opacity,
-        ) = {
+        let (name, content, bus_down, look, look_revision, fully_visible, opacity) = {
             let mut state = self.state.lock().unwrap();
             let Some((name, mut content)) = state.content(&output, &self.edge) else {
                 self.last.remove(&output);
                 return;
             };
             let bus_down = name == TOPBAR_SCENE && state.bus_connected == Some(false);
-            let previous = self.views.get(&output);
-            let same_scene = previous.is_some_and(|entry| entry.0 == name);
-            let refresh = !same_scene
-                || previous.is_some_and(|entry| {
-                    entry.1.revision() != content.revision || entry.3 != bus_down
-                });
-            if refresh && bus_down {
+            if bus_down
+                && self.views.get(&output).is_none_or(|entry| {
+                    entry.name != name
+                        || entry.needs_content(content.revision, state.look_revision, bus_down)
+                })
+            {
                 state.project_bus_outage(&name, &mut content);
             }
             (
                 name,
                 content,
-                same_scene,
-                refresh,
                 bus_down,
                 state.look.clone(),
                 state.look_revision,
@@ -1697,48 +1762,33 @@ impl LayerProgram for Program {
                 },
             )
         };
-        if !same_scene {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            self.views
-                .insert(output.clone(), (name.clone(), view, 0, bus_down));
-        }
-        let entry = self.views.get_mut(&output).expect("panel view");
-        if same_scene && refresh {
-            entry.1.update(SceneMessage::Replace(content.clone()));
-            entry.3 = bus_down;
-        }
-        if entry.2 != look_revision {
-            if let Some(look) = look {
-                entry.1.update(SceneMessage::Appearance(look));
-            }
-            entry.2 = look_revision;
-        }
+        let entry = SurfaceView::mount(
+            self.views.entry(output.clone()),
+            ui.ctx(),
+            &name,
+            content,
+            look,
+            look_revision,
+            bus_down,
+        );
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
         ui.set_opacity(opacity);
-        let theme = entry.1.theme();
-        // The strip belongs to the layer surface, so it shares the panel's
-        // offset and lifetime. During motion it remains plain panel surface.
+        // During motion the strip remains plain panel surface.
         let strip = if fully_visible {
-            toolkit::style::roles(&theme)
-                .colour("border")
-                .expect("panel border role")
+            view::colour(entry.view.palette().border)
         } else {
-            design::surface::shared(&theme.dictionary().colours, theme.mode()).1
+            let theme = entry.view.theme();
+            let surface = design::surface::shared(&theme.dictionary().colours, theme.mode()).1;
+            toolkit::style::colour(surface)
         };
-        let [r, g, b, a] = strip.to_srgba8();
-        ui.painter().rect_filled(
-            border_rect,
-            0.0,
-            egui::Color32::from_rgba_unmultiplied(r, g, b, a),
-        );
+        ui.painter().rect_filled(border_rect, 0.0, strip);
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
         let key = (output.clone(), self.edge.clone());
         let focus_field = |view: &SceneUi| {
-            if let Some(field) = view::autofocus(&content.tree) {
+            if let Some(field) = view::autofocus(&view.content().tree) {
                 let mut state = self.state.lock().unwrap();
                 if state.autofocus.get(&key) == Some(&PanelAutofocus::Granted)
                     && view.focus_field(ui.ctx(), field)
@@ -1748,17 +1798,17 @@ impl LayerProgram for Program {
                 }
             }
         };
-        focus_field(&entry.1);
+        focus_field(&entry.view);
         readback::paint(
             &self.state,
             (output.clone(), self.edge.clone()),
             &name,
-            &mut entry.1,
+            &mut entry.view,
             &mut content_ui,
             &mut messages,
             (info, || origin),
         );
-        focus_field(&entry.1);
+        focus_field(&entry.view);
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(
                 ui,
@@ -1828,9 +1878,9 @@ impl LayerProgram for Program {
                 }
                 state.wake();
             }
-            entry.1.update(message);
+            entry.view.update(message);
         }
-        self.last.insert(output, (name, content.revision));
+        self.last.insert(output, (name, entry.view.revision()));
     }
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
@@ -4300,7 +4350,7 @@ mod idle_tests {
             };
             ctx.run_ui(input, |ui| program.show(ui, &info))
                 .drop_without_applying_deltas();
-            let tree = program.views["example"].1.resolved_tree();
+            let tree = program.views["example"].view.resolved_tree();
             let dot = &tree.nodes["bus_dot"].ports;
             assert_eq!(dot["background"], colour);
             assert_eq!(dot["opacity"].as_f64(), Some(opacity));

@@ -20,8 +20,15 @@ impl From<theme::Theme> for Theme {
 /// builds a new value, so it starts empty; it takes no part in equality.
 #[derive(Clone, Debug, Default)]
 struct Repaired(Arc<OnceLock<Option<design::tuned::Tuned>>>);
+#[cfg(all(debug_assertions, feature = "test-work"))]
+thread_local! {
+    /// Equal themes reach this final field of the derived comparison.
+    pub static FULL_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 impl PartialEq for Repaired {
     fn eq(&self, _: &Self) -> bool {
+        #[cfg(all(debug_assertions, feature = "test-work"))]
+        FULL_COMPARISONS.update(|n| n + 1);
         true
     }
 }

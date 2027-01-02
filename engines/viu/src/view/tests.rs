@@ -11,6 +11,11 @@ use ui::UiRuntime;
 use ui::input::{Input, key};
 
 use super::*;
+use design::InteractionState;
+
+fn button_key(node: &Node, state: InteractionState) -> design::ButtonCellKey {
+    toolkit::button::SceneButton::parse(|key| node.ports.get(key)).key(state)
+}
 use crate::templates::PreparedLists;
 
 #[test]
@@ -66,6 +71,250 @@ fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
         assert_eq!(events[0].2["node"], id);
         // The tiles are plain rows of the page, not cells of a list.
         assert!(events[0].2["item"].is_null(), "{name}: {events:?}");
+    }
+}
+
+#[test]
+fn scene_button_input_and_access_in_both_hosts() {
+    use egui::{Event, Key, PointerButton, RawInput};
+    let key = |key, pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    for density in [0.85, 1.0, 1.2] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
+        desktop.ui.text_scale = 1.5;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for app in [false, true] {
+            for (enabled, early, selected) in [
+                (true, false, true),
+                (true, true, false),
+                (false, true, true),
+            ] {
+                let source = format!(
+                    "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:{selected},button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n"
+                );
+                let mut panel = SceneUi::with_look(content(&source, None, false), look.clone());
+                let mut view = viu::view::SceneView::new(&source).unwrap();
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                panel.setup(&ctx);
+                let mut frame = |events| {
+                    let mut out = Vec::new();
+                    let mut rect = egui::Rect::NOTHING;
+                    let raw = RawInput {
+                        events,
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(raw, |ui| {
+                        if app {
+                            out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                            rect = view.geometry["root"];
+                        } else {
+                            let mut messages = Vec::new();
+                            panel.show(ui, &mut messages);
+                            out.extend(
+                                messages
+                                    .iter()
+                                    .filter_map(event_of)
+                                    .map(|(_, c, b)| (c.to_owned(), b)),
+                            );
+                            rect = panel.layout.nodes["root"];
+                        }
+                    });
+                    let access = output.platform_output.accesskit_update.take().unwrap();
+                    let (access_id, node) = access
+                        .nodes
+                        .iter()
+                        .find(|(_, n)| {
+                            n.role() == egui::accesskit::Role::Button && n.label() == Some("Apply")
+                        })
+                        .unwrap();
+                    assert_eq!(node.is_selected(), Some(selected));
+                    assert_eq!(node.is_disabled(), !enabled);
+                    let access_id = *access_id;
+                    output.drop_without_applying_deltas();
+                    (rect, out, access_id)
+                };
+                let (rect, _, access_id) = frame(vec![]);
+                assert_eq!(rect.width(), 80.);
+                frame(vec![key(Key::Tab, true)]);
+                frame(vec![key(Key::Tab, false)]);
+                for k in [Key::Enter, Key::Space] {
+                    let outside = rect.right_bottom() + egui::vec2(100., 100.);
+                    let mut events = frame(vec![
+                        key(k, true),
+                        Event::PointerButton {
+                            pos: outside,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Default::default(),
+                        },
+                    ])
+                    .1;
+                    events.extend(frame(vec![key(k, false)]).1);
+                    assert_eq!(events.len(), usize::from(enabled), "{app} {density} {k:?}");
+                    if enabled {
+                        assert_eq!(events[0].0, "apply");
+                    }
+                }
+                let events = frame(vec![
+                    Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: access_id,
+                        data: None,
+                    }),
+                    Event::PointerButton {
+                        pos: rect.right_bottom() + egui::vec2(100., 100.),
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ])
+                .1;
+                assert_eq!(events.len(), usize::from(enabled));
+                let pos = rect.center();
+                frame(vec![Event::PointerMoved(pos)]);
+                for button in [PointerButton::Primary, PointerButton::Secondary] {
+                    let primary = button == PointerButton::Primary;
+                    for pressed in [true, false] {
+                        let (hit, events, _) = frame(vec![Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: Default::default(),
+                        }]);
+                        assert_eq!(hit, rect);
+                        let expect = enabled && pressed == (early && primary);
+                        assert_eq!(
+                            events.len(),
+                            usize::from(expect),
+                            "{app} {density} {button:?} {pressed}"
+                        );
+                        if expect {
+                            assert_eq!(events[0].0, if primary { "apply" } else { "more" });
+                            assert_eq!(events[0].1["activation"] == "pointer", primary && early);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scene_button_context_only_inherits_the_list_click() {
+    check_scene_button_list_route(egui::PointerButton::Primary, "choose", "root");
+}
+
+#[test]
+fn scene_button_empty_menu_preserves_the_context_action() {
+    check_scene_button_list_route(egui::PointerButton::Secondary, "more", "action");
+}
+
+fn check_scene_button_list_route(button: egui::PointerButton, command: &str, node: &str) {
+    use egui::{Event, PointerButton, RawInput};
+    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:item,row_height:30,scroll:false,on_click:choose,on_context:list_menu}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More,on_context:more,context_menu:[]}\n```\n";
+    for app in [false, true] {
+        let mut panel = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        panel.setup(&ctx);
+        let mut frame = |events| {
+            let mut out = Vec::new();
+            let mut hit = egui::Rect::NOTHING;
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if app {
+                        out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                        hit = view.geometry["one#action"];
+                    } else {
+                        let mut messages = Vec::new();
+                        panel.show(ui, &mut messages);
+                        out.extend(
+                            messages
+                                .iter()
+                                .filter_map(event_of)
+                                .map(|(_, c, b)| (c.to_owned(), b)),
+                        );
+                        hit = panel
+                            .layout
+                            .placed
+                            .iter()
+                            .find(|p| p.id == "action")
+                            .unwrap()
+                            .rect;
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            (hit, out)
+        };
+        let hit = frame(vec![]).0;
+        let pos = hit.center();
+        frame(vec![Event::PointerMoved(pos)]);
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert!(frame(vec![pointer(true)]).1.is_empty());
+        let (_, out) = frame(vec![pointer(false)]);
+        assert_eq!(out.len(), 1, "{app}: {out:?}");
+        assert_eq!(out[0].0, command);
+        assert_eq!(out[0].1["node"], node);
+        assert_eq!(out[0].1["item"]["id"], "one");
+    }
+}
+
+#[test]
+fn scene_button_fits_authored_icon_and_wrapped_label_in_both_hosts() {
+    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:column,children:[glyph,caption]}\nglyph:{widget:button,label:Apply,icon:check,icon_size:64,width:12,height:16}\ncaption:{widget:button,label:\"Open another report\",width:45,height:16}\n```\n";
+    for scale in [1., 3.] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for app in [false, true] {
+            let mut panel = SceneUi::with_look(content(source, None, false), look.clone());
+            let mut view = viu::view::SceneView::new(source).unwrap();
+            let ctx = egui::Context::default();
+            panel.setup(&ctx);
+            for _ in 0..2 {
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let (icon, label) = if app {
+                        view.show(ui);
+                        (view.geometry["glyph"], view.geometry["caption"])
+                    } else {
+                        panel.show(ui, &mut Vec::new());
+                        (panel.layout.nodes["glyph"], panel.layout.nodes["caption"])
+                    };
+                    assert!(
+                        icon.width() >= 64. && icon.height() >= 64.,
+                        "{app} {icon:?}"
+                    );
+                    assert!(
+                        label.height() > 16. && label.top() >= icon.bottom(),
+                        "{app} {label:?}"
+                    );
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == "Open another report"
+                        && text.galley.rows.len() > 1)));
+                output.drop_without_applying_deltas();
+            }
+        }
     }
 }
 
@@ -235,6 +484,231 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
         frame,
         dialog,
     })
+}
+
+#[test]
+fn installed_scene_look_lives_until_the_next_install() {
+    let source = "---\nscene: 1\nname: identity\ncitizen: test\n---\n```mix\nroot: {widget: text, text: \"Ready\"}\n```\n";
+    let look = crate::appearance::fixture("dark", 1.0);
+    let installed = Arc::downgrade(&look);
+    let mut view = SceneUi::with_look(content(source, None, false), look);
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    view.apply_appearance(crate::appearance::fixture("light", 1.0));
+    view.apply_appearance(crate::appearance::fixture("dark", 1.5));
+    assert!(installed.upgrade().is_some());
+    ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+    assert!(installed.upgrade().is_none());
+}
+
+#[test]
+fn atlas_rebuild_expires_galleys_even_when_fill_increases() {
+    let ctx = egui::Context::default();
+    let text = text::Text::default();
+    let font = egui::FontId::proportional(16.);
+    let ink = egui::Color32::WHITE;
+    let draw = |max_texture_side, other_glyphs| {
+        let mut galley = None;
+        let mut fill = 0.;
+        let raw = egui::RawInput {
+            max_texture_side: Some(max_texture_side),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |_| {
+            if other_glyphs {
+                ctx.fonts_mut(|fonts| fonts.layout_no_wrap("WWW".into(), font.clone(), ink));
+            }
+            fill = ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
+            text.begin(&ctx, false);
+            galley = Some(text.layout(&ctx, "Atlas", font.clone(), ink, f32::INFINITY));
+        })
+        .drop_without_applying_deltas();
+        (galley.unwrap(), fill)
+    };
+    let (old, _) = draw(2048, false);
+    let (same, fill) = draw(2048, false);
+    assert!(Arc::ptr_eq(&old, &same));
+    let (new, new_fill) = draw(1024, true);
+    assert!(new_fill > fill, "{new_fill} <= {fill}");
+    assert!(!Arc::ptr_eq(&old, &new));
+    assert_eq!(new.job.text, "Atlas");
+}
+
+#[test]
+fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
+    let source = "---\nscene: 1\nname: settled\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label, action], background: \"panel.background\"}\nlabel: {widget: text, text: \"Ready\", color: \"panel.foreground\"}\naction: {widget: button, label: \"Open\", on_click: \"open\"}\n```\n";
+    let ctx = egui::Context::default();
+    work::take();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let theme = view.theme();
+    let background = paint::scene_colour(&theme, "panel.background").unwrap();
+    let foreground = paint::scene_colour(&theme, "panel.foreground").unwrap();
+    let mut draw = || {
+        let out = ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()));
+        let root = view.layout.nodes["root"];
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Rect(r) if r.rect == root && r.fill == background)));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "Ready"
+                && t.galley.job.sections[0].format.color == foreground
+                && t.galley.size().x > 0.)));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "Open")));
+        out.drop_without_applying_deltas();
+    };
+    for _ in 0..3 {
+        draw();
+    }
+    let [_, roles, layouts] = work::take();
+    assert!(roles > 0 && layouts > 0);
+    for _ in 0..60 {
+        draw();
+    }
+    assert_eq!(work::take(), [0, 0, 0]);
+}
+
+#[test]
+fn prepared_text_follows_width_scale_and_replacement() {
+    let source = "---\nscene: 1\nname: lines\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [line, note], fill: true}\nline: {widget: text, text: \"One two three four five\", elide: true}\nnote: {widget: text, text: \"One two three four five\", wrap: true}\n```\n";
+    let ctx = egui::Context::default();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let draw = |view: &mut SceneUi, width, scale| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 300.),
+            )),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        work::take();
+        let out = ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()));
+        let drawn = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.size().x)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+        assert!(!drawn.is_empty());
+        assert!(drawn.iter().all(|(_, w)| *w > 0. && *w <= width));
+        (work::take()[2], drawn)
+    };
+    for _ in 0..3 {
+        draw(&mut view, 300., 1.);
+    }
+    let (work, wide) = draw(&mut view, 300., 1.);
+    assert_eq!(work, 0);
+    assert_eq!(wide.len(), 2);
+    assert!(wide.iter().all(|(s, _)| s == "One two three four five"));
+    let (work, narrow) = draw(&mut view, 80., 1.);
+    assert!(work > 0);
+    assert!(narrow.len() > wide.len());
+    assert!(narrow[0].0.ends_with('…'));
+    assert_eq!(draw(&mut view, 80., 1.), (0, narrow));
+    let (work, scaled) = draw(&mut view, 80., 1.5);
+    assert!(work > 0);
+    assert!(scaled[0].0.starts_with("One"));
+    assert_eq!(draw(&mut view, 80., 1.5), (0, scaled));
+    let next = content(&source.replace("One", "Six"), None, false);
+    view.update(SceneMessage::Replace(next));
+    let (work, replaced) = draw(&mut view, 80., 1.5);
+    assert!(work > 0);
+    assert!(replaced[0].0.starts_with("Six"));
+    assert_eq!(draw(&mut view, 80., 1.5), (0, replaced));
+
+    // Mutate the same instance at the same width and scale, without Replace.
+    Arc::make_mut(&mut view.content).tree.nodes["line"].ports["text"] = json!("New");
+    let (_, updated) = draw(&mut view, 80., 1.5);
+    assert_eq!(updated[0].0, "New");
+}
+
+#[test]
+fn prepared_lines_follow_policy_and_expire_when_unused() {
+    let source = "---\nscene: 1\nname: lines\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [note], fill: true}\nnote: {widget: text, text: \"First\\nSecond\\nThird\", wrap: true, max_lines: 3}\n```\n";
+    let mut view = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    let draw = |view: &mut SceneUi| {
+        let out = ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()));
+        let lines = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+        lines
+    };
+    draw(&mut view);
+    assert_eq!(draw(&mut view), ["First", "Second", "Third"]);
+    Arc::make_mut(&mut view.content).tree.nodes["note"].ports["max_lines"] = json!(1);
+    let limited = draw(&mut view);
+    assert_eq!(limited.len(), 1);
+    assert!(limited[0].ends_with('…'));
+    let ports = &mut Arc::make_mut(&mut view.content).tree.nodes["note"].ports;
+    ports.insert("wrap".to_owned(), json!(false));
+    ports.insert("elide".to_owned(), json!(true));
+    assert_eq!(draw(&mut view), ["First\nSecond\nThird"]);
+    Arc::make_mut(&mut view.content).tree.nodes["note"].ports["elide"] = json!(false);
+    draw(&mut view);
+    draw(&mut view);
+    assert_eq!(view.text.line_count(), 0);
+}
+
+#[test]
+fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
+    use crate::images::REQUESTS;
+    let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";
+    REQUESTS.set(0);
+    let mut view = SceneUi::with_look(
+        content(source, None, false),
+        crate::appearance::fixture("dark", 1.0),
+    );
+    assert_eq!((view.resolutions, REQUESTS.get()), (1, 1));
+    let key = crate::images::key("glyph", None);
+    let asset = |view: &SceneUi| match &view.images[&key] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("expected catalogue icon"),
+    };
+    let first = asset(&view);
+    let mut next = content(&source.replace("icon:bell", "icon:check"), None, false);
+    Arc::make_mut(&mut next).revision = 2;
+    view.update(SceneMessage::Replace(next.clone()));
+    assert_ne!(first, asset(&view));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 2));
+    view.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 3));
+    view.apply_appearance(crate::appearance::fixture("light", 1.5));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
+    view.edits.insert("/root/entry".into(), "local".into());
+    let good = view.content.clone();
+    let mut bad = (*next).clone();
+    bad.revision += 1;
+    bad.tree.nodes["entry"].ports["value"] = json!("override");
+    bad.tree.nodes["root"].ports["padding"] = json!("design.missing_size");
+    view.update(SceneMessage::Replace(Arc::new(bad)));
+    assert!(Arc::ptr_eq(&good, &view.content));
+    assert!(Arc::ptr_eq(&next, &view.authored));
+    assert_eq!(view.edits["/root/entry"], "local");
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    for _ in 0..60 {
+        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    }
+    assert!(view.layout.nodes.contains_key("entry"));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
 }
 
 #[test]
@@ -683,32 +1157,8 @@ fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     )
 }
 
-// Exercise the renderer used by scene apps as well as the engine's Taffy
-// scene renderer. Both expose the rectangles actually painted.
-fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, egui::Rect>> {
-    let native = runtime(source, (width, 800));
-    let mut library = viu::view::SceneView::new(source).unwrap();
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, 800.),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                assert!(library.show(ui).is_empty());
-            },
-        )
-        .drop_without_applying_deltas();
-    }
-    vec![
-        native.program.layout.nodes.clone(),
-        library.geometry.clone(),
-    ]
-}
+mod pixels;
+use pixels::layout_in_both_renderers;
 
 #[test]
 fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
@@ -754,13 +1204,107 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
             wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
         }
     }
-    for id in ["vo_mute", "vi_mute"] {
-        let (pill, label) = (prefs[id], prefs[&format!("{id}_t")]);
-        if (label.center() - pill.center()).length() > 2. {
-            wrong.push(format!("{id}: prefs {pill:?}, label {label:?}"));
+    // The layout fixture above uses egui defaults in Prefs. Install the
+    // popup theme there too before comparing intrinsic label widths.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut popup = SceneUi::new(content(&source, None, false));
+    let mut prefs = viu::view::SceneView::new(&source).unwrap();
+    let tree = scene::resolve(&doc).unwrap();
+    let mut hosts = Vec::new();
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        popup.setup(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 800.),
+            )),
+            ..Default::default()
+        };
+        let mut boxes = BTreeMap::new();
+        let mut shapes = Vec::new();
+        for time in [0., 0.5, 1.] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..input.clone()
+                },
+                |ui| {
+                    boxes = if app {
+                        prefs.show(ui);
+                        prefs.geometry.clone()
+                    } else {
+                        popup.show(ui, &mut Vec::new());
+                        popup.layout.nodes.clone()
+                    };
+                },
+            );
+            shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        hosts.push((boxes, shapes));
+    }
+    let theme = popup.theme();
+    let selected_fill =
+        toolkit::style::colour(toolkit::style::roles(&theme).colour("selected").unwrap());
+    for (stem, selected) in [("vo", false), ("vi", true), ("vs", false)] {
+        let id = format!("{stem}_mute");
+        assert_eq!(doc.nodes[&id].widget, "button");
+        assert_eq!(tree.nodes[&id].ports["selected"], selected);
+        let label = tree.nodes[&id].ports["label"].as_str().unwrap();
+        let mut samples = hosts.iter().map(|(boxes, shapes)| {
+            let button = boxes[&id];
+            let row = boxes[&format!("{stem}_btns")];
+            let face = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect == button && r.fill != Color32::TRANSPARENT => {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: missing button face at {button:?}"));
+            let ink = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == label && button.contains(t.pos) =>
+                    {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: missing label at {button:?}"));
+            assert!(button.contains_rect(ink));
+            assert!((ink.center() - button.center()).abs().max_elem() <= 1.);
+            (
+                button.translate(-row.center().to_vec2()),
+                ink.translate(-button.min.to_vec2()),
+                face,
+            )
+        });
+        let (popup, popup_ink, popup_face) = samples.next().unwrap();
+        let (prefs, prefs_ink, prefs_face) = samples.next().unwrap();
+        assert!(
+            (popup.size() - prefs.size()).abs().max_elem() <= 1.,
+            "{id}: {popup:?} {prefs:?}"
+        );
+        assert!(
+            (popup.center() - prefs.center()).abs().max_elem() <= 8.,
+            "{id}: {popup:?} {prefs:?}"
+        );
+        assert!(
+            (popup_ink.min - prefs_ink.min).abs().max_elem() <= 1.,
+            "{id}: {popup_ink:?} {prefs_ink:?}"
+        );
+        assert!((popup_ink.size() - prefs_ink.size()).abs().max_elem() <= 1.);
+        assert_eq!(popup_face, prefs_face, "{id}");
+        if selected {
+            assert_eq!(popup_face, selected_fill, "{id}");
+        } else {
+            assert_ne!(popup_face, selected_fill, "{id}");
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -4740,14 +5284,14 @@ item: {widget: "row", height: 10, children: []}
     let tree = &live.program.authored.tree;
     let bindings = scene::bindings::BindingSet::from_resolved(tree);
     let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
-    live.program.authored = Arc::new(Content {
+    let next = Arc::new(Content {
         lists: crate::templates::validate_templates(&edited.tree).unwrap(),
         tree: edited.tree,
         revision: 2,
         frame: None,
         dialog: false,
     });
-    live.program.resolve_lengths();
+    assert!(live.program.refresh(Some(next), None));
     live.tick();
     let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
     assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
