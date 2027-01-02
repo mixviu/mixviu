@@ -48,11 +48,8 @@ impl History {
     /// Only an answer for the event as a whole ends a quiet add: one to a
     /// single date leaves the organiser without word on the others.
     pub fn end_quiet_add(&mut self, main: &itip::Event) {
-        let open = |me: &str| {
-            main.guest(&[me])
-                .is_some_and(|g| matches!(g.answer, None | Some(itip::Answer::Unanswered)))
-        };
-        if self.me.as_deref().is_some_and(|me| !open(me)) {
+        let guest = self.me.as_deref().and_then(|me| main.guest(&[me]));
+        if guest.is_some_and(|g| !matches!(g.answer, None | Some(itip::Answer::Unanswered))) {
             self.added = false;
         }
     }
