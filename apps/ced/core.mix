@@ -219,6 +219,20 @@ fn locate_open($s,$key,$position)
   end
   return $s
 end
+-- During reattach the new buffer is already open, but the first snapshot
+-- has yet to tell us whether editd received the last keys.
+fn close_reason($t)
+  $name=basename($t.path ?? "untitled-"..$t.document)
+  if $t.detached_copy then return "Your copy of "..$name.." is kept aside. Choose Keep Mine or Take the Service's, then close" end
+  if $t.phase=="bootstrapping" then return "Wait for "..$name.." to finish loading, then close" end
+  return nil
+end
+fn close_warning($s,$document,$why)
+  $s.status="Failed: "..$why
+  $s.status_failure="draft_close"
+  $s.close_warning={document:$document,line:$s.status}
+  return $s
+end
 fn refresh_tabs($s)
   for $i=0 to len($s.tabs)-1
     $old=$s.tabs[$i];$s.tabs[$i]=viu_document("state",$old.document,{});$t=$s.tabs[$i]
@@ -259,6 +273,16 @@ fn refresh_tabs($s)
       $v=viu_document("restore-view",$t.document,$s.restore[$t.document]);$s.restore=delete($s.restore,$t.document)
     end
   end
+  -- Keep Mine is asynchronous and may fail. Only the mirror can tell us
+  -- when the copy has gone, even if another tab is now in front.
+  if $s.status_failure=="draft_close" then
+    $owner=filter($s.tabs,fn($t)=$t.document==$s.close_warning.document)
+    $why=if len($owner)>0 then close_reason($owner[0]) else nil end
+    if $why==nil or $s.status!=$s.close_warning.line then
+      if $s.status==$s.close_warning.line then $s.status="" end
+      $s.status_failure=nil;$s.close_warning=nil
+    else $s=close_warning($s,$owner[0].document,$why) end
+  end
   $s=finish_restore($s)
   $s.busy=any($s.tabs,fn($t)=$t.phase!="live" or not $t.idle) or len($s.running)>0 or len($s.queue)>0
   return $s
@@ -292,7 +316,11 @@ fn pump($s)
   for $id in keys($s.close_after ?? {})
     if $s.outcomes[$id]!=nil then
       $key=$s.close_after[$id];$s.close_after=delete($s.close_after,$id)
-      if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then $tab=viu_document("state",$key,{});$s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
+      if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then
+        $tab=viu_document("state",$key,{});$why=close_reason($tab)
+        if $why!=nil then $s=close_warning($s,$key,$why)
+        else $s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
+      end
     end
   end
   $s=front_first($s)
@@ -336,7 +364,10 @@ fn operation($s,$op,$a)
   if $op=="apply" then return pump($s) end
   if $op=="refresh" then $v=viu_document("suspect",$t.document,{})
   elif $op=="close" then
-    if lone_placeholder($s) and $session.pristine(viu_document("state",$t.document,{})) then return $s end
+    $t=viu_document("state",$t.document,{})
+    $why=close_reason($t)
+    if $why!=nil and $a.force!=true then raise("CONFLICT",$why) end
+    if lone_placeholder($s) and $session.pristine($t) then return $s end
     return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true}))
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
