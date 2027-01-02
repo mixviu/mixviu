@@ -114,7 +114,9 @@ It reads visible widget parts once and asks settingsd once for the named
 lengths it compares. The `settings.get` view `sizes` requires a binding and
 non-empty `keys` of exact token names, for example `["panel_header","space_md"]`.
 It returns a `sizes` map resolved from the desktop form, density and style
-overrides. Collection heights are nominal and can grow with large text.
+overrides. `body_size` and `text_caption` include the text scale and the
+interface font size, `mono_size` the text scale; the other text steps are
+given before both, as a scene writes them. Collection heights are nominal and can grow with large text.
 
 The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,

@@ -189,11 +189,10 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 fn number(v: &Value, key: &str, default: f32) -> f32 {
     v[key].as_f64().unwrap_or(default as f64) as f32
 }
-/// A cell's padding on both sides, at the wider of the two densities: a table
-/// may choose its own density, which is not known here.
+/// A cell's padding on both sides, the same in both of a table's densities.
 fn cell_room(ui: &Ui) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-    2.0 * style.space_md.max(style.space_md) as f32
+    2.0 * style.space_md as f32
 }
 
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
@@ -692,6 +691,46 @@ $model=$core.project($s)"#,
     }
 
     #[test]
+    fn a_narrow_cell_gives_up_its_padding_before_its_text() {
+        let cell = |width| Rect::from_min_size(egui::pos2(100., 0.), vec2(width, 30.));
+        let text = |width, letter| cell_text(cell(width), 16., 16., letter);
+        // Room for all: the padding on both sides and the indent.
+        assert_eq!(text(100., 14.).x_range(), egui::Rangef::new(132., 184.));
+        // Large text in a narrow cell, as in Monitor at 3× and 500 points.
+        for width in [28., 42., 60.] {
+            let room = text(width, 40.);
+            assert!(
+                room.width() >= 40_f32.min(width) - 0.01,
+                "{width}: {room:?}"
+            );
+            assert!(cell(width).contains_rect(room), "{width}: {room:?}");
+        }
+        // A child stays to the right of its parent while there is room.
+        let parent = cell_text(cell(63.), 16., 0., 44.);
+        let child = cell_text(cell(63.), 16., 16., 44.);
+        assert!(child.left() >= parent.left() + 7., "{parent:?} {child:?}");
+        assert!(child.width() >= 44., "{child:?}");
+    }
+
+    #[test]
+    fn monitor_keeps_every_scaled_column_of_its_connections() {
+        // The page beside the chooser in the default window, and in a narrow one.
+        for width in [700., 500.] {
+            scaled_app_columns(
+                "monitor",
+                width,
+                r#"$core=require("core.mix")
+$page=require("performance.mix")
+$s=$core.initial()
+$s.snapshot={tcp:{}}
+$s.connections={rows:[{local:"192.0.2.1",local_port:50542,remote:"192.0.2.112",remote_port:38112,state:"established",rx_bps:0,tx_bps:0,rtt_us:5300,retransmits:0,user:"user"}]}
+$blocks=filter($page.tcp($s),fn($b)=$b.kind=="table")
+$model={table:{id:"tcp-connections",properties:{style:"grid",vscroll:false,auto_shrink:true,read_only:true,resizable:false,row_padding:4},initial:$blocks[0].table}}"#,
+            );
+        }
+    }
+
+    #[test]
     fn bustap_keeps_every_scaled_column_inside_the_default_window() {
         scaled_app_columns(
             "bustap",
@@ -740,8 +779,11 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
         widget.properties = table["properties"].clone();
         let value = &table["initial"];
         let ctx = egui::Context::default();
+        let connections = id == "tcp-connections";
         let scales: &[f64] = if app == "bustap" {
             &[0.5, 1.0, 1.5, 2.0, 3.0]
+        } else if connections {
+            &[1.0, 1.5, 2.0, 3.0]
         } else {
             &[1.0, 1.5, 2.0]
         };
@@ -764,7 +806,7 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
             output.textures_delta.clear();
             let columns = value["columns"].as_array().unwrap();
             let rect = |column: &Value| geometry[&format!("{id}.column.{}", text(column, "id"))];
-            if text_scale == 1.0 {
+            if text_scale == 1.0 && !connections {
                 // Default header rectangles, including the measured vocabulary.
                 let baseline: &[(f32, f32)] = if app == "monitor" {
                     &[
@@ -809,6 +851,13 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                     "{app} {text_scale}× {}: {bounds:?} in {width}",
                     column["id"]
                 );
+                // Room for the padding and a first letter or an ellipsis.
+                let least = if width < 700. { 32. } else { 40. };
+                assert!(
+                    !connections || bounds.width() >= least,
+                    "{app} {text_scale}× {}: {bounds:?} shows nothing",
+                    column["id"]
+                );
                 if column["remainder"] == true {
                     let minimum = number(column, "min_width", 0.) * text_scale as f32;
                     assert!(
@@ -817,7 +866,9 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                     );
                 }
             }
-            let expected: &[&str] = if app == "monitor" && text_scale == 1.5 {
+            let expected: &[&str] = if connections {
+                &[]
+            } else if app == "monitor" && text_scale == 1.5 {
                 &["62582", "12.3", "103 MiB"]
             } else if app == "bustap" {
                 &["shell.scene.patch", "request", "broker_handled"]
@@ -2395,6 +2446,16 @@ pub(crate) fn draw(
     result.response
 }
 
+/// Where a cell's text goes. In a cell that is too narrow the padding yields
+/// first, then the indent, and the room for one letter last.
+fn cell_text(cell: Rect, pad: f32, indent: f32, letter: f32) -> Rect {
+    let spare = (cell.width() - letter).max(0.0);
+    let indent = indent.min(spare);
+    let mut rect = cell.shrink2(vec2(pad.min((spare - indent) / 2.0), 0.0));
+    rect.min.x += indent;
+    rect
+}
+
 /// Resizable, striped native table. Column sizing and cell semantics are
 /// supplied by Mix; this renderer has no resource or application knowledge.
 fn draw_grid(
@@ -2418,6 +2479,7 @@ fn draw_grid(
     );
     ui.scope(|ui| {
         let read_only = widget.properties["read_only"] == true;
+        let letter = TextStyle::Body.resolve(ui.style()).size;
         ui.spacing_mut().item_spacing.y = 0.0;
         if widget.properties["frame"] == "dock" {
             let scroll = &mut ui.spacing_mut().scroll;
@@ -2608,7 +2670,6 @@ fn draw_grid(
                     row.set_selected(selected);
                     for (i, column) in columns.iter().enumerate() {
                         let (_, response) = row.col(|ui| {
-                            let mut rect = ui.max_rect().shrink2(vec2(metrics.pad, 0.0));
                             let indent = if i == 0 {
                                 number(data, "depth", 0.0) * metrics.icon
                             } else if column["leading_gap"] == true {
@@ -2616,7 +2677,7 @@ fn draw_grid(
                             } else {
                                 0.0
                             };
-                            rect.min.x = (rect.left() + indent).min(rect.right());
+                            let rect = cell_text(ui.max_rect(), metrics.pad, indent, letter);
                             let weak = column["weak"] == true;
                             let ink = if !selected && data["tone"] == "danger" {
                                 palette.danger

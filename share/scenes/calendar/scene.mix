@@ -11,7 +11,7 @@ cal_day: {"bold":true,"color":"panel.foreground","size":"design.text_display","t
 cal_full: {"color":"panel.muted","elide":true,"min_width":"design.spacing_none","size":"design.text_caption","text":"= $model.full","widget":"text"}
 cal_gap: {"size":"design.space_md","widget":"spacer"}
 cal_nav: {"align":"center","align_self":"stretch","children":["cal_title","cal_prev","cal_today","cal_next"],"gap":"design.space_snug","widget":"row"}
-cal_title: {"bold":true,"color":"panel.foreground","fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
+cal_title: {"bold":true,"color":"panel.foreground","elide":true,"fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
 cal_prev: {"height":"design.row","icon":"chevron-left","label":"Previous month","on_click":"cal_prev","widget":"button"}
 cal_today: {"button_style":"panel","height":"design.row","label":"Today","on_click":"cal_today","widget":"button"}
 cal_next: {"height":"design.row","icon":"chevron-right","label":"Next month","on_click":"cal_next","widget":"button"}

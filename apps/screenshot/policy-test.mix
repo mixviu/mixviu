@@ -89,14 +89,22 @@ try
   if not contains($broken.dialog_error,"requester failed") or not $model.dialog_form($broken).open then raise("CHOOSER","a failed requester must say so and leave the app's own dialog") end
   $custom_invalid=$chooser.apply($answered,"save_as",{response:0,uris:["sftp://example.org/a.png"],message:"Remote locations cannot be saved"})
   if $custom_invalid.dialog_error!="Remote locations cannot be saved" then raise("CHOOSER","requester message on invalid_path must be shown: "..to_string($custom_invalid.dialog_error)) end
-  $expired_chooser=merge($asking,{chooser:{id:"r1",kind:"save_as",serial:4,deadline:0,polls:0}})
   $cleared=[]
   fn rec_timer($id,$delay,$val)
     global $cleared;push($cleared,{id:$id,delay:$delay})
     return nil
   end
-  $timed_out=$chooser.poll($expired_chooser,"r1",fn($i,$d,$v)=rec_timer($i,$d,$v))
-  if $timed_out.chooser!=nil or not contains($timed_out.dialog_error,"did not answer") or len($cleared)!=2 then raise("CHOOSER","expired screenshot chooser poll must stop, disarm both timers, and report error") end
+  $record=fn($i,$d,$v)=rec_timer($i,$d,$v)
+  -- Ten minutes of polls while a person looks for a folder.
+  $open=$asking
+  for $i=1 to 300 $open=$chooser.polled($open,0,{state:"open"},$record) end
+  if $open.chooser?.id!="r1" or $open.ui.dialog!="save_as" or len($cleared)!=300 or any($cleared,fn($t)=$t.delay!=2000) then raise("CHOOSER","an open requester must stay open for as long as the person needs") end
+  $silent=$asking
+  for $i=1 to 4 $silent=$chooser.polled($silent,-2,nil,$record) end
+  if $silent.chooser==nil then raise("CHOOSER","four missed answers must not end the wait") end
+  $cleared=[]
+  $silent=$chooser.polled($silent,-2,nil,$record)
+  if $silent.chooser!=nil or not contains($silent.dialog_error,"did not answer") or len($cleared)!=1 or $cleared[0].delay!=nil then raise("CHOOSER","a silent requester must end the wait, clear its timer and say so") end
   $show_reply=nil
   fn rec_show($h,$rc,$body)
     global $show_reply;$show_reply={handle:$h,rc:$rc,body:$body}

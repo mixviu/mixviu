@@ -185,7 +185,7 @@ pub fn sizes(
         .map_or(1.0, |size| size as f32 / ui.font_size as f32);
     tuned.body_size *= look.text_scale;
     tuned.body_size *= f64::from(interface);
-    tuned.text_caption *= look.text_scale;
+    tuned.text_caption *= look.text_scale * f64::from(interface);
     tuned.mono_size *= look.text_scale;
     let tokens = design::geometry::legacy_lengths(tuned, geometry.density).values();
     keys.iter()
