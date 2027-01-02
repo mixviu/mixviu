@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod pim_tests;
+
 #[test]
 fn repeated_mailto_prefixes_use_the_same_address_on_every_page() {
     let first = Query::parse(

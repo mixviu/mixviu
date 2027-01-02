@@ -87,6 +87,15 @@ impl NodeConfig {
     }
 }
 
+/// How to handle a local From address the submitting account cannot use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FromLineMode {
+    #[default]
+    Log,
+    Refuse,
+}
+
 /// Optional node-wide mail service settings. Missing members use service defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,6 +112,7 @@ pub struct MaildConfig {
     pub hostname: String,
     /// Disable all outbound SMTP attempts; local delivery continues.
     pub remote_delivery: bool,
+    pub from_line: FromLineMode,
     /// Let people send each other files in chats. This needs blobd on the same
     /// node, without a lane.
     pub files: bool,
@@ -129,6 +139,7 @@ impl Default for MaildConfig {
             smtps_port: 465,
             hostname: String::new(),
             remote_delivery: true,
+            from_line: FromLineMode::default(),
             files: false,
             database: state.join("mail.db").to_string_lossy().into_owned(),
             blob_dir: state.join("blobs").to_string_lossy().into_owned(),

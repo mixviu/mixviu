@@ -5,14 +5,16 @@ $t = require("fixtures/case.mix")
 fn surface($ctx)
   $rows = $t.call("scout", "scout.actions").actions
   $t.check(deep_eq(map(filter($rows, fn($row) = $row.class == "query"), fn($row) = $row.id), ["scout.list", "scout.get"]) and
-    deep_eq(map(filter($rows, fn($row) = $row.class == "intent"), fn($row) = $row.id), ["scout.create", "scout.pause", "scout.resume", "scout.delete", "scout.dismiss"]), "advertise the queries and the writing verbs")
+    deep_eq(map(filter($rows, fn($row) = $row.class == "intent"), fn($row) = $row.id), ["scout.create", "scout.pause", "scout.resume", "scout.run_now", "scout.delete", "scout.dismiss"]), "advertise the queries and intents")
   $t.check(not any($rows, fn($row) = $row.enabled == (type($row.reason) == "string") or ($row.id != "scout.list" and $row.schema == nil)),
     "a row that is off says why, and each with parameters has its schema")
-  $t.check(deep_eq(map(filter($rows, fn($row) = not $row.enabled), fn($row) = $row.id), ["scout.dismiss"]), "only dismiss is off")
+  $t.check(deep_eq(map(filter($rows, fn($row) = not $row.enabled), fn($row) = $row.id), ["scout.run_now", "scout.dismiss"]), "no manual check without a read")
+  $no = $t.request("scout", "scout.execute", {id: "scout.run_now", params: {scout: "mail"}})
+  $t.check($no.rc != 0 and $no.value.error_code == "NO_READ" and len($no.value.hint) > 0, "manual check needs a read")
   $t.check(len($t.execute($rows[0].id).scouts) == 2, "execute list")
   $d = $t.execute($rows[1].id, {scout: "mail"}).definition
   $t.check($d.title == "mail" and $d.cooldown_s == 300 and $d.check.kind == "match", "execute get includes defaults")
-  for $id in ["run_now", "approve", "confirm", "finding", "history"]
+  for $id in ["approve", "confirm", "finding", "history"]
     $r = $t.request("scout", "scout.execute", {id: "scout." .. $id})
     $t.check($r.rc != 0 and $r.value.error_code == "UNKNOWN_ACTION" and len($r.value.hint) > 0, "unknown " .. $id)
     $t.check(contains($r.value.hint, "not available yet") == contains(["approve", "confirm"], $id), "what comes later says so: " .. $id)

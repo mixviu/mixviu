@@ -542,12 +542,15 @@ pub fn run_repl() -> i32 {
                 // /tmp`, `time a && b`, and the job-control builtins.
                 let executing = !matches!(
                     kind,
-                    InputKind::Empty | InputKind::Incomplete | InputKind::ParseError(_)
+                    InputKind::Empty
+                        | InputKind::Incomplete
+                        | InputKind::OpenQuote(_)
+                        | InputKind::ParseError(_)
                 );
                 let mut _timer = shell::TimeGuard::armed(timed && executing);
                 let _evaluation = crate::session_state::evaluation(executing);
                 match kind {
-                    InputKind::Incomplete => {
+                    InputKind::Incomplete | InputKind::OpenQuote(_) => {
                         // An admitted submission may not open a continuation:
                         // §3 refuses a continuation prompt as BUSY, so leaving
                         // one standing would put the shell in a state remote

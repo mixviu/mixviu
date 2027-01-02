@@ -6,8 +6,7 @@
 //! it holds the keyboard from the moment it maps, not from the first key:
 //! `focus.exclusive_latch` names it, nothing else takes the keyboard (the
 //! focus and switch commands see `exclusive_layer`, a toplevel's popup keyboard
-//! grab is denied), and when it goes the keyboard falls back to the highest
-//! visible window on the current workspace.
+//! grab is denied), and when it goes the usual window return rule applies.
 //!
 //! Decided 2026-10-03: only the Top and Overlay strata can latch, as the
 //! wlr-layer-shell spec guarantees exclusive keyboard only there. Latching
@@ -16,12 +15,10 @@
 //! concealed layer (Quoin's holder enforcement) never latches. A session
 //! lock takes precedence: no latch while it is in force.
 
-use dispatcher::wire::trait_::surface_event::SurfaceHandle;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use smithay::desktop::layer_map_for_output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use surfaces::SurfaceId;
 
@@ -70,28 +67,9 @@ pub fn blocks_window_focus(lp: &Loop) -> bool {
     candidate(lp).is_some()
 }
 
-/// The highest visible managed window on the current workspace (draw
-/// order), for the keyboard when the latch lets go.
-pub fn fallback(lp: &Loop) -> Option<WlSurface> {
-    let comp = &lp.inner.comp;
-    let current = comp.current_workspace();
-    let order = lp.inner.drawable_order();
-    let id = order.iter().find_map(|uuid| {
-        comp.registry.surface_rows().find(|record| {
-            record.uuid() == Some(*uuid)
-                && record.mapped()
-                && !record.minimized()
-                && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
-        })
-    })?;
-    let handle = id.handle().clone();
-    lp.inner
-        .all_world_spaces()
-        .iter()
-        .flat_map(|space| space.state.elements())
-        .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
-        .and_then(|window| window.wl_surface().map(|surface| surface.into_owned()))
+/// The releasing panel sets focus. Only activate the confirmed receiver.
+pub fn fallback(lp: &mut Loop) -> Option<WlSurface> {
+    super::focus_return::panel_return(lp)
 }
 
 /// One loop pass (beside `session_lock::service`): latch, hold or release.
@@ -109,6 +87,12 @@ pub fn service(lp: &mut Loop) {
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
+    if let Some(previous) = was
+        && id != was
+        && !super::session_lock::active(lp)
+    {
+        super::focus_return::release_latch(lp, previous);
+    }
     match target {
         Some(surface) => {
             if keyboard.current_focus().as_ref() != Some(&surface) {
@@ -120,15 +104,14 @@ pub fn service(lp: &mut Loop) {
             }
         }
         None if was.is_some() && !super::session_lock::active(lp) => {
-            let back = fallback(lp);
-            lp.state
-                .focus_keyboard_guarded(&keyboard, back, SERIAL_COUNTER.next_serial());
+            super::focus_return::give_back(lp, None);
         }
         None => {}
     }
     if id != was {
         set_layer(&mut lp.inner.comp, id);
     }
+    super::focus_return::service(lp);
 }
 
 fn set_layer(comp: &mut super::CompState, id: Option<SurfaceId>) {
