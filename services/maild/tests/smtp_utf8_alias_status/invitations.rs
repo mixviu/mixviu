@@ -182,6 +182,7 @@ async fn invitation_parts_never_gate_delivery_or_fill_a_calendar() -> Result<()>
                 "uid":"lunch","method":"REQUEST","sequence":3,"stamp":1767225600,
                 "occurrence":null,"organiser":HOST,"sentBy":"desk@example.org","me":me,
                 "title":"Lunch","start":{"local":"2099-01-01T10:00:00","zone":"UTC"},
+                "at":4_070_944_800_000_i64,"over":false,
                 "state":if me.is_some() {"ask"} else {"view"},"event":null,"conflict":null,
                 "can":if me.is_some() {json!(["yes","maybe","no","add"])} else {json!(["add"])}
             }),

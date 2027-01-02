@@ -356,8 +356,7 @@ async fn an_answer_needs_a_calendar_that_takes_events() -> Result<()> {
     let g = Guest::new(document(PRIMARY)).await?;
     // Neither calendar has a time zone of its own.
     let conn = &g.built.app_state.db.conn;
-    let todos =
-        db::create_calendar(conn, g.account, "To do", None, None, None, &["todo"]).await?;
+    let todos = db::create_calendar(conn, g.account, "To do", None, None, None, &["todo"]).await?;
     for calendar in [todos, Uuid::new_v4()] {
         let mut args = g.create("yes");
         args["create"]["a"]["calendarId"] = json!(calendar);
