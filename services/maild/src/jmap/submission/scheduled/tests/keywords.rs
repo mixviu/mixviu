@@ -132,7 +132,7 @@ async fn replacement_captures_the_named_drafts_keywords_again() {
         .set_keywords(
             1,
             source,
-            Flags(Flags::DRAFT | Flags::ANSWERED),
+            Flags(Flags::DRAFT | Flags::ANSWERED | Flags::DELETED),
             Tags::from(vec![LIMITED.into()]),
         )
         .unwrap();

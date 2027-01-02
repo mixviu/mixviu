@@ -432,7 +432,10 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 blob: hash,
                 envelope: crate::jmap::email::build_envelope(&message),
                 in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags: mds::Flags((flags.0 & !mds::Flags::DRAFT) | mds::Flags::SEEN),
+                // A draft that was marked for removal must not take the copy with it.
+                flags: mds::Flags(
+                    (flags.0 & !(mds::Flags::DRAFT | mds::Flags::DELETED)) | mds::Flags::SEEN,
+                ),
                 tags,
                 received_at: Utc::now().timestamp_millis(),
             },
