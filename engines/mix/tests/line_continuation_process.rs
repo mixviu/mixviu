@@ -98,6 +98,36 @@ fn dash_c_reports_eof_after_concat_as_incomplete() {
     assert!(stderr.contains("expression"), "stderr: {stderr}");
 }
 
+/// In double quotes a shell command kept the backslash and the line end.
+/// A Mix string keeps them still.
+#[test]
+fn a_backslash_joins_lines_in_double_quotes_of_a_shell_command() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("sub")).expect("create a directory to enter");
+    for (source, expected) in [
+        ("echo \"a\\\nb\"", "ab\n"),
+        ("echo \"a\\\r\nb\"", "ab\n"),
+        ("echo \"a\\\nb\" | cat && echo \"c\\\nd\"", "ab\ncd\n"),
+        ("X=\"a\\\nb\" printenv X", "ab\n"),
+        ("echo hi > \"o\\\nut\" && cat out", "hi\n"),
+        ("cd \"su\\\nb\" && basename \"$PW\\\nD\"", "sub\n"),
+        ("echo 'a\\\nb'", "a\\\nb\n"),
+        ("print(\"a\\\nb\")", "a\\\nb\n"),
+    ] {
+        let output = mix_in(dir.path(), &["-c", source]);
+        assert_success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "source: {source:?}"
+        );
+    }
+    let script = dir.write("join.mix", "echo \"a\\\nb\"\nprint(\"next\")\n");
+    let output = mix_in(dir.path(), &["-c", &format!("source '{}'", script.display())]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\nnext\n");
+}
+
 /// Mix output piped into nothing was lost, with exit 0: the parser kept an
 /// empty command, and `sh -c ''` read nothing.
 #[test]

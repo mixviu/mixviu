@@ -1723,10 +1723,62 @@ fn flush_literal_word(tokens: &mut Vec<LiteralToken>, w: &mut WordAcc) {
     *w = WordAcc::new();
 }
 
+/// Drop each backslash at a line end, with the line end, unless it stands in
+/// single quotes. This comes before the line is split into words, as in a POSIX
+/// shell, so a name may go over two lines too. Most such line ends outside
+/// quotes are gone already (`mix::continuation`), but that scan reads quotes as
+/// Mix does, where `'C:\'` is still open. A `$(...)` is left as it is: the shell
+/// that runs it joins its lines.
+pub(crate) fn join_continued_lines(s: &str) -> Cow<'_, str> {
+    let bytes = s.as_bytes();
+    let mut joined = String::new();
+    let mut quote = None;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quote != Some(b'\'') => {
+                let line_end = match &bytes[i + 1..] {
+                    [b'\n', ..] => 1,
+                    [b'\r', b'\n', ..] => 2,
+                    _ => {
+                        i += 2;
+                        continue;
+                    }
+                };
+                joined.push_str(&s[start..i]);
+                i += 1 + line_end;
+                start = i;
+                continue;
+            }
+            b'$' if quote != Some(b'\'')
+                && bytes.get(i + 1) == Some(&b'(')
+                && bytes.get(i + 2) != Some(&b'(') =>
+            {
+                i = cmdsubst_span_end(bytes, i + 2);
+                continue;
+            }
+            c @ (b'\'' | b'"') => match quote {
+                None => quote = Some(c),
+                Some(open) if open == c => quote = None,
+                Some(_) => {}
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    if start == 0 {
+        return Cow::Borrowed(s);
+    }
+    joined.push_str(&s[start..]);
+    Cow::Owned(joined)
+}
+
 /// Phase 1: lex the literal command line into structural tokens, WITHOUT any
 /// resolver. Operators, fd prefixes, and `name=` prefixes are decided here from
 /// raw literal text only; variables become Var segments to be filled in phase 2.
 fn lex_literal(s: &str) -> Vec<LiteralToken> {
+    let s = join_continued_lines(s);
     let mut tokens: Vec<LiteralToken> = Vec::new();
     let mut w = WordAcc::new();
     let mut chars = s.chars().peekable();
@@ -3715,6 +3767,36 @@ mod redirect_tests {
             lex_literal("$(oops"),
             vec![word(vec![lit("$(oops", Raw)], false)]
         );
+    }
+
+    #[test]
+    fn a_backslash_at_a_line_end_joins_the_lines() {
+        for (source, joined) in [
+            ("echo \"a\\\nb\"", "echo \"ab\""),
+            ("echo \"a\\\r\nb\"", "echo \"ab\""),
+            ("echo \"a\\\n\\\nb\"", "echo \"ab\""),
+            ("echo \"é\\\né\"", "echo \"éé\""),
+            ("\\\necho", "echo"),
+            ("echo \"$HO\\\nME\"", "echo \"$HOME\""),
+            // Two backslashes are one plain backslash; a third one joins.
+            ("echo \"a\\\\\nb\"", "echo \"a\\\\\nb\""),
+            ("echo \"a\\\\\\\nb\"", "echo \"a\\\\b\""),
+            // Single quotes keep it, and a `'` inside double quotes is no quote.
+            ("echo 'a\\\nb'", "echo 'a\\\nb'"),
+            ("echo \"it's\\\nb\"", "echo \"it'sb\""),
+            ("echo 'C:\\' \\\nx", "echo 'C:\\' x"),
+            // The command in `$(...)` stays as it is.
+            (
+                "echo \"$(echo 'a\\\nb')\\\nc\"",
+                "echo \"$(echo 'a\\\nb')c\"",
+            ),
+            ("echo $(a\\\nb", "echo $(a\\\nb"),
+            ("echo \\", "echo \\"),
+            ("echo \\é", "echo \\é"),
+            ("", ""),
+        ] {
+            assert_eq!(join_continued_lines(source), joined, "source: {source:?}");
+        }
     }
 
     // --- lex_literal: the `$(...)` span scan is quote-aware ---

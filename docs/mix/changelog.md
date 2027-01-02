@@ -116,6 +116,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   line by line. In a script or `mix -c`, a loop or an `on` handler without its
   `end` is named with the line it was opened on.
 
+- In a shell command, a backslash at a line end inside double quotes joins the
+  lines, as in a POSIX shell. `echo "a\`, next line `b"`, printed the backslash
+  and two lines, and `"$HO\`, next line `ME"`, read `$HO`. Single quotes and
+  Mix strings keep the backslash and the line end.
+
 - An `on` handler typed at the prompt is read up to its `end` and refused,
   with the way to run it: the prompt never waits for messages, so it could not
   fire. Its lines used to run one by one as programs, and a handler behind a

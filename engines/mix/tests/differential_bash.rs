@@ -173,6 +173,20 @@ fn differential_fixed_cases() {
         "x{a,}",
         "{a,\"\"}",
         "x={a,b}",
+        // A backslash at a line end.
+        "\"a\\\nb\"",
+        "\"a \\\n  b\" c",
+        "\"a\\\n\\\nb\"",
+        "\"\\\n\"",
+        "\"a\\\\\nb\"",
+        "\"a\\\\\\\nb\"",
+        "\"it's\\\nb\"",
+        "\"a\\\n# b\"",
+        "'a\\\nb'",
+        "a\\\nb",
+        "'C:\\' \\\nx",
+        "\"$HO\\\nME\" \"${HO\\\nME}\" \"$\\\nHOME\" \"\\$\\\nHOME\"",
+        "\"$(printf '%s' 'a\\\nb' \"a\\\nb\" a\\\nb)\\\nc\"",
     ];
     for w in cases {
         let (b, m, line) = diff(w);

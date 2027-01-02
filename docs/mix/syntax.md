@@ -248,6 +248,15 @@ single/double-quoted strings and heredoc bodies are not continuation markers,
 so Windows-style strings such as `"C:\\path"` and command text passed through
 `run` or `sh` keep their existing shell-owned escaping.
 
+In a shell command, `\` at a line end joins the lines inside double quotes as
+well, as in a POSIX shell. Single quotes keep both characters:
+
+```text
+$ mix -c 'echo "one \
+two"'
+one two
+```
+
 ### Concat continuation: trailing `..`
 
 The concat operator also continues its expression when `..` ends a physical
