@@ -634,6 +634,114 @@ fn narrow_pages_and_ranges_cross_now_without_selecting_it() {
 }
 
 #[test]
+fn each_place_of_a_two_line_row_keeps_its_size_when_weak() {
+    struct Mail;
+    impl Rows for Mail {
+        fn len(&self) -> usize {
+            3
+        }
+        fn key(&self, row: usize) -> String {
+            row.to_string()
+        }
+        fn style(&self, row: usize) -> RowStyle {
+            RowStyle {
+                weak: row == 2,
+                ..Default::default()
+            }
+        }
+        fn cell(&self, row: usize, column: &str) -> Cell {
+            Cell::new(format!("{column} {row}")).weak(row == 1)
+        }
+    }
+    let mut h = Harness::builder()
+        .with_size(vec2(320., 220.))
+        .build_ui_state(
+            |ui, state: &mut TableState| {
+                let columns = columns();
+                DataTable::new("weak", &columns, state)
+                    .two_line(toolkit::datatable::TwoLine {
+                        left: "from",
+                        right: "date",
+                        below: "subject",
+                    })
+                    .pager(false)
+                    .show(ui, &Mail);
+            },
+            TableState::default(),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    let size = |text: String| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    for column in ["from", "date", "subject"] {
+        for row in [1, 2] {
+            assert_eq!(
+                size(format!("{column} {row}")),
+                size(format!("{column} 0")),
+                "{column} {row}"
+            );
+        }
+    }
+    assert_eq!(size("subject 0".into()), size("from 0".into()));
+}
+
+#[test]
+fn a_right_hand_text_wider_than_its_row_ends_in_an_ellipsis() {
+    struct Wide(&'static str);
+    impl Rows for Wide {
+        fn len(&self) -> usize {
+            1
+        }
+        fn key(&self, row: usize) -> String {
+            row.to_string()
+        }
+        fn cell(&self, _row: usize, column: &str) -> Cell {
+            Cell::new(if column == "date" { self.0 } else { "x" })
+        }
+    }
+    let long = "Waiting for the other side to confirm the new address of the server";
+    for (text, cut) in [("14:05", false), (long, true)] {
+        let mut h = Harness::builder()
+            .with_size(vec2(320., 220.))
+            .build_ui_state(
+                |ui, state: &mut TableState| {
+                    let columns = columns();
+                    DataTable::new("wide", &columns, state)
+                        .two_line(toolkit::datatable::TwoLine {
+                            left: "from",
+                            right: "date",
+                            below: "subject",
+                        })
+                        .pager(false)
+                        .show(ui, &Wide(text));
+                },
+                TableState::default(),
+            );
+        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+        h.run();
+        let elided = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.elided),
+                _ => None,
+            });
+        assert_eq!(elided, Some(cut), "{text}");
+    }
+}
+
+#[test]
 fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
     let mut h = Harness::builder()
         .with_size(vec2(720.0, 360.0))
@@ -678,6 +786,33 @@ fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
         .click_modifiers(egui::Modifiers::SHIFT);
     h.run();
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
+}
+
+#[test]
+fn the_ring_marks_the_cursor_only_where_the_fill_does_not() {
+    let rings = |h: &Harness<'static, Sample>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r)
+                    if r.stroke.width > 0. && r.fill == egui::Color32::TRANSPARENT)
+            })
+            .count()
+    };
+    let mut sample = Sample::new(6);
+    sample.mode = SelectionMode::Multi;
+    let mut h = light(sample);
+    let none = rings(&h);
+    h.get_by_label_contains("Lunch on Friday").click();
+    h.run();
+    assert_eq!(h.state().state.selection.len(), 1);
+    assert_eq!(rings(&h), none, "one chosen row has its fill");
+    h.get_by_label_contains("Minutes")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().state.selection.len(), 3);
+    assert_eq!(rings(&h), none + 1, "the cursor among three chosen rows");
 }
 
 fn snapshot_sample() -> Sample {
