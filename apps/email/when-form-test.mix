@@ -1,5 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- The widget host's own file functions would win over those below, so run in plain Mix.
+if args()[0]!="when-form-fixture" then
+  $mix=env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix")
+  $child=run_argv([$mix,script_path(),"when-form-fixture"])
+  if not $child.ok then raise("TEST",$child.stderr) end
+  print_raw($child.stdout)
+  return
+end
 -- lint: ignore MIX-W2401
 include "scene-test-fixture.mix"
 include "compose-identities.mix"
