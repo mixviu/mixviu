@@ -571,26 +571,29 @@ async fn a_cancelled_date_says_so() -> Result<()> {
     let g = Guest::new(series.clone()).await?;
     let id = g.answer("yes").await?;
     let accepted = davproto::ical::invitation::prepare(&series, Some((PRIMARY, Answer::Yes)))?;
-    g.upload(&accepted.replace(
+    let one = accepted.replace(
         "END:VEVENT\r\nEND:VCALENDAR",
         "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:lunch\r\nDTSTAMP:20260101T000000Z\r\n\
          RECURRENCE-ID:20990102T100000Z\r\nDTSTART:20990102T100000Z\r\n\
          STATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR",
-    ))
-    .await?;
-    let counts = g.counts()?;
-    let result = g
-        .call(json!({"update":{(id.as_str()):{"answer":"no","occurrence":SECOND}}}))
-        .await?;
-    let refused = &result["notUpdated"][&id];
-    assert_eq!(refused["properties"], json!(["answer"]), "{result}");
-    assert!(
-        refused["description"]
-            .as_str()
-            .unwrap()
-            .contains("cancelled")
     );
-    assert_eq!(g.counts()?, counts);
+    let all = accepted.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    for doc in [one, all] {
+        g.upload(&doc).await?;
+        let counts = g.counts()?;
+        let result = g
+            .call(json!({"update":{(id.as_str()):{"answer":"no","occurrence":SECOND}}}))
+            .await?;
+        let refused = &result["notUpdated"][&id];
+        assert_eq!(refused["properties"], json!(["answer"]), "{result}");
+        assert!(
+            refused["description"]
+                .as_str()
+                .unwrap()
+                .contains("cancelled")
+        );
+        assert_eq!(g.counts()?, counts);
+    }
     Ok(())
 }
 
