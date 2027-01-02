@@ -17,15 +17,33 @@ fn toggle_text_light($s,$t,$call=nil)
 end
 fn ui_action($s,$id,$origin)
   try
-    return do_action($s,$id,{},nil,nil,nil,$origin).state
+    return do_action(clear_conflict($s),$id,{},nil,nil,nil,$origin).state
   catch $message,$error
     if $error.code!="CONFLICT" then raise($error.code,$message) end
-    $s.status="Failed: "..$message
-    $s.mail_conflict_document=$error.details?.mail_document
-    $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
-    if $id=="view.text_light" then $s.status_failure="light-apply" end
-    return $s
+    return failed($s,$id,$message,$error)
   end
+end
+-- The editor's own menu names the document it was opened on, which need not be in front.
+fn context_action($s,$command,$document)
+  $target=require("bus.mix").tab_index($s,{tab:to_number($document)})
+  if $target<0 then return $s end
+  return do_action(clear_conflict($s),$command,{},nil,$target,nil,"menu").state
+end
+-- Say in the status line why an action did nothing. $driven: a program picked it.
+fn failed($s,$id,$message,$error,$driven=false)
+  $s.status="Failed: "..$message
+  $s.mail_conflict_document=$error.details?.mail_document
+  $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" elif $driven then "driven_conflict" else "action_conflict" end
+  if $id=="view.text_light" and $s.status_failure!="dialog_busy" then $s.status_failure="light-apply" end
+  return $s
+end
+-- The next action takes that line away, but a program's pick only the line of
+-- another program's. Other words in the line stay.
+fn clear_conflict($s,$driven=false)
+  if $s.status_failure!="driven_conflict" and ($driven or $s.status_failure!="action_conflict") then return $s end
+  if starts_with($s.status ?? "","Failed: ") then $s.status="" end
+  $s.status_failure=nil
+  return $s
 end
 -- Commands a held key runs again and again. Any other runs once for each press:
 -- a held Ctrl+N would open a tab for every repeat, and Ctrl+W close one.
@@ -45,7 +63,7 @@ fn action_rows($s)
   $rows=$s.actions
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else nil end
   $live=$has and $t.phase=="live"
-  $modal=$s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
+  $modal=$s.exit_dialog or $s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
   for $i=0 to len($rows)-1
     $id=$rows[$i].id
     $rows[$i].enabled=$live
@@ -106,7 +124,9 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="file.open" then
     if $a.paths==nil then $s=$chooser.request($s,"open",$t,$a,$who,$call);$kind="chooser"
     else for $path in $a.paths $s=$ced_core.operation($s,"open",{path:$path}) end end
-  elif $id=="file.exit" then $s=$ced_core.begin_exit($s)
+  elif $id=="file.exit" then
+    $ced_dialogs.require_available($s)
+    $s=$ced_core.begin_exit($s)
   elif $id=="file.save_all" then
     for $tab in $s.tabs
       if $s.mail[$tab.document]!=nil then $out=$ced_mail.mail_action($s,"file.save",{},$tab.document);$s=$out.state
