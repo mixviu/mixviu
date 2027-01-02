@@ -364,7 +364,8 @@ pub(crate) fn held_blobs(db: &Db) -> Result<std::collections::HashSet<BlobHash>>
     hashes
         .iter()
         .map(|hash| {
-            mds::blob::from_hex(hash).ok_or_else(|| anyhow::anyhow!("a queued mail has a broken hash"))
+            mds::blob::from_hex(hash)
+                .ok_or_else(|| anyhow::anyhow!("a queued mail has a broken hash"))
         })
         .collect()
 }
