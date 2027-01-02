@@ -200,7 +200,22 @@ MANUAL SECTIONS
 
 `mix what NAME` also falls through to this search when `NAME` is not an exact
 builtin or keyword, so a near-miss surfaces the candidates instead of printing
-`unknown` (v0.80.0).
+`unknown` (v0.80.0). It leaves out matches inside a longer word, such as `pty`
+in "empty", and says how many; `mix apropos` lists those too, last.
+
+For the name of a function in another language it says what Mix calls it, as an
+error in a script does. So it does for a Mix name spelled another way, such as
+`startsWith`:
+
+```mix
+mix what os.listdir
+```
+
+```text
+'os.listdir' is not a name in Mix: did you mean 'ls'? (names, without the directory)
+
+  ls  (io)  — List directory entries
+```
 
 `mix keywords` is the canonical reserved-word list — the names you cannot use
 as function or variable *names* (`function step(...)` is an error). Since 0.21

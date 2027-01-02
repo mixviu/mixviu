@@ -4,6 +4,13 @@
 
 ### Runtime behaviour
 
+- `mix what` gives the answer that an unknown function gets in a script:
+  `list_dir` leads to `ls`, `trim_end` to `rtrim`. Both know 46 more names from
+  other languages, and take a name in another spelling, such as `readDir` or
+  `sortBy`. `mix what` leaves out matches inside a longer word, so `mix what
+  pty` no longer lists every builtin with "empty" in its text; `mix apropos`
+  still lists all of them, last.
+
 - A Bus message named like an event of the process itself (`timer.tick`,
   `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
   of `proc.*`) no longer runs that event's handler. Any client could start a
