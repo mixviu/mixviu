@@ -518,6 +518,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_broken_hash_in_the_queue_stops_the_collection() {
+        let fx = fixture().await;
+        let db = fx.worker.db();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO smtp_queue(from_addr,to_addrs,blob_hash) VALUES('a','[]','broken')",
+                [],
+            )
+            .unwrap();
+        assert!(crate::smtp::queue::held_blobs(db).is_err());
+    }
+
+    #[tokio::test]
     async fn account_not_in_armed_allowlist_is_skipped() {
         // THE per-account gate: a window armed for real (days>0,
         // dry_run:false) must NOT touch an account that isn't opted in —

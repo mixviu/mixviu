@@ -121,6 +121,16 @@ pub fn list_blob_rows(
     Ok(out)
 }
 
+/// Move `last_seen` of an unreferenced blob forward, always by at least one.
+pub(crate) fn touch_unused(conn: &Connection, hash: &BlobHash) -> Result<()> {
+    conn.execute(
+        "UPDATE blob SET last_seen = MAX(last_seen + 1, ?2) WHERE hash = ?1 AND refcount = 0",
+        params![blob::hex(hash), now_ms()],
+    )
+    .map_err(|e| map_sql_err("touch unused blob", e))?;
+    Ok(())
+}
+
 /// Inside an open per-set transaction (with `blobs_db` attached),
 /// record a new `(set, item, blob)` reference and bump the blob's
 /// refcount. The `blob` row is upserted; only `last_seen` updates on

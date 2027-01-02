@@ -121,6 +121,8 @@ pub trait Mds: Send + Sync {
     fn container_status(&self, set: &SetId, id: &ContainerId) -> Result<ContainerStatus>;
 
     // ---- Blob-level ----
+    /// Store `bytes`. A blob that a running [`Mds::gc`] found unused is safe
+    /// again from here on, for as long as the quiescence wait.
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash>;
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>>;
     fn blob_size(&self, hash: &BlobHash) -> Result<u64>;
@@ -513,6 +515,18 @@ impl SqliteCasMds {
             return Ok(Arc::clone(c));
         }
         Err(Error::SetNotFound(set.0.to_string()))
+    }
+
+    /// Move `last_seen` of a blob that waits for collection, so that pass 2
+    /// skips it. Says whether there was such a blob.
+    fn mark_wanted(&self, hash: &BlobHash) -> Result<bool> {
+        let unused = |row: Option<crate::blob_index::BlobRow>| row.is_some_and(|r| r.refcount == 0);
+        if !unused(crate::blob_index::blob_row(&self.blobs.lock(), hash)?) {
+            return Ok(false);
+        }
+        let _write_guard = self.lock_write_gate()?;
+        crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
+        Ok(true)
     }
 
     /// Join the fair in-process writer queue, bounded by the same
@@ -1526,7 +1540,12 @@ impl Mds for SqliteCasMds {
 
     // ---- Blob CAS (Phase 1b) ----
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash> {
-        blob::put(&self.blobs_root(), bytes)
+        let hash = blob::put(&self.blobs_root(), bytes)?;
+        // A sweep that came before the mark has taken the file and its row.
+        if self.mark_wanted(&hash)? && !self.blob_exists(&hash)? {
+            return blob::put(&self.blobs_root(), bytes);
+        }
+        Ok(hash)
     }
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>> {
         blob::get(&self.blobs_root(), hash)

@@ -361,10 +361,12 @@ pub(crate) fn held_blobs(db: &Db) -> Result<std::collections::HashSet<BlobHash>>
     let hashes = query
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(hashes
+    hashes
         .iter()
-        .filter_map(|hash| mds::blob::from_hex(hash))
-        .collect())
+        .map(|hash| {
+            mds::blob::from_hex(hash).ok_or_else(|| anyhow::anyhow!("a queued mail has a broken hash"))
+        })
+        .collect()
 }
 
 pub(crate) fn enqueue_entry(

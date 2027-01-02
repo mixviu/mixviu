@@ -239,14 +239,74 @@ fn gc_skips_blob_re_referenced_during_quiescence() {
     assert_eq!(refcount(&bdb, &blob), Some(1));
 }
 
+/// A blob whose only item is gone: unused, and with a row in the index.
+fn unused_blob(d: &TempDir, mds: &SqliteCasMds, bytes: &[u8]) -> BlobHash {
+    let s = fresh_set();
+    mds.create_set(&s).unwrap();
+    let inbox = mds.create_container(&s, None, "INBOX", attrs()).unwrap();
+    let blob = mds.put_blob(bytes).unwrap();
+    let member = Membership {
+        container: inbox,
+        flags: flags(),
+        added_at: 1,
+    };
+    mds.add_item(&s, &blob, &[member]).unwrap();
+    let item = blobs_db(d.path())
+        .query_row(
+            "SELECT item_id FROM blob_ref WHERE hash = ?1",
+            params![hex(&blob)],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|s| mds::ItemId(uuid::Uuid::parse_str(&s).unwrap()))
+        .unwrap();
+    mds.remove_membership(&s, &item, &inbox).unwrap();
+    assert_eq!(refcount(&blobs_db(d.path()), &blob), Some(0));
+    blob
+}
+
+#[test]
+fn gc_leaves_a_blob_that_is_stored_again_during_the_sweep() {
+    let (d, mds) = open();
+    let blob = unused_blob(&d, &mds, b"stored again");
+    // `held` runs after the wait, just before pass 2: the latest moment.
+    let report = mds
+        .gc_keeping(false, &|| {
+            mds.put_blob(b"stored again")?;
+            Ok(Default::default())
+        })
+        .unwrap();
+    assert_eq!(report.skipped_re_touched, 1, "{report:?}");
+    assert_eq!(mds.get_blob(&blob).unwrap(), b"stored again");
+
+    // Nobody came back for it, so the next sweep takes it. Stored after
+    // that, it is there again.
+    assert_eq!(mds.gc(false).unwrap().blobs_deleted, 1);
+    assert!(mds.get_blob(&blob).is_err());
+    mds.put_blob(b"stored again").unwrap();
+    assert!(mds.get_blob(&blob).is_ok());
+}
+
+#[test]
+fn gc_keeps_held_blobs_and_stops_when_it_cannot_ask() {
+    let (d, mds) = open();
+    let held = unused_blob(&d, &mds, b"held");
+    let free = unused_blob(&d, &mds, b"free");
+    assert!(
+        mds.gc_keeping(false, &|| Err(mds::Error::Other("no answer".into())))
+            .is_err()
+    );
+    assert!(mds.get_blob(&free).is_ok());
+
+    let report = mds.gc_keeping(false, &|| Ok([held].into())).unwrap();
+    assert_eq!((report.skipped_held, report.blobs_deleted), (1, 1));
+    assert!(mds.get_blob(&held).is_ok());
+    assert!(mds.get_blob(&free).is_err());
+}
+
 #[test]
 fn gc_skips_blob_re_touched_during_quiescence() {
     // Pass 1 captures a `last_seen=L0` candidate; during quiescence
-    // a redundant `put_blob` bumps `last_seen` (the upsert in
-    // `add_blob_ref_in_tx` updates last_seen on conflict — but the
-    // simpler way to bump last_seen without raising refcount is to
-    // touch it directly). Pass 2 observes last_seen advanced and
-    // skips.
+    // another process moves `last_seen`. Pass 2 sees that and skips.
     let (d, mds) = open();
     let s = fresh_set();
     mds.create_set(&s).unwrap();
