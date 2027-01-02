@@ -764,25 +764,13 @@ pub enum Key {
     Enter,
     Backspace,
     Tab,
-    Up,
-    Down,
-    Left,
-    Right,
     Interrupt,
     Eof,
     Escape,
-    Home,
-    End,
-    Delete,
-    PageUp,
-    PageDown,
     Control(char),
-    /// A cursor key with xterm modifiers: CSI 1 ; `modifier` `code`, e.g.
-    /// Alt+Left is `code` b'D' with `modifier` 3.
-    Modified {
-        code: u8,
-        modifier: u8,
-    },
+    /// A key with a name and a sequence: `tty` has the one table, which
+    /// `mix edit` reads by.
+    Named(tty::Named, tty::Mods),
 }
 pub fn encode(key: Key) -> Vec<u8> {
     match key {
@@ -791,28 +779,15 @@ pub fn encode(key: Key) -> Vec<u8> {
         Key::Enter => vec![b'\r'],
         Key::Backspace => vec![127],
         Key::Tab => vec![b'\t'],
-        Key::Up => b"\x1b[A".to_vec(),
-        Key::Down => b"\x1b[B".to_vec(),
-        Key::Right => b"\x1b[C".to_vec(),
-        Key::Left => b"\x1b[D".to_vec(),
         Key::Interrupt => vec![3],
         Key::Eof => vec![4],
         Key::Escape => vec![27],
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
+        Key::Named(key, mods) => tty::keys::encode(key, mods).unwrap_or_default(),
         Key::Control(c) if c.is_ascii_alphabetic() => vec![c.to_ascii_lowercase() as u8 - b'a' + 1],
         // The conventional control punctuation: Ctrl+@ and Ctrl+Space NUL,
         // Ctrl+[ ESC, Ctrl+\ FS, Ctrl+] GS, Ctrl+^ RS, Ctrl+_ US.
         Key::Control(c @ ('@' | '[' | '\\' | ']' | '^' | '_')) => vec![c as u8 & 0x1f],
         Key::Control(' ') => vec![0],
-        Key::Modified { code, modifier } => {
-            let mut bytes = format!("\x1b[1;{modifier}").into_bytes();
-            bytes.push(code);
-            bytes
-        }
         Key::Control(_) => Vec::new(),
     }
 }
@@ -3350,18 +3325,17 @@ mod tests {
             encode_text("a\n\t\u{3}\u{4}\u{7f}").unwrap(),
             [97, 13, 9, 3, 4, 127]
         );
-        assert_eq!(encode(Key::Up), b"\x1b[A");
+        let up = Key::Named(tty::Named::Up, tty::Mods::NONE);
+        assert_eq!(encode(up), b"\x1b[A");
         assert!(encode_text("aé").is_err());
     }
     #[test]
     fn basic_shell_encodings() {
         for (key, bytes) in [
             (Key::Escape, &b"\x1b"[..]),
-            (Key::Home, &b"\x1b[H"[..]),
-            (Key::End, &b"\x1b[F"[..]),
-            (Key::Delete, &b"\x1b[3~"[..]),
-            (Key::PageUp, &b"\x1b[5~"[..]),
-            (Key::PageDown, &b"\x1b[6~"[..]),
+            (Key::Enter, &b"\r"[..]),
+            (Key::Backspace, &b"\x7f"[..]),
+            (Key::Tab, &b"\t"[..]),
         ] {
             assert_eq!(encode(key), bytes);
         }

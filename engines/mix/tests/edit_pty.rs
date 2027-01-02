@@ -221,6 +221,24 @@ fn keys_typed_ahead_do_not_answer_a_question() {
     assert_eq!(body(&t.file("f")), "Xone\ntwo\n");
 }
 
+/// Nor does the rest of a paste that began before the question.
+#[test]
+fn a_paste_around_a_question_does_not_answer_it() {
+    let mut t = Terminal::new(true);
+    t.until("line 1/3");
+    fs::write(t.file("f"), "theirs\n").unwrap();
+    t.send("X\x18\x1b[200~");
+    t.until("[y/N]");
+    std::thread::sleep(Duration::from_millis(200));
+    t.send("yes\x1b[201~");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(body(&t.file("f")), "theirs\n");
+    t.send("y");
+    t.until(LEAVE);
+    assert_eq!(t.wait(), 0);
+    assert_eq!(body(&t.file("f")), "Xone\ntwo\n");
+}
+
 #[test]
 fn an_interrupt_from_outside_keeps_the_text() {
     let mut t = Terminal::new(true);
