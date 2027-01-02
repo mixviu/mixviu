@@ -249,7 +249,11 @@ fn row_menu(bar: &Bar) {
     let mut state = bar.program.state.lock().unwrap();
     let (_, content) = state.content("test", &bar.program.edge).unwrap();
     let tree = &content.tree;
-    let node = if bar.program.edge == "top" { "apps_btn" } else { "search" };
+    let node = if bar.program.edge == "top" {
+        "apps_btn"
+    } else {
+        "search"
+    };
     let mut route = view::Route::new(tree, node, &tree.nodes[node]);
     route.item = Some(json!({"id":42}));
     let leaf = |id, label, enabled| Entry::Row(Row::command(id, label, None, enabled));
@@ -288,13 +292,15 @@ pub(crate) fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::C
 }
 
 fn keys(keys: &[egui::Key]) -> Vec<egui::Event> {
-    keys.iter().map(|&key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }).collect()
+    keys.iter()
+        .map(|&key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+        .collect()
 }
 
 #[test]
@@ -344,7 +350,11 @@ fn row_menu_keeps_keys_out_of_search_then_leaves_the_page_its_keyboard() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1, "last");
     let calls = page.draw(vec![egui::Event::Text("x".into())]);
-    assert!(calls.iter().any(|(_, cmd, body)| cmd == "filter" && body["value"] == "x"));
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cmd, body)| cmd == "filter" && body["value"] == "x")
+    );
 }
 
 #[test]
@@ -353,7 +363,10 @@ fn row_menu_paths_and_serial_belong_to_one_opening() {
     let drive = |args| window_menu::drive(&bar.program.state, "comp", &args, "local:agent");
     row_menu(&bar);
     let (list, _) = drive(json!({"op":"list"})).unwrap();
-    assert_eq!(list["target"], json!({"scene":"topbar","node":"apps_btn","item":{"id":42},"kind":"context","output":"o_test"}));
+    assert_eq!(
+        list["target"],
+        json!({"scene":"topbar","node":"apps_btn","item":{"id":42},"kind":"context","output":"o_test"})
+    );
     assert_eq!(list["menus"][0]["rows"][1]["label"], "More");
     let serial = &list["serial"];
     let mut paint = menu_painter(&bar);
@@ -381,19 +394,53 @@ async fn row_menu_bus_pick_has_a_driver_and_no_autofocus() {
     use idle_bus::{Service, native, ready};
     let broker = test_broker::Broker::start();
     let _settings = Service::start(&broker, "settingsd").await;
-    let _comp = Service::start(&broker, "comp").await;
+    let comp = Service::start(&broker, "comp").await;
     let (_citizen, mut requests, citizen_task) = native(&broker, "scene-topbar").await;
     let (agent, _incoming, agent_task) = native(&broker, "agent").await;
     let (client, incoming, forward) = native(&broker, "shell").await;
     let mut bar = Bar::new(PanelInput::Pin);
+    let outputs = bar.program.state.lock().unwrap().outputs.clone();
+    comp.responses
+        .lock()
+        .unwrap()
+        .insert("comp.props.get".into(), outputs);
     let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
     let worker = tokio::spawn(worker_connected(
-        client, "shell".into(), "comp".into(), bar.program.state.clone(), recv, incoming,
+        client,
+        "shell".into(),
+        "comp".into(),
+        bar.program.state.clone(),
+        recv,
+        incoming,
     ));
     row_menu(&bar);
     note_edge_event(&bar, "scene-topbar", "click", "top");
-    let list = agent.call("shell", "shell.ui.menu", json!({"op":"list"})).await.unwrap();
-    agent.call("shell", "shell.ui.menu", json!({"op":"pick","serial":list["serial"],"path":["More","Choose"]})).await.unwrap();
+    let list = agent
+        .call("shell", "shell.ui.menu", json!({"op":"list"}))
+        .await
+        .unwrap();
+    row_menu(&bar);
+    let stale = json!({"op":"pick","serial":list["serial"],"path":["Last"]}).to_string();
+    let (rc, reply, _) = agent
+        .call_with_headers_raw("shell", "shell.ui.menu", &BTreeMap::new(), &stale)
+        .await
+        .unwrap();
+    let refusal: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(rc, 10);
+    assert_eq!(refusal["error_code"], "MENU_REFUSED");
+    assert_eq!(refusal["reason"], "STALE");
+    let list = agent
+        .call("shell", "shell.ui.menu", json!({"op":"list"}))
+        .await
+        .unwrap();
+    agent
+        .call(
+            "shell",
+            "shell.ui.menu",
+            json!({"op":"pick","serial":list["serial"],"path":["More","Choose"]}),
+        )
+        .await
+        .unwrap();
     let request = ready("scene pick", requests.recv()).await.unwrap();
     assert_eq!(request.command, "choose");
     let body: Value = serde_json::from_str(&request.body).unwrap();

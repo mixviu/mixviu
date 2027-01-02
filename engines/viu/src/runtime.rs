@@ -1816,11 +1816,7 @@ impl LayerProgram for Program {
                 ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let close = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .escape_edge(&output, &self.edge);
+                let close = self.state.lock().unwrap().escape_edge(&output, &self.edge);
                 if let Some(scene) = close {
                     let (command, mut body) = popup_close(&scene);
                     if let Some(serial) = toolkit::layer::escape_serial(ui.ctx()) {

@@ -1411,6 +1411,20 @@ fn edits_text(event: &egui::Event) -> bool {
     }
 }
 
+/// Keyboard and text input that a menu must take before a focused field.
+pub fn keyboard_event(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::Cut
+            | egui::Event::Copy
+            | egui::Event::Ime(_)
+    )
+}
+
 /// The results are built from the query before this frame's typing reaches
 /// it, so a navigation key after typing in the same frame would act on the
 /// old results: take it, and the keyboard events after it, out of this
@@ -1435,20 +1449,8 @@ fn defer_after_typing(ui: &mut Ui) -> Vec<egui::Event> {
             false
         });
         let Some(at) = cut else { return Vec::new() };
-        let keyboard = |event: &egui::Event| {
-            matches!(
-                event,
-                egui::Event::Key { .. }
-                    | egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::PasteImage(_)
-                    | egui::Event::Cut
-                    | egui::Event::Copy
-                    | egui::Event::Ime(_)
-            )
-        };
         let tail = i.events.split_off(at);
-        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard);
+        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard_event);
         i.events.extend(kept);
         deferred
     })
@@ -2035,7 +2037,12 @@ fn render_picked(
                 else {
                     return true;
                 };
-                if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End) {
+                if typing
+                    && matches!(
+                        key,
+                        Key::Space | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End
+                    )
+                {
                     return true;
                 }
                 let nav = if narrow && *key == Key::Backspace && !typing {
@@ -3804,19 +3811,47 @@ mod tests {
         let ctx = Context::default();
         let menu = &menus()[0];
         let draw = |opening, keys: &[Key]| {
-            let events = keys.iter().map(|&key| egui::Event::Key {
-                key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
-            }).collect();
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                context_at(ui, menu, Pos2::ZERO, opening);
-            }).drop_without_applying_deltas();
+            let events = keys
+                .iter()
+                .map(|&key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    context_at(ui, menu, Pos2::ZERO, opening);
+                },
+            )
+            .drop_without_applying_deltas();
             current(&ctx)
         };
         assert_eq!(draw(true, &[]).unwrap().path, [None]);
-        assert_eq!(draw(false, &[Key::End]).unwrap().path, [Some("close".into())]);
-        assert_eq!(draw(false, &[Key::Home]).unwrap().path, [Some("new".into())]);
-        assert_eq!(draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight]).unwrap().depth, 1);
-        assert_eq!(draw(false, &[Key::Escape]).unwrap().path, [Some("recent".into())]);
+        assert_eq!(
+            draw(false, &[Key::End]).unwrap().path,
+            [Some("close".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::Home]).unwrap().path,
+            [Some("new".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight])
+                .unwrap()
+                .depth,
+            1
+        );
+        assert_eq!(
+            draw(false, &[Key::Escape]).unwrap().path,
+            [Some("recent".into())]
+        );
         assert!(draw(false, &[Key::Escape]).is_none());
     }
 

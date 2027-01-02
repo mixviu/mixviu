@@ -508,18 +508,6 @@ pub(super) struct SceneKeys {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-fn keyboard_event(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Key { .. }
-            | egui::Event::Text(_)
-            | egui::Event::Paste(_)
-            | egui::Event::Copy
-            | egui::Event::Cut
-            | egui::Event::Ime(_)
-    )
-}
-
 impl egui::Plugin for SceneKeys {
     fn debug_name(&self) -> &'static str {
         "panel scene menu keys"
@@ -535,15 +523,22 @@ impl egui::Plugin for SceneKeys {
         let mut keys = popup.keys.lock().unwrap();
         let before = keys.len();
         input.events.retain(|event| {
-            if !keyboard_event(event) {
+            if !menu::keyboard_event(event) {
                 return true;
             }
-            if human && matches!(event, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)) {
+            if human
+                && matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                )
+            {
                 keys.push(event.clone());
             }
             false
         });
-        if keys.len() != before && let Some(wake) = &self.wake {
+        if keys.len() != before
+            && let Some(wake) = &self.wake
+        {
             wake();
         }
     }
@@ -748,7 +743,7 @@ impl LayerProgram for Program {
             // This layer has no keyboard. Only use the opener's events,
             // after any pending Bus expansion has reached the widget.
             ui.input_mut(|input| {
-                input.events.retain(|event| !keyboard_event(event));
+                input.events.retain(|event| !menu::keyboard_event(event));
                 if path.is_none() {
                     input.events.append(&mut popup.keys.lock().unwrap());
                 }
@@ -884,7 +879,10 @@ pub(super) fn start(
 }
 
 #[cfg(test)]
-pub(super) fn test_program(state: Shared, send: tokio::sync::mpsc::UnboundedSender<Outgoing>) -> impl LayerProgram {
+pub(super) fn test_program(
+    state: Shared,
+    send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
+) -> impl LayerProgram {
     Program {
         state,
         comp: "comp".into(),
