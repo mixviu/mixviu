@@ -1097,7 +1097,7 @@ pub(super) fn test_program(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1538,7 +1538,7 @@ mod tests {
         }
     }
 
-    fn painted_rows<const N: usize>(
+    pub(in crate::runtime) fn painted_rows<const N: usize>(
         program: &mut impl LayerProgram,
         ctx: &egui::Context,
         info: &SurfaceInfo,

@@ -238,6 +238,41 @@ fn right_and_left_move_between_menus_and_submenus() {
 }
 
 #[test]
+fn foreign_hover_cannot_choose_an_app_command() {
+    for key in [Key::Enter, Key::Space] {
+        let mut h = window();
+        open_file(&mut h);
+        press(&mut h, Key::Home);
+        let open = h.get_by_label("Open…").rect().center();
+        let ctx = h.ctx.clone();
+        let other = |value| {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit-other-seat-input"), value));
+        };
+        other(true);
+        h.hover_at(open);
+        h.run();
+        other(false);
+        press(&mut h, key);
+        assert_eq!(h.state().ran, ["file.new"]);
+    }
+}
+
+#[test]
+fn foreign_hover_without_seat_information_cannot_authorise_return() {
+    let mut h = window();
+    open_file(&mut h);
+    h.hover_at(h.get_by_label("Open…").rect().center());
+    h.run();
+    assert_eq!(path(&h), labels("File", &[Some("Open…")]));
+    press(&mut h, Key::Enter);
+    assert!(h.state().ran.is_empty());
+    h.event(Event::Text("n".into()));
+    h.run();
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ran, ["file.new"]);
+}
+
+#[test]
 fn enter_runs_the_highlighted_command_and_escape_closes() {
     let mut h = window();
     open_file(&mut h);
