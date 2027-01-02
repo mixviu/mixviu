@@ -95,6 +95,11 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
       end
     end
   end
+  -- editd has never seen a copy that is kept aside, so its own check lets the
+  -- tab go, and a save would store the service's text.
+  if $id=="file.close" and $has and $t.detached_copy==true and not ($a.force ?? false) then
+    raise("CONFLICT","Your copy of "..basename($t.path ?? "untitled-"..$t.document).." is kept aside. Choose Keep Mine or Take the Service's, then close"..if $who!=nil then " (force: true closes without it)" else "" end)
+  end
   if contains(["file.send","mail.headers"],$id) and (not $has or $s.mail[$t.document]==nil) then raise("INVALID_ARGUMENT","Not a mail document") end
   if $has and $s.mail[$t.document]!=nil and (contains(["file.save","file.send","mail.headers"],$id) or ($id=="file.save_as" and $a.path!=nil) or ($id=="file.close" and ($a.save ?? false))) then
     $out=$ced_mail.mail_action($s,$id,$a,$t.document,$call)

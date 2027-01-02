@@ -59,4 +59,22 @@ $s.placeholder=nil
 check($ui.tab_items($s)[0].closable==nil,"An ordinary only tab keeps its close cross")
 $s.tabs=[tab("0"),tab("1","/tmp/a.txt")];$s.placeholder="0"
 check(not any($ui.tab_items($s),fn($i)=$i.closable==false),"With a second tab open both keep their close cross")
+-- A copy that only Ced still has keeps its tab open until somebody chooses.
+fn close_error($s,$args,$who=nil)
+  try
+    $actions.do_action($s,"file.close",$args,$who)
+  catch $message,$error
+    return {code:$error.code,message:$message}
+  end
+  return {code:nil,message:""}
+end
+$kept=merge($s,{active:1,tabs:[tab("0"),merge(tab("1"),{detached_copy:true})],placeholder:nil,queue:[]})
+$shown=$actions.ui_action($kept,"file.close","ui")
+check(len($shown.queue)==0 and contains($shown.status,"untitled-1 is kept aside") and contains($shown.status,"Keep Mine") and not contains($shown.status,"force"),"Ctrl+W keeps the tab and tells the person what to choose")
+check(close_error($kept,{save:true}).code=="CONFLICT","Save and close would store the service's text")
+$program=close_error($kept,{},"local:agent")
+check($program.code=="CONFLICT" and contains($program.message,"force: true"),"A program hears how to close without the copy")
+-- Past the check the close needs the running window, which this script has not.
+check(not contains(close_error($kept,{force:true}).message,"kept aside"),"Discard still closes")
+check(not contains(close_error(merge($kept,{active:0}),{}).message,"kept aside"),"Another tab closes as before")
 print("Ced tab action and session contracts PASS")

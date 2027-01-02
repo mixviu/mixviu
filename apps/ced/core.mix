@@ -338,7 +338,10 @@ fn operation($s,$op,$a)
   elif $op=="close" then
     if lone_placeholder($s) and $session.pristine(viu_document("state",$t.document,{})) then return $s end
     return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true}))
-  elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
+  elif contains(["keep-mine","take-theirs"],$op) then
+    $v=viu_document($op,$t.document,{})
+    -- The line of a refused close asked for this choice.
+    if $s.status_failure=="action_conflict" then $s.status="";$s.status_failure=nil end
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
     $v=viu_document("command",$t.document,{name:$op,path:$a.path,force:$a.force ?? false})
     if $v.op_id!=nil then $s.last_op=$v.op_id end
