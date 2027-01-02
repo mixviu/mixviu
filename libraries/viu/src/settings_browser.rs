@@ -1800,8 +1800,13 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, look: &Look
         );
     }
 }
+/// The height of a [`standard_button`].
+fn standard_button_height(ui: &Ui, look: &Look) -> f32 {
+    f32::from(look.density.settings_heights().button).max(text_height(ui, look.sizes.text_title))
+}
+
 fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
-    let height = f32::from(look.density.settings_heights().button);
+    let height = standard_button_height(ui, look);
     // The fill (and hence the ink) is known only after hover testing.
     let colour = if look.ink.is_some() {
         Color32::PLACEHOLDER
@@ -3594,9 +3599,10 @@ fn append_list(
                 let (rect, _) = ui.allocate_exact_size(
                     vec2(
                         ui.available_width(),
+                        // A row out of view has no button, and is as high.
                         look.sizes
                             .settings_child_height
-                            .max(text_height(ui, look.sizes.text_title)),
+                            .max(standard_button_height(ui, look)),
                     ),
                     Sense::hover(),
                 );
@@ -5428,6 +5434,60 @@ mod search_input_tests {
                 );
             }
         });
+    }
+
+    /// The list would jump while it scrolls if a row grew as it came into view.
+    #[test]
+    fn an_add_list_is_as_high_out_of_view() {
+        let choices: Vec<_> = (0..6)
+            .map(|i| json!({"value": [i.to_string(), ""], "label": format!("Layout {i}")}))
+            .collect();
+        let row = json!({"id":"layouts","value":[],"choices":choices,"primary_count":6,
+            "add_label":"Add","added_label":"Added","search_hint":"Find","blocked":null});
+        for density in ["compact", "standard", "spacious"] {
+            for (child, text_scale) in [(None, 1.0), (Some(20.0), 1.0), (None, 3.0)] {
+                let mut overlay = toolkit::theme::Overlay::default();
+                if let Some(height) = child {
+                    overlay.style.insert(
+                        "settings_child_height".into(),
+                        design::StyleValueSource::Number(height),
+                    );
+                }
+                let theme = toolkit::Theme::embedded()
+                    .with_overlay(overlay)
+                    .unwrap()
+                    .with_ui(settings::model::CommonUi {
+                        text_scale,
+                        ..Default::default()
+                    });
+                let ctx = egui::Context::default();
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                let look = Look::of(&theme, &json!({"appearance.density": density}));
+                let height = |shown: bool| {
+                    let (mut height, mut geometry) = (0.0, BTreeMap::new());
+                    ctx.run_ui(egui::RawInput::default(), |ui| {
+                        if !shown {
+                            ui.set_clip_rect(Rect::NOTHING);
+                        }
+                        height = ui
+                            .scope(|ui| {
+                                append_list(ui, "p", &row, &look, &mut geometry, &mut Vec::new());
+                            })
+                            .response
+                            .rect
+                            .height();
+                    })
+                    .drop_without_applying_deltas();
+                    assert_eq!(geometry.contains_key("p.row.layouts.choice.0"), shown);
+                    height
+                };
+                assert_eq!(
+                    height(true),
+                    height(false),
+                    "{density}, row {child:?}, text {text_scale}"
+                );
+            }
+        }
     }
 
     /// A row opened by name (`page.open`, a search result) has the keyboard,
