@@ -5,7 +5,7 @@
 -- lint: globals form_open contacts_home_set group_dialog_open wire_start selection_act push_rearm wire_refresh begin_mail
 -- lint: globals surface_mode reader_files_intent wire_entry surface_address
 -- lint: globals item_open_key
--- lint: globals pane_toggle
+-- lint: globals pane_toggle surface_intent
 $execute_targets=require("item-arguments.mix")
 $execute_kinds=require("item-kinds.mix")
 fn execute_email($id,$origin,$args={})
@@ -37,6 +37,7 @@ fn apply_email($id,$origin,$args={})
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
+  if $found[0].list_sort!=nil then return surface_intent({id:"emails",value:{event:"sort",sort:$found[0].list_sort}}) end
   if $id=="email.person.show" then return chat_owner_command($id,$args) end
   if $id=="mail.chat" then return message_from_mail($message) end
   if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
