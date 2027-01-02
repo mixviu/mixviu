@@ -1501,7 +1501,7 @@ impl SceneView {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
                         hit.enabled(),
-                        clickable_name(node, nodes, false),
+                        clickable_name(node, nodes, route.is_some()),
                     )
                 });
             }
@@ -1943,7 +1943,10 @@ impl SceneView {
                                         ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32)), egui::Layout::top_down(egui::Align::Min), |ui| {
                                             if widths.is_some() {
                                                 ui.set_width(width);
-                                                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                                                // Only the width is shared out: a cell taller
+                                                // than its row keeps its whole height.
+                                                let clip = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.clip_rect().y_range());
+                                                ui.set_clip_rect(ui.clip_rect().intersect(clip));
                                             }
                                             self.node(ui, template, instance, Some((list_id, node, item)), depth + 1, events);
                                         });

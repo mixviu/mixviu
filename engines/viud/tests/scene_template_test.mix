@@ -1701,6 +1701,8 @@ check(deep_eq(vol_plugs($vs_plugs.sources), [false, true, true, true]) and deep_
 check(contains($models.volume($vs_plugs).status, "Default input not found"), "a plugged microphone with no default is still reported")
 check($models.volume($vs_plugs).status_text == "Default input not found", "the microphone warning does not repeat the output name")
 check($vm.status_text == "", "the output name appears only in its card")
+check($models.volume({ok: true, default_sink_found: true, default_source_found: true, sinks: [{index: 1, name: "a", description: "Screen", level: 50, muted: false, default: false}]}).status == "",
+  "a default the filtered list leaves out does not stop the volume model")
 $vs_empty = vol_sockets(["mic", "screen", "phones"], {"default.audio.sink": "Screen", "default.audio.source": ""})
 $vm_empty = $models.volume($vs_empty)
 check($vm_empty.status == "Screen" and $vm_empty.has_out and not $vm_empty.has_in and $vm_empty.has_inputs, "an empty microphone socket is not reported, and stays listed: " .. $vm_empty.status)
@@ -1755,7 +1757,7 @@ for each $id, $node in $vol_nodes
 end
 -- Generated scenes stay in step with their single source.
 $vol_view = require($root .. "/share/scenes/lib/volume-view.mix")
-check(read_file($root .. "/share/scenes/volume/scene.mix") == $vol_view.scene_source(), "volume/scene.mix matches lib/volume-nodes.mix")
+check(read_file($root .. "/share/scenes/volume/scene.mix") == $vol_view.scene_source(), "volume/scene.mix matches lib/volume-view.mix")
 check(read_file($root .. "/services/sound/tests/volume-model.json") == json_encode($vol_view.model(require($root .. "/services/sound/tests/fixture.mix"))) .. "\n", "services/sound/tests/volume-model.json matches volume-view")
 $note_cards = require($root .. "/tools/notification-card.mix")
 check(read_file($root .. "/share/scenes/notes/scene.mix") == $note_cards.notes_scene_source(), "notes/scene.mix matches tools/notification-card.mix")
