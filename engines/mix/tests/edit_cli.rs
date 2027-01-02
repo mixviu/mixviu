@@ -67,6 +67,20 @@ fn unique_hit_edits_and_prints_the_diff() {
     );
 }
 
+/// It would all be read into memory, in the shell itself at the prompt.
+#[test]
+fn a_giant_file_is_rc_3_and_untouched() {
+    let temp = workdir("giant");
+    let p = seed(temp.path(), "big.txt", "alpha\n");
+    let big = fs::OpenOptions::new().write(true).open(&p).expect("open");
+    big.set_len(1 << 40).expect("a sparse file");
+    let out = edit(&[p.to_str().unwrap(), "alpha", "beta"]);
+    assert_eq!(code(&out), 3);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("larger than 256 MB"), "{stderr:?}");
+    assert_eq!(fs::metadata(&p).expect("metadata").len(), 1 << 40);
+}
+
 /// `sed -i` reports "0 substitutions" as exit 0 and edits nothing. That
 /// is how three wrong files shipped in one session, so the absent needle
 /// is a hard failure here.
