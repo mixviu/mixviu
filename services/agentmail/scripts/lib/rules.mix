@@ -160,6 +160,7 @@ fn already($was,$show_excerpt = true)
   end
   if starts_with($was.act ?? "", "event.") then return if $was.sent == false then "An earlier try may have changed the calendar. Check with read." else "An earlier try already changed the calendar." end end
   if $was.act == "mail.stop" then return "An earlier try asked to stop this mail. Look with read whether it is still held, and whether a person gave it a new time, before you stop it again." end
+  if $was.later then return "An earlier try already ordered a mail to them for later. Look with read and side ahead whether it is still held. Send again only if something in these lines is not answered by it." end
   if not $show_excerpt then return if $was.sent == false then "An earlier try may have sent a reply. Check with read." else "An earlier try already sent a reply. Check what remains to be answered." end end
   if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
   return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."

@@ -37,8 +37,12 @@ fn decision($id)
 end
 $moved = 0
 $new_time = false
+$stopped = false
+$reordered = false
+$draft_moved = false
 fn answer($name,$a)
   global $moved
+  global $stopped
   global $bodies
   if $name == "Identity/get" then return {list:[{email:$me},{email:$alias}]} end
   if $name == "Email/changes" then
@@ -129,6 +133,7 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
+    if $draft_moved then return {error:"stateMismatch"} end
     if $mode == "contacts" and ($a.create ?? {}).l != nil then
       return {notCreated:{l:{type:"forbiddenToSend",description:"Not allowed.",missingContacts:[$eve]}}}
     end
@@ -140,6 +145,8 @@ fn answer($name,$a)
   end
   if $name == "EmailSubmission/query" then
     check("query by email",deep_eq($a.filter.emailIds,["draft"]))
+    if len($calls) == 1 then $stopped = false end
+    if $stopped then return if $reordered then {ids:["new"],total:1,queryState:"again"} else {ids:[],total:0,queryState:"after"} end end
     if $mode == "pending" or $mode == "final" then
       if $a.filter.undoStatus != $mode then return {ids:[],total:0,queryState:"z"} end
       if $mode == "pending" then return {ids:if $new_time and len($calls) > 2 then ["sub3"] else ["sub","sub2"] end,total:if $new_time and len($calls) > 2 then 1 else 2 end,queryState:"s" .. to_string(len($calls))} end
@@ -160,6 +167,7 @@ fn answer($name,$a)
         return {error:"stateMismatch"}
       end
       if $mode == "final" then return {notUpdated:{sub:{type:"cannotUnsend",undoStatus:"final"}}} end
+      $stopped = true
       return {updated:$want}
     end
     if $mode == "contacts" then
@@ -488,12 +496,23 @@ check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$s
 $mode = "pending"
 $moved = 1
 $calls = []
-check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 6 and $calls[2][0] == "EmailSubmission/query")
+check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 7 and $calls[2][0] == "EmailSubmission/query")
 $moved = 1
 $calls = []
 $new_time = true
 check("a person's new time in between stays",$M.perform($box,$stop,{}).refused == "changedMeanwhile" and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1 and not any($calls,fn($c) = $c[0] == "Email/set"))
 $new_time = false
+$moved = 0
+$draft_moved = true
+$calls = []
+check("a draft that a person changed stays, and the stop still counts",$M.perform($box,$stop,{}).stopped and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
+$reordered = true
+for $draft_moved_now in [true,false]
+  $draft_moved = $draft_moved_now
+  $calls = []
+  check("ordered again right after the stop: not called stopped, and left alone",$M.perform($box,$stop,{}).refused == "orderedAgain" and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
+end
+$reordered = false
 $moved = 3
 $calls = []
 $why = ""

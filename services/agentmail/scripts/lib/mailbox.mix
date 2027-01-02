@@ -946,15 +946,19 @@ fn stop_mail($box,$email,$ids,$state)
   for $id in $ids
     if not has_key($r.updated ?? {},$id) then return rejected("EmailSubmission/set",($r.notUpdated ?? {})[$id]) end
   end
-  -- A person may have deleted the draft or filed it elsewhere.
-  $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
-  if not contains($draft.notFound ?? [],$email) then
-    $folders = email_row($draft,$email).mailboxIds
-    if len($folders) == 1 and $folders[$box.drafts] then
-      if type($draft.state) != "string" then raise("MAILD","Email/get: invalidResponse") end
-      discard_draft($box,$email,$draft.state)
+  -- The stop has happened. A draft that can't be removed now stays; that is no failed stop.
+  try
+    -- A person may have deleted the draft or filed it elsewhere.
+    $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
+    if not contains($draft.notFound ?? [],$email) then
+      $folders = email_row($draft,$email).mailboxIds
+      if len($folders) == 1 and $folders[$box.drafts] and type($draft.state) == "string" then discard_draft($box,$email,$draft.state) end
     end
+  catch $why
+    eprint("agentmail: the draft of a stopped mail stays: " .. $why)
   end
+  -- Somebody may have ordered it again since. That one still goes out.
+  if len(submissions($box,$email,"pending").ids) > 0 then return rejected("EmailSubmission/query",{type:"orderedAgain"}) end
   return {stopped:true}
 end
 

@@ -153,6 +153,7 @@ for $bad in [{},{title:""},{title:"hi\nthere"},{title:"meeting",start:$event.sta
   check("invalid change",invalid("do",merge({act:"event.change",key:"event:ev"},$bad)))
 end
 check("no old tool",invalid("send",{text:"hi",to:$ann}))
+check("an order for later isn't called sent",contains($R.already({act:"mail.send",sent:true,later:true,who:"a",text:"x"}),"for later") and contains($R.already({act:"mail.send",sent:true,later:true},false),"for later"))
 check("unconfirmed mail",contains($R.already({act:"mail.send",sent:false}),"Do not send"))
 for $code in ["UNCONFIRMED","PENDING"]
   check("service keeps trying",$R.mail_failure($code,"keep trying") == "keep trying")

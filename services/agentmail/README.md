@@ -130,7 +130,8 @@ Only qualifying items carry `person: true`.
   UTC (`YYYY-MM-DDTHH:MM:SSZ`), one minute to 365 days ahead, to send later.
   The answer gives the mail key and `at`. Maild keeps the draft and files it
   when the mail goes out. The order uses a slot on the day it is placed.
-- `do {act: "mail.stop", key}` cancels a held mail and removes the draft.
+- `do {act: "mail.stop", key}` cancels a held mail and removes the draft,
+  if it is still only in Drafts.
   Wait for confirmation of the order first. If nobody confirms a stop, an
   `event.change` or an `event.remove`, the tool doesn't repeat it: the agent looks first, since a
   person may have set a new time or edited the event. If one did so during the
