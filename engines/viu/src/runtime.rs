@@ -2432,16 +2432,14 @@ impl Program {
             ctx.data_mut(|data| data.remove::<u32>(deferred));
             return;
         }
-        if toolkit::drive::input_request(ctx).is_some() {
-            return;
-        }
         let event = toolkit::layer::activation(ctx);
+        let other_action = event.other_action || toolkit::drive::input_request(ctx).is_some();
         let waiting = ctx.data_mut(|data| data.remove_temp::<u32>(deferred));
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
         let used = egui::Id::unique("bar-activated-press");
         if activated
-            && !event.other_action
+            && !other_action
             && let Some(serial) = event.down
         {
             ctx.data_mut(|data| data.insert_temp(used, serial));
@@ -2452,17 +2450,12 @@ impl Program {
         if ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial) {
             return;
         }
-        if activated && event.up.is_some() && !event.other_action {
-            return;
-        }
-        // If both seats could have fired a control, recheck the person's
-        // release against the holds on a clean pass. While a button is
-        // held its release will wake us.
-        if (activated && event.other_action)
-            || (event.up.is_none() && toolkit::layer::other_seat_input(ctx))
-        {
-            ctx.data_mut(|data| data.insert_temp(deferred, serial));
-            if !ctx.input(|i| i.pointer.any_down()) {
+        // A control that fired in the pass of the person's release used it. If
+        // another seat or a Bus request could have fired it, look at the holds
+        // in the next pass, once: nobody else may put the return off longer.
+        if activated && event.up.is_some() {
+            if other_action {
+                ctx.data_mut(|data| data.insert_temp(deferred, serial));
                 ctx.request_repaint();
             }
             return;
