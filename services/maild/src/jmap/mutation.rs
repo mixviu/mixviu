@@ -188,10 +188,21 @@ pub(super) async fn call(
             merge(&mut response, result);
         }
     }
-    // Later stages retain the initial oldState and supply the final newState.
-    // This guard is a start-of-call precondition, not a transaction spanning
-    // stages: another request may write between them.
-    base.as_object_mut().unwrap().remove("ifInState");
+    #[cfg(test)]
+    {
+        use super::state_write::{Point, pause};
+        pause(Point::BeforeWrite).await;
+    }
+    // Count the original work, including entries consumed by scheduled holds.
+    // Each create runs separately. Only a sole stage can recheck ifInState
+    // without rejecting our own earlier writes. Atomicity depends on the
+    // handler checking inside its transaction. Mixed calls can interleave.
+    let stages = args["create"].as_object().map_or(0, Map::len)
+        + usize::from(args["update"].as_object().is_some_and(|m| !m.is_empty()))
+        + usize::from(!destroys.is_empty());
+    if stages > 1 {
+        base.as_object_mut().unwrap().remove("ifInState");
+    }
     let mut pending = creates;
     let mut submission_emails = HashMap::new();
     let mut replayed = std::collections::HashSet::new();

@@ -16,6 +16,8 @@ pub mod email;
 pub mod mailbox;
 mod mutation;
 pub mod references;
+#[cfg(test)]
+mod state_write;
 pub mod submission;
 pub mod thread;
 pub mod types;

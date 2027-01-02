@@ -340,6 +340,7 @@ async fn mark_item(db: &Db, account: i32, item: Uuid, ids: &[String]) -> Result<
             &db.conn,
             account,
             item,
+            None,
             move |event, _| {
                 let same = ical::raw_ical(&event.data)? == Some(raw.as_str());
                 if same {
@@ -458,7 +459,7 @@ pub(super) async fn release_proof(db: &Db) {
         for (times, item) in writes.iter_mut().zip([2_001, 1_001]) {
             let clock = Instant::now();
             assert!(
-                calendar::update_event(&db.conn, 1, Uuid::from_u128(item), |event, _| {
+                calendar::update_event(&db.conn, 1, Uuid::from_u128(item), None, |event, _| {
                     let raw = event.document()?;
                     let (from, to) = if raw.contains("SUMMARY:Event") {
                         ("SUMMARY:Event", "SUMMARY:Edited")

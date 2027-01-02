@@ -831,6 +831,30 @@ fn collection_zone(
         .optional()?)
 }
 
+#[derive(Debug)]
+pub struct EventStateMismatch;
+
+impl std::fmt::Display for EventStateMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CalendarEvent state changed")
+    }
+}
+
+impl std::error::Error for EventStateMismatch {}
+
+fn check_event_state(
+    tx: &rusqlite::Transaction<'_>,
+    account_id: i32,
+    expected: Option<String>,
+) -> Result<()> {
+    if let Some(expected) = expected
+        && super::changelog::current_state_conn(tx, account_id, "CalendarEvent")? != expected
+    {
+        return Err(EventStateMismatch.into());
+    }
+    Ok(())
+}
+
 pub async fn create_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
@@ -838,6 +862,7 @@ pub async fn create_event(
     uid: &str,
     data: &serde_json::Value,
     meta: EventMetadata<'_>,
+    expected: Option<String>,
 ) -> Result<(Uuid, String)> {
     let EventMetadata {
         title,
@@ -858,6 +883,7 @@ pub async fn create_event(
         let refresh_conn = conn.clone();
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        check_event_state(&tx, account_id, expected)?;
         let calendar_id_str = match calendar_id {
             Some(id) => id.to_string(),
             None => default_item_list(&tx, account_id, davproto::ical::read_kind(&raw)?)?,
@@ -963,12 +989,14 @@ pub async fn update_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     id: Uuid,
+    expected: Option<String>,
     edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
     Ok(edit_event(
         conn,
         account_id,
         id,
+        expected,
         move |event, zone| {
             edit(event, zone)?;
             Ok(((), true))
@@ -985,6 +1013,7 @@ pub(crate) async fn edit_event<T: Send + 'static>(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     id: Uuid,
+    expected: Option<String>,
     edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<(T, bool)> + Send + 'static,
     acknowledge: bool,
 ) -> Result<Option<T>> {
@@ -997,6 +1026,7 @@ pub(crate) async fn edit_event<T: Send + 'static>(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.unchecked_transaction()?;
+        check_event_state(&tx, account_id, expected)?;
         let current = tx
             .query_row(
                 &format!(
@@ -1055,6 +1085,7 @@ pub async fn delete_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     id: Uuid,
+    expected: Option<String>,
 ) -> Result<bool> {
     let conn = conn.clone();
     let id_str = id.to_string();
@@ -1063,11 +1094,13 @@ pub async fn delete_event(
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.unchecked_transaction()?;
+        check_event_state(&tx, account_id, expected)?;
         // Capture (calendar_id, uid) before deleting so a tombstone can
         // be written in the same transaction — DAV sync-collection needs
         // it to report this removal even when the delete came via JMAP.
         let ids: Option<(String, String)> = {
-            let mut stmt = conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT calendar_id, uid FROM calendar_events WHERE account_id = ?1 AND id = ?2",
             )?;
             let mut rows = stmt.query_map(params![account_id, id_str], |r| {
@@ -1078,7 +1111,6 @@ pub async fn delete_event(
                 None => None,
             }
         };
-        let tx = conn.unchecked_transaction()?;
         let previous = alarm::first(&tx, &id_str)?;
         let changes = tx.execute(
             "DELETE FROM calendar_events WHERE account_id = ?1 AND id = ?2",

@@ -25,7 +25,7 @@ const AT_ONCE: i64 = 0;
 const A_YEAR: i64 = 365 * 86_400_000;
 pub(crate) use release::spawn;
 #[cfg(test)]
-mod tests;
+pub(in crate::jmap) mod tests;
 
 const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
