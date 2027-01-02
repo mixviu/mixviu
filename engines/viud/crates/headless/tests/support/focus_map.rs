@@ -561,13 +561,17 @@ map_test!(placement_focus_68_unlock_after_new_window_role, {
     f.pump_for(60);
     f.assert_focus("a");
     assert_eq!(f.human_pointer()["pointer_focus"]["id"], f.row("b")["id"]);
+    let old = f.row("a");
+    let order = f.without(&old);
     let lock = f.b.lock_session();
     f.a.retake_role_batched("example.replacement");
     f.pump_for(70);
-    assert!(f.app_row("example.replacement").is_some());
-    let order = f.without(&Value::Null);
     lock.unlock_and_destroy();
     f.b.roundtrip();
+    f.pump_for(70);
+    let new = f.app_row("example.replacement").unwrap();
+    assert_eq!(new["id"], old["id"]);
+    assert_ne!(new["generation"], old["generation"]);
     f.check_receiver("b", order);
 });
 
