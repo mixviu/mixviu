@@ -314,9 +314,7 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
         );
         if old.find(Some(&key)).is_none()
             && let Some(master) = old.find(None)
-            && version
-                .compare_to_series(Version::read(master)?)
-                .is_gt()
+            && version.compare_to_series(Version::read(master)?).is_gt()
         {
             added.push((key, version));
         }
