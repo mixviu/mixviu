@@ -27,8 +27,7 @@ on job.run
   $name=$event.args.service
   try
     $help=ask($name,"HELP");$out={help:listed($help),describe:nil,actions:nil}
-    -- One wait for a program that says nothing at all.
-    if not $help.silent then
+    if $health.ask_more($out.help) then
       $describe=ask($name,"app.describe");$out.describe=listed($describe)
       $command=$health.actions_command($name,$health.commands(if $help.ok then $help.value else $describe.value end))
       if $command!=nil then
