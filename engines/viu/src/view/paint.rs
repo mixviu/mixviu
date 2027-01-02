@@ -7,15 +7,13 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use scene::Node;
 use serde_json::{Value, json};
 
 pub(crate) use super::flex::font;
 use super::flex::{Placed, Source};
-use super::{
-    Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear, number,
-};
+use super::{Route, SceneMessage, SceneUi, colour, field_id, flag, hex, linear, number};
 use crate::templates::text as port_text;
 
 #[cfg(test)]
@@ -190,36 +188,8 @@ fn secondary(
         .then_some(SceneMessage::Context(route))
 }
 
-/// Keep the start of a line and end it with an ellipsis within its layout box.
-pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
-    let fits = |s: &str| {
-        #[cfg(test)]
-        super::work::LAYOUTS.update(|n| n + 1);
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        }) <= width
-    };
-    if fits(text) {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 0 {
-        keep -= 1;
-        let candidate: String = chars[..keep].iter().chain(std::iter::once(&'…')).collect();
-        if fits(&candidate) {
-            return candidate;
-        }
-    }
-    if fits("…") {
-        "…".into()
-    } else {
-        String::new()
-    }
-}
+#[cfg(test)]
+pub(super) use viu::view::label::elide_end;
 
 fn routed(
     scene: &SceneUi,
@@ -455,18 +425,13 @@ pub(crate) fn paint(
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
-                    let selected = port_text(&node, "background") == "panel.selected";
-                    let normal = panel_colour(&scene.panel, port_text(&node, "background"));
-                    let hover = panel_colour(&scene.panel, port_text(&node, "hover")).or(normal);
-                    // Selected labels use their paired ink. A generic hover
-                    // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == panel_colour(&scene.panel, "panel.selected")
-                        && hover == panel_colour(&scene.panel, "panel.hover")
-                    {
-                        panel_colour(&scene.panel, "panel.selected-hover")
-                    } else {
-                        hover
-                    };
+                    let viu::view::row::Colours {
+                        normal,
+                        hover,
+                        selected,
+                    } = viu::view::row::Colours::panel(&node, |role| {
+                        panel_colour(&scene.panel, role)
+                    });
                     let radius = number(&node, "radius").unwrap_or(0.0);
                     let clickable = node.ports.contains_key("on_click")
                         || node.ports.contains_key("on_hover")
@@ -543,21 +508,7 @@ pub(crate) fn paint(
                         } else {
                             hover_surfaces.remove(&item.key);
                         }
-                        let mut background_rect = rect;
-                        if let Some(a) = node
-                            .ports
-                            .get("background_inset")
-                            .and_then(serde_json::Value::as_array)
-                            .filter(|a| a.len() == 4)
-                        {
-                            let v: Vec<f32> = a
-                                .iter()
-                                .map(|v| (v.as_f64().unwrap_or(0.).clamp(0., 1e6)) as f32)
-                                .collect();
-                            background_rect.min += egui::vec2(v[3], v[0]);
-                            background_rect.max -= egui::vec2(v[1], v[2]);
-                            background_rect.max = background_rect.max.max(background_rect.min);
-                        }
+                        let background_rect = viu::view::row::background_rect(&node, rect);
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
@@ -574,24 +525,17 @@ pub(crate) fn paint(
                             panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
-                            toolkit::button::paint_outline(
+                            viu::view::row::outline(
                                 &painter,
+                                &node,
                                 background_rect,
                                 radius,
-                                number(&node, "outline_offset").unwrap_or_default(),
-                                Stroke::new(number(&node, "outline_width").unwrap_or(1.0), border),
+                                border,
                             );
                         }
                     }
                 }
                 "text" => {
-                    let mono = flag(&node, "mono");
-                    let style = if mono { styles.mono } else { styles.ui };
-                    let size = item.fitted_size.unwrap_or_else(|| style.node_size(&node));
-                    if item.fitted_size == Some(0.0) {
-                        return;
-                    }
-                    let font = font(size, mono, flag(&node, "bold"));
                     let role = port_text(&node, "color");
                     let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
                         "panel.hover.ink.muted"
@@ -599,73 +543,16 @@ pub(crate) fn paint(
                         role
                     };
                     let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
-                    use super::text::LineMode;
-                    let mut text = port_text(&node, "text");
-                    let fitted_painter = item.fitted_size.map(|_| {
-                        text = text.lines().next().unwrap_or_default();
-                        painter.with_clip_rect(rect)
-                    });
-                    let painter = fitted_painter.as_ref().unwrap_or(&painter);
-                    if flag(&node, "wrap") {
-                        let limit = number(&node, "max_lines").unwrap_or(3.0) as usize;
-                        let lines = scene.text.lines(
-                            &item.key,
-                            text,
-                            &font,
-                            rect.width(),
-                            LineMode::Wrap(limit),
-                            || {
-                                super::flex::wrap_text(text, rect.width(), limit, &|s| {
-                                    #[cfg(test)]
-                                    super::work::LAYOUTS.update(|n| n + 1);
-                                    ui.fonts_mut(|fonts| {
-                                        fonts
-                                            .layout_no_wrap(s.to_owned(), font.clone(), colour)
-                                            .size()
-                                            .x
-                                    })
-                                })
-                            },
-                        );
-                        let line_height = number(&node, "line_height")
-                            .map(|v| v.clamp(0.1, 4096.))
-                            .unwrap_or_else(|| styles.line(mono, size));
-                        for (i, line) in lines.iter().enumerate() {
-                            let (align, x) = match port_text(&node, "align") {
-                                "center" => (Align2::CENTER_CENTER, rect.center().x),
-                                "right" => (Align2::RIGHT_CENTER, rect.right()),
-                                _ => (Align2::LEFT_CENTER, rect.left()),
-                            };
-                            scene.text.draw(
-                                painter,
-                                pos2(x, rect.top() + (i as f32 + 0.5) * line_height),
-                                align,
-                                line,
-                                font.clone(),
-                                colour,
-                            );
-                        }
-                        return;
-                    }
-                    let elided = flag(&node, "elide").then(|| {
-                        scene.text.lines(
-                            &item.key,
-                            text,
-                            &font,
-                            rect.width(),
-                            LineMode::Elide,
-                            || vec![elide_end(ui, text, &font, rect.width())],
-                        )
-                    });
-                    let text = elided.as_ref().map_or(text, |lines| &lines[0]);
-                    let (align, x) = match port_text(&node, "align") {
-                        "center" => (Align2::CENTER_CENTER, rect.center().x),
-                        "right" => (Align2::RIGHT_CENTER, rect.right()),
-                        _ => (Align2::LEFT_CENTER, rect.left()),
-                    };
-                    scene
-                        .text
-                        .draw(painter, pos2(x, rect.center().y), align, text, font, colour);
+                    viu::view::label::paint_at(
+                        ui,
+                        &painter,
+                        &scene.text,
+                        &node,
+                        item,
+                        rect,
+                        styles,
+                        colour,
+                    );
                 }
                 "button" => {
                     let button = item.button.as_ref().expect("button placement");
@@ -730,29 +617,17 @@ pub(crate) fn paint(
                     if node.ports.get("enabled") == Some(&Value::Bool(false)) {
                         child.disable();
                     }
-                    let hint = port_text(&node, "placeholder");
-                    let response = if let Some(rows) = field_rows(&node) {
+                    let face = viu::field::Field::read(|key| node.ports.get(key));
+                    let response = if face.layout_rows().is_some() {
                         child.set_clip_rect(rect.intersect(child.clip_rect()));
-                        let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
-                            .id(field)
-                            .body_font(font(styles.ui.size, false, false))
-                            .interactive(child.is_enabled())
-                            .password(flag(&node, "password"))
-                            .search(flag(&node, "search"))
-                            .invalid(flag(&node, "invalid"));
-                        let edit = if node.ports.contains_key("rows") {
-                            edit.multiline(rows)
-                        } else {
-                            edit
-                        };
+                        let edit = face
+                            .edit(&mut text, field, rect.width(), child.is_enabled())
+                            .body_font(font(styles.ui.size, false, false));
                         child.put(rect, edit)
                     } else {
                         let sizes = toolkit::chrome::Chrome::of(child.ctx()).style;
-                        let edit = egui::TextEdit::singleline(&mut text)
-                            .id(field)
-                            .interactive(child.is_enabled())
-                            .hint_text(hint)
-                            .password(flag(&node, "password"))
+                        let edit = face
+                            .legacy_edit(&mut text, field, child.is_enabled())
                             .font(font(styles.ui.size, false, false))
                             .margin(egui::Margin::symmetric(
                                 sizes.space_md.round() as i8,
@@ -785,26 +660,15 @@ pub(crate) fn paint(
                         vec2(h * 1.8, h),
                     );
                     let visuals = ui.visuals();
-                    let track = if value {
-                        visuals.selection.bg_fill
-                    } else {
-                        visuals.widgets.inactive.bg_fill
-                    };
-                    painter.rect_filled(switch, h / 2.0, track);
-                    let slide = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        id.with("slide"),
-                        if value { 1.0 } else { 0.0 },
-                        160.0,
-                        motion_enabled,
-                    );
-                    let knob_x =
-                        egui::lerp(switch.left() + h / 2.0..=switch.right() - h / 2.0, slide);
-                    painter.circle_filled(
-                        pos2(knob_x, switch.center().y),
-                        h / 2.0 - 2.0,
-                        visuals.widgets.active.fg_stroke.color,
-                    );
+                    toolkit::toggle::RoundSwitch {
+                        on: visuals.selection.bg_fill,
+                        off: visuals.widgets.inactive.bg_fill,
+                        hover: None,
+                        thumb: visuals.widgets.active.fg_stroke.color,
+                        thumb_radius: h / 2.0 - 2.0,
+                        inset: h / 2.0,
+                    }
+                    .paint(&painter, switch, id, value, motion_enabled);
                     let label = port_text(&node, "label");
                     if !label.is_empty() {
                         scene.text.draw(
@@ -1124,17 +988,7 @@ fn paint_image(
     rect: Rect,
     ink: Color32,
 ) -> Option<(u64, u32, u32, u32)> {
-    // Bad layout geometry must not reach the SVG renderer or request an
-    // effectively infinite texture. Keep valid placements exactly as laid out.
-    let rect = if rect.is_finite() {
-        rect
-    } else {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        Rect::from_min_size(
-            pos2(finite(rect.min.x), finite(rect.min.y)),
-            vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
-        )
-    };
+    let rect = viu::picture::placement(rect);
     let ink = panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -1143,11 +997,8 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = viu::icons::logical_size(
-            number(node, "w")
-                .unwrap_or(16.0)
-                .min(number(node, "h").unwrap_or(16.0)),
-        );
+        let size = viu::picture::extent(node, Some(16.));
+        let size = viu::icons::logical_size(size.x.min(size.y));
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
@@ -1164,25 +1015,11 @@ fn paint_image(
                     egui::TextureOptions::LINEAR,
                 )
             });
-            (cache, texture.id(), Color32::WHITE)
+            (cache, texture.id(), None)
         }
         crate::images::Asset::Svg(svg) => {
-            // Catalogue sizes share the adapters' bounded half-point buckets.
-            // Quantise raster dimensions too, so they cannot defeat the logical
-            // cache key during animation. Foreign artwork keeps its draw size.
-            let (width, height) = if svg.catalogue.is_some() {
-                (
-                    viu::icons::logical_size(rect.width()),
-                    viu::icons::logical_size(rect.height()),
-                )
-            } else {
-                (rect.width(), rect.height())
-            };
-            let (pw, ph) = (
-                (width * ppp).ceil().max(1.0) as u32,
-                (height * ppp).ceil().max(1.0) as u32,
-            );
-            let logical_size = viu::icons::logical_size(width.min(height));
+            let (pw, ph, logical_size) =
+                viu::picture::svg_size(rect.size(), ppp, svg.catalogue.is_some());
             let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
@@ -1198,16 +1035,10 @@ fn paint_image(
                     id
                 }
             };
-            let tint = if svg.symbolic {
-                panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink)
-            } else {
-                Color32::WHITE
-            };
-            (cache, texture, tint)
+            (cache, texture, svg.symbolic.then_some(ink))
         }
     };
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(texture, rect, uv, tint);
+    viu::picture::paint_at(painter, rect, texture, tint);
     Some(cache)
 }
 
