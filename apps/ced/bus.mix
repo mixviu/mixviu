@@ -118,7 +118,7 @@ fn check_calls($s)
           if $error.code!="CONFLICT" then raise($error.code,$message) end
           $s=finish_call($s,$token,10,{error_code:"CONFLICT",message:$message})
         end
-        $s.active=$old
+        $s.active=min($old,max(0,len($s.tabs)-1))
       elif $o.ok then $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil})
       else $s=finish_call($s,$token,10,{error_code:$o.error.error_code,message:$o.error.message,reason:$o.error.reason}) end
     elif $w.kind=="close" and $i<0 then
