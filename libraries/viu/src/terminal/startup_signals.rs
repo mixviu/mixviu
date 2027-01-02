@@ -36,7 +36,7 @@ fn launch(configure: impl FnOnce(&mut Writes)) -> Terminal {
     terminal
 }
 
-fn until(condition: impl Fn() -> bool) {
+pub(super) fn until(condition: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {
         assert!(Instant::now() < deadline, "PTY condition not reached");
@@ -78,13 +78,17 @@ fn pre_spawn_interrupt_cancels_the_unfinished_line() {
     assert!(!screen.contains("DO_CANCEL"), "{screen}");
 }
 
+pub(super) fn wait_for_cat(pid: i32) {
+    until(|| {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
+        name.is_ok_and(|name| name.trim() == "cat")
+    });
+}
+
 #[test]
 fn non_mix_in_shell_slot_remains_interruptible() {
     let mut terminal = launch(|_| {});
-    until(|| {
-        std::fs::read_to_string(format!("/proc/{}/comm", terminal.pid))
-            .is_ok_and(|name| name.trim() == "cat")
-    });
+    wait_for_cat(terminal.pid);
     terminal.key(Key::Interrupt, Instant::now()).unwrap();
     until(|| terminal.listener.quit.load(Ordering::Acquire));
     terminal.shutdown();
@@ -129,8 +133,23 @@ fn ignored_interrupt_is_handled() {
     terminal.shutdown();
 }
 
+#[test]
+fn replacement_named_mix_cannot_hold_the_fifo_forever() {
+    let mut terminal = launch(|writes| {
+        writes.test_status = Some(Box::new(|| status(0, 0)));
+    });
+    wait_for_cat(terminal.pid);
+    {
+        let mut writes = terminal.listener.writes.lock().unwrap();
+        writes.starting_shell.as_mut().unwrap().probes_left = 1;
+    }
+    terminal.key(Key::Interrupt, Instant::now()).unwrap();
+    until(|| terminal.listener.quit.load(Ordering::Acquire));
+    terminal.shutdown();
+}
+
 // On the first probe the signal is unsafe. On the next it is handled.
-// No sleep or keyboard retry may be needed to release the original key.
+// The transition depends only on probe count, with no keyboard retry.
 fn check_hold(key: Key, signal: i32) {
     let probes = Arc::new(AtomicUsize::new(0));
     let count = probes.clone();

@@ -100,7 +100,8 @@ fn first_interrupt_reaches_running_mixrc_and_direct_program() {
     )
     .unwrap();
     let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
-    for (program, shell) in [(mix.to_str().unwrap(), true), ("/usr/bin/cat", false)] {
+    let cat = startup_signals::cat();
+    for (program, shell) in [(&mix, true), (&cat, false)] {
         let mut terminal = Terminal::empty(80, 24, 100);
         terminal.default_shell = shell;
         terminal
@@ -112,31 +113,26 @@ fn first_interrupt_reaches_running_mixrc_and_direct_program() {
                 None,
                 1,
                 LaunchSettings {
-                    program,
+                    program: program.to_str().unwrap(),
                     home: None,
                     cwd: Some(cwd.clone()),
                     environment: vec![("HOME".into(), cwd.clone())],
                 },
             )
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shell && !terminal.snapshot().contains("IN_RC") {
-            assert!(Instant::now() < deadline, "{}", terminal.snapshot());
-            std::thread::sleep(Duration::from_millis(5));
+        if shell {
+            startup_signals::until(|| terminal.snapshot().contains("IN_RC"));
+        } else {
+            startup_signals::wait_for_cat(terminal.pid);
         }
-        terminal.key(Key::Interrupt, Instant::now()).unwrap();
-        loop {
-            let interrupted = if shell {
+        terminal.key(Key::Control('c'), Instant::now()).unwrap();
+        startup_signals::until(|| {
+            if shell {
                 terminal.snapshot().contains("AFTER_RC>")
             } else {
                 terminal.listener.quit.load(Ordering::Acquire)
-            };
-            if interrupted {
-                break;
             }
-            assert!(Instant::now() < deadline, "{}", terminal.snapshot());
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        });
         terminal.shutdown();
     }
 }
@@ -161,7 +157,7 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
             None,
             1,
             LaunchSettings {
-                program: "/usr/bin/cat",
+                program: startup_signals::cat().to_str().unwrap(),
                 home: None,
                 cwd: Some(home.path().to_string_lossy().into_owned()),
                 environment: Vec::new(),
@@ -251,9 +247,14 @@ impl WriteSource {
         !matches!(self, Self::Reply)
     }
 
-    fn is_signal_key(self, bytes: &[u8]) -> bool {
+    fn signal_key(self, bytes: &[u8]) -> Option<i32> {
         // VINTR, VQUIT and VSUSP on the fresh PTY. A paste is opaque.
-        matches!(self, Self::TimedInput(_)) && matches!(bytes, [3 | 28 | 26])
+        match (self, bytes) {
+            (Self::TimedInput(_), [3]) => Some(libc::SIGINT),
+            (Self::TimedInput(_), [28]) => Some(libc::SIGQUIT),
+            (Self::TimedInput(_), [26]) => Some(libc::SIGTSTP),
+            _ => None,
+        }
     }
 }
 
@@ -271,7 +272,7 @@ struct Writes {
     test_status: Option<Box<dyn Fn() -> String + Send>>,
     bell_until: Option<Instant>,
     launching: bool,
-    starting_shell: Option<i32>,
+    starting_shell: Option<StartingShell>,
     launch_bytes: VecDeque<(Vec<u8>, WriteSource)>,
     launch_size: usize,
     #[cfg(test)]
@@ -287,35 +288,97 @@ struct Writes {
     last_permit: Option<Arc<crate::terminal::control::Permit>>,
 }
 
+struct StartingShell {
+    pid: i32,
+    probes_left: usize,
+}
+
+fn signal_bit(signal: i32) -> u64 {
+    1 << (signal - 1)
+}
+
+fn handled_signals(status: &str) -> Option<u64> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+    };
+    // Term execs env, which execs the prefix's mix. A later exec can keep
+    // both the pid and the foreground group but change the program.
+    if !matches!(field("Name:")?, "mix" | "env") {
+        return None;
+    }
+    let mask = |name| u64::from_str_radix(field(name)?, 16).ok();
+    Some(mask("SigCgt:")? | mask("SigIgn:")?)
+}
+
 impl Writes {
+    // Run under the writer lock just before spawn. Input admitted during
+    // spawn or Machine setup stays in the queue for the live PTY check.
+    fn prepare_shell_input(&mut self) {
+        let mut line_start = Some(0);
+        for (bytes, source) in std::mem::take(&mut self.launch_bytes) {
+            if let Some(signal) = source.signal_key(&bytes) {
+                // No process to signal yet. Don't submit a cancelled line
+                // when the user follows Ctrl+C with Enter.
+                if signal == libc::SIGINT {
+                    if let Some(start) = line_start {
+                        self.launch_bytes.truncate(start);
+                    } else {
+                        // An unfinished paste is opaque. Leave cancellation
+                        // to the live PTY instead of editing the paste.
+                        self.launch_bytes.push_back((bytes, source));
+                        line_start = Some(self.launch_bytes.len());
+                    }
+                }
+                continue;
+            }
+            if matches!(bytes.last(), Some(b'\r' | b'\n')) {
+                line_start = Some(self.launch_bytes.len() + 1);
+            } else if matches!(source, WriteSource::Paste) {
+                line_start = None;
+            }
+            self.launch_bytes.push_back((bytes, source));
+        }
+        self.launch_size = self.launch_bytes.iter().map(|(bytes, _)| bytes.len()).sum();
+    }
+
     fn shell_status(&self, pid: i32) -> io::Result<String> {
         #[cfg(test)]
         if let Some(status) = &self.test_status {
             return Ok(status());
         }
-        std::fs::read_to_string(format!("/proc/{pid}/status"))
+        let mut status = String::new();
+        std::fs::File::open(format!("/proc/{pid}/status"))?
+            .take(8192)
+            .read_to_string(&mut status)?;
+        Ok(status)
     }
 
-    // A pointer can launch Mix before the first key. Mix installs its job
-    // control handlers, then SIGINT, before running the prelude and .mixrc.
-    // Check only on a signal key and retire the guard at the first handler
-    // observation or foreground handoff. Never wait for output or a prompt.
-    fn shell_starting(&mut self) -> bool {
-        let Some(pid) = self.starting_shell else {
+    // Only the Machine thread probes the child. It is also the sole reaper
+    // until it exits, so the pid cannot be reused between check and read.
+    fn hold_signal(&mut self, signal: i32) -> bool {
+        let Some(mut shell) = self.starting_shell.take() else {
             return false;
         };
-        if Listener::check_foreground(self)
-            && self.group == pid
-            && let Ok(status) = self.shell_status(pid)
-            && let Some(mask) = status.lines().find_map(|line| line.strip_prefix("SigCgt:"))
-            && let Ok(caught) = u64::from_str_radix(mask.trim(), 16)
-            && caught & (1 << (libc::SIGINT - 1)) == 0
-        {
-            return true;
+        if self.group != shell.pid || shell.probes_left == 0 {
+            return false;
         }
-        // An unavailable process status must not disable live interrupts.
-        self.starting_shell = None;
-        false
+        let Some(handled) = self
+            .shell_status(shell.pid)
+            .ok()
+            .as_deref()
+            .and_then(handled_signals)
+        else {
+            return false;
+        };
+        let all = signal_bit(libc::SIGINT) | signal_bit(libc::SIGQUIT) | signal_bit(libc::SIGTSTP);
+        if handled & all != all {
+            shell.probes_left -= 1;
+            self.starting_shell = Some(shell);
+        }
+        handled & signal_bit(signal) == 0
     }
 }
 
@@ -485,9 +548,6 @@ impl Listener {
             }
             writes.launch_size += bytes.len();
             writes.launch_bytes.push_back((bytes, source));
-            return Ok(());
-        }
-        if !control && source.is_signal_key(&bytes) && writes.shell_starting() {
             return Ok(());
         }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
@@ -811,6 +871,18 @@ impl Write for MeteredPty {
             .pending
             .front()
             .map_or(bytes.len(), |p| p.remaining.min(bytes.len()));
+        if writes.starting_shell.is_some()
+            && let Some(pending) = writes.pending.front()
+            && !pending.control
+            && let Some(signal) = pending.source.signal_key(&bytes[..limit])
+            && writes.hold_signal(signal)
+        {
+            // Rio keeps the original FIFO entry on WouldBlock. Its PTY is
+            // level-triggered, so back off without holding the input lock.
+            drop(writes);
+            std::thread::sleep(Duration::from_millis(1));
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let discarded = writes
             .pending
             .front()
@@ -899,10 +971,11 @@ impl EventedPty for MeteredPty {
     }
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         let event = self.pty.next_child_event();
-        if event.is_some()
-            && let Some(notify) = self.session_exit.take()
-        {
-            notify();
+        if event.is_some() {
+            self.listener.writes.lock().unwrap().starting_shell = None;
+            if let Some(notify) = self.session_exit.take() {
+                notify();
+            }
         }
         event
     }
@@ -1547,6 +1620,9 @@ impl Terminal {
                     .map(crate::terminal::session_fd::LaunchFd::mapping),
             )
         };
+        if self.default_shell {
+            listener.writes.lock().unwrap().prepare_shell_input();
+        }
         // Search access can change after the probe. A spawn/chdir error gets
         // one HOME retry, rather than reporting completion for an unrun shell.
         let pty = spawn(cwd.clone())
@@ -1599,15 +1675,15 @@ impl Terminal {
             writes.launching = false;
             // Under the writer lock, before any later input can be admitted.
             while let Some((bytes, source)) = writes.launch_bytes.pop_front() {
-                // A key pressed before spawn had no shell to signal. Replaying
-                // it now could kill Mix or flush the rest of the typeahead.
-                if self.default_shell && source.is_signal_key(&bytes) {
-                    continue;
-                }
                 listener.enqueue(&mut writes, bytes, source, None, false)?;
             }
             writes.launch_size = 0;
-            writes.starting_shell = self.default_shell.then_some(pid);
+            // Fail open even for a broken replacement named mix that never
+            // installs handlers. Readiness itself has no grace period.
+            writes.starting_shell = self.default_shell.then_some(StartingShell {
+                pid,
+                probes_left: 4096,
+            });
         }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
@@ -2209,6 +2285,7 @@ impl Terminal {
                 .unwrap_or_else(|e| e.into_inner());
             writes.launch_bytes.clear();
             writes.launch_size = 0;
+            writes.starting_shell = None;
         }
         self.listener.revoke_control();
         if let Some(session) = &self.session {
