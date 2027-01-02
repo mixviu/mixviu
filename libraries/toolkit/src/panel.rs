@@ -250,7 +250,7 @@ fn section<R>(
             state.collapsed = !state.collapsed;
         }
         let font = if tabbed {
-            crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.text_label as f32))
+            crate::collection::body_font(ui)
         } else {
             heading_font(ui)
         };

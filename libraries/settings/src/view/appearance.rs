@@ -96,11 +96,11 @@ impl From<Accent> for String {
 /// `comfortable` is its `Standard`.
 pub use design::geometry::{Density, Roundness};
 
-/// Density's gap defaults. Comfortable preserves the original desktop geometry.
+/// Density's window gap defaults, with flush panels at every step.
 /// Both native layout and Prefs previews resolve through this view.
 pub fn density_gaps(density: Density) -> (u32, bool) {
     match density {
-        Density::Spacious => (8, true),
+        Density::Spacious => (8, false),
         Density::Compact | Density::Standard => (0, false),
     }
 }

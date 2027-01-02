@@ -202,7 +202,11 @@ pub fn cell_font(
     weak: bool,
     strong: bool,
 ) -> FontId {
-    let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
+    let body = if weak {
+        collection::font(ui, metrics.caption)
+    } else {
+        collection::body_font(ui)
+    };
     if strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     } else {
@@ -621,6 +625,9 @@ impl<'a> DataTable<'a> {
             };
             let available = ui.available_width();
             let (offset, view_height) = crate::pane_scroll::table(ui, |ui| {
+                let available = available
+                    .min(ui.available_width() - ui.spacing().scroll.allocated_width())
+                    .max(0.0);
                 self.table(ui, available, rows, &layout, &mut context, &mut events)
             });
             if inline {
@@ -719,17 +726,14 @@ impl<'a> DataTable<'a> {
                 .read_response(edges.with(i))
                 .is_some_and(|r| r.is_pointer_button_down_on() || r.drag_stopped())
         });
-        // egui keeps a resizable column's width in points. Place the shared
-        // columns again when the table's width or a dragged width changes,
-        // but not under somebody's hand.
-        let shares = share_widths(columns, self.state, available, 2.0 * half_gap);
+        let fitted = column_widths(columns, self.state, available, 2.0 * half_gap);
         let place = !ui.is_sizing_pass()
             && !dragged
             && ui.data_mut(|d| {
-                let key = focus_id(self.id).with("shares");
+                let key = focus_id(self.id).with("fitted-columns");
                 let last = d.get_temp::<Vec<f32>>(key);
-                d.insert_temp(key, shares.clone());
-                last.is_none_or(|last| last != shares)
+                d.insert_temp(key, fitted.clone());
+                last.is_none_or(|last| last != fitted)
             });
         let mut builder = TableBuilder::new(ui)
             .id_salt(salt)
@@ -740,8 +744,8 @@ impl<'a> DataTable<'a> {
             .auto_shrink(false)
             .min_scrolled_height(body)
             .max_scroll_height(body);
-        for (column, share) in columns.iter().zip(&shares) {
-            builder = builder.column(egui_column(column, self.state, *share, place));
+        for (column, width) in columns.iter().zip(fitted) {
+            builder = builder.column(fitted_column(column.width, width, !place));
         }
         if let Some(offset) = scroll_offset {
             builder = builder.vertical_scroll_offset(offset);
@@ -1030,7 +1034,6 @@ impl<'a> DataTable<'a> {
             ui.data(|d| d.get_temp(seen)).unwrap_or_default();
         settled.retain(|(id, _)| columns.iter().any(|c| c.id == *id));
         for (column, width) in columns.iter().zip(widths.iter().copied()) {
-            let placed = placed && matches!(column.width, Width::Share { .. });
             let Some((_, before)) = settled.iter_mut().find(|(id, _)| *id == column.id) else {
                 settled.push((column.id, width));
                 continue;
@@ -1250,11 +1253,16 @@ fn inline_row(
     let chrome = Chrome::of(ui.ctx());
     let metrics = design::collection::Metrics::of(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
+    let font = if action.is_some() {
+        collection::body_font(ui)
+    } else {
+        collection::font(ui, metrics.caption)
+    };
     let left = rect.left() + metrics.pad;
     let galley = line(
         ui,
         label,
-        collection::font(ui, metrics.caption),
+        font,
         ink,
         rect.right() - metrics.pad - left,
         true,
@@ -1289,80 +1297,127 @@ fn inline_row(
     None
 }
 
-/// The width of each [`Width::Share`] column (0 for the others) in a table
-/// `available` points wide: the width the person dragged it to, or its share.
-/// The shared columns give way, down to their minimum, before a column after
-/// them is pushed out of the table.
-fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
-    let dragged = |column: &Column| state.widths.get(column.id).copied();
-    let mut taken = gap * columns.len().saturating_sub(1) as f32;
+/// Fit column preferences into the available space, including column gaps.
+/// Saved widths yield after automatic text and numeric widths. When only the
+/// minimums are left, reserve the remainder's floor and compress the other
+/// columns proportionally. If the remainder cannot fit either, compress all.
+pub fn column_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
+    let room = (available - gap * columns.len().saturating_sub(1) as f32).max(0.0);
     let mut widths = Vec::with_capacity(columns.len());
-    for column in columns {
-        let mut width = 0.0;
-        match column.width {
-            Width::Fixed(fixed) => taken += fixed,
-            Width::Resizable { initial, min } => {
-                taken += dragged(column).unwrap_or(initial).max(min);
+    let mut minimums = Vec::with_capacity(columns.len());
+    let mut flexible = Vec::new();
+    let mut remainders = Vec::new();
+    for (index, column) in columns.iter().enumerate() {
+        let saved = column
+            .width
+            .resizable()
+            .then(|| state.widths.get(column.id).copied())
+            .flatten()
+            .filter(|width| width.is_finite() && *width >= 0.0);
+        let (wish, min) = match column.width {
+            Width::Fixed(width) => (width, width),
+            Width::Preferred { initial, min } | Width::Resizable { initial, min } => (initial, min),
+            Width::Share { share, min } => (available * share, min),
+            Width::Remainder { min } => {
+                remainders.push(index);
+                (min, min)
             }
-            Width::Remainder { min } => taken += min,
-            Width::Share { share, min } => {
-                width = dragged(column).unwrap_or(available * share).max(min);
-            }
+        };
+        let min = saved.map_or(min, |width| min.min(width)).max(0.0);
+        let wish = saved.unwrap_or(wish).max(min);
+        if wish > min {
+            flexible.push((index, saved.is_some(), column.align == Align::End));
         }
-        widths.push(width);
+        minimums.push(min);
+        widths.push(wish);
     }
-    let mut room = (available - taken).max(0.0);
-    // One that would go below its minimum keeps that, and the others share
-    // the room that is left.
-    let mut held = vec![false; columns.len()];
-    loop {
-        let open = widths.iter().zip(&held).filter(|(_, held)| !**held);
-        let wanted: f32 = open.map(|(width, _)| width).sum();
-        let scale = if wanted > room { room / wanted } else { 1.0 };
-        let mut again = false;
-        for (i, column) in columns.iter().enumerate() {
-            if let Width::Share { min, .. } = column.width
-                && !held[i]
-                && widths[i] * scale < min
-            {
-                (widths[i], held[i], again) = (min, true, true);
-                room = (room - min).max(0.0);
-            }
-        }
-        if !again {
-            for (width, _) in widths.iter_mut().zip(&held).filter(|(_, held)| !**held) {
-                *width *= scale;
-            }
-            return widths;
+    let mut deficit = (widths.iter().sum::<f32>() - room).max(0.0);
+    if deficit > 0.0 {
+        flexible.sort_by(|(a, saved_a, end_a), (b, saved_b, end_b)| {
+            saved_a
+                .cmp(saved_b)
+                .then_with(|| end_a.cmp(end_b))
+                .then_with(|| widths[*b].total_cmp(&widths[*a]))
+        });
+        for (index, _, _) in flexible {
+            let reduction = deficit.min(widths[index] - minimums[index]);
+            widths[index] -= reduction;
+            deficit -= reduction;
         }
     }
+
+    if deficit > 0.0 {
+        let remainder_min: f32 = remainders.iter().map(|&index| minimums[index]).sum();
+        let keep_remainder = remainder_min < room && remainders.len() < widths.len();
+        let compressible = |index| !keep_remainder || !remainders.contains(&index);
+        let kept = if keep_remainder { remainder_min } else { 0.0 };
+        let total: f32 = minimums
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| compressible(*index))
+            .map(|(_, &min)| min.max(1.0))
+            .sum();
+        for (index, width) in widths.iter_mut().enumerate() {
+            if compressible(index) {
+                *width = minimums[index].max(1.0) * (room - kept) / total;
+            }
+        }
+    } else if !remainders.is_empty() {
+        let surplus = (room - widths.iter().sum::<f32>()).max(0.0);
+        for index in remainders.iter().copied() {
+            widths[index] += surplus / remainders.len() as f32;
+        }
+    }
+    widths
 }
 
-/// The egui column for `column`. A shared one starts at `share` points, and is
-/// put back there when `place` is set: egui gives a column that can't be
-/// resized its first width again.
-fn egui_column(
-    column: &Column,
-    state: &TableState,
-    share: f32,
-    place: bool,
-) -> egui_extras::Column {
-    let dragged = state.widths.get(column.id).copied();
-    let out = match column.width {
-        Width::Fixed(width) => egui_extras::Column::exact(width).resizable(false),
-        Width::Resizable { initial, min } => {
-            egui_extras::Column::initial(dragged.unwrap_or(initial).max(min))
-                .at_least(min)
-                .resizable(true)
+/// Put the fitted width into egui while keeping the native resize handle
+/// available once the new layout is in place.
+pub fn fitted_column(width: Width, fitted: f32, can_resize: bool) -> egui_extras::Column {
+    match width {
+        Width::Resizable { min, .. } | Width::Share { min, .. } => {
+            egui_extras::Column::initial(fitted)
+                .at_least(min.min(fitted))
+                .resizable(can_resize)
         }
-        Width::Share { min, .. } => egui_extras::Column::initial(share)
-            .at_least(min)
-            .resizable(!place),
         Width::Remainder { min } => egui_extras::Column::remainder()
-            .at_least(min)
+            .at_least(min.min(fitted))
             .resizable(false),
-    };
-    out.clip(true)
+        Width::Fixed(_) | Width::Preferred { .. } => {
+            egui_extras::Column::exact(fitted).resizable(false)
+        }
+    }
+    .clip(true)
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn table_uses_the_remainder_then_the_widest_text_column_before_numbers() {
+        let columns = [
+            Column::new("wide", "Wide").width(Width::Preferred {
+                initial: 200.,
+                min: 60.,
+            }),
+            Column::new("short", "Short").width(Width::Share {
+                share: 0.25,
+                min: 60.,
+            }),
+            Column::new("pid", "PID")
+                .width(Width::Share {
+                    share: 0.25,
+                    min: 50.,
+                })
+                .align(Align::End),
+            Column::new("rest", "Rest").width(Width::Remainder { min: 60. }),
+        ];
+        assert_eq!(
+            column_widths(&columns, &TableState::default(), 400., 0.),
+            [140., 100., 100., 60.]
+        );
+    }
 }
 
 /// `rect` as AccessKit bounds.

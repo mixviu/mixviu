@@ -16,6 +16,7 @@ const SCENE: &str = "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{roo
 const GROUPS: [&str; 4] = ["gold-menu", "gold-title", "gold-toolbar", "gold-captions"];
 const ROUNDING_STEP: f32 = egui::emath::GUI_ROUNDING;
 const CAPTIONS: [&str; 3] = ["minimize", "maximize", "close"];
+const MENUS: [&str; 6] = ["File", "Edit", "Search", "View", "Tabs", "Help"];
 const ICONS: [(&str, &str); 5] = [
     ("file.save", "save"),
     ("help.macros", "scroll-text"),
@@ -29,7 +30,7 @@ fn view(menu: bool, count: usize) -> SceneView {
         .iter()
         .map(|(id, icon)| json!({"id":id,"label":id,"icon":icon,"enabled":true}))
         .collect();
-    let menus: Vec<_> = ["File", "Edit", "Search", "View", "Tabs", "Help"]
+    let menus: Vec<_> = MENUS
         .into_iter()
         .filter(|_| menu)
         .map(|label| {
@@ -135,7 +136,7 @@ fn narrow_frames_fit_with_whole_controls() {
             for count in [0, 2, 5] {
                 let mut view = view(menu, count);
                 let mut frame = WindowFrame::default();
-                for width in (240..=800).step_by(4) {
+                for width in (240..=1000).step_by(4) {
                     draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
                     let case = format!("{width} px, scale {scale}, menu {menu}, {count} icons");
                     let band = frame.geometry["window.header.content"];
@@ -182,7 +183,7 @@ fn narrow_frames_fit_with_whole_controls() {
                             "{case}, cut icon {id}: {rect:?}"
                         );
                     }
-                    if width == 800 {
+                    if width == 1000 {
                         assert_eq!(shown, count, "{case}, room for all icons");
                     }
                     let captions = groups[3];
@@ -271,16 +272,33 @@ fn wide_frames_keep_the_plasma_rectangles() {
     // 32 px controls, 6 px gaps, the original 38 px title band and 46 px captions.
     // Zero and two icons have the same group allocations in these cases.
     let ctx = context(1.0);
+    let chrome = toolkit::chrome::Chrome::of(&ctx);
+    let mut full_menu = 0.0;
+    ctx.run_ui(Default::default(), |ui| {
+        let font = egui::FontId::proportional(chrome.style.body_size as f32);
+        full_menu = 44.0
+            + MENUS
+                .iter()
+                .map(|label| {
+                    ui.painter()
+                        .layout_no_wrap((*label).into(), font.clone(), egui::Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                        + 2.0 * chrome.metrics.menu_title_padding.x
+                })
+                .sum::<f32>();
+    })
+    .drop_without_applying_deltas();
     for menu in [false, true] {
         for count in [0, 2, 5] {
             let mut view = view(menu, count);
             let mut frame = WindowFrame::default();
             let sparse = count < 5;
-            for width in [480, 600, 640, 800] {
+            for width in [480, 600, 680, 800] {
                 draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
                 let menu_right = match (width, menu) {
                     (480 | 600, _) => 44.0 + 32.0,
-                    (_, true) => 302.343_75,
+                    (_, true) => full_menu,
                     (_, false) => 44.0,
                 };
                 let right = width as f32;

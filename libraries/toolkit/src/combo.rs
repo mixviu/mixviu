@@ -90,6 +90,9 @@ pub fn show_control<T: AsRef<str>>(
     width: Option<f32>,
 ) -> Response {
     let control = crate::chrome::Chrome::of(ui.ctx()).style.control as f32;
+    let font = crate::collection::body_font(ui);
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let control = control.max(line + 2.0 * ui.spacing().button_padding.y);
     show_sized(ui, id_salt, selected, options, width, Some(control))
 }
 

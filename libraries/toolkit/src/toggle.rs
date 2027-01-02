@@ -19,6 +19,7 @@
 //! `text` on and `text_dim` off.
 
 use crate::chrome::{self, Chrome};
+use crate::tooltip::TooltipResponse;
 use design::family::style::{Switch as SwitchStyle, Toggle as ToggleStyle};
 use egui::accesskit::Action;
 use egui::emath::GuiRounding;
@@ -84,17 +85,26 @@ fn row(
     checked: bool,
     role: Role,
 ) -> (Rect, Response, Option<std::sync::Arc<egui::Galley>>) {
+    let chrome = Chrome::of(ui.ctx());
+    let gap = chrome.style.space_sm as f32;
+    let width = ui.max_rect().width();
     let galley = (!label.is_empty()).then(|| {
         let font = TextStyle::Body.resolve(ui.style());
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
+        let mut job = egui::text::LayoutJob::single_section(
+            label.to_owned(),
+            egui::TextFormat::simple(font, Color32::PLACEHOLDER),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
+        ui.painter().layout_job(job)
     });
-    let chrome = Chrome::of(ui.ctx());
+    let elided = galley.as_ref().is_some_and(|g| g.elided);
     let width = control.x
-        + galley
-            .as_ref()
-            .map_or(0.0, |g| chrome.style.space_sm as f32 + g.size().x);
-    let height = (chrome.style.control_small as f32).max(control.y);
+        + galley.as_ref().map_or(0.0, |g| {
+            (gap + g.size().x).min((width - control.x).max(0.0))
+        });
+    let height = (chrome.style.control_small as f32)
+        .max(control.y)
+        .max(galley.as_ref().map_or(0.0, |g| g.size().y));
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), checked, label));
     let control = Rect::from_min_size(
@@ -103,7 +113,11 @@ fn row(
     );
     (
         control.round_to_pixels(ui.pixels_per_point()),
-        response,
+        if elided {
+            response.with_tooltip(label)
+        } else {
+            response
+        },
         galley,
     )
 }
