@@ -43,27 +43,26 @@ spacious ×1.2):
 These roles also scale with density (compact ×0.85, comfortable ×1,
 spacious ×1.2): `row` (30), `row_tall` (36), `row_double` (48), `control` (32),
 `control_small` (24), `pane_header` (44), `pane_footer` (30),
-`pane_inset` (8) and `section_gap` (16). The pane header
+and `pane_inset` (8). The pane header
 and its square control round to even pixels (38/28, 44/32, 52/38), `pane_inset`
 rounds to whole pixels, and the control uses `icon_small` at all three
 densities.
 
 When two names share the same default value, pick by intent:
 
-- Use a **role name** (`pane_footer`, `pane_inset`, `section_gap`, `control`,
+- Use a **role name** (`pane_footer`, `pane_inset`, `control`,
   `control_small`) when sizing that UI role so tuning it (for example
   `tune.style.pane_footer` or `tune.style.control`) changes only that role and
-  does not alter general spacing or native chrome (`status_bar`, `icon_button`,
-  `interact`, `field_height`).
+  does not alter general spacing.
 - Use a **plain space step** (`space_xs` through `space_xl`) for general gaps
   and padding that should move with the spacing scale.
 
-Keep `pane_*` distinct from the older `panel_*` tokens: `pane_header` (44 px,
-density-scaled) is the heading strip of a pane, whereas `panel_header` (24 px)
-is the older dock/panel header height. Likewise, `pane_inset` (8 px) and
-`section_gap` (16 px) are density-scaled shared scene sizes, whereas
-`panel_card_inset` (16 px) and `panel_section_gap` (10 px) are fixed
-panel-specific lengths.
+Older names still read, as another spelling of a current one: `panel_header`
+is `pane_header`; `pane_control`, `icon_button` and `field_height` are
+`control`; `interact` is `control_small`; `status_bar` is `pane_footer`;
+`section_gap` and `panel_card_inset` are `space_lg`; `panel_section_gap` is
+`space_mid`. They can't be set: `tune.style.<name>` takes current names only.
+The whole list is `ALIASES` in `libraries/design/src/size_names.rs`.
 
 ### Icons and text steps
 
