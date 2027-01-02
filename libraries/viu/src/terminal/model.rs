@@ -48,6 +48,96 @@ fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
     Terminal::assert_pending_input_and_notice();
 }
 #[test]
+fn first_signal_key_keeps_the_shell_alive_for_typeahead() {
+    let home = tempfile::tempdir().unwrap();
+    for chord in ['c', '\\', 'z'] {
+        let mut terminal = Terminal::empty(80, 24, 100);
+        terminal.hold_launch();
+        terminal.key(Key::Control(chord), Instant::now()).unwrap();
+        let command = r#"print("FIRST_" .. "KEY")"#;
+        for c in command.chars() {
+            terminal.key(Key::Char(c), Instant::now()).unwrap();
+        }
+        terminal.key(Key::Enter, Instant::now()).unwrap();
+        terminal
+            .launch_in(
+                crate::terminal::config::Settings {
+                    config: Default::default(),
+                    term: "xterm-256color".into(),
+                },
+                None,
+                1,
+                Some(home.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !terminal.snapshot().contains("FIRST_KEY") {
+            assert!(
+                !terminal.listener.quit.load(Ordering::Acquire) && Instant::now() < deadline,
+                "Ctrl+{chord} lost the shell or its typeahead: {}",
+                terminal.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            terminal.stats.lock().unwrap().input_written,
+            command.len() as u64 + 1
+        );
+        terminal.shutdown();
+    }
+}
+#[test]
+fn first_interrupt_reaches_running_mixrc_and_direct_program() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().to_string_lossy().into_owned();
+    std::fs::write(
+        home.path().join(".mixrc"),
+        "fn prompt()\nreturn \"AFTER_RC> \"\nend\n\
+         print(\"IN_RC\")\n$until = time() + 30\nwhile time() < $until\nsleep(0.01)\nend\n",
+    )
+    .unwrap();
+    let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+    for (program, shell) in [(mix.to_str().unwrap(), true), ("/usr/bin/cat", false)] {
+        let mut terminal = Terminal::empty(80, 24, 100);
+        terminal.default_shell = shell;
+        terminal
+            .launch_with(
+                crate::terminal::config::Settings {
+                    config: Default::default(),
+                    term: "xterm-256color".into(),
+                },
+                None,
+                1,
+                LaunchSettings {
+                    program,
+                    home: None,
+                    cwd: Some(cwd.clone()),
+                    environment: vec![("HOME".into(), cwd.clone())],
+                },
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell && !terminal.snapshot().contains("IN_RC") {
+            assert!(Instant::now() < deadline, "{}", terminal.snapshot());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.key(Key::Interrupt, Instant::now()).unwrap();
+        loop {
+            let interrupted = if shell {
+                terminal.snapshot().contains("AFTER_RC>")
+            } else {
+                terminal.listener.quit.load(Ordering::Acquire)
+            };
+            if interrupted {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}", terminal.snapshot());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.shutdown();
+    }
+}
+#[test]
 fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
     let home = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::empty(80, 24, 100);
@@ -157,6 +247,11 @@ impl WriteSource {
     fn is_input(self) -> bool {
         !matches!(self, Self::Reply)
     }
+
+    fn is_signal_key(self, bytes: &[u8]) -> bool {
+        // VINTR, VQUIT and VSUSP on the fresh PTY. A paste is opaque.
+        matches!(self, Self::TimedInput(_)) && matches!(bytes, [3 | 28 | 26])
+    }
 }
 
 struct Pending {
@@ -169,6 +264,7 @@ struct Pending {
 struct Writes {
     bell_until: Option<Instant>,
     launching: bool,
+    starting_shell: Option<i32>,
     launch_bytes: VecDeque<(Vec<u8>, WriteSource)>,
     launch_size: usize,
     #[cfg(test)]
@@ -182,6 +278,30 @@ struct Writes {
     control_bytes: usize,
     foreground: u64,
     last_permit: Option<Arc<crate::terminal::control::Permit>>,
+}
+
+impl Writes {
+    // A pointer can launch Mix before the first key. Mix installs its job
+    // control handlers, then SIGINT, before running the prelude and .mixrc.
+    // Check only on a signal key and retire the guard at the first handler
+    // observation or foreground handoff. Never wait for output or a prompt.
+    fn shell_starting(&mut self) -> bool {
+        let Some(pid) = self.starting_shell else {
+            return false;
+        };
+        if Listener::check_foreground(self)
+            && self.group == pid
+            && let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            && let Some(mask) = status.lines().find_map(|line| line.strip_prefix("SigCgt:"))
+            && let Ok(caught) = u64::from_str_radix(mask.trim(), 16)
+            && caught & (1 << (libc::SIGINT - 1)) == 0
+        {
+            return true;
+        }
+        // An unavailable process status must not disable live interrupts.
+        self.starting_shell = None;
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -350,6 +470,9 @@ impl Listener {
             }
             writes.launch_size += bytes.len();
             writes.launch_bytes.push_back((bytes, source));
+            return Ok(());
+        }
+        if !control && source.is_signal_key(&bytes) && writes.shell_starting() {
             return Ok(());
         }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
@@ -1454,9 +1577,15 @@ impl Terminal {
             writes.launching = false;
             // Under the writer lock, before any later input can be admitted.
             while let Some((bytes, source)) = writes.launch_bytes.pop_front() {
+                // A key pressed before spawn had no shell to signal. Replaying
+                // it now could kill Mix or flush the rest of the typeahead.
+                if self.default_shell && source.is_signal_key(&bytes) {
+                    continue;
+                }
                 listener.enqueue(&mut writes, bytes, source, None, false)?;
             }
             writes.launch_size = 0;
+            writes.starting_shell = self.default_shell.then_some(pid);
         }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
