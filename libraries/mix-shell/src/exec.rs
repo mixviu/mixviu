@@ -3792,10 +3792,7 @@ mod redirect_tests {
                 "echo \"$(echo 'a\\\nb')\\\nc\"",
                 "echo \"$(echo 'a\\\nb')c\"",
             ),
-            (
-                "echo \"$\\\n(echo 'a\\\nb')\"",
-                "echo \"$(echo 'a\\\nb')\"",
-            ),
+            ("echo \"$\\\n(echo 'a\\\nb')\"", "echo \"$(echo 'a\\\nb')\""),
             ("echo \"\\$(a\\\nb\"", "echo \"\\$(ab\""),
             ("echo $(a\\\nb", "echo $(a\\\nb"),
             ("echo \\", "echo \\"),
