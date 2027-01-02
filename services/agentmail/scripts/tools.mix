@@ -1,38 +1,49 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
--- The two tools of an agent with a mailbox, as an MCP server on stdio: send and
--- read. It has no way to call anything else. Started by tools_start.mix.
-$CLOSED = {destructiveHint: false, openWorldHint: false}
+$R = require("lib/rules.mix")
+$str = {type: "string"}
+$many = {oneOf: [$str, {type: "array", items: $str}]}
 $TOOLS = [
-  {name: "send", annotations: merge($CLOSED, {readOnlyHint: false, idempotentHint: false}),
-    description: "Write one chat line as yourself. Give chat (an ID you were woken with) or to (an address, or up to five for a new group), never both.",
-    inputSchema: {type: "object", additionalProperties: false, required: ["text"], properties: {
-      text: {type: "string", description: "The line"},
-      chat: {type: "string", description: "The chat to answer in"},
-      to: {type: "array", items: {type: "string"}, maxItems: 5, description: "Addresses, to start a chat"},
-      topic: {type: "string", description: "Only with to: what a new group is about"}}}},
-  {name: "read", annotations: merge($CLOSED, {readOnlyHint: true}), description: "The last lines of a chat of yours.",
-    inputSchema: {type: "object", additionalProperties: false, required: ["chat"], properties: {
-      chat: {type: "string"}, limit: {type: "integer", minimum: 1, maximum: 100}}}}]
+  {name: "do", annotations: {readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false},
+    description: "chat.send with text and chat ID or to addresses and optional topic. mail.send with to, subject, text and optional at from one minute to 365 days ahead. mail.stop with a held mail key. mail.reply with key and text answers the verified sender. Set all to true to copy the other To and Cc recipients. Every recipient must be a contact. For private events use event.add with title, start and end; event.change with key and either a new title, or start and end, or all three; event.remove with key. Events that repeat cannot be changed or removed. All times are UTC YYYY-MM-DDTHH:MM:SSZ. Limited sessions may write only to the people you work for and cannot stop mail or change the calendar.",
+    inputSchema: {type: "object", additionalProperties: false, required: ["act"], properties: {
+      act: {type: "string", enum: ["chat.send","mail.send","mail.reply","mail.stop","event.add","event.change","event.remove"]},
+      at: $str, all: {type:"boolean"},
+      text: $str, chat: $str, to: $many, topic: $str, key: $str, subject: $str, title: $str, start: $str, end: $str}}},
+  {name: "read", annotations: {readOnlyHint: true, openWorldHint: false},
+    description: "Give a key to open a mail, chat or event, or contacts with search text (empty for all). Mail shows up to 20 other To and Cc addresses in others. Otherwise list one side, past by default. Use ahead for held mail and upcoming events. Past mail without person is what came in; with person it is also the mail you sent to them, marked sent while it is in Sent. A mail key with side ahead says whether that mail is held, stopped, sent or refused, or that there is no record. Filter by show (mail, chat, event) and person addresses, or search mail and chats by text. For another page give cursor without side.",
+    inputSchema: {type: "object", additionalProperties: false, properties: {
+      key: $str, contacts: $str, person: $many, show: $many, text: $str, side: {enum: ["past","ahead"]},
+      cursor: $str, limit: {type: "integer", minimum: 1, maximum: 50}}}}]
 
 fn out($m)
   $m.jsonrpc = "2.0"
   write_stdout(json_encode($m) .. "\n")
 end
 
--- An answer from the service is final. No answer is worth another try: the line's
--- ID stays the same, so a line that did arrive is not filed twice. maild takes 60
--- lines a minute from one address, and an agent can't wait, so this waits for it.
+-- The service owns mail retries. A tool retry keeps its line ID or event UID.
 fn ask($command, $args)
   $b = json_encode($args)
   $tries = 0
   $end = monotonic() + 70
+  $timeout = $R.tool_timeout($command)
   loop
-    send agentmail $command body=$b timeout=15
+    send agentmail $command body=$b timeout=$timeout
     $text = if type($result) == "string" then $result else json_encode($result) end
     if $rc == 0 then return {text: $text, bad: false} end
-    $fast = contains($text, "\"TOO_FAST\"")
+    $error = nil
+    try $error = json_parse($text).error_code catch $ignored $error = nil end
+    if $error == "CHECKING" and $tries < 5 then
+      $tries = $tries + 1
+      sleep(1)
+      continue
+    end
+    if $command == "agentmail.do" and $R.is_mail($args.act) then
+      return {text: $R.mail_failure($error,$text) ?? $text, bad: true}
+    end
+    if $command == "agentmail.do" and $error == nil and $R.LOOK_FIRST[$args.act] != nil then return {text: $R.LOOK_FIRST[$args.act], bad: true} end
+    $fast = $error == "TOO_FAST"
     if contains($text, "error_code") and (not $fast or monotonic() > $end) then return {text: $text, bad: true} end
     if not $fast then $tries = $tries + 1 end
     if $tries > 5 then return {text: "The mailbox service does not answer. Nothing was confirmed; try again later.", bad: true} end
@@ -42,16 +53,10 @@ end
 
 fn call($p)
   $a = $p.arguments ?? {}
-  $tool = filter($TOOLS, fn($t) = $t.name == $p.name)
-  if len($tool) == 0 then return {text: "no such tool: " .. to_string($p.name) .. "; there are send and read", bad: true} end
-  if type($a) != "map" then return {text: "arguments must be an object", bad: true} end
-  $extra = filter(keys($a), fn($k) = $tool[0].inputSchema.properties[$k] == nil)
-  if len($extra) > 0 then return {text: "unknown argument " .. join($extra, ", "), bad: true} end
+  try $R.validate_tool($p.name, $a, time()) catch $msg return {text: $msg, bad: true} end
   if $p.name == "read" then return ask("agentmail.read", $a) end
-  if type($a.text) != "string" or trim($a.text) == "" then return {text: "text is missing", bad: true} end
-  if ($a.chat == nil) == ($a.to == nil) then return {text: "give chat or to, one of them", bad: true} end
   $a.line_id = uuid()
-  return ask("agentmail.send", $a)
+  return ask("agentmail.do", $a)
 end
 
 fn serve_stdio()
@@ -79,6 +84,7 @@ end
 
 -- Once the name is registered. This process serves nobody on the Bus, so it may
 -- wait for its input here.
+if args()[0] == "--stdio" then serve_stdio() end
 $started = false
 on bus.connected
   if not $started then
