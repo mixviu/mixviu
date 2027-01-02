@@ -656,7 +656,7 @@ fn an_answer_to_one_date_never_answers_the_series() {
 }
 
 #[test]
-fn an_answer_to_the_series_reaches_its_open_dates_only() {
+fn an_answer_to_the_series_reaches_the_dates_that_follow_it() {
     let third = SECOND.replace("0102", "0103");
     let no = YES.replace("ACCEPTED", "DECLINED");
     let mut stored = prepare(&full(1), None).unwrap();
@@ -665,8 +665,15 @@ fn an_answer_to_the_series_reaches_its_open_dates_only() {
     let saved = set_answer(&stored, ME, Answer::Yes, None, None, 0).unwrap();
     assert_eq!(saved.matches("PARTSTAT=ACCEPTED").count(), 2);
     assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+    // Changed later: the open date went with the series and still does.
+    let maybe = set_answer(&saved, ME, Answer::Maybe, None, None, 0).unwrap();
+    assert_eq!(maybe.matches("PARTSTAT=TENTATIVE").count(), 2);
+    assert_eq!(maybe.matches("PARTSTAT=DECLINED").count(), 1);
     let one = set_answer(&stored, ME, Answer::Yes, Some(KEY), None, 0).unwrap();
     assert_eq!(one.matches("PARTSTAT=ACCEPTED").count(), 1);
+    let gone = stored.replace(MOVED, &format!("{MOVED}STATUS:CANCELLED\r\n"));
+    let saved = set_answer(&gone, ME, Answer::Yes, None, None, 0).unwrap();
+    assert_eq!(saved.matches("PARTSTAT=ACCEPTED").count(), 1);
 }
 
 #[test]
