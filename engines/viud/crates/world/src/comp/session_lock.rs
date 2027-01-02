@@ -38,8 +38,8 @@ pub struct LockPolicy {
     seen: Phase,
     /// The keyboard focus at lock entry, restored at unlock.
     prior_focus: Option<WlSurface>,
-    /// A grabbed popup is dismissed on entry. Keep its window and role generation.
-    popup_owner: Option<(u64, u64)>,
+    /// The managed window or popup owner at lock acceptance, with its role generation.
+    pub(super) prior_window: Option<(u64, u64)>,
     prior_latched: bool,
 }
 
@@ -124,14 +124,6 @@ fn enter(lp: &mut Loop) {
     // The seats were released when the lock was accepted (the dispatcher kept
     // the keyboard's focus from then); release them again in case.
     lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
-    let comp = &lp.inner.comp;
-    lp.inner.comp.lock.popup_owner = comp.lock.prior_focus.as_ref().and_then(|surface| {
-        let id = comp.id_for_surface(surface)?;
-        if comp.registry.get(id)?.role() != surfaces::SurfaceRole::Popup {
-            return None;
-        }
-        comp.window_of(id)
-    });
     lp.inner.comp.lock.prior_latched = lp.state.exclusive_latch.is_some()
         && lp.state.exclusive_latch == lp.inner.comp.lock.prior_focus;
     lp.state.release_seats(time);
@@ -168,25 +160,31 @@ pub(super) fn dismiss_popups(lp: &mut Loop) {
 /// after it.
 fn leave(lp: &mut Loop) {
     let prior = lp.inner.comp.lock.prior_focus.take();
-    let owner = lp.inner.comp.lock.popup_owner.take();
+    let owner = lp.inner.comp.lock.prior_window.take();
     if super::latch::blocks_window_focus(lp) {
         return;
     }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
-    let prior = owner
-        .and_then(|(id, generation)| {
-            let comp = &lp.inner.comp;
-            let record = comp
-                .registry
-                .resolve_window_target(id, Some(generation))
-                .ok()?;
-            let spaces = lp.inner.all_world_spaces();
-            let window = super::window_for_handle(comp, spaces, record.handle())?;
-            protocols::window::ident::surface(&window)
-        })
-        .or(prior);
+    let prior = if let Some((id, generation)) = owner {
+        let comp = &lp.inner.comp;
+        let spaces = lp.inner.all_world_spaces();
+        let surface = comp
+            .registry
+            .resolve_window_target(id, Some(generation))
+            .ok()
+            .and_then(|r| super::window_for_handle(comp, spaces, r.handle()))
+            .and_then(|window| protocols::window::ident::surface(&window));
+        if surface.is_none() {
+            // The same wl_surface may now belong to a different window.
+            super::focus_return::give_back(lp, None);
+            return;
+        }
+        surface
+    } else {
+        prior
+    };
     // A prior latch that did not win above has relinquished the keyboard,
     // even if the layer now accepts on-demand focus.
     if let Some(surface) = &prior
