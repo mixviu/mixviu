@@ -16,6 +16,8 @@ try
 fn current($s) = $s.tabs[$s.active]
 fn refresh_tabs($s) = $s
 fn publish_ced($s) = nil
+fn close_reason($t) = require("..json_encode(path_join($app,"core.mix"))..").close_reason($t)
+fn close_warning($s,$doc,$why) = require("..json_encode(path_join($app,"core.mix"))..").close_warning($s,$doc,$why)
 fn queue_job($s,$kind,$payload)
   $s.serial=$s.serial+1
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
@@ -26,6 +28,7 @@ fn begin_exit($s,$bus=false,$anyway=false) = require("..json_encode(path_join($a
 fn tab_mode($s,$t) = \"dark\"
 fn operation($s,$op,$a)
   if $op==\"close\" then
+    if $s.tabs[$s.active].detached_copy then raise(\"CONFLICT\",\"Copy kept\") end
     $s.close_prompt=$a.prompt
     return $s
   end
@@ -40,6 +43,11 @@ end
 ")
   for $f in ["actions","bus","chooser","dialogs","mail","session","ui"]
     $source=read_file(path_join($app,$f..".mix"))
+    if $f=="mail" then
+      $source=replace_must($source,'viu_document("state",$key,{})','{document:$key,detached_copy:true}')
+    elif $f=="actions" then
+      $source=replace($source,'viu_document("state",$t.document,{})','$t')
+    end
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
     $source=replace($source,"monotonic()","test_time()")
     $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"
@@ -247,6 +255,19 @@ end
   $closed=$ui.ced_ui_intent($help,$help_answer)
   verify($closed.help==nil and $closed.mail["1"].saving and $closed.status_failure=="conflict" and $closed.status==$mail_busy.status,"Closing Help preserves the in-flight mail save conflict")
   $save_ok={rc:0,body:{text:"saved",hash:"body"}}
+  -- A restart can leave the older body in front before or after the write.
+  for $parked in [true,false]
+    $pending=merge($draft,{actions:[{id:"file.close"}]})
+    $pending.tabs[0].idle=not $parked
+    $pending=$bus.bus_command($pending,{command:"ced.execute",args:{id:"file.close",params:{args:{save:true}}},headers:{"viu-call":"mail-close"}})
+    verify($pending.mail["1"].saving and $pending.mail["1"].parked==$parked and $pending.waits["mail-close"]!=nil,"Save and close is waiting")
+    $pending.tabs[0].idle=true;$pending.tabs[0].detached_copy=true
+    if $parked then $after=$mail.mail_pump($pending)
+    else $after=$mail.mail_completed($pending,$pending.queue[0],$save_ok) end
+    $answer=json_parse(read_file($receipt))
+    verify(not $after.mail["1"].saving and not $after.mail["1"].parked and $after.waits["mail-close"]==nil and $answer.token=="mail-close" and $answer.rc==10 and $answer.body.error_code=="CONFLICT","A kept body cancels save and close, parked="..to_string($parked))
+    verify(not any($after.queue,fn($j)=$j.kind=="close" or ($parked and $j.kind=="mail-save")),"Neither write the older body nor force the tab shut")
+  end
   $other=$closed;$other.mail["2"]={saving:true,headers:{}}
   $other_job=$in_flight;$other_job.payload.document="2"
   $other=$mail.mail_completed($other,$other_job,$save_ok)
@@ -306,6 +327,17 @@ end
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
   -- A window menu pick asks the person about unsaved changes, also when a program made it. A program that closes the tab itself is refused.
   $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
+  $copy=merge($closing,{tabs:[{document:"7",phase:"live",detached_copy:true}]})
+  $pick=$bus.bus_command($copy,{command:"ced.execute",args:{id:"file.close"},headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"driven-close"}})
+  verify($pick.close_warning.document=="7" and contains($pick.status,"Keep Mine") and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","A program's menu pick leaves the warning with the document")
+  $dialog=merge($copy,{save_dialog:true,save_action:"file.close",save_document:"7",dialog_call:{field:"save_dialog",token:"save-close"},waits:{"save-close":{kind:"dialog",action:"file.close"}}})
+  $answered=$ui.ced_ui_intent($dialog,{id:"save-dialog",action:"answer",value:{choice:"ok",field:"/tmp/copy"}})
+  $answer=json_parse(read_file($receipt))
+  verify($answered.dialog_call==nil and $answer.token=="save-close" and $answer.body.error_code=="CONFLICT" and $answer.rc==10,"A copy kept while naming the file refuses the held save and close")
+  $waiting=merge($copy,{waits:{saved:{kind:"outcome",op_id:"write",tab:7,close_after:true}},outcomes:{write:{ok:true}}})
+  $answered=$bus.check_calls($waiting)
+  $answer=json_parse(read_file($receipt))
+  verify($answered.waits.saved==nil and $answer.token=="saved" and $answer.body.error_code=="CONFLICT","A refused close after a successful save answers the caller")
   for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"local",from:"example",comp_caller:"local:agent"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
     $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
     verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks the person only behind a menu pick at this desk: "..json_encode($case[0]))
