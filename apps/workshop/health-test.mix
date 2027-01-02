@@ -57,13 +57,13 @@ $busy=$history.empty_totals($t0);for $i=0 to 6 $busy=$history.tally($busy,map(ra
 check(len($busy.asked)<=3000,"requests without a reply don't pile up")
 -- The page: a check asks each program once, answers once, and then is quiet.
 $s=$m.initial();$s.connected=true;$s.dock_open=false
-$s.snapshot.nodes=[{name:"alpha",local:true,services:["log-helper","webd"],info:{name:"alpha",uptime_s:90},error:nil},{name:"beta",local:false,services:[],info:nil,error:"noded.list: rc = 10: remote_not_allowed",refused:true}]
+$s.snapshot.nodes=[{name:"alpha",local:true,services:["csd-1-0","log-helper","webd"],info:{name:"alpha",uptime_s:90},error:nil},{name:"beta",local:false,services:[],info:nil,error:"noded.list: rc = 10: remote_not_allowed",refused:true}]
 $s.snapshot.identities={webd:{name:"webd",version:"1.0",meta:{"noded.commands":2}},"log-helper":{name:"log-helper",meta:{"noded.commands":0}}}
-$s.snapshot.services={webd:{Ok:$m.catalogue($good)},"log-helper":{Err:"HELP: no reply"}};$s.mesh=$mesh.set_nodes($s.mesh,{name:"alpha"},{peers:[{name:"beta"}]})
+$s.snapshot.services={webd:{Ok:$m.catalogue($good)},"log-helper":{Err:"HELP: no reply"},"csd-1-0":{Ok:$m.catalogue([])}};$s.mesh=$mesh.set_nodes($s.mesh,{name:"alpha"},{peers:[{name:"beta"}]})
 for $i=0 to 14 $s.jobs[to_string($i)]={lane:"local"} end
 fn asked($s) return filter($s.queue,fn($t)=$t.owner=="health") end
 $s=$c.select_row($s,"nodes:health").state
-check(len(asked($s))==2 and $flow.running($s) and not $m.busy($s),"opening the page asks each program, and Workshop is not busy")
+check(len(asked($s))==3 and $flow.running($s) and not $m.busy($s),"opening the page asks each program, and Workshop is not busy")
 $p=$view.project($s);check($p.show_health and not $p.show_command and $p.health_check.properties.enabled==false,"the page, while it checks")
 $actions=require("actions.mix")
 fn enabled($s) return filter($actions.registry($s),fn($a)=$a.id=="bus.health")[0].enabled end
@@ -93,7 +93,7 @@ $node=$s;$node.mesh_history.totals=$history.tally($history.empty_totals($t0),[me
 $hv=require("health-view.mix");$local=$hv.node_page($node,{key:"node:alpha"}).traffic
 check($local.sent==1 and $local.received==0,"old handles and overflow don't belong to this node")
 for $task in asked($s)
-  $s=$flow.received($s,$task,{rc:0,body:if $task.service=="webd" then {help:ok($good),describe:no(false)} else {help:no(true)} end})
+  $s=$flow.received($s,$task,{rc:0,body:{webd:{help:ok($good),describe:no(false)},"log-helper":{help:no(true)},"csd-1-0":{help:ok([]),describe:nil}}[$task.service]})
 end
 $s.queue=filter($s.queue,fn($t)=$t.owner!="health")
 check(not $flow.running($s) and $s.health.checked_ms!=nil,"done")
@@ -103,10 +103,11 @@ check(len(asked($s))==0,"coming back asks nobody again")
 -- Keep the fixture at EOF when opening a row ticks the history reader.
 $s.mesh_history.path=script_path();$s.mesh_history.cursor={path:script_path(),offset:stat(script_path()).size}
 $s.mesh_history.totals=$t;$s.mesh_history.ids=$ids;$a=$flow.answer($s)
-check(deep_eq(map($a.programs,fn($r)=[$r.name,$r.state]),[["webd","incomplete"],["log-helper","connection"]]),"worst first")
+check(deep_eq(map($a.programs,fn($r)=[$r.name,$r.state]),[["webd","incomplete"],["csd-1-0","connection"],["log-helper","connection"]]),"worst first")
+check($a.programs[1].commands==0,"a program that lists no commands has none")
 check(deep_eq(map($a.nodes,fn($r)=[$r.name,$r.state]),[["alpha","answers"],["beta","refused"]]),"a refusal is not an unreachable node")
-check(any($a.problems,fn($r)=$r.who=="webd" and contains($r.what,"app.describe")) and any($a.problems,fn($r)=$r.who=="node beta") and not any($a.problems,fn($r)=$r.who=="log-helper"),"problems name who and what; a helper is none")
-$p=$view.project($s);check($p.health_has_problems and len($p.health_programs.initial.rows)==2,"both tables")
+check(any($a.problems,fn($r)=$r.who=="webd" and contains($r.what,"app.describe")) and any($a.problems,fn($r)=$r.who=="node beta") and not any($a.problems,fn($r)=contains(["csd-1-0","log-helper"],$r.who)),"problems name who and what; a helper is none")
+$p=$view.project($s);check($p.health_has_problems and len($p.health_programs.initial.rows)==3,"both tables")
 $s=$c.open_row($s,split($p.health_problems.initial.rows[0].key,"#")[0]);$p=$view.project($s)
 check($s.row_key=="service:alpha:webd" and contains($s.expanded,"node:alpha") and $p.show_subject and not $p.show_command,"a problem opens its program")
 check($p.subject_has_findings and $p.subject_has_traffic and $p.subject_has_peers and $p.subject_can_check,"the program's page")
