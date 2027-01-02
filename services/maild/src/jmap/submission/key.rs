@@ -83,6 +83,7 @@ impl Key {
         };
         let value = value
             .as_str()
+            .filter(|s| !s.starts_with("invitation:"))
             .filter(|s| (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or(InvalidKey::Malformed)?;
         // Hash the request, including relative hold parameters, before looking

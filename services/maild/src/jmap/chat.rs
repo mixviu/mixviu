@@ -360,6 +360,7 @@ fn classify(err: anyhow::Error) -> SetError {
         error_type: kind.into(),
         description: Some(description),
         missing_contacts,
+        ..Default::default()
     }
 }
 
