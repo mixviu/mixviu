@@ -236,10 +236,7 @@ pub async fn deliver(
     let hostname = &state.config.hostname;
 
     // --- Authentication: SPF / DKIM / DMARC / ARC / iprev via maild-auth ---
-    // A DNS hiccup or per-check timeout must not bounce inbound mail. On any
-    // verifier error we synthesize an all-temperror VerifyResult, log a
-    // warning, and keep delivering — the rules engine treats temperror as
-    // advisory the same way RFC 8601 prescribes.
+    // An error that prevents verification still uses the all-temperror fallback.
     let verify_result = match state
         .mail_auth
         .verify(remote_ip, mail_from, ehlo_host, data)
@@ -251,6 +248,16 @@ pub async fn deliver(
             synthesize_temperror_verify(hostname, remote_ip, mail_from, ehlo_host)
         }
     };
+    // Preserve the old policy inputs for deadlines that used to abort the
+    // whole check. The stored results and verifiedFrom use the surviving checks.
+    let policy_fallback = verify_result.first_non_spf_timeout.map(|check| {
+        tracing::warn!(
+            check,
+            "mail-auth deadline exceeded; using existing delivery policy"
+        );
+        synthesize_temperror_verify(hostname, remote_ip, mail_from, ehlo_host)
+    });
+    let policy_verify = policy_fallback.as_ref().unwrap_or(&verify_result);
 
     // Prepend the rendered Authentication-Results header to stored message.
     // The verifier already emits the full header line including trailing CRLF.
@@ -279,10 +286,21 @@ pub async fn deliver(
         ingress,
         mail_from,
         data,
-        &verify_result,
+        policy_verify,
     )
     .await?;
-    enforce_own_dmarc(&state.domains_runtime, ingress, data, &verify_result).await?;
+    enforce_own_dmarc(&state.domains_runtime, ingress, data, policy_verify).await?;
+    let mx_verified_from = if ingress.is_local_auth() {
+        None
+    } else {
+        mx_verified_from(
+            &verify_result,
+            mail_from,
+            &augmented_data,
+            data,
+            datetime::Utc::now().timestamp(),
+        )
+    };
 
     // F3 caps inputs (the 20-attachment lesson, email-gateway-vtoken.md §10):
     // surface attachment count + message size to the inbound filter so the
@@ -329,7 +347,7 @@ pub async fn deliver(
         IngressAuth::LocalAuth { email, .. } => crate::vtoken::SenderProof::local(email.clone()),
         IngressAuth::ExternalUnverified => match canonical_single_from(&message) {
             Some(from) => {
-                crate::vtoken::SenderProof::external(from, dmarc_aligned_pass(&verify_result))
+                crate::vtoken::SenderProof::external(from, dmarc_aligned_pass(policy_verify))
             }
             None => crate::vtoken::SenderProof::unverified(),
         },
@@ -573,7 +591,7 @@ pub async fn deliver(
                 rcpt_to,
                 remote_ip,
                 data,
-                &verify_result,
+                policy_verify,
                 ingress.is_local_auth(),
             )
             .await
@@ -635,7 +653,7 @@ pub async fn deliver(
             vt_service,
             attachment_count,
             message_size,
-            filter_auth(ingress, &verify_result, remote_ip),
+            filter_auth(ingress, policy_verify, remote_ip),
         )
         .await;
 
@@ -741,7 +759,9 @@ pub async fn deliver(
         let routing = crate::sieve::delivery::Routing {
             state,
             ingress,
-            verify: &verify_result,
+            verify: policy_verify,
+            use_policy_results: !ingress.is_local_auth() && policy_fallback.is_some(),
+            mx_verified_from: mx_verified_from.as_ref(),
             raw_data: data,
             remote_ip,
         };
@@ -762,8 +782,8 @@ pub async fn deliver(
                 default_tags: initial_tags,
                 external_domains: &state.config.sieve_external_domains,
                 sender_verified: ingress.is_local_auth()
-                    || vacation_sender_verified(&verify_result, mail_from)
-                    || reply_sender_verified(&verify_result, mail_from),
+                    || vacation_sender_verified(policy_verify, mail_from)
+                    || reply_sender_verified(policy_verify, mail_from),
                 spam: spam_verdict.as_deref() == Some("SPAM"),
                 // One RCPT can expand to several alias targets. Once a peer
                 // target has committed, reject only this target with a DSN.
@@ -860,7 +880,11 @@ pub async fn deliver(
             matched_rules: matched_rules_field,
             bayes_score: bayes_score_field,
             cold_start: cold_start_field,
-            auth_summary: verdict::auth_summary(&verify_result),
+            auth_summary: verdict::auth_summary(if ingress.is_local_auth() {
+                policy_verify
+            } else {
+                &verify_result
+            }),
         };
         let _ = state.verdict_tx.send(event);
 
@@ -875,8 +899,8 @@ pub async fn deliver(
             && !mail_from.is_empty()
             && !is_auto_submitted(&message)
             && (ingress.is_local_auth()
-                || vacation_sender_verified(&verify_result, mail_from)
-                || reply_sender_verified(&verify_result, mail_from))
+                || vacation_sender_verified(policy_verify, mail_from)
+                || reply_sender_verified(policy_verify, mail_from))
             && let Ok(Some(vr)) = legacy_vacation(&state.db, account.id).await
             && legacy_reply_due(&state.db, account.id, mail_from).await
         {
@@ -890,7 +914,7 @@ pub async fn deliver(
                     handle: "guarded-legacy-vacation".into(),
                     days: 1,
                     verified_sender: ingress.is_local_auth()
-                        || reply_sender_verified(&verify_result, mail_from),
+                        || reply_sender_verified(policy_verify, mail_from),
                     guarded_only_suppression: true,
                 },
             )
@@ -1120,33 +1144,31 @@ fn vacation_sender_verified(verify_result: &VerifyResult, mail_from: &str) -> bo
 /// pass or sender-provided header. DKIM uses strict (exact-domain) alignment;
 /// this avoids depending on the known DMARC/organisational-domain defects.
 pub(crate) fn reply_sender_verified(verify: &VerifyResult, from: &str) -> bool {
-    strict_verification(verify, from, |_| true).is_some()
+    from.rsplit_once('@')
+        .and_then(|(_, domain)| spf_domain(domain))
+        .is_some_and(|domain| {
+            exact_dkim_passes(verify, &domain).next().is_some()
+                || mail_from_spf_pass(verify, &domain)
+        })
 }
 
-fn strict_verification(
-    verify: &VerifyResult,
-    from: &str,
-    covers_headers: impl Fn(&maild_auth::DkimSignatureResult) -> bool,
-) -> Option<VerificationMethod> {
-    let domain = spf_domain(from.rsplit_once('@')?.1)?;
-    if verify.dkim.overall == DkimOutcome::Pass
-        && verify.dkim.signatures.iter().any(|signature| {
-            signature.result == maild_auth::DkimSignatureOutcome::Pass
-                && spf_domain(&signature.d).as_ref() == Some(&domain)
-                && covers_headers(signature)
-        })
-    {
-        return Some(VerificationMethod::Dkim);
-    }
-    if let SpfCheck::MailFrom {
-        result: SpfResult::Pass,
-        domain: spf,
-    } = &verify.spf
-        && spf_domain(spf).as_ref() == Some(&domain)
-    {
-        return Some(VerificationMethod::Spf);
-    }
-    None
+fn exact_dkim_passes<'a>(
+    verify: &'a VerifyResult,
+    domain: &'a str,
+) -> impl Iterator<Item = &'a maild_auth::DkimSignatureResult> {
+    verify.dkim.signatures.iter().filter(move |signature| {
+        verify.dkim.overall == DkimOutcome::Pass
+            && signature.result == maild_auth::DkimSignatureOutcome::Pass
+            && spf_domain(&signature.d).as_deref() == Some(domain)
+    })
+}
+
+fn mail_from_spf_pass(verify: &VerifyResult, domain: &str) -> bool {
+    matches!(
+        &verify.spf,
+        SpfCheck::MailFrom { result: SpfResult::Pass, domain: spf }
+            if spf_domain(spf).as_deref() == Some(domain)
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1155,69 +1177,124 @@ pub(crate) struct LocalSubmitter<'a> {
     pub aliases: &'a Arc<::props::Runtime>,
 }
 
-enum FromEvidence<'a> {
-    Mx {
-        verify: &'a VerifyResult,
-        raw_data: &'a [u8],
-        /// When the mail arrived, in seconds.
-        arrived: i64,
-    },
-    Local(LocalSubmitter<'a>),
-}
-
-/// Only the authenticated submitter or the original MX verification can
-/// establish provenance. Re-evaluate it on each local Sieve redirect.
+/// Use the original MX proof or check the authenticated submitter's identity.
 pub(crate) async fn verified_from(
     delivery: &crate::sieve::delivery::Delivery<'_>,
     submitter: Option<LocalSubmitter<'_>>,
 ) -> Option<VerifiedFrom> {
-    let evidence = match delivery.routing {
+    let local = match delivery.routing {
         Some(route) => match route.ingress {
-            IngressAuth::ExternalUnverified => FromEvidence::Mx {
-                verify: route.verify,
-                raw_data: route.raw_data,
-                // Outside mail is judged in its own SMTP session, never later.
-                arrived: datetime::Utc::now().timestamp(),
-            },
-            IngressAuth::LocalAuth { email, .. } => FromEvidence::Local(LocalSubmitter {
+            IngressAuth::ExternalUnverified => return route.mx_verified_from.cloned(),
+            IngressAuth::LocalAuth { email, .. } => LocalSubmitter {
                 email,
                 aliases: &route.state.aliases_runtime,
-            }),
+            },
         },
-        None => FromEvidence::Local(submitter?),
+        None => submitter?,
     };
-    evidence.verify(delivery.from, delivery.data).await
+    if delivery.from.is_empty() {
+        return None;
+    }
+    let message = MessageParser::default().parse_headers(delivery.data)?;
+    let address = verified_address(&message)?;
+    crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
+        .await
+        .then_some(VerifiedFrom {
+            address,
+            how: VerificationMethod::Local,
+        })
 }
 
-impl FromEvidence<'_> {
-    async fn verify(&self, mail_from: &str, data: &[u8]) -> Option<VerifiedFrom> {
-        // A null reverse-path marks automatic mail, even with valid DKIM.
-        if mail_from.is_empty() {
-            return None;
-        }
-        let message = MessageParser::default().parse_headers(data)?;
-        let address = canonical_single_from(&message)?;
-        let (local_part, domain) = address.rsplit_once('@')?;
-        let address = format!("{local_part}@{}", spf_domain(domain)?);
-        let how = match self {
-            Self::Mx {
-                verify,
-                raw_data,
-                arrived,
-            } => external_method(verify, &address, raw_data, *arrived)?,
-            Self::Local(local) => {
-                crate::props::aliases::sender_authorized(local.aliases, &address, local.email)
-                    .await
-                    .then_some(VerificationMethod::Local)?
-            }
-        };
-        Some(VerifiedFrom { address, how })
+fn verified_address(message: &mail_parser::Message<'_>) -> Option<String> {
+    let canonical = canonical_single_from(message)?;
+    let (local_part, domain) = canonical.rsplit_once('@')?;
+    Some(format!("{local_part}@{}", spf_domain(domain)?))
+}
+
+fn mx_verified_from(
+    verify: &VerifyResult,
+    mail_from: &str,
+    data: &[u8],
+    raw_data: &[u8],
+    arrived: i64,
+) -> Option<VerifiedFrom> {
+    // A null reverse-path marks automatic mail, even with valid DKIM.
+    if mail_from.is_empty() {
+        return None;
     }
+    let message = MessageParser::default().parse_headers(data)?;
+    let Some(address) = verified_address(&message) else {
+        let matching_domain = from_mailboxes(&message)
+            .into_iter()
+            .filter_map(|addr| spf_domain(addr.address()?.rsplit_once('@')?.1))
+            .find(|domain| exact_dkim_passes(verify, domain).next().is_some());
+        if let Some(domain) = matching_domain {
+            warn_uncounted_dkim(&domain, DkimRejection::NoSingleFrom);
+        }
+        return None;
+    };
+    let how = external_method(verify, &address, raw_data, arrived)?;
+    Some(VerifiedFrom { address, how })
 }
 
 /// A signature is believed for this long after the mail's Date.
 const SIGNED_FOR: i64 = 7 * 86_400;
 const CLOCKS_APART: i64 = 86_400;
+
+#[derive(Clone, Copy)]
+enum DkimRejection {
+    HeaderInterpretation,
+    UnreadableDate,
+    DateRange,
+    UnsignedHeader(&'static str),
+    NoSingleFrom,
+}
+
+fn warn_uncounted_dkim(domain: &str, rejection: DkimRejection) {
+    let reason = match rejection {
+        DkimRejection::HeaderInterpretation => "header lines read in two ways".into(),
+        DkimRejection::UnreadableDate => "no readable date".into(),
+        DkimRejection::DateRange => "date out of range".into(),
+        DkimRejection::UnsignedHeader(name) => format!("a shown line not signed ({name})"),
+        DkimRejection::NoSingleFrom => "no single From address".into(),
+    };
+    const MESSAGE: &str = "passing DKIM signature did not establish verifiedFrom";
+    // Many ordinary senders do not sign every shown line.
+    if matches!(rejection, DkimRejection::UnsignedHeader(_)) {
+        tracing::info!(domain, reason, "{MESSAGE}");
+    } else {
+        tracing::warn!(domain, reason, "{MESSAGE}");
+    }
+}
+
+fn required_dkim_headers(
+    raw_data: &[u8],
+    arrived: i64,
+) -> Result<Vec<(&'static str, usize)>, DkimRejection> {
+    let raw = super::headers::unambiguous_dkim_headers(raw_data)
+        .ok_or(DkimRejection::HeaderInterpretation)?;
+    let message = MessageParser::default()
+        .parse_headers(raw_data)
+        .filter(|message| raw.matches_parser(message.headers()))
+        .ok_or(DkimRejection::HeaderInterpretation)?;
+    let date = message.date().ok_or(DkimRejection::UnreadableDate)?;
+    let age = arrived.saturating_sub(date.to_timestamp());
+    if !(-CLOCKS_APART..=SIGNED_FOR).contains(&age) {
+        return Err(DkimRejection::DateRange);
+    }
+    // Require absent displayed fields too so they cannot be inserted later.
+    // The other fields affect how the body or people are displayed when present.
+    let shown = ["From", "To", "Cc", "Subject", "Date"].map(|name| (name, raw.count(name).max(1)));
+    let read = [
+        "Content-Type",
+        "Content-Transfer-Encoding",
+        "Content-Disposition",
+        "Sender",
+        "Bcc",
+    ]
+    .map(|name| (name, raw.count(name)));
+    Ok(shown.into_iter().chain(read).collect())
+}
 
 fn external_method(
     verify: &VerifyResult,
@@ -1225,51 +1302,38 @@ fn external_method(
     raw_data: &[u8],
     arrived: i64,
 ) -> Option<VerificationMethod> {
-    let required = if verify.dkim.overall == DkimOutcome::Pass {
-        super::headers::unambiguous_dkim_headers(raw_data)
-            .filter(|raw| {
-                MessageParser::default()
-                    .parse_headers(raw_data)
-                    .is_some_and(|message| {
-                        raw.matches_parser(message.headers())
-                            && message.date().is_some_and(|date| {
-                                let age = arrived.saturating_sub(date.to_timestamp());
-                                (-CLOCKS_APART..=SIGNED_FOR).contains(&age)
-                            })
-                    })
-            })
-            .map(|raw| {
-                let shown = ["From", "To", "Cc", "Subject", "Date"]
-                    .map(|name| (name, raw.count(name).max(1)));
-                // The first three decide how the signed body is read, the others
-                // are shown as people. Absent, they say nothing.
-                let read = [
-                    "Content-Type",
-                    "Content-Transfer-Encoding",
-                    "Content-Disposition",
-                    "Sender",
-                    "Bcc",
-                ]
-                .map(|name| (name, raw.count(name)));
-                shown.into_iter().chain(read).collect::<Vec<_>>()
-            })
-    } else {
-        None
-    };
-    strict_verification(verify, address, |signature| {
-        // Each h= occurrence covers one field, from the bottom up. Require
-        // absent fields too, so an unsigned recipient cannot be added later.
-        required.as_ref().is_some_and(|fields| {
-            fields.iter().all(|&(name, count)| {
-                signature
-                    .signed_headers
-                    .iter()
-                    .filter(|h| h.eq_ignore_ascii_case(name))
-                    .count()
-                    >= count
-            })
-        })
-    })
+    let domain = spf_domain(address.rsplit_once('@')?.1)?;
+    let mut passes = exact_dkim_passes(verify, &domain).peekable();
+    if passes.peek().is_some() {
+        let rejection = match required_dkim_headers(raw_data, arrived) {
+            Err(reason) => reason,
+            Ok(fields) => {
+                let mut first_missing = None;
+                for signature in passes {
+                    // Each h= occurrence signs one field, from the bottom up.
+                    let missing = fields.iter().find(|&&(name, count)| {
+                        signature
+                            .signed_headers
+                            .iter()
+                            .filter(|h| h.eq_ignore_ascii_case(name))
+                            .count()
+                            < count
+                    });
+                    match missing {
+                        None => return Some(VerificationMethod::Dkim),
+                        Some(&(name, _)) => {
+                            first_missing.get_or_insert(name);
+                        }
+                    }
+                }
+                DkimRejection::UnsignedHeader(
+                    first_missing.expect("at least one passing signature"),
+                )
+            }
+        };
+        warn_uncounted_dkim(&domain, rejection);
+    }
+    mail_from_spf_pass(verify, &domain).then_some(VerificationMethod::Spf)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1445,14 +1509,18 @@ pub(crate) async fn local_filter_target(
 }
 
 #[cfg(test)]
+#[path = "inbound/auth_timeout_tests.rs"]
+mod auth_timeout_tests;
+
+#[cfg(test)]
 mod doorway_tests {
     use super::*;
 
     /// Fri, 1 Jan 2027 10:00:00 +0000
     const ARRIVED: i64 = 1_798_797_600;
 
-    #[tokio::test]
-    async fn empty_envelope_sender_excludes_verified_from_even_with_passing_dkim() {
+    #[test]
+    fn empty_envelope_sender_excludes_verified_from_even_with_passing_dkim() {
         let data = b"From: alice@example.com\r\nTo: bob@example.org\r\nDate: Fri, 1 Jan 2027 09:59:00 +0000\r\n\r\nBody";
         let mut verify = synthesize_temperror_verify(
             "mail.example.org",
@@ -1472,19 +1540,14 @@ mod doorway_tests {
                     .map(String::from)
                     .to_vec(),
             });
-        let mx = FromEvidence::Mx {
-            verify: &verify,
-            raw_data: data,
-            arrived: ARRIVED,
-        };
         assert_eq!(
-            mx.verify("alice@example.com", data).await,
+            mx_verified_from(&verify, "alice@example.com", data, data, ARRIVED),
             Some(VerifiedFrom {
                 address: "alice@example.com".into(),
                 how: VerificationMethod::Dkim,
             })
         );
-        assert_eq!(mx.verify("", data).await, None);
+        assert_eq!(mx_verified_from(&verify, "", data, data, ARRIVED), None);
     }
 
     #[test]
@@ -1744,13 +1807,9 @@ mod doorway_tests {
                         }
                     }
                 }
-                let mx = FromEvidence::Mx {
-                    verify: &verify,
-                    raw_data: &data,
-                    arrived: ARRIVED,
-                };
                 assert_eq!(
-                    mx.verify(envelope, &data).await.map(|proof| proof.how),
+                    mx_verified_from(&verify, envelope, &data, &data, ARRIVED)
+                        .map(|proof| proof.how),
                     matches!(label, "untouched" | "folded with trace fields")
                         .then_some(VerificationMethod::Dkim),
                     "{label}",
@@ -1759,8 +1818,8 @@ mod doorway_tests {
         }
     }
 
-    #[tokio::test]
-    async fn verified_from_uses_an_a_label_for_an_idn_sender() {
+    #[test]
+    fn verified_from_uses_an_a_label_for_an_idn_sender() {
         let envelope = "alice@xn--bcher-kva.example";
         let data = "From: ALICE@BÜCHER.example\r\nTo: bob@example.org\r\n\r\nBody".as_bytes();
         let mut verify = synthesize_temperror_verify(
@@ -1773,13 +1832,8 @@ mod doorway_tests {
             result: SpfResult::Pass,
             domain: "xn--bcher-kva.example".into(),
         };
-        let mx = FromEvidence::Mx {
-            verify: &verify,
-            raw_data: data,
-            arrived: ARRIVED,
-        };
         assert_eq!(
-            mx.verify(envelope, data).await,
+            mx_verified_from(&verify, envelope, data, data, ARRIVED),
             Some(VerifiedFrom {
                 address: envelope.into(),
                 how: VerificationMethod::Spf,
@@ -2153,6 +2207,31 @@ mod lane_a_tests {
         .await
         .unwrap_err();
         assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn token_preflight_defers_on_a_previously_aborting_deadline() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let raw = b"From: a@example.org\r\n\r\nx";
+        let external = IngressAuth::ExternalUnverified;
+        let mut result = pass_for("example.org");
+        enforce_own_dmarc(&runtime, &external, raw, &result).await?;
+        result.first_non_spf_timeout = Some("arc");
+        let error = token_spf_preflight(
+            &runtime,
+            &external,
+            "a@example.org",
+            "example.org",
+            raw,
+            || async { Ok(result) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            super::super::session::auth_policy_reply(&error),
+            "451 4.3.0 Authentication policy unavailable"
+        );
         Ok(())
     }
 
@@ -2808,6 +2887,9 @@ where
         "token pre-250 DNS and signature/hash work"
     );
     let result = result?;
+    if let Some(check) = result.first_non_spf_timeout {
+        return Err(maild_auth::Error::DnsTimeout(check.into()).into());
+    }
     enforce_own_spf(domains, ingress, from, data, &result).await?;
     enforce_own_dmarc(domains, ingress, data, &result).await
 }
@@ -3108,9 +3190,8 @@ async fn classify_inbound(
     Ok((label.to_string(), score_f64, details))
 }
 
-/// Build an all-temperror `VerifyResult` so a DNS hiccup or per-check
-/// timeout in `MailAuthVerifier` does not bounce inbound mail. The
-/// rendered header lists each check as `temperror` per RFC 8601.
+/// Build the all-temperror fallback for a verifier error and for delivery
+/// policies that previously received it on an aborted check.
 ///
 /// Also used by the Bus `maild.rules.explain` action to synthesize the
 /// `mail_auth: null` case — the spec says no DNS lookup is performed
@@ -3150,6 +3231,7 @@ pub(crate) fn synthesize_temperror_verify(
         header_value_safe(&from_domain),
     );
     VerifyResult {
+        first_non_spf_timeout: None,
         spf: if mail_from.is_empty() {
             SpfCheck::Helo {
                 result: SpfResult::TempError,
