@@ -180,6 +180,10 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
             "echo 'C:\\'\nalias e = \"echo a\\\\\"\ne\nb --x\n",
             "C:\\\nab --x\n",
         ),
+        (
+            "echo 'C:\\'\nalias say = \"echo a\\\\\"\nsa\\\ny\nb --x\n",
+            "C:\\\nab --x\n",
+        ),
         // In a substitution the single quotes keep their `\`, as in sh.
         ("echo \"$(echo --a 'x\\\ny')\"\n", "--a x\\\ny\n"),
         // A last line end is enough of a next line.
