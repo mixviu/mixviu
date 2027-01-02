@@ -274,7 +274,8 @@ fn message_sent($args,$answer)
   elif $args._event_uid!=nil then
     $f.busy=false
     $f.note=$answer.body.message
-    $f.event_retry=not contains(["INVALID_ARGUMENT","REFUSED"],$answer.body.error_code)
+    -- Once a save may have been kept, every later one looks for it first.
+    $f.event_retry=$f.event_retry==true or not contains(["INVALID_ARGUMENT","REFUSED"],$answer.body.error_code)
   else
     $f.busy=false
     $f.note=$answer.body.message

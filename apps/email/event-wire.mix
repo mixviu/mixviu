@@ -48,20 +48,35 @@ fn update($e,$s,$a,$transport)
   $changes[$id]={calendarId:$row.calendarId,item:$patch}
   return {update:$changes}
 end
+-- The first try was kept, but the form may have changed since: write it as it is now.
+fn again($found,$a)
+  $patch=$item.patch($a,false)
+  -- An older server refuses the property even when it is empty.
+  if len($patch.contacts ?? [])==0 and len($found.item?.contacts ?? [])==0 then $patch=delete($patch,"contacts") end
+  $changes={}
+  $changes[$found.id]={calendarId:$found.calendarId,item:$patch}
+  return {update:$changes}
+end
 fn save($e,$s,$a,$create,$transport)
+  $target=$a.id
   if $create then
     $calendar=$arg.required($a,"calendar")
     $patch=$item.patch($a,true)
     $patch.uid=$a._event_uid ?? $identity.mint()
     if $a._event_retry==true then
       $found=recover($e,$s,$calendar,$patch.uid,$transport)
-      if $found!=nil then return {id:$found.id,recovered:$found} end
+      if $found!=nil then
+        $create=false
+        $target=$found.id
+      end
     end
-    $request={create:{c0:{calendarId:$calendar,item:$patch}}}
+    $request=if $create then {create:{c0:{calendarId:$calendar,item:$patch}}} else again($found,$a) end
   else $request=update($e,$s,$a,$transport) end
   $r=$p.call($e,$s,"CalendarEvent/set",$request,$transport)
-  $error=$create ? $r.notCreated?.c0 : ($r.notUpdated ?? {})[$a.id]
+  $error=$create ? $r.notCreated?.c0 : ($r.notUpdated ?? {})[$target]
   if $error!=nil then
+    -- The server says no more than this when the event is already there.
+    if $error.type=="serverFail" then raise("OUTCOME_UNKNOWN","The server couldn’t confirm the save. Try again.") end
     $message=$error.description ?? $error.type
     if contains($message,"unknown calendar item property contacts") then
       raise("REFUSED","This server can't keep who an event is with. Clear With to save it.")
@@ -71,6 +86,6 @@ fn save($e,$s,$a,$create,$transport)
   if $create then
     $id=$r.created?.c0?.id
     if type($id)=="string" and $id!="" then return {id:$id} end
-  elif contains(keys($r.updated ?? {}),$a.id) then return {id:$a.id} end
+  elif contains(keys($r.updated ?? {}),$target) then return {id:$target} end
   raise("OUTCOME_UNKNOWN","The server didn’t confirm the save.")
 end

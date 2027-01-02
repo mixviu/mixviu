@@ -43,8 +43,29 @@ try save($a) catch $m $error=$m end
 check($error=="This server can't keep who an event is with. Clear With to save it." and len($calls)==2,"no silent retry")
 $calls=[]
 $row={calendarId:$calendar,id:"ok",uid:"fixed",item:$v.item}
-$answers=[{ids:["other"],total:2},{list:[{id:"other",uid:"another",calendarId:$calendar}]},{ids:["ok"],total:2},{list:[$row]}]
-check(save(merge($a,{_event_retry:true})).id=="ok" and len($calls)==4 and $calls[2][1].position==1,"recover across pages")
+$answers=[{ids:["other"],total:2},{list:[{id:"other",uid:"another",calendarId:$calendar}]},{ids:["ok"],total:2},{list:[$row]},{updated:{ok:nil}}]
+$edited=merge($a,{_event_retry:true,title:"Plan B",description:"",with:["c@example.org"]})
+check(save($edited).id=="ok" and len($calls)==5 and $calls[2][1].position==1,"recover across pages")
+$v=$calls[4][1].update.ok
+check($calls[4][1].create==nil and $v.calendarId==$calendar and $v.item.uid==nil,"write over the first try")
+check($v.item.title=="Plan B" and $v.item.text=="" and deep_eq($v.item.contacts,["c@example.org"]),"keep what was typed since")
+for $case in [[["a@example.org"],[]],[nil,nil]]
+  $calls=[]
+  $kept=merge($row,{item:merge($row.item,{contacts:$case[0]})})
+  $answers=[{ids:["ok"],total:1},{list:[$kept]},{updated:{ok:nil}}]
+  save(merge($a,{_event_retry:true,with:[]}))
+  check(deep_eq($calls[2][1].update.ok.item.contacts,$case[1]),"people cleared since")
+end
+$calls=[]
+$answers=[{ids:["ok"],total:1},{list:[$row]},{notUpdated:{ok:{type:"invalidProperties",description:"no"}}}]
+$error=nil
+try save($edited) catch $m,$e $error=$e.code end
+check($error=="REFUSED" and len($calls)==3,"a refused second version is not called saved")
+$calls=[]
+$answers=[{notCreated:{c0:{type:"serverFail"}}}]
+$error=nil
+try save($a) catch $m,$e $error=$e.code end
+check($error=="OUTCOME_UNKNOWN","a server fault may hide a saved event")
 $calls=[]
 $answers=[{ids:["other"],total:1},{list:[]}]
 $error=nil

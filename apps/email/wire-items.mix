@@ -71,7 +71,7 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
     if $result.rc==0 and $target.notice!=nil then $result.body.notice=$target.notice end
     return $result
   catch $message,$error
-    if starts_with($command,"email.event.") then
+    if starts_with($command,"email.event.") and $error.code=="INVALID_ARGUMENT" then
       return {rc:10,body:{error_code:"INVALID_ARGUMENT",message:$message,hint:require("event-item.mix").hint($message)}}
     end
     return wire_refuse(if $error.code=="INVALID_ARGUMENT" then "INVALID_ARGUMENT" else "SERVER" end,$message)

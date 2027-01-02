@@ -59,6 +59,10 @@ message_restore("a")
 edit_event("start",nil,"activate")
 $retry=$wire_pending[$wire_waiting[-1]]
 check($retry.args._event_retry and $retry.args._event_uid==$job.args._event_uid,"retain UID")
+message_sent($retry.args,wire_refuse("REFUSED","no"))
+edit_event("start",nil,"activate")
+$retry=$wire_pending[$wire_waiting[-1]]
+check($retry.args._event_retry,"a refusal does not forget the first try")
 $answer={rc:0,body:{id:"saved"}}
 message_sent($retry.args,$answer)
 held_finished($retry,$answer)
