@@ -30,6 +30,26 @@ check($m.unfinished($s),"a call is answered before the window goes")
 $s=$m.initial();$s.activations=[1]
 check($m.unfinished($s),"workshop.show is answered before the window goes")
 $controller=require("controller.mix")
+-- A health check: Workshop's own keeps no window open, one that a program asked for is answered.
+$s=$m.initial();$s.health.waiting={comp:1}
+check(not $m.unfinished($s),"Workshop's own health check keeps no window open")
+$s.health.reply=7
+check($m.unfinished($s),"workshop.health.check is answered before the window goes")
+$s=$m.initial();$s.health.wanted=true;$s.health.reply=7;$s.discovery={deadline:4}
+check($m.unfinished($s),"a health check that waits for discovery is answered too")
+$s.quitting=true;$s.connected=true;$s.discovery=nil
+check(not $m.unfinished($controller.follow_up($s)),"a health check without a node to ask keeps no window open")
+$s.snapshot.nodes=[{name:"here","local":true,services:["comp"]}];$s=$controller.follow_up($s)
+check(len($s.health.waiting)==1 and $m.unfinished($s),"a closing Workshop still asks for the program that waits")
+-- The discovery that it waits for ends in the same tick.
+$discovery=require("discovery.mix")
+$s=$m.initial();$s.connected=true;$s.generation="now";$s=$discovery.begin($s,nil)
+$s.discovery.nodes={here:{node:{name:"here","local":true,services:["comp"],error:nil},list_done:true,info_done:true,descriptions:0}}
+$s.health.wanted=true;$s.health.reply=7;$s.quitting=true;$s.discovery.deadline=0
+$s=$controller.follow_up($s)
+check($s.discovery==nil and len($s.health.waiting)==1 and $m.unfinished($s),"a discovery that ends as the window closes still leads to the check")
+$s=$m.initial();$s.jobs={h:{owner:"history",op:"history.count"}}
+check(not $m.unfinished($s),"reading the history file keeps no window open")
 $s=$m.initial();$s.discovery={deadline:4}
 check($controller.execute($s,"file.quit","ui").state.window_close,"Quit closes the window during discovery")
 $s.discovery.reply=7

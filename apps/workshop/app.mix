@@ -242,12 +242,12 @@ on viu.tick
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
   if $before!=$state.discovery_revision or $job_error!=$state.job_error then $dirty=true end
+  -- Figures on the other pages move every five seconds; the map, every tick.
+  if $history_flow.shown($state) and monotonic()-$state.figures_drawn>=5 then $state.figures_drawn=monotonic();$dirty=true end
   if not $state.window_close then
     $state=close_when_finished($state)
     if $state.window_close then $dirty=true end
   end
-  -- Figures on the other pages move every five seconds; the map, every tick.
-  if $history_flow.shown($state) and monotonic()-$state.figures_drawn>=5 then $state.figures_drawn=monotonic();$dirty=true end
   if $dirty or $state.row_key=="nodes:mesh" or ($state.row_key!=nil and starts_with($state.row_key,"agent:")) then $state=publish_workshop($state);$dirty=false end
 end
 on workshop.agents

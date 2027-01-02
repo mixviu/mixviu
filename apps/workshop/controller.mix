@@ -331,10 +331,12 @@ fn follow_up($s)
   $active=if $s.traffic_redaction==nil then nil else $s.traffic_redaction.active end;$s=$traffic.expire($s)
   if $active!=nil and $s.traffic_redaction.active==nil then $s=$projection.changed($s,["traffic"]) end
   $s=$traffic.launch($s)
-  $s=$health_flow.turn($mesh_flow.watch($s))
+  $s=$mesh_flow.watch($s)
   $before=$s.discovery_revision
   $s=$discovery.expire($s)
   $s=$discovery.advance($s)
+  -- After discovery, so that a check which waits for it starts before a closing window goes.
+  $s=$health_flow.turn($s)
   if $s.refetch and monotonic()>=$s.refresh_after and not $m.busy($s) and $s.connected and not $s.quitting then $s.refetch=false;$s=$discovery.begin($s,nil,true) end
   if $before!=$s.discovery_revision then $s=$projection.changed($s,["snapshot","discovery"]) end
   return $work.launch($s)

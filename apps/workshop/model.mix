@@ -27,9 +27,10 @@ end
 fn busy($s) return $s.discovery!=nil or $s.call!=nil or $s.macro_pending>0 or len($s.activations)>0 end
 -- What a closing window waits for: a call, a macro's run or edit, and any answer that a
 -- program waits for. What Workshop reads for itself (the service list, macro lists, mesh
--- nodes and pings) keeps no window open; the broker drops the observation with the connection.
+-- nodes and pings, its own health check, history) keeps no window open; the broker drops the observation with the connection.
 fn unfinished($s)
   if $s.call!=nil or len($s.activations)>0 or $s.discovery?.reply!=nil then return true end
+  if $s.health.reply!=nil and ($s.discovery!=nil or len($s.health.waiting)>0) then return true end
   $reads=["catalogues","macros.open","mesh.nodes","mesh.ping","observe"]
   return any(concat($s.queue,values($s.jobs)),fn($t)=contains(["macros","mesh"],$t.owner) and ($t.reply!=nil or not contains($reads,$t.op)))
 end

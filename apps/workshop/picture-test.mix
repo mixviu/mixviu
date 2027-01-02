@@ -12,7 +12,7 @@ check($a.programs[0].name=="ced" and $a.programs[0].messages==13 and $a.programs
 check(any($a.programs,fn($s)=$s.name=="clipd"),"a handle shows its program")
 $where=$a.places.ced
 $b=$p.turn($a,totals([flow("ced","svc-1",7),flow("maild.mail.example.bus","ced",9,2),flow("busy","busier",900)]),{"svc-1":"clipd"},"desk.example","me")
-check(len($b.moved)==1 and $b.moved[0].from=="ced" and $b.moved[0].to=="clipd" and $b.moved[0].messages==3 or any($b.moved,fn($m)=$m.messages==3),"only what is new moves")
+check(deep_eq($b.moved,[{from:"busy",to:"busier",messages:900},{from:"ced",to:"clipd",messages:3}]),"new pairs move in full, known pairs by the increase")
 check($b.places.ced==$where,"a program keeps its place")
 check(len(unique(values($b.places)))==len($b.places),"one place each")
 $c=$p.turn($b,totals([flow("ced","svc-1",50)],2000),{},"desk.example","me")
