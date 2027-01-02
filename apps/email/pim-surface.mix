@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Calendar and address-book presentation policy, copied from pinned gold.
 -- lint: globals table_cell reader_shown active wire_views wire_start wire_refuse surface_account wire_pending outline_row contacts_table
--- lint: globals item_is_held
+-- lint: globals item_held_controls
 $email_dates=require("dates.mix")
 $pim_clock=require("one-list-clock.mix")
 $event_kind=require("kind-event.mix")
@@ -66,7 +66,7 @@ fn pim_model($m)
   if $mixed_event and $item!=nil then
     $detail=if $m.reader_kind=="held" then $held_kind.held_detail($item) else $event_kind.detail($item,$parents) end
     $m.values["pim-title"]=$detail.title;$lines=$detail.lines;$body=[$detail.body]
-    if $m.reader_kind=="held" then $m.held_controls=item_is_held($active,$d.open_key) end
+    if $m.reader_kind=="held" then $m.held_controls=item_held_controls($active,$d.open_key) end
   elif $item!=nil then
     $m.values["pim-title"]=event_title($item)
     push($lines,"When: "..event_range($item))
