@@ -27,6 +27,7 @@ use maild_rules::{
 fn synthetic_verify_result() -> VerifyResult {
     let peer = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
     VerifyResult {
+        first_non_spf_timeout: None,
         spf: SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.invalid".into(),

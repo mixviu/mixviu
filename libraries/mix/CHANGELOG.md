@@ -16,6 +16,11 @@
   What `mix --serve` itself says of the connection arrives as before, and the
   two names are no longer listed as commands.
 
+- `on bus.gap` runs only for the broker's own marker. Any client could send an
+  event with the headers of one, or with `bus.gap` as its command, and make a
+  service read its state again as often as it liked. The name is no longer
+  listed as a command.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
@@ -40,6 +45,10 @@
   counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
   `mix -c` and at the prompt, a text that begins the line in front of `&&` or
   `||` needs its quotes. A missing name after Mix code is still not reported.
+- Errors name the unclosed block and its line, including in mixed `source`
+  files. Continued `-c` input keeps physical line numbers. Hints now cover
+  `run_argv_must().stderr`, the command before `$?`, bash word lists and
+  process substitutions with several inputs or an unknown program.
 
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
@@ -113,6 +122,12 @@
   fire. Its lines used to run one by one as programs, and a handler behind a
   `;` was taken without a word. `mix -c` takes a source that begins with `on`.
   A program of that name still runs by its path.
+
+- A shell command with an open quote no longer runs as if the quote were
+  closed. The prompt waits for the closing quote; `mix -c` and a sourced file
+  refuse the command and show the quote. A `mix -c '…'` typed over several
+  lines ran each line by itself, and an `exit(0)` among them ended the shell.
+  `echo it's` needs `it\'s` or `"it's"`.
 
 ### Added
 

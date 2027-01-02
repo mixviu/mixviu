@@ -748,11 +748,18 @@ fn resolve_handler($apps, $mime, $paths, $defaults_only = false, $file = $defaul
   for $entry in $apps
     if contains($entry.mime_types ?? [], $mime) and not contains($removed, canonical_app_id($entry.id .. ".desktop")) then push($associated, canonical_app_id($entry.id .. ".desktop")) end
   end
-  for $value in ($defaults_only ? $defaults : concat($defaults, $associated))
+  for $value in unique($defaults_only ? $defaults : concat($defaults, $associated))
     if not contains($associated, $value) then continue end
     $entry = find_app($apps, strip_suffix($value, ".desktop"))
     if $entry == nil or $entry.terminal then continue end
-    if $file ? file_exec_valid($entry.exec, $entry) : uri_exec_valid($entry.exec, $entry, true) then return $entry.id end
+    -- Expanding an Exec can raise. One broken entry must not end the lookup.
+    $usable = false
+    try
+      $usable = ($file ? file_exec_valid($entry.exec, $entry) : uri_exec_valid($entry.exec, $entry, true)) and program_present($entry)
+    catch $err
+      $usable = false
+    end
+    if $usable then return $entry.id end
   end
   return nil
 end
@@ -1152,6 +1159,15 @@ fn resolve_exec($cmd, $cwd)
   if not starts_with($path, "/") and $cwd != "" then $path = $cwd .. "/" .. $path end
   if is_file($path) and access($path, "x") then return $path end
   return nil
+end
+
+-- Whether a start of this entry would find its program. mimeapps.list and a
+-- desktop file can both outlive the app they name; GLib passes over such an
+-- entry too. Looked up each time: nothing tells the registry of a removal.
+fn program_present($entry)
+  $argv = expand_exec($entry.exec, $entry, [])
+  $cwd = is_dir($entry.workdir) ? $entry.workdir : ""
+  return len($argv) > 0 and resolve_exec($argv[0], $cwd) != nil
 end
 
 fn launch_spawn($argv, $exe, $display, $activation_token = nil)

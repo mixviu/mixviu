@@ -3586,6 +3586,16 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             });
         }
     }
+    // Once more, as a precaution: a startup program has run since. It may not
+    // set a variable (`StartupPolicy`).
+    if let Err(e) = crate::launch::check_service(
+        &bundle.manifest.service,
+        crate::launch::env_service().as_deref(),
+        None,
+    ) {
+        eprintln!("viu: {e}");
+        std::process::exit(2)
+    }
     // Authored early exits precede this native lifetime boundary. A descriptor
     // remains available to its intended owner but cannot leak to new children.
     crate::terminal::session_fd::quarantine_inherited();
