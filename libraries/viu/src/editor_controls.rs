@@ -706,8 +706,8 @@ pub fn draw(
         egui::Frame::new()
             .fill(chrome.palette.chrome)
             .inner_margin(egui::Margin::symmetric(
-                chrome.style.space_md as i8,
-                chrome.style.bar_padding_y as i8,
+                chrome.style.space_md.round() as i8,
+                chrome.style.bar_padding_y.round() as i8,
             ))
             .show(ui, add)
             .response

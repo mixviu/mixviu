@@ -47,6 +47,7 @@ fn apply($model,$data,$rows,$focus,$account)
   $index=index_of($keys,$focus)
   $base.initial.focused_key=if $index<0 then nil else $focus end
   $base.initial.state.focus=if $index<0 then nil else $index end
+  $base.initial.anchor_key=if $index>=0 then $focus elif len($base.initial.selected_keys)>0 then $base.initial.selected_keys[0] else nil end
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
   $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity() and not $pages.auto_paused($data,"past")
   if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 and ($page.past ?? {}).cursor==nil then

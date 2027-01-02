@@ -16,12 +16,48 @@ use serde_json::{Value, json};
 /// node), in the list's `rows` order by id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListData {
+    pub shield: bool,
     pub node: String,
+    pub parent: Option<ParentRow>,
     pub instances: BTreeMap<String, BTreeMap<String, Node>>,
+    indices: BTreeMap<String, usize>,
 }
 
 /// Every list of a revision, by list node id.
 pub type PreparedLists = BTreeMap<String, ListData>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParentRow {
+    pub list: String,
+    pub item: String,
+}
+
+impl ParentRow {
+    pub fn path(&self) -> Value {
+        json!([{"list":self.list,"item":self.item}])
+    }
+}
+
+/// The scene reserves @ for instance keys. Length prefixes keep arbitrary
+/// row ids (including separators) unambiguous in the existing string maps.
+pub fn nested_key(list: &str, item: &str, node: &str) -> String {
+    format!("@{}:{list}{}:{item}{node}", list.len(), item.len())
+}
+
+impl ListData {
+    /// Look up the authored value without scanning siblings on a hit or
+    /// when a picture first scrolls into view.
+    pub fn item<'a>(&self, owner: &'a Node, id: &str) -> Option<&'a Value> {
+        rows(owner).get(*self.indices.get(id)?)
+    }
+
+    pub fn owner<'a>(&self, tree: &'a ResolvedScene, lists: &'a PreparedLists) -> Option<&'a Node> {
+        match &self.parent {
+            None => tree.nodes.get(&self.node),
+            Some(p) => lists.get(&p.list)?.instances.get(&p.item)?.get(&self.node),
+        }
+    }
+}
 
 /// The ingress preflight. Model-only patches call it on the candidate tree.
 pub fn validate_templates(tree: &ResolvedScene) -> Result<PreparedLists, Value> {
@@ -56,7 +92,7 @@ fn nested_list(line: usize) -> Diagnostic {
         severity: Severity::Error,
         code: "invalid-template".into(),
         line,
-        message: "Nested lists are not supported by this renderer".into(),
+        message: "Only one list level inside a row is supported. Flatten deeper rows into the inner list or use a fixed row of controls.".into(),
     }
 }
 
@@ -69,48 +105,88 @@ pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagn
     let mut evaluation = TemplateEvaluation::new(&tree.model);
     let mut lists = BTreeMap::new();
     let templates = template_ids(tree);
+    // Check the graph even when no rows are loaded. Scene resolution has
+    // already rejected cycles through either children or row links.
+    let mut clickable = BTreeSet::new();
     for (id, node) in &tree.nodes {
-        if node.family != "list" {
+        if matches!(node.family.as_str(), "row" | "column") && node.ports.contains_key("on_click") {
+            visit(tree, id, &mut clickable);
+        }
+        if node.family == "list" && templates.contains(id) {
+            let mut descendants = BTreeSet::new();
+            visit(tree, text(node, "row"), &mut descendants);
+            if descendants
+                .iter()
+                .any(|id| tree.nodes.get(id).is_some_and(|n| n.family == "list"))
+            {
+                return Err(nested_list(node.line));
+            }
+        }
+    }
+    for (id, node) in &tree.nodes {
+        if node.family != "list" || templates.contains(id) {
             continue;
         }
-        if templates.contains(id) {
-            return Err(nested_list(node.line));
-        }
-        let mut data = ListData {
-            node: id.clone(),
-            instances: BTreeMap::new(),
-        };
-        for item in rows(node) {
-            let mut nodes = BTreeMap::new();
-            template_node(
-                tree,
-                text(node, "row"),
-                item,
-                &set,
-                &mut evaluation,
-                &mut nodes,
-            )?;
-            data.instances
-                .insert(item["id"].as_str().unwrap_or_default().into(), nodes);
+        let mut data = instantiate(tree, id, node, &set, &mut evaluation)?;
+        data.shield = clickable.contains(id);
+        for (item, nodes) in &data.instances {
+            for (inner, list) in nodes.iter().filter(|(_, n)| n.family == "list") {
+                let mut nested = instantiate(tree, inner, list, &set, &mut evaluation)?;
+                nested.parent = Some(ParentRow {
+                    list: id.clone(),
+                    item: item.clone(),
+                });
+                lists.insert(nested_key(id, item, inner), nested);
+            }
         }
         lists.insert(id.clone(), data);
     }
     Ok(lists)
 }
 
+fn instantiate(
+    tree: &ResolvedScene,
+    id: &str,
+    node: &Node,
+    set: &BindingSet,
+    evaluation: &mut TemplateEvaluation,
+) -> Result<ListData, Diagnostic> {
+    let mut data = ListData {
+        node: id.to_owned(),
+        ..Default::default()
+    };
+    for (index, item) in rows(node).iter().enumerate() {
+        let mut nodes = BTreeMap::new();
+        template_node(tree, text(node, "row"), item, set, evaluation, &mut nodes)
+            .map_err(|mut error| {
+                if error.message.contains("budget") {
+                    error.message.push_str(". Show fewer rows per page or simplify the row template (16,384 nodes per revision).");
+                } else if error.message.contains(".rows:") {
+                    error.message.push_str(". Supply up to 500 rows with unique non-empty string ids per list. Page longer lists.");
+                }
+                error
+            })?;
+        let key = item["id"].as_str().unwrap_or_default();
+        data.indices.insert(key.into(), index);
+        data.instances.insert(key.into(), nodes);
+    }
+    Ok(data)
+}
+
+fn visit(tree: &ResolvedScene, id: &str, ids: &mut BTreeSet<String>) {
+    if !ids.insert(id.into()) {
+        return;
+    }
+    if let Some(node) = tree.nodes.get(id) {
+        for child in children(node) {
+            visit(tree, child, ids);
+        }
+    }
+}
+
 /// Every node reachable from a list row template (drawn per row, never
 /// as a document node).
 pub fn template_ids(tree: &ResolvedScene) -> BTreeSet<String> {
-    fn visit(tree: &ResolvedScene, id: &str, ids: &mut BTreeSet<String>) {
-        if !ids.insert(id.into()) {
-            return;
-        }
-        if let Some(node) = tree.nodes.get(id) {
-            for child in children(node) {
-                visit(tree, child, ids);
-            }
-        }
-    }
     let mut ids = BTreeSet::new();
     for id in &tree.templates {
         visit(tree, id, &mut ids);
@@ -158,9 +234,6 @@ fn template_node(
     let Some(template) = tree.nodes.get(id) else {
         return Ok(());
     };
-    if template.family == "list" {
-        return Err(nested_list(template.line));
-    }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
     let port = match node.family.as_str() {
         "text" => Some("text"),
@@ -269,17 +342,78 @@ mod tests {
     }
 
     #[test]
-    fn a_list_inside_a_row_template_is_refused() {
+    fn one_level_only_even_when_the_inner_list_is_empty() {
         let source = "---\nscene: 1\nname: nested\ncitizen: c\n---\n```mix\nroot: {widget: \"list\", rows: [{id: \"1\", cells: [\"x\"]}], row: \"t\"}\nt: {widget: \"row\", children: [\"inner\"]}\ninner: {widget: \"list\", rows: [], row: \"leaf\"}\nleaf: {widget: \"text\", text: \"x\"}\n```\n";
-        // Refused somewhere before acceptance; when scene core lets it
-        // through, this preflight is what refuses it.
-        let tree = scene::parse(source)
-            .ok()
-            .and_then(|document| scene::resolve(&document).ok());
-        if let Some(tree) = tree {
-            let error = validate_templates(&tree).unwrap_err();
-            assert_eq!(error["error_code"], "scene_template");
-            assert_eq!(error["diagnostics"][0]["code"], "invalid-template");
+        let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        let lists = validate_templates(&tree).unwrap();
+        assert!(
+            lists[&nested_key("root", "1", "inner")]
+                .instances
+                .is_empty()
+        );
+        let deeper = source.replace(
+            "leaf: {widget: \"text\"",
+            "leaf: {widget: \"list\", rows: [], row: \"more\"}\nmore: {widget: \"text\"",
+        );
+        let tree = scene::resolve(&scene::parse(&deeper).unwrap()).unwrap();
+        let error = validate_templates(&tree).unwrap_err();
+        assert!(error["message"].as_str().unwrap().contains("Flatten"));
+        let cycle = source.replace("row: \"leaf\"", "row: \"t\"");
+        let errors = scene::resolve(&scene::parse(&cycle).unwrap()).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "cycle"));
+    }
+
+    #[test]
+    fn invalid_inner_rows_or_an_over_budget_revision_leave_the_old_model_intact() {
+        let source = r#"---
+scene: 1
+name: pages
+citizen: test
+---
+```mix
+root: {widget:list, rows:"= $model.groups", row:group}
+group: {widget:column, children:[items]}
+items: {widget:list, rows:"= $item.entries", row:tile}
+tile: {widget:row, children:[caption]}
+caption: {widget:text, text:"Entry"}
+```
+"#;
+        let model = |groups: usize, count: usize| {
+            let entries = (0..count)
+                .map(|i| json!({"id":i.to_string()}))
+                .collect::<Vec<_>>();
+            json!({"groups": (0..groups).map(|i| json!({"id":i.to_string(),"entries":entries})).collect::<Vec<_>>()})
+        };
+        let initial = model(1, 2);
+        for binding in ["$model.groups", "$item.entries"] {
+            let literal = source.replace(&format!("\"= {binding}\""), "[{id:same},{id:same}]");
+            let error = crate::view::SceneView::with_model(&literal, initial.clone())
+                .err()
+                .expect("duplicate literal row IDs must fail in the schema");
+            assert!(error.contains("unique"), "{error}");
+        }
+        let mut view = crate::view::SceneView::with_model(source, initial.clone()).unwrap();
+        let ctx = egui::Context::default();
+        let render = |view: &mut crate::view::SceneView| {
+            view.request_scene_layout();
+            ctx.run_ui(Default::default(), |ui| {
+                view.show(ui);
+            })
+            .drop_without_applying_deltas();
+            view.take_scene_layout()
+                .unwrap()
+                .2
+                .reply(egui::emath::TSTransform::IDENTITY, None)
+        };
+        render(&mut view);
+        let original = render(&mut view);
+        assert_eq!(original.1["items"].as_array().unwrap().len(), 2);
+        let mut duplicate = initial.clone();
+        duplicate["groups"][0]["entries"][1]["id"] = json!("0");
+        for invalid in [duplicate, model(1, 501), model(17, 500)] {
+            assert!(view.apply_model(invalid).is_err());
+            assert_eq!(view.model(), &initial);
+            assert_eq!(render(&mut view), original);
         }
     }
 }

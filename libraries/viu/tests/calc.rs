@@ -1294,6 +1294,11 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
                 ) >= 7.0,
                 "{scheme}/{mode} highlight hover label"
             );
+            // The equals key is an accent button, also under the pointer.
+            assert!(
+                ratio(pressed_ink, colour("accent_button_hover")) >= 4.5,
+                "{scheme}/{mode} equals hover label"
+            );
             eprintln!(
                 "CALC_CONTRAST {scheme}/{mode} border={:.3} rest_before={:.3} rest={:.3} hover_before={:.3} hover={:.3} lit={:.3} hover_step={:.3}",
                 ratio(edge, bg),
