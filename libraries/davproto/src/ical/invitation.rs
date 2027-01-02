@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result, bail, ensure};
 
 use super::document::{Component, Document, Property};
-use super::model::{self, duration, time_property};
+use super::model::{self, cancelled, duration, time_property};
 use super::{Schedule, WrittenTime, Zones, contact_address, unescape_text};
 
 mod end;

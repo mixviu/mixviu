@@ -53,11 +53,6 @@ pub fn compare(stored: &str, incoming: &str, zone: Option<&str>) -> Result<Order
     order(&old, &new)
 }
 
-fn cancelled(c: &Component) -> bool {
-    c.value("STATUS")
-        .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
-}
-
 fn reminders(old: &Calendar<'_>, event: &Component, inherited: bool) -> String {
     let mut out = String::new();
     for p in &event.properties {

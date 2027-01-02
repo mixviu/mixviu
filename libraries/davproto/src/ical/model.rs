@@ -163,7 +163,7 @@ fn finished(component: &Component) -> bool {
             ))
 }
 
-fn cancelled(component: &Component) -> bool {
+pub(super) fn cancelled(component: &Component) -> bool {
     component
         .value("STATUS")
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
