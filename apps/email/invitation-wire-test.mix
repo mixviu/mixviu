@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$email_protocol_transport={tokens:{},ambiguous:true}
+$worker=require("wire-job-run.mix")
+$entry={password_file:"fixture",url:"https://example.org",user:"me@example.org"}
+$session={account:"a",api:"https://example.org/jmap",using:[],raw:{accounts:{a:{accountCapabilities:{}}}}}
+$pim=require("one-list-wire.mix").capability()
+$property="https://mixviu.ai/jmap/mail:invitation"
+$verified="https://mixviu.ai/jmap/mail:verifiedFrom"
+$can=["yes","maybe","no","add","resend"]
+$base={state:"ask",me:"me@example.org",organiser:"host@example.org",method:"REQUEST",title:"Lunch",can:$can,
+  item:{title:"Lunch"},start:{date:"2099-02-02"},event:nil}
+$calendars=[{id:"todo",allowedKinds:["todo"]},{id:"first"},{id:"cal",allowedKinds:["event"]}]
+$stored=$base;$failure=nil;$lose=false;$drop=false;$sent=0;$calls=[]
+fn same($a,$b)
+  if not deep_eq($a,$b) then raise("TEST",json_encode([$a,$b])) end
+end
+fn server($packet)
+  global $stored,$calls,$sent
+  $call=$packet.methodCalls[0]
+  $a=$call[1]
+  push($calls,[$call[0],$a])
+  $r={accountId:"a"}
+  if $call[0]=="Email/get" then
+    $m={id:"m",subject:"Lunch"}
+    if contains($a.properties ?? [],$property) then
+      $m[$property]=$stored
+      $m[$verified]={address:"host@example.org"}
+    end
+    $r.list=[$m]
+  elif $call[0]=="Calendar/get" then
+    $r.list=$calendars
+  elif $call[0]=="CalendarEvent/get" then
+    $r.list=[{id:"e",item:{kind:"event",organiser:{me:false},answer:$stored.state},told:$stored.event.told}]
+  elif $call[0]=="CalendarEvent/set" then
+    $create=$a.create!=nil
+    $patch=$a.create?.c0 ?? $a.update.e
+    if $failure!=nil then
+      if $create then $r.notCreated={c0:$failure} else $r.notUpdated={e:$failure} end
+    else
+      if $drop then raise("LOST","Before commit") end
+      $ans=$patch.answer ?? $stored.state
+      if $ans!="add" and ($ans!=$stored.state or $patch.resend) then $sent=$sent+1 end
+      $stored.state=if $ans=="add" then "added" else $ans end
+      $stored.event={id:"e",answer:$ans,told:if $ans=="add" then nil else {answer:$ans,n:$sent} end}
+      if $lose then raise("LOST","After commit") end
+      if $create then $r.created={c0:{id:"e"}} else $r.updated={e:nil} end
+    end
+  else raise("UNEXPECTED",$call[0]) end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$r,"c0"]]})}
+end
+fn request_job($cmd,$args)
+  global $calls
+  $calls=[]
+  return $worker.execute({command:$cmd,args:$args,entry:$entry,session:$session},fn($p)=server($p))
+end
+fn respond_to($answer,$card=nil)
+  return request_job("invitation",{id:"m",kind:"mail",answer:$answer,calendar:"cal",calendars:["cal"],card:$card})
+end
+for $cmd in ["email.open","email.get"]
+  same(request_job($cmd,{id:"m"}).rc,0)
+  same($calls,[["Email/get",{accountId:"a",ids:["m"],fetchTextBodyValues:true,fetchHTMLBodyValues:true}]])
+end
+same(respond_to("yes").body.error_code,"DISABLED")
+same($calls,[])
+$session.raw.accounts.a.accountCapabilities[$pim]={mailInvitation:{property:$property}}
+same(request_job("email.open",{id:"m"}).body.verifiedFrom.address,"host@example.org")
+same(contains($calls[0][1].properties,$property),true)
+same(respond_to("yes").body.error_code,"DISABLED")
+$session.raw.accounts.a.accountCapabilities[$pim].mailInvitation.can=$can
+same(request_job("email.get",{id:"m"}).body.invitation,merge(delete(delete($base,"item"),"event"),{told:nil}))
+$read=["Email/get",{accountId:"a",ids:["m"],properties:[$property]}]
+$set=["CalendarEvent/set",{accountId:"a",create:{c0:{invitation:"m",calendarId:"cal",answer:"yes"}}}]
+same(respond_to("yes").body,{event:"e",state:"yes"})
+same($calls,[$read,$set,$read])
+same(respond_to("maybe",$stored).body,{event:"e",state:"maybe"})
+same($calls,[["CalendarEvent/set",{accountId:"a",update:{e:{answer:"maybe"}}}],$read])
+$lose=true
+same(respond_to("no",$stored).rc,0)
+same($sent,3)
+$lose=false
+same(respond_to("no").rc,0)
+same([$calls[1][1].update.e,$sent],[{answer:"no"},3])
+$drop=true
+same(respond_to("maybe").body.message,"The server didn't confirm. Try again.")
+$drop=false
+same(respond_to("maybe").rc,0)
+same($calls[1][1].update.e,{answer:"maybe"})
+same(respond_to("resend",$stored).rc,0)
+same($calls[0][1].update.e,{resend:true})
+same($sent,5)
+same(request_job("invitation",{kind:"event",id:"e",answer:"yes",card:$stored}).body,{event:"e",state:"yes"})
+same($calls,[["CalendarEvent/set",{accountId:"a",update:{e:{answer:"yes"}}}],["CalendarEvent/get",{accountId:"a",ids:["e"]}]])
+for $code in ["eventOver","invitationChanged","invalidProperties","forbiddenToSend","rateLimit","accountReadOnly","notFound"]
+  $failure={type:$code,description:"Server says no"}
+  for $source in [$stored,$base]
+    $out=respond_to("yes",$source)
+    same([$out.rc,$out.body.message,$out.body.error_code,$out.body.hint!=nil],[10,"Server says no",$code,true])
+    same(len($calls),if contains(["invitationChanged","eventOver"],$code) then 2 else 1 end)
+  end
+end
+$failure={type:"forbiddenToSend",missingContacts:["host@example.org"]}
+same(respond_to("yes",$base).body.message,"Add host@example.org to your contacts first, or add the event without telling the organiser.")
+$failure=nil;$stored=$base
+same(respond_to("add",$base).body,{event:"e",state:"added"})
+same($sent,6)
+same(respond_to("yes",{can:["add"]}).body.error_code,"DISABLED")
+same($calls,[])
+-- Without the calendars at hand they are read, and only for an event that isn't in one.
+fn pick($more)
+  global $stored
+  $stored=$base
+  $out=request_job("invitation",merge({id:"m",kind:"mail",answer:"yes"},$more))
+  return [$out.rc,$out.body.error_code,filter(map($calls,fn($c)=$c[1].create?.c0?.calendarId),fn($c)=$c!=nil),any($calls,fn($c)=$c[0]=="Calendar/get")]
+end
+same(pick({}),[0,nil,["first"],true])
+same(pick({default:"cal"}),[0,nil,["cal"],true])
+same(pick({default:"todo"}),[0,nil,["first"],true])
+same(pick({calendar:"cal"}),[0,nil,["cal"],true])
+same(pick({calendar:"todo"}),[10,"INVALID_ARGUMENT",[],true])
+same(pick({calendars:["first","cal"],calendar:"gone"}),[10,"INVALID_ARGUMENT",[],false])
+same(pick({calendars:[]}),[10,"DISABLED",[],false])
+$stored=merge($base,{state:"no",event:{id:"e",answer:"no",told:nil}})
+same(request_job("invitation",{id:"m",kind:"mail",answer:"yes",calendar:"gone"}).rc,0)
+same(map($calls,fn($c)=$c[0]),["Email/get","CalendarEvent/set","Email/get"])
+print("Invitation requests, receipts and refusals pass")

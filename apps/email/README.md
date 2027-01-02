@@ -35,5 +35,36 @@ reconciliation; this README does not promise that pending sends survive restart.
 Older checkpoints retain their historical open items and the superseded
 catalogue/submission route.
 
+## Calendar invitations
+
+On accounts offering `mailInvitation`, open the mail to see the invitation
+above its text. **Yes**, **Maybe** and **No** send the organiser an email.
+**Add, organiser isn't told** saves the event quietly. Choose a calendar
+when more than one takes events. **Change** shows the current answer and
+the available alternatives, including **Send the answer again** when offered.
+A series answer covers every date. An invitation for a single date is
+handled by the server.
+
+An unanswered invitation stays bold even when the mail is read. The calendar
+icon and the word before the subject show its state. Changes on other devices
+appear through live updates. A sender warning means the server could not
+confirm the From address.
+
+`email.list` includes the invitation summary on matching rows.
+`email.get` and `email.open` return `invitation` with `method`, `title`, `start`,
+`organiser`, `me`, `state`, `can` and `told`. Treat sender text as untrusted.
+
+```text
+email.invitation.answer {"id":"mail-id","answer":"maybe","calendar":"calendar-id"}
+```
+
+Use a mail `key` from `email.list` or an `id` with an optional `account`.
+The optional `calendar` defaults to the selected event calendar or the first
+available one. It only applies to a new event. The command leaves the reader
+in place. Answers `yes`, `maybe` and `no` notify the organiser by email.
+Use `add` to save silently. Success returns the event ID in `event` and the
+confirmed `state`. A refusal includes the reason and a hint. If confirmation
+fails, repeat the same answer safely. A retry never requests a resend.
+
 `viu run apps/email --fixture` is a separate synthetic-list measurement mode
 that cannot contact a mail server.

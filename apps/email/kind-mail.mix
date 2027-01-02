@@ -5,7 +5,15 @@ $when=require("when.mix")
 
 fn row($summary)
   $markers=concat(if $summary.attachment then ["paperclip"] else [] end,if $summary.flagged then ["flag"] else [] end)
-  return $view.row($summary.key,$summary.subject,$summary.sender,$summary.date,$summary.unread,$markers)
+  $row=$view.row($summary.key,$summary.subject,$summary.sender,$summary.date,$summary.unread,$markers)
+  if $summary.invitation!=nil then return invitation_row($row,$summary.invitation) end
+  return $row
+end
+fn invitation_row($row,$card)
+  $row.markers[0]=concat(["calendar"],$row.markers[0])
+  $row.cells[0]=$view.invitation_title($row.cells[0],$card.state,$card.method)
+  if $card.state=="ask" then $row.strong=true end
+  return $row
 end
 fn held_when($summary)
   if $summary.held.sendAt<=$summary.list_now then return "Waiting to go out" end

@@ -167,6 +167,10 @@ end
 on email.intent
   $a=$event.args
   if not $fixture then
+    if starts_with($a.id ?? "","invite-") then
+      $r=invitation_input($a)
+      publish_email();reply($r.rc,json_encode($r.body));return
+    end
     if $a.action=="activate" and contains(["chat-list-toggle","new-list-toggle","person-list-toggle"],$a.id) then
       $r=execute_email("view.toggle-list","panel");reply($r.rc,json_encode($r.body));return
     end
@@ -228,6 +232,10 @@ on email.actions
   reply(0,json_encode({actions:$actions.for_agents(action_context())}))
 end
 on email.execute
+  if $event.args.id=="email.invitation.answer" then
+    $r=invitation_command($event.args.params,$event)
+    publish_email();reply($r.rc,json_encode($r.body));return
+  end
   if $event.args.id!=nil and type($event.args.id)!="string" then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"id must be a string"}));return end
   if type($event.args.id)!="string" or trim($event.args.id)=="" then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"id is required"}));return end
   if $event.args.id!="compose.new" then
@@ -433,6 +441,10 @@ on email.show
   send "viu-local" "jobs.start" id="show-"..$compose_ids.mint() owner={desktop:$token} path=$path source=read_file($path) command="job.run" args={comp:env("MIX_COMP_SERVICE","viud"),app_id:"mix.email",pid:$ctx.pid}
   if $rc!=0 then viu_reply("finish",$token,{rc:10,body:{error_code:"SERVER",message:"Desktop worker unavailable"}}) end
   reply(0,"{}")
+end
+on email.invitation.answer
+  $r=invitation_command($event.args,$event)
+  publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.get
   $r=wire_start("email.get",$event.args,$event);reply($r.rc,json_encode($r.body))

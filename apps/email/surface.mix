@@ -60,6 +60,7 @@ fn address_display($a)
 end
 fn action_context()
   $d=$wire_data[$active] ?? {}
+  $chrome=merge($chrome,{invitations:len(invitation_cap($active).can ?? [])>0})
   $reader=item_reader()
   $chat_open=$reader=="chat" or ($wire_chat_owner and ($chat_state.form ?? {}).account==$active)
   $target=filter($mail_emails,fn($m)=$mail_everything or contains($mail_selection,$surface_key.make($active,"mail",$m.id)))
@@ -237,7 +238,7 @@ fn surface_model($m)
   $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then ($state.error ?? "Connection failed")..(if $wire_retry[$active]!=nil then ". Email keeps trying to connect." else "" end) elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
   $m.values["connection-state"]=$m.account_state;$m.values["message-subject"]=$m.message_subject;$m.values["message-from"]=$m.message_from;$m.values["message-to"]=$m.message_to
   $m.values["search-mail"]=$search_text
-  $m=reader_files_model(pim_model($m))
+  $m=invitation_model(reader_files_model(pim_model($m)))
   -- Senders, servers and calendars write these, and a label takes 4 kB.
   for $id in ["connection-state","message-subject","message-from","message-to","pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3"]
     if $m.values[$id]!=nil then $m.values[$id]=table_cell($m.values[$id]) end

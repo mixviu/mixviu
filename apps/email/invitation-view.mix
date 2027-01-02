@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$groups=require("chat-groups.mix")
+$event_kind=require("kind-event.mix")
+$item=require("event-item.mix")
+$when=require("when.mix")
+$view=require("message-view.mix")
+$answers=["yes","maybe","no"]
+$labels={yes:"Yes",maybe:"Maybe",no:"No",change:"Change",add:"Add, organiser isn't told",resend:"Send the answer again"}
+
+fn plain($s)
+  if type($s)!="string" then return "" end
+  return substr($groups.clean($s),0,1023)
+end
+fn mailbox_address($s)=re_replace(plain($s),"(?i)^mailto:","")
+fn calendars($rows)=filter($rows ?? [],fn($r)=contains($r.allowedKinds ?? ["event"],"event"))
+-- Monday evening in New York is Tuesday morning in Brisbane.
+fn weekday($i,$at,$byday)
+  $utc={utc:true}
+  $written=date_parse(($i.start.date ?? substr($i.start.local,0,10)).."T00:00:00Z")
+  $shift=if $i.start.date==nil and $at!=nil then floor($when.wall(floor($at/1000))/86400)-floor($written/86400) else 0 end
+  $codes=["SU","MO","TU","WE","TH","FR","SA"]
+  $number=if $byday=="" then to_number(date_format($written,"%w",$utc)) else index_of($codes,$byday) end
+  -- 4 January 1970 was a Sunday.
+  return date_format((3+($number+$shift+7)%7)*86400,"%A",$utc)
+end
+fn repeat_line($i,$at=nil)
+  if not $item.repeats($i) then return "" end
+  $rule=upper($i.rule ?? "")
+  if not re_match($rule,"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;INTERVAL=1)?(;BYDAY=(MO|TU|WE|TH|FR|SA|SU))?(;COUNT=[0-9]+|;UNTIL=[0-9TZ]+)?$") then return "Repeats" end
+  $freq=split($rule,";")[0]
+  if $freq=="FREQ=WEEKLY" then
+    $byday=contains($rule,"BYDAY=") ? substr(after($rule,"BYDAY="),0,2) : ""
+    try return "Every "..weekday($i,$at,$byday) catch $invalid return "Repeats" end
+  end
+  if contains($rule,"BYDAY=") then return "Repeats" end
+  return ({"FREQ=DAILY":"Every day","FREQ=MONTHLY":"Every month","FREQ=YEARLY":"Every year"})[$freq]
+end
+-- Of an event in the calendar, whose row doesn't say it. A series may be
+-- over and still have buttons: the server knows its last date and refuses.
+fn over($i,$at,$now)
+  try
+    if $item.repeats($i) then return false end
+    if $i.start?.date!=nil then
+      $end=date_parse($i.start.date.."T00:00:00Z")+$item.seconds($i.duration ?? "P1D")
+      return $end<=$when.wall($now)
+    end
+    if type($i.end)=="string" then return date_parse($i.end)<=$now end
+    return $at!=nil and $at+$item.seconds($i.duration ?? "PT0S")<=$now
+  catch $invalid return false end
+end
+fn event_card($row,$can,$now=floor(time()))
+  if $row==nil or len($can)==0 then return nil end
+  $i=$row.item ?? $row
+  if $i.organiser?.me!=false or (not has_key($i,"answer") and not has_key($row,"answer")) then return nil end
+  if $row.end!=nil then $i.end=$row.end end
+  $at=nil
+  try $at=if $row.at!=nil then floor($row.at/1000) else date_parse($row.start) end catch $invalid nil end
+  $answer=$i.answer ?? $row.answer
+  $state=if lower($i.status ?? "")=="cancelled" or $i.cancelled==true then "cancelled"
+    elif over($i,$at,$now) then "view" else $answer ?? "ask" end
+  return {own_reader:true,item:$i,me:true,can:if $state=="view" then [] else $can end,state:$state,
+    over:$state=="view",event:{id:$row.id,answer:$answer,told:$row.told}}
+end
+fn allowed($card,$can)
+  if $card==nil or contains(["changed","cancelled","old"],$card.state) or $card.conflict!=nil then return [] end
+  $out=[]
+  for $a in ["yes","maybe","no","add","resend"]
+    if not contains($can,$a) or not contains($card.can ?? [],$a) then continue end
+    if $a=="add" then
+      if $card.event==nil and contains(["ask","view"],$card.state) then push($out,$a) end
+    elif $card.me!=nil and ($a!="resend" or ($card.event!=nil and contains($answers,$card.state))) then
+      push($out,$a)
+    end
+  end
+  return $out
+end
+fn state_line($c,$name,$address,$over)
+  $s=$c.state
+  if $s=="ask" then return "Answers go to "..$address.."." end
+  if contains($answers,$s) then return "You said "..$s.."." end
+  if $s=="added" then return "In your calendar. Organiser not told." end
+  if $s=="changed" and $c.method!="CANCEL" then return "Your calendar has the earlier version." end
+  if $s=="changed" or $s=="cancelled" then return "Cancelled by "..$name.."." end
+  if $s=="old" then return "An older version." end
+  if $c.conflict=="own" then return "Has the id of one of your own events." end
+  if $c.conflict=="organiser" then return "Your calendar has this id from another organiser." end
+  return $over ? "This event is over." : ""
+end
+fn card($c,$mail,$can,$calendars,$edit={},$now=floor(time()))
+  $i=$c.item ?? {}
+  $org=$i.organiser ?? {}
+  $addr=mailbox_address($c.organiser ?? $org.address)
+  $name=plain($org.name)
+  if $name=="" then $name=$addr end
+  $v={title:"",when:"",written:"",repeat:"",where:"",organiser:"",warning:"",series:"",error:plain($edit.error)}
+  if not $c.own_reader then
+    $title=plain($i.title ?? $c.title)
+    if not contains(plain($mail.subject),$title) then $v.title=$title end
+    $start=$i.start ?? $c.start
+    if type($start)=="map" then
+      $summary={start:$start,duration:$i.duration,at:$c.at,list_now:$now*1000}
+      try
+        for $line in $event_kind.detail($summary,[]).lines
+          if starts_with($line,"When: ") then $v.when=plain($line)
+          else $v.written=plain($line) end
+        end
+      catch $invalid nil end
+      if $v.when=="" and $v.written=="" then $v.when=plain($start.local ?? $start.date) end
+    end
+    $v.repeat=repeat_line(merge($i,{start:$start}),$c.at)
+    $place=plain($i.place)
+    if $place!="" then $v.where=plain("Where: "..$place) end
+    $sender=mailbox_address($mail.verifiedFrom?.address ?? ($mail.from ?? [])[0]?.email)
+    $from=if $name!="" then "From "..$name else "" end
+    if $sender!="" and lower($sender)!=lower($addr) then
+      $from=if $from=="" then "From "..$sender else $from..", sent by "..$sender end
+    end
+    $v.organiser=plain($from)
+    if $mail.verifiedFrom?.address==nil then $v.warning="Sender not confirmed." end
+  end
+  $v.state=plain(state_line($c,$name,$addr,$c.over==true))
+  $buttons=allowed($c,$can)
+  -- Only an event that isn't in a calendar yet needs one.
+  if len($calendars ?? [])==0 and $c.event==nil and len($buttons)>0 then
+    $buttons=[]
+    if $calendars!=nil then $v.state="This account has no calendar for events." end
+  elif contains($answers,$c.state) and len($buttons)>0 and not $edit.change then $buttons=["change"] end
+  if $edit.busy then $v.state="Sending your answer…" end
+  if $c.own_reader and $item.repeats($i) and len($buttons)>0 then $v.series="For every date." end
+  $v.buttons=$buttons
+  $v.choose=len($buttons)>0 and $c.event==nil and len($calendars ?? [])>1
+  return $v
+end
+fn controls($prefix,$v,$state,$edit,$calendars)
+  $model={visible:$v!=nil}
+  $opts={context:$edit.context ?? "closed",enabled:$edit.busy!=true}
+  for $a in keys($labels)
+    $label=$labels[$a]
+    $text=if $a==$state then "✓ "..$label else $label end
+    $model[$a]=$view.control($prefix.."-"..$a,"button",$label,"",
+      merge($opts,{text:$text,style:if $a==$state then "primary" else "secondary" end}))
+    $model["show_"..$a]=contains($v?.buttons ?? [],$a)
+  end
+  $choices=[""];$current=""
+  if $v?.choose then
+    $choices=map($calendars,fn($r)=substr(plain($r.name),0,48))
+    for $i=0 to len($choices)-1
+      $choices[$i]=to_string($i+1).." · "..$choices[$i]
+      if $calendars[$i].id==$edit.calendar then $current=$choices[$i] end
+    end
+  end
+  $model.calendar=$view.control($prefix.."-calendar","combo","Calendar",$current,merge($opts,{choices:$choices}))
+  $model.show_calendar=$v?.choose==true
+  $model.actions=len($v?.buttons ?? [])>0
+  return $model
+end

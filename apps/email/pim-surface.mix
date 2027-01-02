@@ -9,6 +9,10 @@ $held_kind=require("kind-mail.mix")
 fn event_title($e)
   return $e.title ?? ($e.data ?? {}).title ?? ""
 end
+fn event_row_title($e)
+  if contains(["yes","maybe"],$e.answer ?? $e.item?.answer) then return $event_kind.row_title($e) end
+  return event_title($e)
+end
 fn event_range($e)
   $date=$e.item?.start?.date
   if $date!=nil then
@@ -60,7 +64,7 @@ fn pim_model($m)
   $found=filter($parents,fn($p)=$p.id==$parent);$m.pim_titles=[if len($found)>0 then table_cell($found[0].name) elif $is_event then "Calendar" else "Contacts" end]
   $m.mail_mode=$mode=="mail";$m.pim_mode=$mode!="mail";$m.contacts_mode=$mode=="contacts"
   $m.values["contact-filter"]=$d.contact_filter ?? ""
-  $m.pim_table={id:"pim-list",kind:"tree-table",label:"",initial:{key:if $is_event then "events" else "contacts" end,rows:map($items,fn($item)=merge(outline_row($item.id,0,event_title($item),if $is_event then "calendar" else "contact" end),{cells:[table_cell(event_title($item)),table_cell(event_range($item))]})),columns:[{id:"name",label:""},{id:"detail",label:""}],selected_keys:if $open==nil then [] else [$open] end,busy:pim_busy($active,if $is_event then "events" else "contacts" end),empty:"No items",loading:"Loading…"},properties:{style:"sides"}}
+  $m.pim_table={id:"pim-list",kind:"tree-table",label:"",initial:{key:if $is_event then "events" else "contacts" end,rows:map($items,fn($item)=merge(outline_row($item.id,0,event_title($item),if $is_event then "calendar" else "contact" end),{cells:[table_cell(event_row_title($item)),table_cell(event_range($item))]})),columns:[{id:"name",label:""},{id:"detail",label:""}],selected_keys:if $open==nil then [] else [$open] end,busy:pim_busy($active,if $is_event then "events" else "contacts" end),empty:"No items",loading:"Loading…"},properties:{style:"sides"}}
   $found=filter($items,fn($p)=$p.id==$open);$item=$found[0]
   $mixed_event=$m.mail_mode and contains(["event","held"],$m.reader_kind)
   if $mixed_event then $item=$d.open_item end

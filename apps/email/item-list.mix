@@ -32,6 +32,7 @@ fn blended_rows($account,$items,$mail,$date)
     if $summary.kind=="mail" then
       $row=$mail_by_key[$key.make($account,"mail",$summary.id)]
       if $row!=nil and $summary.held!=nil then $row=$mail_kind.held_row($row,$summary) end
+      if $row!=nil and $summary.invitation!=nil then $row=$mail_kind.invitation_row($row,$summary.invitation) end
       if $row!=nil then push($out,with_side($row,$summary)) end
     else
       if $summary.kind=="chat" then $summary.date=$date($summary.data.startedAt ?? $summary.data.newestAt) end

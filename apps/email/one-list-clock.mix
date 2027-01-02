@@ -32,6 +32,7 @@ fn desk_zone()
 end
 fn written($start,$desk=desk_zone())
   if type($start.local)!="string" or type($start.zone)!="string" then return "" end
-  if $desk==$start.zone then return "" end
+  -- UTC is how programs write a time, not where somebody is.
+  if $desk==$start.zone or $start.zone=="UTC" then return "" end
   return replace($start.local,"T"," ").." "..$start.zone
 end
