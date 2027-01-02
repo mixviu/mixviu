@@ -520,17 +520,29 @@ impl SqliteCasMds {
 
     /// The second half of a put. Moves `last_seen` of a blob that waits for
     /// collection, so that pass 2 skips it. A pass 2 that came first has taken
-    /// the file and the row, and no longer knows the blob: write it again.
-    pub(crate) fn keep_from_sweep(&self, hash: &BlobHash, bytes: &[u8]) -> Result<()> {
+    /// the file and the row, and no longer knows the blob: `again` stores it
+    /// once more.
+    pub(crate) fn keep_from_sweep(
+        &self,
+        hash: &BlobHash,
+        again: impl FnOnce() -> Result<BlobHash>,
+    ) -> Result<()> {
         let row = crate::blob_index::blob_row(&self.blobs.lock(), hash)?;
         if row.is_some_and(|r| r.refcount == 0) {
             let _write_guard = self.lock_write_gate()?;
             crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
         }
-        if !self.blob_exists(hash)? {
-            blob::put(&self.blobs_root(), bytes)?;
+        if !self.blob_exists(hash)? && again()? != *hash {
+            return Err(Error::Other("the source changed while it was stored".into()));
         }
         Ok(())
+    }
+
+    /// A stream can't be read twice, so its caller has to start over.
+    fn keep_streamed(&self, hash: &BlobHash) -> Result<()> {
+        self.keep_from_sweep(hash, || {
+            Err(Error::Other("collected while it was stored; send it again".into()))
+        })
     }
 
     /// Join the fair in-process writer queue, bounded by the same
@@ -1545,7 +1557,7 @@ impl Mds for SqliteCasMds {
     // ---- Blob CAS (Phase 1b) ----
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash> {
         let hash = blob::put(&self.blobs_root(), bytes)?;
-        self.keep_from_sweep(&hash, bytes)?;
+        self.keep_from_sweep(&hash, || blob::put(&self.blobs_root(), bytes))?;
         Ok(hash)
     }
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>> {
@@ -1558,17 +1570,24 @@ impl Mds for SqliteCasMds {
         blob::exists(&self.blobs_root(), hash)
     }
     fn put_blob_path(&self, src: &Path, mode: blob::PutMode) -> Result<BlobHash> {
-        blob::put_path(&self.blobs_root(), src, mode).map(|(hash, _)| hash)
+        let put = || blob::put_path(&self.blobs_root(), src, mode).map(|(hash, _)| hash);
+        let hash = put()?;
+        self.keep_from_sweep(&hash, put)?;
+        Ok(hash)
     }
     fn put_blob_reader(&self, r: &mut dyn Read) -> Result<BlobHash> {
-        blob::put_reader(&self.blobs_root(), r).map(|(hash, _)| hash)
+        let (hash, _) = blob::put_reader(&self.blobs_root(), r)?;
+        self.keep_streamed(&hash)?;
+        Ok(hash)
     }
     fn put_blob_reader_expect(
         &self,
         r: &mut dyn Read,
         expected: &BlobHash,
     ) -> Result<(BlobHash, u64)> {
-        blob::put_reader_expect(&self.blobs_root(), r, expected)
+        let stored = blob::put_reader_expect(&self.blobs_root(), r, expected)?;
+        self.keep_streamed(&stored.0)?;
+        Ok(stored)
     }
     fn blob_file(&self, hash: &BlobHash) -> Result<File> {
         blob::open(&self.blobs_root(), hash)

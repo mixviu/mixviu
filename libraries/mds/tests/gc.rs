@@ -268,15 +268,25 @@ fn unused_blob(d: &TempDir, mds: &SqliteCasMds, bytes: &[u8]) -> BlobHash {
 fn gc_leaves_a_blob_that_is_stored_again_during_the_sweep() {
     let (d, mds) = open();
     let blob = unused_blob(&d, &mds, b"stored again");
-    // `held` runs after the wait, just before pass 2: the latest moment.
-    let report = mds
-        .gc_keeping(false, &|_| {
-            mds.put_blob(b"stored again")?;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(report.skipped_re_touched, 1, "{report:?}");
-    assert_eq!(mds.get_blob(&blob).unwrap(), b"stored again");
+    let source = d.path().join("source");
+    std::fs::write(&source, b"stored again").unwrap();
+    for way in 0..4 {
+        // `held` runs after the wait, just before pass 2: the latest moment.
+        let report = mds
+            .gc_keeping(false, &|_| {
+                let mut stream = &b"stored again"[..];
+                match way {
+                    0 => mds.put_blob(stream),
+                    1 => mds.put_blob_path(&source, mds::blob::PutMode::Copy),
+                    2 => mds.put_blob_reader(&mut stream),
+                    _ => mds.put_blob_reader_expect(&mut stream, &blob).map(|r| r.0),
+                }?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.skipped_re_touched, 1, "{way} {report:?}");
+        assert_eq!(mds.get_blob(&blob).unwrap(), b"stored again");
+    }
 
     // Nobody came back for it, so the next sweep takes it. Stored after
     // that, it is there again.

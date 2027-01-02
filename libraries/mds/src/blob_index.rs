@@ -534,8 +534,10 @@ mod tests {
         // Pass 2 has just taken the file and its row.
         std::fs::remove_file(blob::blob_path(&d.path().join("blobs"), &hash)).unwrap();
         assert!(!mds.blob_exists(&hash).unwrap());
-        mds.keep_from_sweep(&hash, b"swept").unwrap();
+        let again = || blob::put(&d.path().join("blobs"), b"swept");
+        mds.keep_from_sweep(&hash, again).unwrap();
         assert_eq!(mds.get_blob(&hash).unwrap(), b"swept");
+        mds.keep_from_sweep(&hash, || unreachable!()).unwrap();
     }
 
     #[test]
