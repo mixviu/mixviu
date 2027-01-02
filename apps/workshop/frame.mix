@@ -22,5 +22,5 @@ fn project($s,$model)
   -- accepts only authored names, so omit those axes from frame appearance.
   $appearance={}
   for $key in keys($s.theme_choice) if $s.theme_choice[$key]!=nil then $appearance[$key]=$s.theme_choice[$key] end end
-  return $gold.apply($model,{icon:"server",title:"Workshop",native_title:"Workshop",menus:$menus.menus($s),toolbar:$toolbar,status:{left:$s.status,icon:if $s.connected then "plug" else "unplug" end,error:not $s.connected,right:[]},appearance:$appearance})
+  return $gold.apply($model,{icon:"server",title:"Workshop",native_title:"Workshop",menus:$menus.menus($s),toolbar:$toolbar,status:{left:$s.status,connected:$s.connected,error:not $s.connected,right:[]},appearance:$appearance})
 end

@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Ced composes reusable controls; command and dialog policy stays here.
+$layout=require("../../libraries/viu/mix/layout.mix")
 fn ui_form($open,$title,$body,$field=nil,$instance=0)
   return {open:$open,title:$title,body:$body,field:$field,instance:$instance,choices:[{id:"ok",label:if $title=="Save As" then "Save" elif $title=="Go to Line" then "Go" else "OK" end,enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
 end
@@ -78,7 +79,7 @@ fn ced_toolbar($s)
 end
 fn tab_actions($rows,$markdown,$preview)
   $checked=$preview=="preview"
-  $buttons=[["view.text_light","Light text area","sun",nil]]
+  $buttons=[["view.text_light","Toggle light or dark text area","palette",nil]]
   if $markdown then
     push($buttons,[if $checked then "view.markdown.source" else "view.markdown.preview" end,if $checked then "Markdown source" else "Markdown preview" end,"eye",$checked])
   end
@@ -116,7 +117,7 @@ fn ced_status($s,$t)
   $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end
   -- Beside the line of the moment, never in its place: a notice shows for seconds only.
   if $s.session_error!=nil then $left=join(filter([$left,"Couldn't save the list of open files and your place in each file: "..$s.session_error],fn($words)=$words!=""), " · ") end
-  return {left:$left,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
+  return {left:$left,right:$right,connected:$s.edit.epoch!=nil,error:$s.edit.epoch==nil}
 end
 fn tab_items($s)
   $ced_core=require("core.mix")
@@ -139,6 +140,7 @@ fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
   $ced_actions=require("actions.mix")
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else {path:nil} end
+  $model.empty_hint=$layout.empty_state("empty-state","No open documents. File › Open… or File › New.")["empty-state"].definition
   $model.has_document=$has
   $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:tab_items($s),selected:to_string($s.active),actions:tab_actions($ced_actions.action_rows($s),$t.language=="markdown",$model.preview_mode)}}
   $model.local_mode=$s.local_mode

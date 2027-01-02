@@ -3,6 +3,12 @@ $m=require("model.mix");$view=require("presentation.mix");$agent=require("agent-
 fn check($v,$why) if not $v then raise("VIEW_TEST",$why) end end
 $s=$m.initial();$p=$view.project($s)
 check($p.show_command and not $p.show_macro and not $p.show_agents,"initial inspector")
+for $open in [true,false]
+  $v=$view.project(merge($s,{services_open:$open,dock_open:not $open}))
+  check($v.services_toggle.properties.selected==$open and $v.services_hidden!= $open,"services switch")
+  check($v.traffic_hidden==$open and $v.traffic_toggle.initial!= $open,"independent Traffic switch")
+end
+check($view.project(merge($s,{row_key:"agents"})).intro=="agents","agent hint fills the viewport")
 $s.catalogues={global:{macros:[{id:"example",title:"Example",tier:"user-global",targets:["echo"]}]},echo:{macros:[],running:true}}
 $s.macro_selected=["global","example"];$s.document={id:"example",text:"print(1)",tier:"user-global",path:"/home/user/.config/mix/macros/example.mix"}
 $p=$view.project($s);check($p.show_macro and $p.macro_target_visible and not $p.macro_dirty,"macro projection")
