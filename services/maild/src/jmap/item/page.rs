@@ -15,12 +15,12 @@ pub(super) struct Row {
 
 impl Row {
     pub(super) fn unreadable_event(id: String, at: i64) -> Self {
+        Self::unreadable(Kind::Event, id, at)
+    }
+
+    pub(super) fn unreadable(kind: Kind, id: String, at: i64) -> Self {
         Self {
-            key: SortKey {
-                at,
-                kind: Kind::Event,
-                id,
-            },
+            key: SortKey { at, kind, id },
             value: Value::Null,
             blob: None,
         }

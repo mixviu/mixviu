@@ -29,6 +29,9 @@ impl Domain {
 
 #[derive(Debug, Clone)]
 pub struct VerifyResult {
+    /// First deadline that previously aborted verification. SPF has always
+    /// reported its own timeout and is excluded from this compatibility flag.
+    pub first_non_spf_timeout: Option<&'static str>,
     pub spf: SpfCheck,
     pub iprev: IprevResult,
     pub dkim: DkimAggregate,
@@ -250,6 +253,7 @@ pub enum ArcChainValidation {
     None,
     Pass,
     Fail,
+    TempError,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

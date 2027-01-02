@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use crate::mapping::{map_dmarc, naive_org_domain};
-use crate::types::{AuthResultsHeader, DmarcResult};
+use crate::types::{AuthResultsHeader, DmarcOutcome, DmarcResult};
 use mail_auth::{AuthenticationResults, DmarcOutput};
 use std::net::IpAddr;
 
@@ -38,6 +38,17 @@ pub fn with_dmarc_result(
     // Keep mail-auth's escaped properties and reason comment. Use the same
     // policy verdict as the other surfaces when a record was applied.
     rewrite_dmarc_word(&mut header, word);
+    (dmarc, header)
+}
+
+pub(crate) fn with_dmarc_timeout(
+    ar: AuthenticationResults<'_>,
+    peer_ip: IpAddr,
+) -> (DmarcResult, String) {
+    // mail-auth has no public constructor for a temporary DmarcOutput.
+    let mut dmarc = map_dmarc(&DmarcOutput::default(), peer_ip, String::new());
+    dmarc.outcome = DmarcOutcome::TempError;
+    let header = format!("Authentication-Results: {ar};\r\n\tdmarc=temperror (dns timeout)\r\n");
     (dmarc, header)
 }
 
