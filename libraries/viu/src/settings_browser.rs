@@ -963,7 +963,9 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = typed_text(ui.ctx(), query_key, accepted_query);
-        let (band, _) = toolkit::panel::header_band(&mut side);
+        let body = egui::TextStyle::Body.resolve(side.style()).size;
+        let field = toolkit::field::text_height(side.ctx(), body, 1);
+        let (band, _) = toolkit::panel::header_band_for(&mut side, field);
         let mut search_row = toolkit::panel::header_row(&mut side, band);
         let r = search_row
             .scope(|ui| {
@@ -5244,6 +5246,52 @@ mod search_input_tests {
             }),
             "missing scroll fade in {expected:?}"
         );
+    }
+
+    #[test]
+    fn the_search_field_keeps_its_whole_height_at_every_text_scale() {
+        for text_scale in [1.0, 1.5, 2.0, 3.0] {
+            let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let mut geometry = BTreeMap::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 900.))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                draw(
+                    ui,
+                    "prefs",
+                    &json!({"root":"one","search_hint":"Find a setting","pages":[
+                        {"id":"one","title":"One","icon":"folder","parent":null}
+                    ]}),
+                    &mut geometry,
+                    &mut Vec::new(),
+                );
+            });
+            let (ink, clip) = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Find a setting" => {
+                        let ink = Rect::from_min_size(t.pos, t.galley.size());
+                        Some((ink.y_range(), shape.clip_rect.expand(1.0).y_range()))
+                    }
+                    _ => None,
+                })
+                .expect("the hint");
+            output.drop_without_applying_deltas();
+            assert!(
+                clip.contains(ink.min) && clip.contains(ink.max),
+                "{text_scale}: {ink:?} in {clip:?}"
+            );
+            let (search, row) = (geometry["prefs.search"], geometry["prefs.page.one"]);
+            assert!(search.bottom() <= row.top(), "{text_scale}: {search:?} {row:?}");
+        }
     }
 
     #[test]
