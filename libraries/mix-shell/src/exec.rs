@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::ops::Range;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use mix::evaluator::{Evaluator, ShellVarResolver};
@@ -328,43 +329,75 @@ fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+/// Where a backslash at a line end, with that line end, stops if `at` is one.
+fn join_end(bytes: &[u8], at: usize) -> Option<usize> {
+    match bytes.get(at..)? {
+        [b'\\', b'\n', ..] => Some(at + 2),
+        [b'\\', b'\r', b'\n', ..] => Some(at + 3),
+        _ => None,
+    }
+}
+
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
-/// their newlines. Substitutions own their contents.
+/// their newlines, and join the lines that a backslash at a line end joins:
+/// everywhere but in single quotes, as in a POSIX shell. Every shell command
+/// comes through here before it is split, so an operator, a `$(` or a name may
+/// go over two lines.
+///
+/// Most joins outside quotes are made already (`mix::continuation`), but that
+/// scan reads quotes as Mix does, where `'C:\'` is still open. A `$(...)` is
+/// left as it is: the shell that runs it takes care of both.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
     let bytes = source.as_bytes();
-    let mut clean = None;
-    let mut start = 0;
+    let mut cuts = Vec::new();
     let mut i = 0;
     let mut quote = None;
     let mut word_start = true;
+    // The character before, in the joined text, is a `$` that isn't escaped.
+    let mut dollar = false;
     while i < bytes.len() {
+        let after_dollar = std::mem::take(&mut dollar);
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
-                if bytes.get(i + 1) != Some(&b'\n') {
+                if let Some(end) = join_end(bytes, i) {
+                    cuts.push(i..end);
+                    dollar = after_dollar;
+                    i = end;
+                } else {
                     word_start = false;
+                    i += 2;
                 }
-                i += 2;
                 continue;
             }
             b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
             b if quote == Some(b) => quote = None,
-            b'$' if quote != Some(b'\'') && bytes.get(i + 1) == Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2);
+            b'$' => dollar = quote != Some(b'\''),
+            b'(' if after_dollar => {
+                let end = cmdsubst_span_end(bytes, i + 1);
+                let mut next = i + 1;
+                while let Some(after) = join_end(bytes, next) {
+                    next = after;
+                }
+                // `$((...))` stays in the text, so its lines are joined here.
+                if bytes.get(next) == Some(&b'(') {
+                    cut_joins(bytes, i..end, &mut cuts);
+                }
+                i = end;
                 word_start = false;
                 continue;
             }
             b'`' if quote != Some(b'\'') => {
+                let open = i;
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'`' {
                     i += if bytes[i] == b'\\' { 2 } else { 1 };
                 }
+                cut_joins(bytes, open..i.min(bytes.len()), &mut cuts);
             }
             b'#' if quote.is_none() && word_start => {
-                clean
-                    .get_or_insert_with(|| String::with_capacity(source.len()))
-                    .push_str(&source[start..i]);
-                i = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
-                start = i;
+                let end = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
+                cuts.push(i..end);
+                i = end;
                 continue;
             }
             b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' if quote.is_none() => {
@@ -377,12 +410,29 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
         word_start = false;
         i += 1;
     }
-    match clean {
-        Some(mut clean) => {
-            clean.push_str(&source[start..]);
-            Cow::Owned(clean)
+    if cuts.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut clean = String::with_capacity(source.len());
+    let mut start = 0;
+    for cut in cuts {
+        clean.push_str(&source[start..cut.start]);
+        start = cut.end;
+    }
+    clean.push_str(&source[start..]);
+    Cow::Owned(clean)
+}
+
+/// Add every join in `span`, whatever its quotes.
+fn cut_joins(bytes: &[u8], span: Range<usize>, cuts: &mut Vec<Range<usize>>) {
+    let mut i = span.start;
+    while i < span.end {
+        if let Some(end) = join_end(bytes, i) {
+            cuts.push(i..end);
+            i = end;
+        } else {
+            i += if bytes[i] == b'\\' { 2 } else { 1 };
         }
-        None => Cow::Borrowed(source),
     }
 }
 
@@ -1723,64 +1773,10 @@ fn flush_literal_word(tokens: &mut Vec<LiteralToken>, w: &mut WordAcc) {
     *w = WordAcc::new();
 }
 
-/// Drop each backslash at a line end, with the line end, unless it stands in
-/// single quotes. This comes before the line is split into words, as in a POSIX
-/// shell, so a name may go over two lines too. Most such line ends outside
-/// quotes are gone already (`mix::continuation`), but that scan reads quotes as
-/// Mix does, where `'C:\'` is still open. A `$(...)` is left as it is: the shell
-/// that runs it joins its lines.
-pub(crate) fn join_continued_lines(s: &str) -> Cow<'_, str> {
-    let bytes = s.as_bytes();
-    let mut joined = String::new();
-    let mut quote = None;
-    // The character before, in the joined text, is a `$` that isn't escaped.
-    let mut dollar = false;
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let after_dollar = std::mem::take(&mut dollar);
-        match bytes[i] {
-            b'\\' if quote != Some(b'\'') => {
-                let line_end = match &bytes[i + 1..] {
-                    [b'\n', ..] => 1,
-                    [b'\r', b'\n', ..] => 2,
-                    _ => {
-                        i += 2;
-                        continue;
-                    }
-                };
-                joined.push_str(&s[start..i]);
-                i += 1 + line_end;
-                start = i;
-                dollar = after_dollar;
-                continue;
-            }
-            b'$' => dollar = quote != Some(b'\''),
-            b'(' if after_dollar && bytes.get(i + 1) != Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 1);
-                continue;
-            }
-            c @ (b'\'' | b'"') => match quote {
-                None => quote = Some(c),
-                Some(open) if open == c => quote = None,
-                Some(_) => {}
-            },
-            _ => {}
-        }
-        i += 1;
-    }
-    if start == 0 {
-        return Cow::Borrowed(s);
-    }
-    joined.push_str(&s[start..]);
-    Cow::Owned(joined)
-}
-
 /// Phase 1: lex the literal command line into structural tokens, WITHOUT any
 /// resolver. Operators, fd prefixes, and `name=` prefixes are decided here from
 /// raw literal text only; variables become Var segments to be filled in phase 2.
 fn lex_literal(s: &str) -> Vec<LiteralToken> {
-    let s = join_continued_lines(s);
     let mut tokens: Vec<LiteralToken> = Vec::new();
     let mut w = WordAcc::new();
     let mut chars = s.chars().peekable();
@@ -3798,8 +3794,20 @@ mod redirect_tests {
             ("echo \\", "echo \\"),
             ("echo \\é", "echo \\é"),
             ("", ""),
+            // An operator may go over two lines, and a comment follows a join.
+            ("a 'C:\\' &\\\n& b", "a 'C:\\' && b"),
+            ("a \\\n# note \\\nb", "a \nb"),
+            ("a\\\n#b", "a#b"),
+            // Mix keeps both of these as text.
+            ("echo \"$((1 +\\\n 2))\"", "echo \"$((1 + 2))\""),
+            ("echo \"$(\\\n(a\\\nb))\"", "echo \"$((ab))\""),
+
+            ("echo \"`a\\\nb\\`\\\n`\"", "echo \"`ab\\``\""),
+            ("echo `a\\", "echo `a\\"),
         ] {
-            assert_eq!(join_continued_lines(source), joined, "source: {source:?}");
+            let clean = strip_shell_comments(source);
+            assert_eq!(clean, joined, "source: {source:?}");
+            assert_eq!(strip_shell_comments(&clean), joined, "again: {source:?}");
         }
     }
 

@@ -372,7 +372,6 @@ fn split_function_args(work: &str, head: &str) -> Option<Vec<String>> {
         Double,
     }
 
-    let work = exec::join_continued_lines(work);
     let mut words: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut in_word = false;
@@ -1685,10 +1684,12 @@ mod function_dispatch_tests {
 
     #[test]
     fn a_backslash_at_a_line_end_joins_the_lines() {
-        assert_eq!(
-            split_function_args("f \"a\\\nb\" 'a\\\nb'", "f"),
-            Some(vec!["ab".to_string(), "a\\\nb".to_string()])
-        );
+        let InputKind::FunctionCommand { args, .. } =
+            classify_input_fns("f \"a\\\nb\" 'a\\\nb'", &HashMap::new(), &fns(&["f"]))
+        else {
+            panic!("a function call like a command");
+        };
+        assert_eq!(args, ["ab", "a\\\nb"]);
     }
 }
 

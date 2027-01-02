@@ -188,6 +188,20 @@ fn differential_fixed_cases() {
         "\"$HO\\\nME\" \"${HO\\\nME}\" \"$\\\nHOME\" \"\\$\\\nHOME\"",
         "\"$(printf '%s' 'a\\\nb' \"a\\\nb\" a\\\nb)\\\nc\"",
         "\"$\\\n(printf '%s' 'a\\\nb')\"",
+        // The same after a word that Mix reads as an open string.
+        "'C:\\' &\\\n& printf ok",
+        "'C:\\' |\\\n| printf no",
+        "'C:\\' \\\n&& printf ok",
+        "'C:\\' | \\\ncat",
+        "'C:\\'; \\\nprintf ok",
+        "'C:\\' $\\\n(echo a; echo b)",
+        "'C:\\' 2\\\n>&1",
+        "'C:\\' \\\n# note\nprintf ok",
+        "'C:\\'a\\\n#b",
+        "'C:\\' # note \\\nprintf ok",
+        "\"$\\\n(echo \"a;b\")\"",
+        "-- a \\\nb",
+
     ];
     for w in cases {
         let (b, m, line) = diff(w);
