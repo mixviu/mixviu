@@ -1,0 +1,113 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Traffic figures and replay, read only while a page that has them shows. The
+-- map lives on the same rows, unless the Traffic pane observes the Bus. Its
+-- jobs have their own owner, so they never make Workshop busy.
+$history=require("history.mix");$mesh=require("mesh.mix");$work=require("work.mix");$picture=require("picture.mix")
+$MINUTES=60;$REPLAY_MINUTES=10;$REPLAY_SPEED=30
+fn initial() return {path:nil,broker_ms:nil,ids:{},asked:{},ticket:nil,next:0,error:nil,cursor:nil,totals:nil,replay:nil,wanted:nil} end
+fn queue($s,$op,$args)
+  $h=$s.mesh_history;$h.next=$h.next+1;$h.ticket=$h.next;$s.mesh_history=$h
+  return $work.enqueue($s,merge({owner:"history",op:$op,job:"history-job.mix",lane:"mesh",ticket:$h.ticket},$args))
+end
+fn replaying($s) return $s.mesh_history.replay!=nil or $s.mesh_history.wanted!=nil end
+fn refuse_replay($a)
+  if any(keys($a),fn($k)=not contains(["on","minutes","speed"],$k)) then return "expected on, minutes and speed, for example {\"minutes\":10,\"speed\":30}" end
+  if has_key($a,"on") and type($a.on)!="bool" then return "on must be true (replay) or false (back to live)" end
+  if has_key($a,"minutes") and (type($a.minutes)!="number" or $a.minutes<=0 or $a.minutes>1440) then return "minutes must be more than 0 and at most 1440" end
+  if has_key($a,"speed") and (type($a.speed)!="number" or $a.speed<1 or $a.speed>120) then return "speed must be from 1 to 120" end
+  return nil
+end
+fn shown($s)
+  $key=$s.row_key ?? ""
+  return $key=="nodes:mesh" or $key=="nodes:health" or starts_with($key,"service:") or starts_with($key,"node:")
+end
+fn start_replay($s,$cursor,$now)
+  $want=$s.mesh_history.wanted;$speed=$want.speed
+  $m=$mesh.initial($s.mesh.self_name,$s.mesh.observer,$now);$m.nodes=$s.mesh.nodes
+  -- 500 rows take a tenth of a second here; a busier replay runs slower.
+  -- Two ticks of this speed stay drawable; the live map keeps fifteen seconds.
+  $m.recent_ms=max(15000,2500*$speed)
+  $s.mesh_history.replay={cursor:$cursor,clock_ms:$want.when_ms,from_ms:$want.when_ms,speed:$speed,limit:500,last:nil,ended:false,mesh:$m,totals:$history.empty_totals($want.when_ms)}
+  $s.mesh_history.wanted=nil
+  return $s
+end
+fn replay($s,$on,$minutes=nil,$speed=nil)
+  if not $on then $s.mesh_history.replay=nil;$s.mesh_history.wanted=nil;return $s end
+  $minutes=$minutes ?? $REPLAY_MINUTES;$speed=$speed ?? $REPLAY_SPEED
+  $s.mesh_history.replay=nil;$s.mesh_history.wanted={when_ms:$mesh.now_ms()-floor($minutes*60000),speed:$speed,seeking:false}
+  return turn($s,$mesh.now_ms())
+end
+fn received($s,$task,$d)
+  if $task.ticket!=$s.mesh_history.ticket then return $s end
+  $s.mesh_history.ticket=nil
+  if $d.rc!=0 or type($d.body)!="map" or $d.body.error_code!=nil then
+    $why=$mesh.text(if type($d.body)=="map" then $d.body.message ?? $d.body.transport_error ?? "unavailable" else "unavailable" end)
+    -- Names are an extra: without them the handles show.
+    if $task.op=="history.names" then return $s end
+    $s.mesh_history.error=$why;$s.mesh_history.wanted=nil;return $s
+  end
+  if $task.op=="history.names" then $s.mesh_history.ids=$d.body.ids
+  elif $task.op=="history.seek" then
+    if $s.mesh_history.wanted!=nil and $s.mesh_history.wanted.when_ms==$task.when_ms then $s=start_replay($s,$d.body.cursor,$mesh.now_ms()) end
+  elif shown($s) then
+    $s.mesh_history=merge($s.mesh_history,{path:$d.body.path,broker_ms:$d.body.broker_ms,ids:$d.body.ids,asked:{},error:nil,cursor:$d.body.cursor,totals:$d.body.totals})
+  end
+  return turn($s,$mesh.now_ms())
+end
+-- One turn: on every tick, and as soon as the page or a job asks for it.
+fn turn($s,$now)
+  $h=$s.mesh_history
+  if not shown($s) or not $s.connected or $s.quitting then
+    if $h.totals!=nil or $h.replay!=nil or $h.error!=nil or $h.ticket!=nil then $s.mesh_history=merge(initial(),{next:$h.next}) end
+    return $s
+  end
+  if $h.error!=nil then return $s end
+  if $h.totals==nil then
+    if $h.ticket==nil then $s=$work.launch(queue($s,"history.count",{since_ms:$now-$MINUTES*60000})) end
+    return $s
+  end
+  try
+    $size=stat($h.path).size
+    if $h.cursor.path==$h.path and $size-$h.cursor.offset>$history.BACKLOG then
+      if $h.ticket==nil then $s=$work.launch(queue($s,"history.count",{since_ms:$now-$MINUTES*60000})) end
+      return $s
+    end
+    if $h.cursor.path!=$h.path or $size!=$h.cursor.offset then
+      $got=$history.read($h.path,$h.cursor,$history.READ);$h.cursor=$got.cursor
+      $h.cursor.offset=$h.cursor.offset+reduce($got.entries,0,fn($n,$e)=$n+$e.size)
+      $rows=map($got.entries,fn($e)=$e.row);$h.totals=$history.tally($h.totals,$rows,$h.broker_ms)
+      if $s.subscription==nil then
+        $ids=$h.ids
+        $s.mesh=$mesh.add_events($s.mesh,map(filter($rows,fn($r)=type($r)=="map" and $r.kind=="message"),fn($r)=$history.event($r,$ids)),$now)
+      end
+    end
+    if $h.replay!=nil and not $h.replay.ended then
+      $r=$h.replay;$elapsed=if $r.last==nil then 0 else max(0,$now-$r.last) end
+      $got=$history.due($h.path,$r,$elapsed);$r=$got.replay;$r.last=$now
+      $r.totals=$history.tally($r.totals,$got.rows,$h.broker_ms);$ids=$h.ids
+      $r.mesh=$mesh.add_events($r.mesh,map($got.rows,fn($row)=$history.event($row,$ids)),$r.clock_ms)
+      $h.replay=$r
+    end
+  catch $why
+    $h.error=$mesh.text($why)
+  end
+  $s.mesh_history=$h
+  if $s.picture.on and $s.row_key=="nodes:mesh" then $s.picture=$picture.turn($s.picture,if $h.replay!=nil then $h.replay.totals else $h.totals end,$h.ids,$s.mesh.self_name,$s.mesh.observer) end
+  if $h.ticket==nil and $h.error==nil then
+    if $h.wanted!=nil then
+      $s=$work.launch(queue($s,"history.seek",{path:$h.path,when_ms:$h.wanted.when_ms}))
+    else
+      $new=$history.unknown_handles($h.totals,$h.ids,$h.asked)
+      if len($new)>0 then
+        for $name in $new $s.mesh_history.asked[$name]=true end
+        $s=$work.launch(queue($s,"history.names",{}))
+      end
+    end
+  end
+  return $s
+end
+-- What workshop.mesh answers: the same figures as the page.
+fn answer($s)
+  $h=$s.mesh_history;$t=if $h.replay!=nil then $h.replay.totals else $h.totals end
+  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,failed:$t?.failed,rejected:$t?.rejected,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
+end

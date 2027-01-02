@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Traffic totals and replay from a history made here: two archives and the
+-- file being written, one row a second, noded restarted in the middle.
+$h=require("history.mix");$flow=require("history-flow.mix");$mesh=require("mesh.mix");$m=require("model.mix");$view=require("mesh-view.mix");$c=require("controller.mix")
+fn check($ok,$why) if not $ok then raise("HISTORY_TEST",$why) end end
+fn refuses($args) return $c.request(merge($m.initial(),{connected:true}),{command:"workshop.mesh.replay",args:$args,body:json_encode($args),headers:{}}).rc==10 end
+$dir=trim(run_argv_must(["mktemp","-d"]));$active=$dir.."/bus.jsonl";$t0=$mesh.ts_ms("2026-10-25T23:59:00.000Z")
+fn line($second,$from,$to,$extra={})
+  return json_encode(merge({v:1,ts_utc:$mesh.iso_ms($t0+$second*1000),node:"alpha",kind:"message",direction:"local",outcome:"delivered",message_type:"request",from:$from,to:$to,command:"example.read",size:100,dropped_count:7},$extra)).."\n"
+end
+fn many($from,$to) return join(map(range($from,$to),fn($s)=line($s,"svc-1","webd")),"") end
+fn times($entries) return map($entries,fn($e)=($mesh.ts_ms($e.ts_utc)-$t0)/1000) end
+try
+  write_file($dir.."/bus-2026-10-25.jsonl",many(0,29))
+  write_file($dir.."/bus-2026-10-25-00000001.jsonl",many(30,59))
+  write_file($dir.."/bus-notes.jsonl","not history\n")
+  write_file($active,json_encode({v:1,ts_utc:$mesh.iso_ms($t0+60000),kind:"gap",reason:"logger_start"}).."\n"..many(60,89)..line(90,nil,nil,{command:"noded.props.changed"}).."{\"v\":1,\"ts_ut")
+  check(deep_eq(map($h.files($active),fn($p)=basename($p)),["bus-2026-10-25.jsonl","bus-2026-10-25-00000001.jsonl","bus.jsonl"]),"files in age order, strangers left out")
+  -- Every boundary: the first row, inside each file, both edges of a file, and too late.
+  for $want in [-5,0,1,2,15,28,29,30,31,45,59,60,61,75,89,90]
+    $at=$h.seek($active,$t0+$want*1000);$got=$h.count_since($active,$t0+$want*1000,nil)
+    check($got.totals.messages==91-max(0,$want),"from "..to_string($want).." s: "..to_string($got.totals.messages).." rows")
+  end
+  $late=$h.count_since($active,$t0+99000,nil);check($late.totals.messages==0,"nothing after the last row")
+  $all=$h.count_since($active,$t0,$t0+60000);$t=$all.totals
+  check($t.messages==91 and $t.bytes==9100 and $t.unnamed==1,"messages, bytes, and the one that names nobody")
+  $names=$h.busiest($t,{"svc-1":"ced"},nil,10)
+  check(len($names)==2 and any($names,fn($r)=$r.from=="ced" and $r.to=="webd" and $r.messages==30),"a handle is named for this run of noded only")
+  check(any($names,fn($r)=$r.from=="program before noded's restart" and $r.messages==60),"older handles get no current name")
+  check(deep_eq($h.unknown_handles($t,{},{}),["svc-1"]) and len($h.unknown_handles($t,{},{"svc-1":true}))==0,"a handle is asked for once")
+  check($h.count_since($active,$t0,nil,2000).totals.since_ms>$t0+60000,"a count cut short says since when")
+  check($h.program("alpha.bus",{},"alpha")=="noded" and $h.program("webd.beta.bus",{},"alpha")=="webd on beta","only another node is named")
+  -- The half-written row is counted once, when it is whole.
+  check(len($h.read($active,$all.cursor,65536).entries)==0,"half a row waits")
+  append_file($active,"c\":\""..$mesh.iso_ms($t0+91000).."\",\"kind\":\"message\",\"from\":\"webd\",\"to\":\"maild\",\"size\":1}\n")
+  $next=$h.read($active,$all.cursor,65536);check(len($next.entries)==1 and $next.entries[0].row.to=="maild","then it comes whole")
+  -- Rotation: rows written before it, after our last read, are still counted.
+  append_file($active,line(92,"svc-1","webd"));$cursor=$all.cursor
+  rename($active,$dir.."/bus-2026-10-26.jsonl");write_file($active,line(93,"svc-1","webd"))
+  $seen=[]
+  for $turn=1 to 4
+    $got=$h.read($active,$cursor,65536);$cursor=$got.cursor
+    for $e in $got.entries push($seen,$e.row);$cursor.offset=$cursor.offset+$e.size end
+  end
+  check(deep_eq(times($seen),[91,92,93]) and $cursor.path==$active,"no row lost or doubled by a rotation")
+  -- Replay: 10x for one second is ten seconds of rows, across files, none twice.
+  $r={cursor:$h.seek($active,$t0+25000),clock_ms:$t0+25000,speed:10,limit:1500,ended:false}
+  $got=$h.due($active,$r,0);check(deep_eq(times($got.rows),[25]),"the clock starts where it was asked to")
+  $got=$h.due($active,$got.replay,1000);check(deep_eq(times($got.rows),range(26,35)),"ten seconds of history in one")
+  $held=merge($got.replay,{limit:3});$got=$h.due($active,$held,1000)
+  check(deep_eq(times($got.rows),[36,37,38]) and $got.replay.clock_ms==$t0+39000,"too much at once holds the clock")
+  $got=$h.due($active,merge($got.replay,{limit:1500}),60000);check(len($got.rows)==55 and $got.replay.ended,"the rest, then the end")
+  -- The page, as Workshop runs it, without a Bus.
+  $s=$m.initial();$s.connected=true;$s.mesh=$mesh.set_nodes($s.mesh,{name:"alpha"},{peers:[{name:"beta"}]});$now=$t0+94000
+  check($view.project($s,$now).mesh_replay.properties.enabled==false,"no replay before there is history")
+  $s.row_key="nodes:mesh";$s.mesh_history=merge(merge($s.mesh_history,{path:$active,broker_ms:$t0+60000,ids:{"svc-1":"ced"}}),$h.count_since($active,$t0,$t0+60000))
+  $live=$flow.turn($s,$now);$p=$view.project($live,$now)
+  check($p.mesh_totals.initial[1].text=="94 messages · 9 KB" and $p.mesh_flows.initial[1][0]=="program before noded's restart","page totals")
+  check(contains($p.mesh_flows_title,"1 messages don't name both ends"),"the page says what it can't name")
+  $live.mesh_history.wanted={when_ms:$t0+60000,speed:30};$play=$flow.start_replay($live,$h.seek($active,$t0+60000),$now)
+  $play=$flow.turn($flow.turn($play,$now),$now+1000);$p=$view.project($play,$now+1000);$e=$p.mesh_canvas.initial.events
+  check(len($e)==31 and $p.mesh_loss=="","replayed rows move on the map, and a running drop count is no loss")
+  check($p.mesh_canvas.initial.epoch_ms!=$view.project($live,$now).mesh_canvas.initial.epoch_ms and all($e,fn($x)=$x.t>=$now-1 and $x.t<=$now+1000),"drawn at our clock, as a fresh start")
+  check($p.mesh_replay.properties.text=="Back to live" and $play.mesh.seen==$live.mesh.seen,"the live map is untouched")
+  check($flow.replay($play,false).mesh_history.replay==nil,"back to live")
+  $gone=merge($play,{row_key:nil});check($flow.turn($gone,$now).mesh_history.totals==nil,"leaving the page reads no more")
+  check(len($flow.turn($gone,$now).queue)==0,"and asks nothing")
+  -- Refusals name the limits.
+  check(refuses({minutes:0}) and refuses({minutes:1441}) and refuses({speed:0.5}) and refuses({speed:121}) and refuses({on:1}) and refuses({when:1}),"bad replay arguments are refused")
+catch $why
+  run_argv_must(["rm","-r","--",$dir]);raise("HISTORY_TEST",$why)
+end
+run_argv_must(["rm","-r","--",$dir])
+print("Workshop history contracts PASS")

@@ -6,7 +6,7 @@ $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
 $gold_frame=require("../../libraries/viu/mix/gold-frame.mix")
 $controller=require("controller.mix");$model=require("model.mix");$frame=require("frame.mix");$presentation=require("presentation.mix");$discovery=require("discovery.mix");$work=require("work.mix");$counter=require("counter.mix")
-$saved=require("saved.mix")
+$saved=require("saved.mix");$history_flow=require("history-flow.mix");$mesh=require("mesh.mix")
 $actions=require("actions.mix");$macros=require("macro.mix")
 $agent_ui=require("agent-ui.mix");$stream_ui=require("streams-ui.mix")
 $state=$model.initial();$ctx=viu_context();$state.mesh.observer=$ctx.citizen
@@ -184,7 +184,11 @@ on workshop.intent
     if $a.action=="inspect" then $state.mesh_inspected=$a.value
     elif $a.action=="edge" then $state.traffic_filter=$a.value.id;$state.dock_open=true
     elif $a.action=="node" then $state.row_key="node:"..$a.value;$state.selection=nil;$state.macro_selected=nil end
-  elif $a.id=="mesh-ping" or $a.id=="mesh-start" then $out=$controller.execute($state,if $a.id=="mesh-ping" then "mesh.ping" else "bus.observe" end,"ui");$state=$out.state
+  elif $a.id=="health-problems" or $a.id=="health-programs" then
+    if $a.action=="select" then $state=$controller.open_row($state,split($a.value.key,"#")[0]) end
+  elif $a.id=="health-check" then $state=$controller.start_check($state,nil,nil)
+  elif $a.id=="subject-check" then $state=$controller.check_selected($state)
+  elif contains(["mesh-ping","mesh-start","mesh-replay","picture-switch"],$a.id) then $out=$controller.execute($state,{"mesh-ping":"mesh.ping","mesh-start":"bus.observe","mesh-replay":"mesh.replay","picture-switch":"mesh.programs"}[$a.id],"ui");$state=$out.state
   elif starts_with($a.id,"agent-") then $state=$agent_ui.intent($state,$a,$event.headers)
   elif starts_with($a.id,"stream-") then $state=$stream_ui.intent($state,$a,$event.headers)
   elif $a.id=="macro-source" then
@@ -233,6 +237,7 @@ on viu.job.completed
   $state=$controller.follow_up($controller.received($state,$event.args));$dirty=true
 end
 on viu.tick
+  $state=$history_flow.turn($state,$mesh.now_ms())
   $dirty=$dirty or $publication.dirty
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
@@ -241,6 +246,8 @@ on viu.tick
     $state=close_when_finished($state)
     if $state.window_close then $dirty=true end
   end
+  -- Figures on the other pages move every five seconds; the map, every tick.
+  if $history_flow.shown($state) and monotonic()-$state.figures_drawn>=5 then $state.figures_drawn=monotonic();$dirty=true end
   if $dirty or $state.row_key=="nodes:mesh" or ($state.row_key!=nil and starts_with($state.row_key,"agent:")) then $state=publish_workshop($state);$dirty=false end
 end
 on workshop.agents
@@ -381,6 +388,18 @@ on workshop.mesh
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.mesh.ping
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.health
+  $out=handle($state,$event);$state=$out.state
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.health.check
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.mesh.replay
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end

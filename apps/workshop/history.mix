@@ -1,0 +1,242 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Who sent what to whom, from the history noded writes anyway. Totals and
+-- replay read that file, so watching the Bus adds no message per message, as
+-- noded.observe does. noded names the file (log.props.get); see BUS-HISTORY.md.
+$mesh=require("mesh.mix")
+$READ=262144        -- One tick's read; the rest waits for the next tick.
+$BACKLOG=1048576    -- Behind by more than this: count afresh in a job.
+$SCAN=16777216      -- The most a job counts.
+$FLOWS=400          -- Pairs kept; later ones are counted together.
+$ASKED=3000         -- Requests kept to time their replies.
+fn empty_totals($since_ms) return {since_ms:$since_ms,until_ms:$since_ms,messages:0,bytes:0,unnamed:0,failed:0,rejected:0,flows:{},minutes:{},asked:{}} end
+-- Archives in age order, then the file noded writes now.
+fn files($active)
+  $dir=dirname($active)
+  $old=sort_by(filter(glob(path_join($dir,"bus-*.jsonl")),fn($p)=re_match($p,"/bus-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{8})?\\.jsonl$")),fn($p)=strip_suffix($p,".jsonl"))
+  return concat($old,[$active])
+end
+fn rows_at($path,$offset,$max)
+  $text=bytes_to_string(read_file_bytes($path,{offset:$offset,max:$max}),{lossy:true});$lines=split($text,"\n");$out=[]
+  -- The last piece is a row still being written, or one the limit cut.
+  for $line in take($lines,len($lines)-1)
+    $row=nil
+    try $row=json_parse($line) catch $why $row=nil end
+    push($out,{row:$row,size:byte_length($line)+1})
+  end
+  return $out
+end
+fn first_ms($path,$offset)
+  $rows=rows_at($path,$offset,16384)
+  for $entry in if $offset==0 then $rows else drop($rows,1) end
+    if type($entry.row)=="map" then
+      $t=$mesh.ts_ms($entry.row.ts_utc)
+      if $t!=nil then return $t end
+    end
+  end
+  return nil
+end
+-- Where the rows at or after $when_ms begin, as {path, offset}.
+fn seek($active,$when_ms)
+  $path=$active
+  for $file in reverse(files($active))
+    $path=$file;$t=first_ms($file,0)
+    if $t!=nil and $t<=$when_ms then break end
+  end
+  $lo=0;$hi=stat($path).size
+  while $hi-$lo>1
+    $mid=floor(($lo+$hi)/2);$t=first_ms($path,$mid)
+    if $t==nil or $t>=$when_ms then $hi=$mid else $lo=$mid end
+  end
+  -- first_ms answers for the row after the one $lo is in, and that one is too
+  -- old as well. At the very start it answers for the first row itself.
+  $old=if $lo>0 then 2 else 1 end;$t=first_ms($path,0)
+  if $lo==0 and ($t==nil or $t>=$when_ms) then $old=0 end
+  return {path:$path,offset:$lo+reduce(take(rows_at($path,$lo,16384),$old),0,fn($n,$e)=$n+$e.size)}
+end
+-- The next rows after a cursor. An archive that ends goes on in the next file;
+-- a file that shrank was rotated, so its tail is in the newest archive.
+fn read($active,$cursor,$max)
+  $all=files($active)
+  if $cursor.path==$active and stat($active).size<$cursor.offset then
+    $cursor=if len($all)>1 then {path:$all[len($all)-2],offset:$cursor.offset} else {path:$active,offset:0} end
+  end
+  $entries=if stat($cursor.path).size>$cursor.offset then rows_at($cursor.path,$cursor.offset,$max) else [] end
+  if len($entries)==0 and $cursor.path!=$active then
+    $next=$active
+    for $i=0 to len($all)-2
+      if $all[$i]==$cursor.path then $next=$all[$i+1] end
+    end
+    $cursor={path:$next,offset:0}
+    $entries=if stat($next).size>0 then rows_at($next,0,$max) else [] end
+  end
+  return {cursor:$cursor,entries:$entries}
+end
+-- svc-N names one program only until noded restarts (BUS-HISTORY.md).
+fn handle($name,$before_restart)
+  if type($name)!="string" or $name=="" then return nil end
+  return if $before_restart and re_match($name,"^svc-[0-9]+$") then "svc-old" else $name end
+end
+-- Requests still waiting for their reply, by correlation and both ends.
+fn recent_only($asked,$now)
+  $limit=substr($mesh.iso_ms($mesh.ts_ms($now)-60000),0,19);$out={}
+  for $key in keys($asked) if $asked[$key]>=$limit then $out[$key]=$asked[$key] end end
+  return if len($out)>=$ASKED then {} else $out end
+end
+fn new_flow($from,$to) return {from:$from,to:$to,messages:0,bytes:0,replies:0,failed:0,rejected:0,undeclared:0,timed:0,total_ms:0,slowest_ms:0} end
+fn tally($totals,$rows,$broker_ms)
+  $minutes=$totals.minutes;$asked=$totals.asked;$failed=$totals.failed;$rejected=$totals.rejected
+  $flows=$totals.flows;$messages=$totals.messages;$bytes=$totals.bytes;$unnamed=$totals.unnamed
+  $restart=if $broker_ms==nil then nil else substr($mesh.iso_ms($broker_ms),0,19) end;$last=nil
+  for $row in $rows
+    if type($row)!="map" or $row.kind!="message" then continue end
+    $size=$row.size ?? 0;$messages=$messages+1;$bytes=$bytes+$size;$last=$row.ts_utc
+    $old=$restart!=nil and type($last)=="string" and $last<$restart
+    $answer=$row.message_type=="response";$bad=$answer and type($row.rc)=="number" and $row.rc>=10;$refused=$row.outcome=="rejected"
+    if $bad then $failed=$failed+1 end
+    if $refused then $rejected=$rejected+1 end
+    if type($last)=="string" then
+      $minute=substr($last,0,16);$m=$minutes[$minute] ?? [0,0]
+      $minutes[$minute]=[$m[0]+1,$m[1]+(if $bad or $refused then 1 else 0 end)]
+    end
+    $from=handle($row.from,$old);$to=handle($row.to,$old);$flow=nil
+    if $from!=nil and $to!=nil then
+      $key=$from.."\n"..$to;$flow=$flows[$key]
+      if $flow==nil and len($flows)>=$FLOWS then $from="other programs";$to=$from;$key=$from;$flow=$flows[$key] end
+      if $flow==nil then $flow=new_flow($from,$to) end
+    end
+    if $flow==nil then $unnamed=$unnamed+1
+    else
+      $flow.messages=$flow.messages+1;$flow.bytes=$flow.bytes+$size
+      if $refused then $flow.rejected=$flow.rejected+1 end
+      if $row.reason=="no-manifest" and not $answer then $flow.undeclared=$flow.undeclared+1 end
+      if $answer then
+        $flow.replies=$flow.replies+1
+        if $bad then $flow.failed=$flow.failed+1 end
+      end
+      if $row.correlation_id!=nil and $last!=nil then
+        $id=to_string($row.correlation_id)
+        if $answer then
+          $id=$id.."\n"..$row.to.."\n"..$row.from;$since=$asked[$id]
+          if $since!=nil then
+            $ms=$mesh.ts_ms($last)-$mesh.ts_ms($since);$asked=delete($asked,$id)
+            $flow.timed=$flow.timed+1;$flow.total_ms=$flow.total_ms+$ms;$flow.slowest_ms=max($flow.slowest_ms,$ms)
+          end
+        elif $row.message_type=="request" then
+          if len($asked)>=$ASKED then $asked=recent_only($asked,$last) end
+          $asked[$id.."\n"..$row.from.."\n"..$row.to]=$last
+        end
+      end
+      $flows[$key]=$flow
+    end
+  end
+  if len($minutes)>90 then
+    $kept={};for $minute in slice(sort(keys($minutes)),len($minutes)-60) $kept[$minute]=$minutes[$minute] end
+    $minutes=$kept
+  end
+  $totals.minutes=$minutes;$totals.asked=$asked;$totals.failed=$failed;$totals.rejected=$rejected
+  $totals.flows=$flows;$totals.messages=$messages;$totals.bytes=$bytes;$totals.unnamed=$unnamed
+  $until=if $last==nil then nil else $mesh.ts_ms($last) end
+  if $until!=nil then $totals.until_ms=$until end
+  return $totals
+end
+-- Job: everything from $since_ms to now, but at most $SCAN bytes of it.
+fn count_since($active,$since_ms,$broker_ms,$scan=nil)
+  $scan=$scan ?? $SCAN;$cursor=seek($active,$since_ms);$sizes=0;$at=false
+  for $file in files($active)
+    if $file==$cursor.path then $at=true;$sizes=$sizes-$cursor.offset end
+    if $at then $sizes=$sizes+stat($file).size end
+  end
+  if $sizes>$scan then
+    -- Too much: count the newest part only, and say since when.
+    $size=stat($active).size;$from=max(0,$size-$scan);$cut=rows_at($active,$from,16384)
+    $cursor={path:$active,offset:$from+(if $from>0 and len($cut)>0 then $cut[0].size else 0 end)}
+    $since_ms=max($since_ms,first_ms($active,$cursor.offset) ?? $since_ms)
+  end
+  $totals=empty_totals($since_ms);$read=0
+  while $read<=$scan
+    $got=read($active,$cursor,1048576);$cursor=$got.cursor
+    if len($got.entries)==0 then break end
+    $size=reduce($got.entries,0,fn($n,$e)=$n+$e.size);$cursor.offset=$cursor.offset+$size;$read=$read+$size
+    $totals=tally($totals,map($got.entries,fn($e)=$e.row),$broker_ms)
+  end
+  return {cursor:$cursor,totals:$totals}
+end
+-- Replay: the rows the moved clock has reached.
+fn due($active,$replay,$elapsed_ms)
+  $clock=$replay.clock_ms+$elapsed_ms*$replay.speed;$cursor=$replay.cursor;$rows=[];$more=true;$ended=false
+  while $more and len($rows)<$replay.limit
+    $got=read($active,$cursor,$READ);$cursor=$got.cursor
+    if len($got.entries)==0 then $ended=true;break end
+    for $entry in $got.entries
+      $t=if type($entry.row)=="map" then $mesh.ts_ms($entry.row.ts_utc) else nil end
+      if $t!=nil and $t>$clock then $more=false;break end
+      -- Too busy for this speed: hold the clock, and lose no row.
+      if len($rows)>=$replay.limit then $clock=min($clock,$t ?? $clock);$more=false;break end
+      $cursor.offset=$cursor.offset+$entry.size
+      if $t!=nil and $entry.row.kind=="message" then push($rows,$entry.row) end
+    end
+  end
+  $replay.clock_ms=$clock;$replay.cursor=$cursor;$replay.ended=$ended
+  return {replay:$replay,rows:$rows}
+end
+fn program($name,$ids,$self=nil)
+  if $name=="svc-old" then return "program before noded's restart" end
+  $name=$ids[$name] ?? $name;$node=$mesh.node_of($name)
+  if $node==nil then return $name end
+  return if $node==$self then $mesh.service_of($name) else $mesh.service_of($name).." on "..$node end
+end
+-- The busiest pairs, all of them or those with one end on $node.
+fn busiest($totals,$ids,$node,$n,$self=nil)
+  $rows=values($totals.flows)
+  if $node!=nil then $rows=filter($rows,fn($f)=$mesh.node_of($f.from)==$node or $mesh.node_of($f.to)==$node) end
+  return map(take(sort_by($rows,fn($f)=-$f.messages),$n),fn($f)={from:program($f.from,$ids,$self),to:program($f.to,$ids,$self),messages:$f.messages,bytes:$f.bytes})
+end
+-- Each program of this node in both directions. $me asks the others for
+-- their state, so what they answer $me is not held against them.
+fn programs($totals,$ids,$self,$me)
+  $out={}
+  for $f in values($totals.flows)
+    $from=program($f.from,$ids,$self);$to=program($f.to,$ids,$self)
+    for $side in [[$from,$to,true],[$to,$from,false]]
+      $p=$out[$side[0]] ?? {sent:0,received:0,sent_bytes:0,received_bytes:0,replies:0,failed:0,rejected:0,undeclared:0,timed:0,total_ms:0,slowest_ms:0,peers:{}}
+      $peer=$p.peers[$side[1]] ?? {sent:0,received:0,failed:0}
+      if $side[2] then
+        $p.sent=$p.sent+$f.messages;$p.sent_bytes=$p.sent_bytes+$f.bytes;$peer.sent=$peer.sent+$f.messages
+        $p.timed=$p.timed+$f.timed;$p.total_ms=$p.total_ms+$f.total_ms;$p.slowest_ms=max($p.slowest_ms,$f.slowest_ms)
+        if $side[1]!=$me then $p.replies=$p.replies+$f.replies;$p.failed=$p.failed+$f.failed;$peer.failed=$peer.failed+$f.failed end
+      else
+        $p.received=$p.received+$f.messages;$p.received_bytes=$p.received_bytes+$f.bytes;$peer.received=$peer.received+$f.messages
+        if $side[1]!=$me then $p.rejected=$p.rejected+$f.rejected;$p.undeclared=$p.undeclared+$f.undeclared end
+      end
+      $p.peers[$side[1]]=$peer;$out[$side[0]]=$p
+    end
+  end
+  for $name in keys($out) $p=$out[$name];$p.reply_ms=if $p.timed>0 then round($p.total_ms/$p.timed) else nil end;$out[$name]=$p end
+  return $out
+end
+-- Messages and failures of each of the last $n minutes, oldest first.
+fn minutes($totals,$n)
+  $end=floor($totals.until_ms/60000);$out=[]
+  for $i=0 to $n-1
+    $m=$totals.minutes[substr($mesh.iso_ms(($end-($n-1)+$i)*60000),0,16)] ?? [0,0]
+    push($out,{messages:$m[0],failed:$m[1]})
+  end
+  return $out
+end
+fn unknown_handles($totals,$ids,$asked)
+  $out=[]
+  for $flow in values($totals.flows)
+    for $name in [$flow.from,$flow.to]
+      if re_match($name,"^svc-[0-9]+$") and not has_key($ids,$name) and not has_key($asked,$name) then push($out,$name) end
+    end
+  end
+  return $out
+end
+-- A history row as the map's own tally takes an observe event. History's
+-- dropped_count is a running total, not this row's loss.
+fn event($row,$ids)
+  $row.ts=$row.ts_utc;$row.dropped_count=0
+  $row.from=if $row.from==nil then nil else $ids[$row.from] ?? $row.from end
+  $row.to=if $row.to==nil then nil else $ids[$row.to] ?? $row.to end
+  return $row
+end
