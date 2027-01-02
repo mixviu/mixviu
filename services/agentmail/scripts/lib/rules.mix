@@ -531,7 +531,8 @@ end
 -- One mail can have several orders: maild keeps the stopped ones, and a person can
 -- order it for two times. `final` is also what maild refused to send when its time came.
 fn held_answer($key,$orders)
-  $times = sort(unique(map(filter($orders,fn($o) = $o.undoStatus == "pending"),fn($o) = $o.sendAt)))
+  -- Without the Z a whole second sorts before its fractions.
+  $times = map(sort(unique(map(filter($orders,fn($o) = $o.undoStatus == "pending"),fn($o) = replace($o.sendAt,"Z","")))),fn($s) = $s .. "Z")
   if len($times) > 0 then
     $answer = {key:$key,state:"held",at:$times[0]}
     if len($times) > 1 then $answer.also_at = slice($times,1) end

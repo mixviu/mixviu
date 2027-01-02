@@ -124,21 +124,31 @@ check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read e
 -- A person moves the mail between the list of its orders and the look at them.
 $asked = []
 $moves = 1
+$held = 1
 fn moving($body)
   global $asked
   global $moves
   $c = json_parse($body).methodCalls[0]
   push($asked,$c[0])
+  $status = ($c[1].filter ?? {}).undoStatus
   $now = to_string(min($moves,len(filter($asked,fn($n) = $n == "EmailSubmission/get"))))
-  $value = if $c[0] == "EmailSubmission/query" then {ids:["s" .. $now],queryState:$now,total:1} else {list:[{id:$c[1].ids[0],undoStatus:"pending",sendAt:"at " .. $now}],state:$now} end
+  $value = if $c[0] == "EmailSubmission/query" then {ids:if $status == "pending" then ["s" .. $now] else [] end,queryState:$now,total:if $status == "canceled" then 60 elif $status == "pending" then $held else 0 end} else {list:[{id:$c[1].ids[0],undoStatus:"pending",sendAt:"at " .. $now .. "Z"}],state:$now} end
   return {status:200,body:json_encode({methodResponses:[[$c[0],$value,"a"]]})}
 end
 $moved = $M.read_item(merge($box,{post:fn($body,$timeout) = moving($body)}),{key:"mail:1",side:"ahead"},$contacts)
-check(deep_eq($moved.value,{key:"mail:1",state:"held",at:"at 1"}) and $moved.stranger == nil and len($asked) == 4,"a mail that moves is looked at again")
+check(deep_eq($moved.value,{key:"mail:1",state:"held",at:"at 1Z"}) and $moved.stranger == nil and len($asked) == 8,"a mail that moves is looked at again")
 $moves = 99
 $why = nil
 try $M.read_item(merge($box,{post:fn($body,$timeout) = moving($body)}),{key:"mail:1",side:"ahead"},$contacts) catch $msg $why = $msg end
 check($why == "EmailSubmission/get: stateMismatch","no answer while it keeps changing")
+-- With more orders than one page lists, neither an answer nor a stop is safe.
+$held = 51
+for $one in [fn() = $M.read_item(merge($box,{post:fn($body,$timeout) = moving($body)}),{key:"mail:1",side:"ahead"},$contacts), fn() = $M.perform(merge($box,{post:fn($body,$timeout) = moving($body)}),{act:"mail.stop",key:"mail:1"},{})]
+  $why = nil
+  $asked = []
+  try $one() catch $msg $why = $msg end
+  check($why == "EmailSubmission/query: tooManyOrders" and not contains($asked,"EmailSubmission/set"),"51 orders of one mail")
+end
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
   $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}
