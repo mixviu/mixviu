@@ -80,8 +80,7 @@ pub fn flag(node: &Node, port: &str) -> bool {
 }
 
 pub fn field_rows(node: &Node) -> Option<usize> {
-    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
-        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+    crate::field::Field::read(|key| node.ports.get(key)).layout_rows()
 }
 
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
@@ -303,9 +302,7 @@ enum Leaf {
         size: f32,
         mono: bool,
         bold: bool,
-        elide: bool,
-        wrap: bool,
-        max_lines: usize,
+        mode: Option<text::LineMode>,
         line_height: Option<f32>,
     },
     Fit(FittedText),
@@ -433,6 +430,10 @@ struct Builder<'a> {
     responsive: HashSet<NodeId>,
 }
 
+pub(crate) fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
 fn fit_range(node: &Node, style: TextStyle) -> Option<(f32, f32)> {
     let (min, max) = scene::text_fit_range(node.ports.get("fit")?)?;
     let scaled = (min * style.scale, max * style.scale);
@@ -540,13 +541,15 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 let size =
                     fit_range(node, style).map_or_else(|| style.node_size(node), |(_, max)| max);
-                number(node, "line_height")
-                    .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(size))
+                crate::view::label::line_height(node).unwrap_or_else(|| style.line(size))
             }
-            "image" => number(node, "h").unwrap_or_else(|| {
-                toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32
-            }),
+            "image" => {
+                crate::picture::extent(
+                    node,
+                    Some(toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32),
+                )
+                .y
+            }
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
@@ -661,9 +664,10 @@ impl<'a> Builder<'a> {
             }
             "image" => {
                 let icon = toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32;
+                let size = crate::picture::extent(node, Some(icon));
                 style.size = Size {
-                    width: len(number(node, "w").unwrap_or(icon)),
-                    height: len(number(node, "h").unwrap_or(icon)),
+                    width: len(size.x),
+                    height: len(size.y),
                 };
             }
             "text" if flag(node, "elide") || flag(node, "wrap") => {
@@ -901,12 +905,12 @@ impl<'a> Builder<'a> {
                 let mono = flag(node, "mono");
                 let bold = flag(node, "bold");
                 let text_style = self.text_style(mono);
-                let line_height = number(node, "line_height").map(|v| v.clamp(0.1, 4096.));
+                let line_height = crate::view::label::line_height(node);
                 let text = port_text(node, "text");
                 if let Some((min, max)) = fit_range(node, text_style) {
                     let mut style = style;
                     cap_to_parent(&mut style);
-                    let line = text.lines().next().unwrap_or_default();
+                    let line = first_line(text);
                     let fit = FittedText {
                         text: line.to_owned(),
                         min,
@@ -931,9 +935,7 @@ impl<'a> Builder<'a> {
                     size: text_style.node_size(node),
                     mono,
                     bold,
-                    elide: flag(node, "elide"),
-                    wrap: flag(node, "wrap"),
-                    max_lines: number(node, "max_lines").unwrap_or(3.0) as usize,
+                    mode: text::LineMode::of(node),
                     line_height,
                 };
                 self.tree
@@ -1206,9 +1208,7 @@ fn leaf_size(
             size,
             mono,
             bold,
-            elide,
-            wrap,
-            max_lines,
+            mode,
             line_height,
         } => {
             let w = measure.text(text, *size, *mono, *bold).x;
@@ -1217,7 +1217,7 @@ fn leaf_size(
                 AvailableSpace::MinContent => Some(0.0),
                 AvailableSpace::MaxContent => None,
             });
-            if *wrap {
+            if let Some(text::LineMode::Wrap(max_lines)) = mode {
                 let width = bound.unwrap_or(w.ceil());
                 let lines = wrap_text(text, width, *max_lines, &|s| {
                     measure.text(s, *size, *mono, *bold).x
@@ -1230,7 +1230,7 @@ fn leaf_size(
                 };
             }
             Size {
-                width: if *elide {
+                width: if *mode == Some(text::LineMode::Elide) {
                     match available.width {
                         AvailableSpace::Definite(width) => w.ceil().min(width.max(0.0)),
                         AvailableSpace::MinContent => 0.0,
