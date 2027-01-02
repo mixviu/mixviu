@@ -122,10 +122,11 @@ fn refresh()
   if $absorbed != $state.panel_visible then $notifications.disarm() end
   $state.panel_visible = $absorbed
   if $absorbed then
+    -- Before the hide, which may take its time: a late call would undo what the
+    -- person has done in Notes by then. No button may answer in the meantime.
+    clear_buttons()
+    if $featured > 0 then $r.call("scene-notes", "notes.feature", {id:$featured}) end
     $hidden = hide_toast()
-    if $sequence == $state.sequence and $featured > 0 then
-      $r.call("scene-notes", "notes.feature", {id:$featured})
-    end
     if not $hidden.ok then return $hidden end
   end
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end

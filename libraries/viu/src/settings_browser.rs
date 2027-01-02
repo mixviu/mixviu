@@ -49,7 +49,6 @@ sizes! {
     focus_ring,
     hairline_width,
     icon_small,
-    pane_header,
     pane_inset,
     settings_item_height,
     settings_label_room,
@@ -838,13 +837,14 @@ pub(crate) fn sidebar_look(ui: &Ui) -> Option<Look> {
     })
 }
 
+/// Draws a side list's card, and returns the heading's rectangle if it has one.
 pub(crate) fn sidebar_section(
     ui: &mut Ui,
     id: &str,
     focused: bool,
     title: Option<&str>,
     draw: impl FnOnce(&mut Ui),
-) {
+) -> Option<Rect> {
     let theme = crate::appearance::session_theme(ui.ctx());
     let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
     let look = Look::of(&theme, &crate::appearance::sidebar_geometry(ui.ctx())).over_root(root);
@@ -854,15 +854,18 @@ pub(crate) fn sidebar_section(
     let scroll = &mut side.spacing_mut().scroll;
     scroll.bar_width = scroll.bar_width.min(padding);
     scroll.floating_width = scroll.floating_width.min(scroll.bar_width);
-    if let Some(title) = title {
+    let heading = if let Some(title) = title {
         let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
         let mut list = sidebar_list(&mut side);
-        toolkit::panel::heading(&mut list, title, ink);
+        let heading = toolkit::panel::heading(&mut list, title, ink);
         draw(&mut list);
+        Some(heading)
     } else {
         draw(&mut side);
-    }
+        None
+    };
     ui.advance_cursor_after_rect(area);
+    heading
 }
 
 fn sidebar_list(ui: &mut Ui) -> Ui {
@@ -960,7 +963,9 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = typed_text(ui.ctx(), query_key, accepted_query);
-        let (band, _) = toolkit::panel::header_band(&mut side);
+        let body = egui::TextStyle::Body.resolve(side.style()).size;
+        let field = toolkit::field::text_height(side.ctx(), body, 1);
+        let (band, _) = toolkit::panel::header_band_for(&mut side, field);
         let mut search_row = toolkit::panel::header_row(&mut side, band);
         let r = search_row
             .scope(|ui| {
@@ -1795,8 +1800,13 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, look: &Look
         );
     }
 }
+/// The height of a [`standard_button`].
+fn standard_button_height(ui: &Ui, look: &Look) -> f32 {
+    f32::from(look.density.settings_heights().button).max(text_height(ui, look.sizes.text_title))
+}
+
 fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
-    let height = f32::from(look.density.settings_heights().button);
+    let height = standard_button_height(ui, look);
     // The fill (and hence the ink) is known only after hover testing.
     let colour = if look.ink.is_some() {
         Color32::PLACEHOLDER
@@ -3589,9 +3599,10 @@ fn append_list(
                 let (rect, _) = ui.allocate_exact_size(
                     vec2(
                         ui.available_width(),
+                        // A row out of view has no button, and is as high.
                         look.sizes
-                            .pane_header
-                            .max(text_height(ui, look.sizes.text_title)),
+                            .settings_child_height
+                            .max(standard_button_height(ui, look)),
                     ),
                     Sense::hover(),
                 );
@@ -5244,6 +5255,55 @@ mod search_input_tests {
     }
 
     #[test]
+    fn the_search_field_keeps_its_whole_height_at_every_text_scale() {
+        for text_scale in [1.0, 1.5, 2.0, 3.0] {
+            let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let mut geometry = BTreeMap::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 900.))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                draw(
+                    ui,
+                    "prefs",
+                    &json!({"root":"one","search_hint":"Find a setting","pages":[
+                        {"id":"one","title":"One","icon":"folder","parent":null}
+                    ]}),
+                    &mut geometry,
+                    &mut Vec::new(),
+                );
+            });
+            let (ink, clip) = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Find a setting" => {
+                        let ink = Rect::from_min_size(t.pos, t.galley.size());
+                        Some((ink.y_range(), shape.clip_rect.expand(1.0).y_range()))
+                    }
+                    _ => None,
+                })
+                .expect("the hint");
+            output.drop_without_applying_deltas();
+            assert!(
+                clip.contains(ink.min) && clip.contains(ink.max),
+                "{text_scale}: {ink:?} in {clip:?}"
+            );
+            let (search, row) = (geometry["prefs.search"], geometry["prefs.page.one"]);
+            assert!(
+                search.bottom() <= row.top(),
+                "{text_scale}: {search:?} {row:?}"
+            );
+        }
+    }
+
+    #[test]
     fn pane_sidebar_card_and_row_match_prefs() {
         for mode in design::Mode::ALL {
             for density in toolkit::ui_scale::DENSITY_STEPS {
@@ -5374,6 +5434,60 @@ mod search_input_tests {
                 );
             }
         });
+    }
+
+    /// The list would jump while it scrolls if a row grew as it came into view.
+    #[test]
+    fn an_add_list_is_as_high_out_of_view() {
+        let choices: Vec<_> = (0..6)
+            .map(|i| json!({"value": [i.to_string(), ""], "label": format!("Layout {i}")}))
+            .collect();
+        let row = json!({"id":"layouts","value":[],"choices":choices,"primary_count":6,
+            "add_label":"Add","added_label":"Added","search_hint":"Find","blocked":null});
+        for density in ["compact", "standard", "spacious"] {
+            for (child, text_scale) in [(None, 1.0), (Some(20.0), 1.0), (None, 3.0)] {
+                let mut overlay = toolkit::theme::Overlay::default();
+                if let Some(height) = child {
+                    overlay.style.insert(
+                        "settings_child_height".into(),
+                        design::StyleValueSource::Number(height),
+                    );
+                }
+                let theme = toolkit::Theme::embedded()
+                    .with_overlay(overlay)
+                    .unwrap()
+                    .with_ui(settings::model::CommonUi {
+                        text_scale,
+                        ..Default::default()
+                    });
+                let ctx = egui::Context::default();
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                let look = Look::of(&theme, &json!({"appearance.density": density}));
+                let height = |shown: bool| {
+                    let (mut height, mut geometry) = (0.0, BTreeMap::new());
+                    ctx.run_ui(egui::RawInput::default(), |ui| {
+                        if !shown {
+                            ui.set_clip_rect(Rect::NOTHING);
+                        }
+                        height = ui
+                            .scope(|ui| {
+                                append_list(ui, "p", &row, &look, &mut geometry, &mut Vec::new());
+                            })
+                            .response
+                            .rect
+                            .height();
+                    })
+                    .drop_without_applying_deltas();
+                    assert_eq!(geometry.contains_key("p.row.layouts.choice.0"), shown);
+                    height
+                };
+                assert_eq!(
+                    height(true),
+                    height(false),
+                    "{density}, row {child:?}, text {text_scale}"
+                );
+            }
+        }
     }
 
     /// A row opened by name (`page.open`, a search result) has the keyboard,

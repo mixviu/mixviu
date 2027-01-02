@@ -415,7 +415,7 @@ fn strip_tabs(
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     };
     let meta_font = FontId::new(
-        crate::chrome::Chrome::of(ui.ctx()).style.text_caption as f32,
+        chrome.style.text_caption as f32 * chrome.text_scale,
         FontFamily::Proportional,
     );
     let painter = ui.painter();

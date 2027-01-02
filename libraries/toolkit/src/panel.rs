@@ -147,7 +147,13 @@ pub fn inset(ui: &Ui) -> i8 {
 
 /// Allocate the entire band, including the space above and below its controls.
 pub fn header_band(ui: &mut Ui) -> (Rect, Response) {
-    let size = vec2(ui.available_width(), header_of(ui.ctx()));
+    header_band_for(ui, 0.0)
+}
+
+/// A band that also holds a control this tall, so large text is never cut.
+pub fn header_band_for(ui: &mut Ui, content: f32) -> (Rect, Response) {
+    let height = header_of(ui.ctx()).max(design::geometry::even_min(content));
+    let size = vec2(ui.available_width(), height);
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -176,10 +182,10 @@ pub fn group_gap(ui: &Ui) -> f32 {
     Chrome::of(ui.ctx()).style.divider_slot.round() as f32
 }
 
-fn heading_font(ui: &Ui) -> FontId {
-    let chrome = Chrome::of(ui.ctx());
+fn heading_font(ctx: &egui::Context) -> FontId {
+    let chrome = Chrome::of(ctx);
     let size = chrome.style.text_title as f32 * chrome.text_scale;
-    crate::fonts::bound(ui.ctx(), crate::fonts::medium(size))
+    crate::fonts::bound(ctx, crate::fonts::medium(size))
 }
 
 fn paint_title(ui: &Ui, rect: Rect, name: &str, font: FontId, ink: Color32) -> bool {
@@ -195,12 +201,13 @@ fn paint_name(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>, ink: Co
 }
 
 /// A static heading adds no Tab stop or collapse gesture to a side list.
-pub fn heading(ui: &mut Ui, name: &str, ink: Color32) {
+pub fn heading(ui: &mut Ui, name: &str, ink: Color32) -> Rect {
     let (rect, response) = header_band(ui);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), name));
-    if paint_title(ui, rect, name, heading_font(ui), ink) {
+    if paint_title(ui, rect, name, heading_font(ui.ctx()), ink) {
         response.with_tooltip(name);
     }
+    rect
 }
 
 /// A group as a plain section on the pane's own background: no card, no
@@ -225,9 +232,9 @@ fn section<R>(
     let tokens = &chrome.style;
     let mut margin = Margin::symmetric(inset(ui), 0);
     margin.bottom = if state.collapsed {
-        tokens.space_snug as i8
+        tokens.space_snug.round() as i8
     } else {
-        tokens.space_mid as i8
+        tokens.space_mid.round() as i8
     };
     let shown = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -246,7 +253,7 @@ fn section<R>(
         let font = if tabbed {
             crate::collection::body_font(ui)
         } else {
-            heading_font(ui)
+            heading_font(ui.ctx())
         };
         let leading = leading.min(width);
         let start = header.left() + leading;
@@ -463,13 +470,12 @@ pub fn stack(
         .then(|| moved(order, from, before))
 }
 
-/// A section label: Inter Medium 11.5 in `text_faint` (§3.22).
+/// A section label: Inter Medium in the label size and `text_faint` (§3.22).
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
-    let font = crate::fonts::bound(
-        ui.ctx(),
-        crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32),
-    );
-    let ink = Chrome::of(ui.ctx()).palette.text_faint;
+    let chrome = Chrome::of(ui.ctx());
+    let size = chrome.style.text_label as f32 * chrome.text_scale;
+    let font = crate::fonts::bound(ui.ctx(), crate::fonts::medium(size));
+    let ink = chrome.palette.text_faint;
     ui.label(egui::RichText::new(text).font(font).color(ink))
 }
 
@@ -500,13 +506,77 @@ pub fn strip_of(ctx: &egui::Context) -> f32 {
 
 /// The installed value of the former `HEADER` constant.
 pub fn header_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.pane_header as f32
+    let font = heading_font(ctx);
+    let line = ctx.fonts_mut(|fonts| fonts.row_height(&font));
+    (Chrome::of(ctx).style.pane_header as f32).max(design::geometry::even_min(line))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::Rangef;
+
+    #[test]
+    fn a_heading_keeps_its_whole_text_at_every_text_scale() {
+        for text_scale in [1.0, 1.5, 2.0, 3.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(crate::ui_scale::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            let (mut alone, mut grouped) = (Rect::NOTHING, Rect::NOTHING);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let ink = ui.visuals().text_color();
+                alone = heading(ui, "Accounts", ink);
+                grouped = group(ui, "places", &["Places"], |_, _| ()).header;
+            });
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
+            for (name, band) in [("Accounts", alone), ("Places", grouped)] {
+                let (ink, clip) = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == name => {
+                            let ink = Rect::from_min_size(t.pos, t.galley.size());
+                            Some((ink, shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                // The text starts at a whole pixel, and the band need not.
+                let (ink, clip) = (ink.y_range(), clip.expand(1.0).y_range());
+                assert!(
+                    clip.contains(ink.min) && clip.contains(ink.max),
+                    "{name} at {text_scale}: {ink:?} in {clip:?}"
+                );
+                if text_scale <= 1.5 {
+                    let least = Chrome::of(&ctx).style.pane_header as f32;
+                    assert_eq!(band.height(), least, "{name} at {text_scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section_labels_grow_with_the_text_scale() {
+        let height = |text_scale| {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(crate::ui_scale::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            let mut height = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                height = section_label(ui, "Scheme").rect.height();
+            })
+            .drop_without_applying_deltas();
+            height
+        };
+        let (plain, large) = (height(1.0), height(2.0));
+        assert!((large / plain - 2.0).abs() < 0.15, "{plain} {large}");
+    }
 
     #[test]
     fn a_tab_is_underlined_as_wide_as_its_name_and_all_gaps_are_equal() {

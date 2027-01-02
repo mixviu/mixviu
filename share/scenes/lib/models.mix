@@ -891,7 +891,9 @@ fn volume($snap, $ui = nil)
   end
   $status_text = $status
   if $status == "" and $ok then
-    $status = vol_default($sinks).description ?? ""
+    -- The filtered list can lack the default that the raw read found.
+    $default = vol_default($sinks)
+    $status = $default != nil ? ($default.description ?? "") : ""
     if $sink == nil then $status_text = $status end
   end
   -- An empty microphone socket is normal, so it is not reported.

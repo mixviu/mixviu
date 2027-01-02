@@ -5,6 +5,7 @@ include "scene-test-fixture.mix"
 include "action-owner.mix"
 connect_mail_fixture()
 check(deep_eq(email_scene_model().native_table.properties.two_line,["from","date","subject"]),"compact column roles")
+check(len($mail_selection)==0 and email_scene_model().native_table.initial.anchor_key==$rows[0].key,"the open message holds the list")
 $wire_running={a:true,b:true,c:true,d:true}
 for $column in ["from","date","subject"]
   for $order in ["ascending","descending"]

@@ -33,7 +33,8 @@ Every row has a unique string key.
 Selection and item counts exclude both forms. A table keeps the first
 visible key in place as rows change. Changing the table key returns to
 the top, or opens at the optional `start_key`. An optional `anchor_key`
-keeps that row in place when it is already visible. With `near_end: true`
+keeps that row in place when it is already visible. A table at the top
+stays there while the anchor fits, so new rows show. With `near_end: true`
 the table emits `{event: "near-end"}` once per set of rows as the end
 approaches. `after_divider` supplies optional empty-state text at the
 bottom of the table. In Rust, use `Rows::form` and `DataTable::viewport`.

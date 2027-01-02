@@ -514,7 +514,13 @@ impl<'a> DataTable<'a> {
             let focus = focus_id(self.id);
             let viewport_id = ui.make_persistent_id("viewport");
             let previous: Viewport = ui.data(|data| data.get_temp(viewport_id)).unwrap_or_default();
-            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, self.scroll_anchor, &keys, &tops));
+            // Without the pager, a bar of its own still says how many are
+            // selected (and offers the whole set) while several are.
+            let noted = !self.pager && self.selection_total() >= 2;
+            let footer = if self.pager || noted { height } else { 0.0 };
+            let header = if stacked.is_some() { 0.0 } else { height };
+            let body = (ui.available_height() - footer - header).max(height);
+            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, self.scroll_anchor, &keys, &tops, body));
             let action_id = viewport_id.with("action");
             let mut action_focus = ui.data(|data| data.get_temp::<String>(action_id))
                 .and_then(|key| keys.iter().position(|candidate| *candidate == key))
@@ -538,12 +544,6 @@ impl<'a> DataTable<'a> {
             if back.clicked() {
                 back.request_focus();
             }
-            // Without the pager, a bar of its own still says how many are
-            // selected (and offers the whole set) while several are.
-            let noted = !self.pager && self.selection_total() >= 2;
-            let footer = if self.pager || noted { height } else { 0.0 };
-            let header = if stacked.is_some() { 0.0 } else { height };
-            let body = (ui.available_height() - footer - header).max(height);
             let visible = (body / item_height).floor().max(1.0) as usize;
             let mut scroll_to = None;
             if focused {
