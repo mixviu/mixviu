@@ -213,6 +213,7 @@ fn outcome($address, $op, $deadline = nil)
   if $a == nil then return {op: $op, state: "unknown"} end
   retry_notices($address)
   if $a.op != $op or $S.starting[$address] != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  if $R.fresh_due($a,$CONF.mailboxes[$address],nil) then return {op: $op, state: "running"} end
   $w = nil
   $left_pending = 0
   $continue = false
@@ -602,6 +603,7 @@ end
 subscribe("agent.await.fired")
 subscribe("agent.await.delivered")
 subscribe("agent.await.failed")
+subscribe("agent.session.suspended")
 subscribe("noded.props.changed")
 on agent.await.fired
   if not is_local() then return end
@@ -621,6 +623,13 @@ on agent.await.failed
     went_wrong($address, body().await, body().reason)
     check_anew($address)
   end
+end
+
+-- The session sleeps: a turn that somebody else gave it is over too.
+on agent.session.suspended
+  if not is_local() then return end
+  $address = $S.session[to_string(body().session ?? "")]
+  if $address != nil and $R.fresh_due($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then replace_if_idle($address) end
 end
 
 -- What agentd made of each wait, when an event may have been missed --------------
@@ -655,6 +664,17 @@ on agentmail.check async
     sleep($wait)
     $wait = min($wait * 2, 10)
   end
+  if $R.fresh_due($S.a[$b.address],$CONF.mailboxes[$b.address],$S.starting[$b.address]) then
+    $one = json_encode({session: $b.session, limit: 1})
+    $wait = 0.3
+    loop
+      send agent agent.session.read body=$one timeout=5
+      if $rc == 0 or contains(text($result), "UNKNOWN_SESSION") then break end
+      sleep($wait)
+      $wait = min($wait * 2, 10)
+    end
+    $S.out["sleeps " .. $b.address] = $rc == 0 and $R.sleeps($result)
+  end
   -- A session agentd doesn't know has no waits.
   $S.out["check " .. $b.address] = filter($rows, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
 end
@@ -663,7 +683,8 @@ on agentmail.check
   $deadline = monotonic() + 20
   $address = body().address
   $rows = $S.out["check " .. $address]
-  $S.out = delete($S.out, "check " .. $address)
+  $sleeps = $S.out["sleeps " .. $address] == true
+  $S.out = delete(delete($S.out, "check " .. $address), "sleeps " .. $address)
   $S.checking[$address] = false
   if $S.a[$address] == nil then return end
   if $S.again[$address] == true or $S.a[$address].session != body().session then
@@ -679,6 +700,9 @@ on agentmail.check
   elif $S.a[$address].replacing then
     -- Only the replacement task may retire this wait.
     $S.arming[$address] = false
+  elif $sleeps and $R.fresh_due($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then
+    $S.arming[$address] = false
+    replace_if_idle($address)
   elif len($now) > 0 and $now[0].state == "cancelled" and $now[0].reason == "cancelled" then
     arm($address)
   elif len($now) > 0 and $now[0].state == "pending" then

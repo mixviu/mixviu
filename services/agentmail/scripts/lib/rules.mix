@@ -414,6 +414,12 @@ fn replace_after_turn($a,$conf,$starting)
   return managed($a,$conf) and exposed($a) and $a.paused != "asked" and len($a.sent) == 0 and $starting == nil
 end
 
+-- Limited with no turn open and no replacement under way: the agent read it when
+-- somebody prompted it by hand. Nothing is offered until it sleeps and is replaced.
+fn fresh_due($a,$conf,$starting)
+  return replace_after_turn($a,$conf,$starting) and $a.replace_failed != true and $a.paused != "session"
+end
+
 fn replacement($a,$ticket,$job,$session)
   if not $a.replacing or $ticket != $job.ticket or $a.session != $job.old or $a.op != $job.op or len($a.sent) != 0 then return nil end
   $a.replacing = false
@@ -979,6 +985,15 @@ fn look_timeout($deadline, $now)
 end
 
 fn handler_deadline($handler,$now) = $now + {read:12,start:20}[$handler]
+
+fn sleeps($body)
+  try
+    $got = if type($body) == "string" then json_parse($body) else $body end
+    return $got.session.status == "waiting"
+  catch $err
+    return false
+  end
+end
 
 fn await_rows($rc,$body)
   if $rc != 0 then return nil end

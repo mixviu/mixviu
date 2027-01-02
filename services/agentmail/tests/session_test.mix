@@ -43,6 +43,11 @@ check("last turn starts a replacement",$R.replace_after_turn($idle,$conf,nil))
 check("binding stays limited",not $R.replace_after_turn(merge($idle,{managed:false}),$conf,nil))
 check("no concurrent replacement",not $R.replace_after_turn($idle,$conf,$job.ticket))
 check("no setting no replacement",not $R.replace_after_turn($idle,{},nil))
+check("a read outside a turn holds new items back",$R.fresh_due($idle,$conf,nil) and not $R.fresh_due(merge($idle,{stranger:false}),$conf,nil))
+check("an open turn, a failed or a running replacement, a pause, an ended session and a bound one don't",
+  not any([merge($idle,{sent:{w:{at:1}}}),merge($idle,{replace_failed:true}),merge($idle,{paused:"asked"}),merge($idle,{paused:"session"}),merge($idle,{managed:false})],fn($a) = $R.fresh_due($a,$conf,nil))
+  and not $R.fresh_due($idle,$conf,$job.ticket))
+check("only a session that waits sleeps",$R.sleeps({session:{status:"waiting"}}) and not any([{session:{status:"running"}},{session:{status:"ready"}},{session:{status:"ended"}},{},"no"],fn($b) = $R.sleeps($b)))
 $wait = {id:"wait",service:"agentmail",op:$job.op,state:"pending"}
 check("cancel only current wait",$R.wait_to_cancel([merge($wait,{op:"other",id:"wrong"}),$wait],$job.op).id == "wait")
 check("fired before cancellation",$R.wait_to_cancel([merge($wait,{state:"fired"})],$job.op).fired)
