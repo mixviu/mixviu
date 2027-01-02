@@ -167,6 +167,10 @@ impl SceneStyle {
     }
 }
 
+pub(crate) fn control_selection(ctx: &egui::Context) -> design::roles::ControlSelection {
+    SceneStyle::of(ctx).roles.control_selection()
+}
+
 pub(crate) fn install_scene_style(
     ctx: &egui::Context,
     theme: &crate::Theme,
@@ -192,6 +196,7 @@ pub struct SceneButton {
     panel: bool,
     icon_only: bool,
     selected: Option<bool>,
+    exclusive: bool,
     pill: bool,
     activate_on_press: bool,
     outline: String,
@@ -346,6 +351,7 @@ impl SceneButton {
             },
             panel: text("button_style") == "panel",
             selected: flag("selected"),
+            exclusive: flag("exclusive") == Some(true),
             pill: text("button_style") == "pill",
             activate_on_press: flag("activate_on_press") == Some(true),
             outline: text("outline").into(),
@@ -588,6 +594,8 @@ impl SceneButton {
                     }),
                 );
             }
+        } else if interaction == InteractionState::Resting && self.exclusive {
+            face.fill = None;
         } else if interaction == InteractionState::Resting && self.variant == ButtonVariant::Default
         {
             face.fill = Some(if style.house {
@@ -1144,7 +1152,11 @@ impl Link {
                 ui.spacing().interact_size.y,
             )
         };
-        let font = egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale);
+        let font = if pane {
+            label_font(ui.ctx())
+        } else {
+            egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale)
+        };
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
@@ -1297,6 +1309,23 @@ mod tests {
         // Selected rows are framed in every state already.
         let (rest, hovered) = rest_and_hover(|ui| selectable(ui, true, "Applications"));
         assert_eq!(rest, hovered);
+    }
+
+    #[test]
+    fn labelled_pane_actions_use_the_push_button_font() {
+        for text_scale in [1., 1.5] {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            crate::install(&ctx, &theme);
+            ctx.run_ui(Default::default(), |ui| {
+                let (label, _, _, _) = Link::layout(ui, "Save", true);
+                assert_eq!(label.job.sections[0].format.font_id, label_font(&ctx));
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]
