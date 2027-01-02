@@ -108,6 +108,27 @@ for $action in ["change","yes"]
   equal(invitation_input({id:"invite-event-"..$action,action:"activate",context:invitation_current().edit.context}).rc,0)
 end
 equal([last_job().args.kind,last_job().args.card.event.id,last_job().args.answer],["event","e","yes"])
+$wire_pending={};$wire_waiting=[]
+-- Another event changed: what is being chosen here stays open, and so does a refusal.
+$row=merge($row,{item:merge($row.item,{answer:"yes"})})
+$wire_data.one.invitation_event=$row
+$wire_data.one.invitation_edit={key:$surface_key.make("one","event","e"),context:"x",change:true,error:"Refused"}
+invitation_read("one","event","e")
+equal(invitation_input({id:"invite-event-no",action:"activate",context:"x"}).body.error_code,"BUSY")
+equal(invitation_current().view.error,"An invitation request is already running.")
+finish_invite(last_job(),$yes,{rc:0,body:{},row:$row})
+equal([invitation_current().edit.change,invitation_current().view.error],[true,""])
+$wire_data.one.invitation_edit.error="Refused"
+invitation_read("one","event","e")
+finish_invite(last_job(),$yes,{rc:0,body:{},row:$row})
+equal([invitation_current().edit.change,invitation_current().view.error],[true,"Refused"])
+invitation_read("one","event","e")
+finish_invite(last_job(),$maybe,{rc:0,body:{},row:merge($row,{item:merge($row.item,{answer:"maybe"})})})
+equal([invitation_current().edit.change,invitation_current().view.error],[false,""])
+-- An event that waits to be sent isn't on the server yet.
+$wire_pending={};$wire_waiting=[]
+invitation_event_open("one",{kind:"event",id:"w",held:{id:"s"}})
+equal($wire_waiting,[])
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 $registry=require("actions.mix")
 equal(any($registry.for_agents(action_context()),fn($a)=$a.id=="email.invitation.answer" and $a.enabled),true)

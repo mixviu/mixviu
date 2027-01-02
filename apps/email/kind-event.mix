@@ -71,7 +71,8 @@ fn detail($summary,$calendars)
   if type($summary.start)=="map" and $summary.start.date!=nil then
     try $start=require("event-item.mix").days_label($summary.start.date,$summary.duration) catch $invalid nil end
   end
-  $end=date_label($summary,$summary.end)
+  -- A start written as a map comes with a duration, which is in the label.
+  $end=if type($summary.start)=="map" then "" else date_label($summary,$summary.end) end
   if $start!="" then push($lines,"When: "..$start..(if $end!="" then " – "..$end else "" end)) end
   if type($summary.start)=="map" then
     $written=$clock.written($summary.start)

@@ -23,9 +23,13 @@ fn invitation_read($account,$kind,$id)
   if invitation_job($key)!=nil then return end
   wire_start("invitation",{account:$account,kind:$kind,id:$id,key:$key},nil,"invitation-read")
 end
+fn invitation_rows($d)
+  if $d.calendars==nil then return nil end
+  return $invite_view.calendars($d.calendars)
+end
 fn invitation_event_open($account,$item)
   global $wire_data
-  if $item?.kind!="event" or len(invitation_cap($account).can ?? [])==0 then return end
+  if $item?.kind!="event" or $item.held!=nil or len(invitation_cap($account).can ?? [])==0 then return end
   $wire_data[$account].invitation_event=nil
   if $item.organiser==nil then invitation_read($account,"event",$item.id) end
 end
@@ -74,10 +78,10 @@ fn invitation_start($account,$kind,$id,$answer,$calendar,$event,$card=nil)
   end
   $d=$wire_data[$account] ?? {}
   $rows=$invite_view.calendars($d.calendars)
-  if $calendar!=nil and not any($rows,fn($r)=$r.id==$calendar) then
+  -- Without a card the worker reads it, and refuses a new event without a calendar.
+  if $card?.event==nil and $calendar!=nil and not any($rows,fn($r)=$r.id==$calendar) then
     return $invite_wire.refused("INVALID_ARGUMENT","Choose a calendar that takes events.","Use email.calendars to find its id.")
   end
-  if len($rows)==0 then return $invite_wire.refused("DISABLED","This account has no calendar for events.") end
   $args={account:$account,id:$id,key:$key,kind:$kind,answer:$answer,calendar:$calendar ?? invitation_default($d,$rows)}
   if $card!=nil then
     $args.card={state:$card.state,can:$card.can,event:$card.event,me:$card.me,conflict:$card.conflict}
@@ -106,13 +110,13 @@ fn invitation_current()
   $key=$wire_item_key.make($active,$target.kind,$target.id)
   $d=$wire_data[$active]
   $edit=$d.invitation_edit ?? {}
-  $rows=$invite_view.calendars($d.calendars)
+  $shown=invitation_rows($d);$rows=$shown ?? []
   if $edit.key!=$key then $edit={key:$key,context:uuid()} end
   if not any($rows,fn($r)=$r.id==$edit.calendar) then $edit.calendar=invitation_default($d,$rows) end
   $wire_data[$active].invitation_edit=$edit
   $edit.busy=invitation_job($key)?.purpose=="invitation-answer"
   if $edit.busy then $edit.error=nil end
-  $v=$invite_view.card($target.card,$message ?? {},$cap.can,$rows,$edit)
+  $v=$invite_view.card($target.card,$message ?? {},$cap.can,$shown,$edit)
   return merge($target,{edit:$edit,rows:$rows,view:$v})
 end
 fn invitation_model($m)
@@ -148,7 +152,10 @@ fn invitation_input($a)
   elif $action=="change" then $wire_data[$active].invitation_edit.change=true
   else
     $out=invitation_start($active,$current.kind,$current.id,$action,$current.edit.calendar,nil,$current.card)
-    if $out.rc!=0 then $wire_data[$active].invitation_edit.error=$out.body.message end
+    if $out.rc!=0 then
+      $wire_data[$active].invitation_edit.error=$out.body.message
+      $wire_data[$active].invitation_edit.waited=$out.body.error_code=="BUSY"
+    end
     return $out
   end
   return {rc:0,body:{}}
@@ -157,13 +164,18 @@ fn invitation_finished($job,$answer)
   global $wire_data,$message
   $account=$job.account;$args=$job.args
   $d=$wire_data[$account] ?? {}
+  $prior=nil
   if $args.kind=="mail" then
     if $d.message?.id!=$args.id then return end
+    $prior=$d.message.invitation?.state
     if has_key($answer,"card") then
       $wire_data[$account].message.invitation=$answer.card
       if $account==$active and $message?.id==$args.id then $message.invitation=$answer.card end
     end
   elif $answer.row!=nil then
+    $open=$d.invitation_event
+    if $open?.id!=$args.id then $open=filter($d.events ?? [],fn($r)=$r.id==$args.id)[0] end
+    $prior=$invite_view.event_card($open,invitation_cap($account).can ?? [])?.state
     if $d.open_item?.kind=="event" and $d.open_item.id==$args.id then $wire_data[$account].invitation_event=$answer.row end
     if $d.events!=nil then
       $wire_data[$account].events=map($d.events,fn($r)=if $r.id==$args.id then $answer.row else $r end)
@@ -174,9 +186,10 @@ fn invitation_finished($job,$answer)
     if $job.purpose=="invitation-answer" then
       $edit.error=if $answer.rc==0 then nil else $answer.body.message end
     end
-    if $answer.rc==0 and ($job.purpose=="invitation-answer" or $answer.card?.state!=$d.message?.invitation?.state) then
+    if $answer.rc==0 and ($job.purpose=="invitation-answer" or $answer.card?.state!=$prior) then
       $edit.change=false;$edit.error=nil
     end
+    if $edit.waited==true then $edit.error=nil;$edit.waited=false end
     $edit.context=uuid()
     $wire_data[$account].invitation_edit=$edit
   end

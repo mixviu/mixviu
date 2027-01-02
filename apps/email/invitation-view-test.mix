@@ -42,6 +42,11 @@ same(show({state:"maybe",event:{id:"e"},can:["no"]},{change:true}).buttons,["no"
 same(show({},{busy:true}).state,"Sending your answer…")
 same($v.card($base,$mail,[],$one).buttons,[])
 same($v.card($base,$mail,$can,[]).state,"This account has no calendar for events.")
+-- What needs no calendar says what it says. Calendars that aren't read yet aren't missing.
+same($v.card(merge($base,{state:"cancelled"}),$mail,$can,[]).state,"Cancelled by Pat.")
+same($v.card(merge($base,{state:"yes",event:{id:"e"}}),$mail,$can,[]).buttons,["change"])
+$view=$v.card($base,$mail,$can,nil)
+same([$view.state,$view.buttons],["Answers go to host@example.org.",[]])
 same($v.card($base,$mail,$can,concat($one,[{id:"other"}])).choose,true)
 same($v.calendars([{allowedKinds:["todo"]},{id:"cal"}]),$one)
 $text="**Heading**\n[site](https://example.org)\u{202e}"..repeat("雪",5000)

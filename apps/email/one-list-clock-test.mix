@@ -26,6 +26,7 @@ fn verify_clock()
   check($event.detail($timed,[]).lines[0],"When: Today 9:00 – 9:45 · 45 min")
   $timed.list_now=$timed.list_now-7*86400*1000
   check($event.detail($timed,[]).lines[0],"When: Sun 8 Mar, 9:00 – 9:45 · 45 min")
+  check($event.detail(merge($timed,{end:"2026-03-08T09:45:00Z"}),[]).lines[0],"When: Sun 8 Mar, 9:00 – 9:45 · 45 min")
   check($clock.written({local:"2026-03-08T13:00:00",zone:"UTC"}),"")
 end
 verify_clock()
