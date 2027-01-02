@@ -12,7 +12,13 @@ use super::model::{self, duration, time_property};
 use super::{Schedule, WrittenTime, Zones, contact_address, unescape_text};
 
 mod end;
+mod merge;
 mod rule;
+mod write;
+
+pub use merge::{apply, compare};
+pub use write::{prepare, reply, set_answer};
+
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +49,14 @@ impl Answer {
         }
     }
 
+    fn token(self) -> &'static str {
+        match self {
+            Self::Yes => "ACCEPTED",
+            Self::Maybe => "TENTATIVE",
+            Self::No => "DECLINED",
+            Self::Unanswered => "NEEDS-ACTION",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -147,3 +147,148 @@ fn attachments_and_limits() {
         assert!(!format!("{err:#}").contains("secret"));
     }
 }
+
+const KEY: &str = "2026-01-02T10:00:00";
+const YES: &str = "ATTENDEE;CN=\"Lu: Li; Jr\";PARTSTAT=ACCEPTED:MaIlTo:Guest@example.org\r\n";
+const RULE: &str = "RRULE:FREQ=DAILY;COUNT=3\r\n";
+const STAMP: &str = "DTSTAMP:20251201T000000Z\r\n";
+const TEXT: &str = "SUMMARY:Meet\r\n ing\r\nDESCRIPTION:private\r\n";
+
+fn series() -> String {
+    let raw = request(&format!("{STAMP}{FIRST}{RULE}{HOST}{GUEST}{OTHER}{TEXT}"));
+    let saved = prepare(&raw, Some((ME, Answer::Yes))).unwrap();
+    saved.replace("END:VEVENT", &format!("{ALARM}END:VEVENT"))
+}
+
+#[test]
+fn strip_only_sender_extensions_and_alarms() {
+    let body = format!("{FIRST}{OTHER}{GUEST}{TEXT}{ALARM}X-ALT-DESC:html\r\n more\r\n");
+    let raw = calendar("REQUEST", &format!("X-CAL:a\r\n{ZONE}{}", component(&body)));
+    let clean = raw.replace("METHOD:REQUEST\r\n", "").replace("X-CAL:a\r\n", "")
+        .replace("X-LIC-LOCATION:Local\r\n", "").replace(ALARM, "")
+        .replace("X-ALT-DESC:html\r\n more\r\n", "");
+    assert_eq!(prepare(&raw, None).unwrap(), clean);
+    assert_eq!(prepare(&raw, Some((ME, Answer::Yes))).unwrap(), clean.replace(GUEST, YES));
+    assert_eq!(set_answer(&clean, ME, Answer::Yes, None, None, 0).unwrap(), clean.replace(GUEST, YES));
+    assert!(set_answer(&clean, "absent@example.net", Answer::No, None, None, 0).is_err());
+}
+
+#[test]
+fn nextcloud_schedule_status_and_folded_reply() {
+    let name = "é".repeat(46);
+    let raw = request(&format!(
+        "{STAMP}{FIRST}{HOST}{OTHER}ATTENDEE;CN=\"{name}\";SCHEDULE-STATUS=2.0;rsvp=true;partstat=NEEDS-ACTION:mailto:{ME}\r\n{TEXT}"
+    ));
+    let saved = prepare(&raw, Some((ME, Answer::Maybe))).unwrap();
+    let response = reply(&saved, ME, None, None, 0).unwrap();
+    let unfolded = response.replace("\r\n ", "");
+    assert!(unfolded.contains("SCHEDULE-STATUS=2.0;PARTSTAT=TENTATIVE"));
+    assert!(unfolded.contains("SUMMARY:Meeting\r\n"));
+    assert!(unfolded.contains("DURATION:PT1H\r\n"));
+    for absent in ["DESCRIPTION", "chair@", "RSVP", "NEEDS-ACTION"] {
+        assert!(!unfolded.contains(absent));
+    }
+    let answer = read_reply(&response).unwrap();
+    assert_eq!(answer.version.stamp, Some(0));
+    assert_eq!(answer.answer, Answer::Maybe);
+    assert!(response.lines().all(|line| line.len() <= 75));
+}
+
+#[test]
+fn exchange_detached_change_replies_in_series_zone() {
+    let local = "DTSTART;TZID=Eastern Standard Time:20260101T050000\r\n";
+    let master = component(&format!("{STAMP}{local}{RULE}{HOST}{GUEST}"));
+    let raw = calendar("REQUEST", &format!("{ZONE}{master}"));
+    let saved = prepare(&raw, Some((ME, Answer::Yes))).unwrap();
+    let moved = request(&format!("{HOST}{GUEST}{SECOND}SEQUENCE:3\r\nDTSTART:20260102T120000Z\r\n"));
+    let changed = apply(&saved, &moved, Some(ME), None).unwrap();
+    let key = Some("2026-01-02T05:00:00");
+    let answered = set_answer(&changed, ME, Answer::No, key, None, 0).unwrap();
+    assert_eq!(answered, changed.replace("NEEDS-ACTION", "DECLINED"));
+    let out = reply(&answered, ME, key, None, 1).unwrap();
+    assert!(out.contains("RECURRENCE-ID;TZID=\"Eastern Standard Time\":20260102T050000"));
+    assert!(out.contains("BEGIN:VTIMEZONE"));
+    assert!(out.contains("DTSTART:20260102T120000Z"));
+    assert_eq!(read_reply(&out).unwrap().version.sequence, 3);
+}
+
+#[test]
+fn apple_new_all_day_date_and_google_detached_reply() {
+    let body = format!("DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260103\r\n{RULE}{GUEST}{HOST}");
+    let stored = prepare(&request(&body), None).unwrap();
+    let key = Some("2026-01-02");
+    let saved = set_answer(&stored, ME, Answer::Yes, key, None, 0).unwrap();
+    assert!(saved.contains(&component(&body)));
+    let answer = reply(&saved, ME, key, None, 1).unwrap();
+    assert!(answer.contains("RECURRENCE-ID;VALUE=DATE:20260102\r\n"));
+    assert!(answer.contains("DURATION:P2D\r\n"));
+    assert!(!answer.contains("RRULE"));
+    let only = request(&format!("{SECOND}{FIRST}{HOST}{GUEST}"));
+    let saved = prepare(&only, Some((ME, Answer::No))).unwrap();
+    let out = reply(&saved, ME, Some(KEY), None, 3).unwrap();
+    assert!(out.contains(SECOND));
+    assert_eq!(read_reply(&out).unwrap().answer, Answer::No);
+}
+
+#[test]
+fn new_date_keeps_master_and_inherits_relative_alarm() {
+    let stored = series();
+    let saved = set_answer(&stored, ME, Answer::Maybe, Some(KEY), None, 2).unwrap();
+    assert!(saved.starts_with(stored.strip_suffix("END:VCALENDAR\r\n").unwrap()));
+    assert_eq!(saved.matches(ALARM).count(), 2);
+    let again = set_answer(&saved, ME, Answer::No, Some(KEY), None, 2).unwrap();
+    assert_eq!(again, saved.replace("TENTATIVE", "DECLINED"));
+    let out = reply(&again, ME, Some(KEY), None, 2).unwrap();
+    assert!(out.contains(SECOND));
+    assert!(!out.contains("VALARM"));
+    assert!(out.contains("DTSTART:20260102T100000Z"));
+}
+
+#[test]
+fn full_change_keeps_local_alarm_and_only_sequence_reopens_answer() {
+    let stored = series();
+    let later = "DTSTAMP:20251202T000000Z\r\n";
+    let change = request(&format!("{later}{FIRST}{RULE}{HOST}{GUEST}{OTHER}SUMMARY:New\r\n{ALARM}"));
+    let saved = apply(&stored, &change, Some(ME), None).unwrap();
+    assert_eq!(saved, stored.replace(STAMP, later).replace(TEXT, "SUMMARY:New\r\n"));
+    let newer = change.replace(later, "SEQUENCE:2\r\n");
+    let reset = apply(&saved, &newer, Some(ME), None).unwrap();
+    assert_eq!(reset, saved.replace(later, "SEQUENCE:2\r\n").replace("ACCEPTED", "NEEDS-ACTION"));
+    assert_eq!(apply(&reset, &change, Some(ME), None).unwrap(), reset);
+    let cancel = calendar("CANCEL", &component("SEQUENCE:3\r\n"));
+    let cancelled = apply(&reset, &cancel, Some(ME), None).unwrap();
+    assert_eq!(cancelled, reset.replace("SEQUENCE:2", "SEQUENCE:3").replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT"));
+}
+
+#[test]
+fn thunderbird_cancel_then_newer_change_of_same_date() {
+    let stored = series();
+    let cancel = calendar("CANCEL", &component(&format!("{SECOND}SEQUENCE:1\r\n")));
+    let cancelled = apply(&stored, &cancel, Some(ME), None).unwrap();
+    assert_eq!(compare(&cancelled, &cancel, None).unwrap(), Ordering::Equal);
+    assert!(cancelled.contains("STATUS:CANCELLED"));
+    assert_eq!(apply(&cancelled, &cancel, Some(ME), None).unwrap(), cancelled);
+    let body = format!("{SECOND}SEQUENCE:2\r\nDTSTART:20260104T110000Z\r\n{HOST}{OTHER}{GUEST}{TEXT}");
+    let moved = request(&body);
+    let saved = apply(&cancelled, &moved, Some(ME), None).unwrap();
+    let change = component(&body.replace(GUEST, &YES.replace("ACCEPTED", "NEEDS-ACTION")));
+    assert_eq!(saved, stored.replace("END:VCALENDAR", &format!("{change}END:VCALENDAR")));
+    assert_eq!(compare(&saved, &cancel, None).unwrap(), Ordering::Less);
+    assert_eq!(apply(&saved, &cancel, Some(ME), None).unwrap(), saved);
+}
+
+#[test]
+fn malformed_text_never_panics() {
+    let raw = request(&format!("{STAMP}{FIRST}{RULE}{HOST}{OTHER}{GUEST}{TEXT}{ALARM}"));
+    let stored = series();
+    for (i, _) in raw.char_indices() {
+        let mut sample = raw.clone();
+        sample.replace_range(i..i + 1, "☂");
+        let _ = read(&sample, None);
+        let _ = prepare(&sample, Some((ME, Answer::No)));
+        let _ = apply(&stored, &sample, Some(ME), None);
+        let _ = read_reply(&sample);
+        let _ = reply(&sample, ME, Some(KEY), None, i64::MIN);
+        let _ = set_answer(&sample, ME, Answer::Maybe, None, None, i64::MAX);
+    }
+}
