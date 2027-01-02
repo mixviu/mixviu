@@ -21,7 +21,7 @@ $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(
 $state.tab_modes={}
 $state=$ced_light.startup($state,viu_app_dirs("ced")?.cache)
 $state.startup_done=false;$state.placeholder=nil;$state.replace_owed=false
-$state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
+$state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.save_refused={};$state.notice_at={}
 try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
 $ced_core.publish_ced($state)
 on ced.ping
@@ -34,7 +34,10 @@ on ced.specimen
   $state=$ced_core.refresh_tabs($state);reply(0,json_encode($state))
 end
 on ced.command
-  $state=$ced_core.operation($state,$event.args.op,$event.args);$ced_core.publish_ced($state);reply(0,json_encode({accepted:true,op_id:$state.last_op}))
+  $state=$ced_core.operation($state,$event.args.op,$event.args)
+  -- A program asked, not the person.
+  if $event.args.op=="save" and $state.last_op!=nil then $state.save_prompts=delete($state.save_prompts,$state.last_op) end
+  $ced_core.publish_ced($state);reply(0,json_encode({accepted:true,op_id:$state.last_op}))
 end
 on ced.draft
   $t=$ced_core.current($state)

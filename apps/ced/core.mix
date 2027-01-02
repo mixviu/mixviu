@@ -246,6 +246,7 @@ fn refresh_tabs($s)
     if $t.reattaching then
       $s.tabs[$i].restart_position=$old.restart_position ?? {caret:$old.selection.head.offset,first_line:max(1,$old.first_line)}
     elif $t.phase=="live" and $s.reattach_told[$t.document]!=nil then $s.reattach_told=delete($s.reattach_told,$t.document) end
+    if $old.dirty and not $t.dirty and $s.save_refused!=nil then $s.save_refused=delete($s.save_refused,$t.document) end
     if $t.phase=="live" and $s.locations[$t.document]!=nil then $s=locate_open($s,$t.document,$s.locations[$t.document]);$s.locations=delete($s.locations,$t.document);$s.tabs[$i]=viu_document("state",$t.document,{}) end
     -- Guard the draft through the last replay acknowledgement, including
     -- the interval between the final snapshot page and that acknowledgement.
@@ -323,7 +324,6 @@ fn pump($s)
       $s.save_prompts=delete($s.save_prompts,$outcome.op_id)
     end
   end
-  if starts_with($s.status_failure ?? "","save:") and not any($s.tabs,fn($t)="save:"..$t.document==$s.status_failure) then $s.status="";$s.status_failure=nil end
   for $id in keys($s.close_after ?? {})
     if $s.outcomes[$id]!=nil then
       $key=$s.close_after[$id];$s.close_after=delete($s.close_after,$id)
@@ -343,13 +343,14 @@ fn pump($s)
   if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
   return $s
 end
--- A save that the person asked for and that was refused says why in the status
--- line, until that document is saved or closed. A program has its own answer.
+-- Why a save that the person asked for was refused. The status line says it
+-- (ui.mix) until that document is saved or closed. A program has its own answer.
 fn save_told($s,$t,$outcome,$asked)
-  $owner="save:"..$t.document
-  if $outcome.ok then
-    if $s.status_failure==$owner then $s.status="";$s.status_failure=nil end
-  elif $asked then $s.status="Failed: "..($outcome.error.message ?? "the file was not saved");$s.status_failure=$owner end
+  if $outcome.ok then $s.save_refused=delete($s.save_refused ?? {},$t.document)
+  elif $asked then
+    $s.save_refused=$s.save_refused ?? {}
+    $s.save_refused[$t.document]=$outcome.error.message ?? "the file was not saved"
+  end
   return $s
 end
 fn notify_ced($s,$tab,$text,$level)
