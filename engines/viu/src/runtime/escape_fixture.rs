@@ -381,6 +381,74 @@ fn row_return_uses_the_opening_press_for_escape_outside_click_and_bus_close() {
 }
 
 #[tokio::test]
+async fn row_return_driven_pick_returns_focus_even_with_a_held_page() {
+    use idle_bus::{native, ready};
+    let broker = test_broker::Broker::start();
+    let (citizen, mut requests, forward) = native(&broker, "scene-topbar").await;
+    let (client, _incoming, shell) = native(&broker, "shell").await;
+    let mut bar = pressed_menu();
+    let state = bar.program.state.clone();
+    let drive = |args| window_menu::drive(&state, "comp", &args, "local:agent").unwrap();
+    let (list, _) = drive(json!({"op":"list"}));
+    let (_, action) = drive(json!({"op":"pick","serial":list["serial"],"path":["Last"]}));
+    let Some(Outgoing::BarPick(pick)) = action else {
+        panic!("expected a driven bar pick");
+    };
+    let task = tokio::spawn(pick.run(state.clone(), Arc::new(client)));
+    let request = ready("driven pick", requests.recv()).await.unwrap();
+    assert_eq!(request.header("viu_input"), Some("bus"));
+    hold_launcher(&mut bar, "scene-topbar");
+    assert!(state.lock().unwrap().autofocus.is_empty());
+    citizen
+        .respond_parts(
+            request.generation,
+            &request.from,
+            &request.command,
+            request.id.as_deref(),
+            0,
+            "{}",
+        )
+        .await
+        .unwrap();
+    ready("driven reply", task).await.unwrap();
+    bar.program.presentation(&bar.ctx, &bar.info);
+    let calls = bar.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "comp.panel.focus");
+    assert_eq!(calls[0].2["release_serial"], 37);
+    forward.abort();
+    shell.abort();
+}
+
+#[tokio::test]
+async fn row_return_does_not_wait_for_an_unanswered_personal_pick() {
+    use idle_bus::{native, ready};
+    let broker = test_broker::Broker::start();
+    let (_citizen, mut requests, forward) = native(&broker, "scene-topbar").await;
+    let (client, _incoming, shell) = native(&broker, "shell").await;
+    let mut bar = pressed_menu();
+    let mut paint = menu_painter(&bar);
+    bar.draw(keys(&[egui::Key::End, egui::Key::Enter]));
+    paint();
+    let Ok(Outgoing::BarPick(pick)) = bar.receive.try_recv() else {
+        panic!("expected a personal bar pick");
+    };
+    let task = tokio::spawn(pick.run(bar.program.state.clone(), Arc::new(client)));
+    let request = ready("personal pick", requests.recv()).await.unwrap();
+    assert_eq!(request.header("viu_input"), Some("physical"));
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("unanswered pick parked the keyboard")
+        .unwrap();
+    bar.program.presentation(&bar.ctx, &bar.info);
+    let calls = bar.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2["release_serial"], 37);
+    forward.abort();
+    shell.abort();
+}
+
+#[tokio::test]
 async fn row_return_checks_for_a_page_after_the_citizen_answers() {
     use idle_bus::{native, ready};
     let broker = test_broker::Broker::start();
@@ -435,6 +503,15 @@ async fn row_return_checks_for_a_page_after_the_citizen_answers() {
 
 #[test]
 fn row_return_held_keys_stop_at_the_menu_until_key_up() {
+    check_held_keys(false);
+}
+
+#[test]
+fn row_return_held_keys_stay_filtered_during_other_seat_input() {
+    check_held_keys(true);
+}
+
+fn check_held_keys(other: bool) {
     use egui::Key::*;
     for key in [Escape, Enter, Space] {
         let mut bar = Bar::new(PanelInput::Pin);
@@ -458,14 +535,33 @@ fn row_return_held_keys_stop_at_the_menu_until_key_up() {
             repeated.push(egui::Event::Text(" ".into()));
         }
         repeated.push(event(false, false));
+        toolkit::layer::set_other_seat_input(&bar.ctx, other);
         assert!(bar.draw(repeated).is_empty());
         assert!(
             !bar.ctx
                 .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
         );
+        toolkit::layer::set_other_seat_input(&bar.ctx, false);
         bar.draw(keys(&[key]));
         assert!(bar.ctx.input(|i| i.key_pressed(key)));
     }
+}
+
+#[test]
+fn row_return_person_can_escape_while_another_seat_holds_a_button() {
+    let mut bar = pressed_menu();
+    let mut paint = menu_painter(&bar);
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(45_u32));
+    });
+    bar.pointer_pass(None, None, true);
+    assert!(bar.escape().is_empty());
+    assert!(paint().is_some(), "another seat cannot dismiss the menu");
+    bar.pointer_pass(None, None, false);
+    assert!(bar.escape().is_empty());
+    paint();
+    assert!(!bar.menu_open());
 }
 
 #[test]

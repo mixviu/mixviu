@@ -3830,6 +3830,15 @@ mod tests {
 
     #[test]
     fn row_return_app_context_keeps_main_escape_and_left_on_hover() {
+        check_hovered_submenu(false);
+    }
+
+    #[test]
+    fn row_return_panel_submenu_stays_closed_until_the_pointer_moves() {
+        check_hovered_submenu(true);
+    }
+
+    fn check_hovered_submenu(panel: bool) {
         for key in [Key::Escape, Key::ArrowLeft] {
             let ctx = Context::default();
             let menu = &menus()[0];
@@ -3840,7 +3849,11 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        context_at(ui, menu, Pos2::ZERO, opening);
+                        if panel {
+                            panel_context_at(ui, menu, Pos2::ZERO, opening);
+                        } else {
+                            context_at(ui, menu, Pos2::ZERO, opening);
+                        }
                     },
                 )
                 .drop_without_applying_deltas();
@@ -3866,7 +3879,11 @@ mod tests {
                 }],
             );
             let after = draw(false, vec![]);
-            if key == Key::Escape {
+            if panel {
+                assert_eq!(after.unwrap().path, [Some("recent".into())]);
+                let moved = draw(false, vec![egui::Event::PointerMoved(point + Vec2::X)]);
+                assert_eq!(moved.unwrap().path, [Some("recent".into()), None]);
+            } else if key == Key::Escape {
                 assert!(after.is_none());
             } else {
                 assert_eq!(after.unwrap().path, [None]);
