@@ -362,6 +362,6 @@ fn an_overlong_paste_cancels_the_prompt() {
     let long = "b".repeat(1024 * 1024 + 1);
     keys(&mut e, &format!("\x1b[200~{long}\x1b[201~"));
     assert!(e.message().contains("cancelled"), "{}", e.message());
-    keys(&mut e, "\r");
-    assert_eq!(text(&e).matches('a').count(), 2);
+    assert!(e.asks(), "keys typed ahead were for the prompt");
+    assert_eq!(text(&e), "aa");
 }

@@ -241,14 +241,17 @@ fn read_held(held: &File, path: &Path, max: u64) -> Result<(Base, Vec<u8>), Save
 
 fn read_open(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
     // A file that grew or shrank meanwhile is read again: the version of its
-    // bytes is their size too. What lives in /proc never gets there.
+    // bytes is their size too. What lives in /proc never gets there, nor does
+    // a log that is always written to.
     for _ in 0..3 {
         let (base, bytes) = read_once(file, max)?;
         if base.stat.size == bytes.len() as u64 {
             return Ok((base, bytes));
         }
     }
-    read_once(file, max)
+    let (mut base, bytes) = read_once(file, max)?;
+    base.stat.size = bytes.len() as u64;
+    Ok((base, bytes))
 }
 
 fn read_once(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
@@ -476,7 +479,19 @@ fn current(
     flags: libc::c_int,
     expect: &Expect,
 ) -> Result<Option<Found>, SaveError> {
-    let file = match dir.open(name, flags, 0) {
+    let opened = match dir.open(name, flags, 0) {
+        // Its user may write it but not read it. Nothing is to be compared, so
+        // that does not matter.
+        Err(e)
+            if e.kind() == io::ErrorKind::PermissionDenied
+                && flags == libc::O_RDONLY
+                && matches!(expect, Expect::Anything) =>
+        {
+            dir.open(name, libc::O_WRONLY, 0)
+        }
+        opened => opened,
+    };
+    let file = match opened {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return match expect {
@@ -575,11 +590,21 @@ pub fn save(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveErr
 /// [`save`] for a caller with nobody to ask. Where replacing the file would
 /// change its owner, links or attributes, this writes over the file itself and
 /// says which; the text is kept beside it meanwhile, and stays there if the
-/// write fails. A file this user may not write keeps its refusal.
+/// write fails, which the error then says. A file this user may not write keeps
+/// its refusal.
 pub fn save_or_write_over(
     path: &Path,
     bytes: &[u8],
     expect: &Expect,
+) -> Result<(Saved, Option<InPlace>), SaveError> {
+    save_or_write_over_with(path, bytes, expect, |_| {})
+}
+
+fn save_or_write_over_with(
+    path: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+    hook: impl Fn(Step),
 ) -> Result<(Saved, Option<InPlace>), SaveError> {
     match save(path, bytes, expect) {
         Err(SaveError::NeedsInPlace(
@@ -588,10 +613,12 @@ pub fn save_or_write_over(
             // Before the copy, which a refusal would leave behind.
             small_enough(std::fs::metadata(path)?.len())?;
             let copy = save_copy(path, bytes)?;
-            let written = save_in_place(path, bytes, expect);
-            if !matches!(written, Err(SaveError::Io(_))) {
-                let _ = std::fs::remove_file(copy);
+            let written = save_in_place_with(path, bytes, expect, hook);
+            if let Err(SaveError::Io(e)) = written {
+                let kept = format!("{e}; the new text is in {}", copy.display());
+                return Err(io::Error::new(e.kind(), kept).into());
             }
+            let _ = std::fs::remove_file(copy);
             written.map(|saved| (saved, Some(why)))
         }
         saved => saved.map(|saved| (saved, None)),
@@ -607,6 +634,8 @@ enum Step {
     Renamed,
     /// Just after writing over the file itself.
     WrittenOver,
+    /// Just after reading that back.
+    ReadBack,
 }
 
 /// [`save`] with a hook run at each [`Step`] (tests race it).
@@ -671,7 +700,8 @@ fn save_with(
     temp.file.sync_all()?;
     // This inode's own metadata: a later look at the path could see another
     // writer's file and take its version for ours.
-    let base = Base::new(Stat::of(&temp.file.metadata()?), bytes);
+    let made = temp.file.metadata()?;
+    let base = Base::new(Stat::of(&made), bytes);
 
     hook(Step::Check);
     // The bytes again, then one last look that also sees what reading them
@@ -685,9 +715,9 @@ fn save_with(
         (None, Ok(_)) => return Err(SaveError::Appeared),
         (_, Err(e)) => return Err(e.into()),
     }
-    // And the name to be renamed must still be our own file.
-    if !temp.is_ours()? {
-        return Err(io::Error::other("another program replaced the temporary file").into());
+    // And the name to be renamed must still be our own file, as we left it.
+    if dir.stat(&temp.name)? != Now::of(&made) {
+        return Err(io::Error::other("another program changed the temporary file").into());
     }
     dir.rename(&temp.name, &name, original.is_none())
         .map_err(|e| match e.raw_os_error() {
@@ -740,8 +770,8 @@ fn keep_identity(from: &File, meta: &Metadata, to: &File) -> Result<(), SaveErro
 /// links and attributes. Not atomic: only after [`SaveError::NeedsInPlace`],
 /// with the person's agreement and a copy of the text kept elsewhere. Space is
 /// reserved first, and a failed write puts the old bytes back if it can.
-/// [`SaveError::Changed`] may also come after the write: another program wrote
-/// or replaced the file meanwhile, so the caller must not take it for saved.
+/// After any [`SaveError::Io`] the file may hold anything, so the caller must
+/// keep that copy and say where it is; after any other error it is untouched.
 pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
     save_in_place_with(path, bytes, expect, |_| {})
 }
@@ -805,14 +835,22 @@ fn save_in_place_with(
     hook(Step::WrittenOver);
     // Our bytes, still at that name: a writer meanwhile must not be taken for
     // us, and text in a file nobody can reach is not saved.
+    let raced = || {
+        io::Error::other(
+            "another program changed or replaced the file while it was being written, \
+             so look at what is there now",
+        )
+    };
+    let written = Now::of(&file.metadata()?);
     let base = match read_open(&file, bytes.len() as u64) {
         Ok((base, now)) if now == bytes => base,
         Err(SaveError::Io(e)) if e.kind() != io::ErrorKind::FileTooLarge => return Err(e.into()),
-        _ => return Err(SaveError::Changed),
+        _ => return Err(raced().into()),
     };
-    let there = dir.stat(&name).map_err(|_| SaveError::Changed)?;
-    if (there.dev, there.ino) != (at.dev, at.ino) {
-        return Err(SaveError::Changed);
+    hook(Step::ReadBack);
+    // A write during that read shows here.
+    if dir.stat(&name).map_err(|_| raced())? != written {
+        return Err(raced().into());
     }
     Ok(Saved {
         base,

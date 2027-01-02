@@ -304,8 +304,8 @@ impl Editor {
         self.warning.as_deref()
     }
 
-    /// The last key raised a yes or no question, which keys typed before it
-    /// was drawn must not answer.
+    /// The last key raised a yes or no question, or ended a prompt early: keys
+    /// typed before that was drawn were meant for something else.
     pub fn asks(&self) -> bool {
         self.asks
     }
@@ -356,8 +356,6 @@ impl Editor {
             Mode::Replace(r) => self.replace_key(r, key),
             Mode::Help(top) => self.help_key(top, key),
         }
-        // An unrelated key leaves the same question standing.
-        self.asks = matches!(self.mode, Mode::Ask(..)) && std::mem::take(&mut self.asks);
         false
     }
 
@@ -765,6 +763,7 @@ impl Editor {
             // Going on without it would replace with nothing.
             Key::PasteTooLong => {
                 self.message = "That paste is over 1 MB: cancelled".into();
+                self.asks = true;
                 return;
             }
             Key::Alt('c' | 'C') if matches!(p.want, Want::Search { .. } | Want::ReplaceWhat) => {
@@ -910,6 +909,7 @@ impl Editor {
             .collect();
         if all.len() > MAX_MATCHES {
             self.message = "Found in over a million places: mark a part of the text first".into();
+            self.asks = true;
             return;
         }
         // From the caret to the end, then once around.

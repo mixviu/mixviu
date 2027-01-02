@@ -443,7 +443,11 @@ fn with_nobody_to_ask_a_hard_linked_file_is_written_over() {
 /// write is never reported as saved.
 #[test]
 fn a_writer_during_a_write_over_is_never_taken_for_ours() {
-    let rewrite = |path: &Path| fs::write(path, "their").unwrap();
+    let rewrite = |path: &Path| {
+        // The clock of a change moves in steps.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(path, "their").unwrap();
+    };
     let replace = |path: &Path| {
         let new = path.with_file_name("new");
         fs::write(&new, "mine!").unwrap();
@@ -454,6 +458,8 @@ fn a_writer_during_a_write_over_is_never_taken_for_ours() {
         (Step::Check, &replace),
         (Step::WrittenOver, &rewrite),
         (Step::WrittenOver, &replace),
+        (Step::ReadBack, &rewrite),
+        (Step::ReadBack, &replace),
     ] {
         for anything in [false, true] {
             let dir = scratch();
@@ -471,7 +477,12 @@ fn a_writer_during_a_write_over_is_never_taken_for_ours() {
                     race(&path);
                 }
             });
-            assert!(matches!(raced, Err(SaveError::Changed)), "{at:?}");
+            // Before the write nothing happened; after it, anything may have.
+            match raced {
+                Err(SaveError::Changed) => assert_eq!(at, Step::Check),
+                Err(SaveError::Io(_)) => assert_ne!(at, Step::Check),
+                other => panic!("{at:?}: {other:?}"),
+            }
         }
     }
 }
@@ -506,4 +517,42 @@ fn a_shortened_copy_name_keeps_whole_characters() {
         copy.file_name().unwrap().to_str().unwrap(),
         "a".repeat(239) + ".save"
     );
+}
+
+/// After a race the copy may be the only whole text left: it stays, and the
+/// error says where it is.
+#[test]
+fn a_raced_write_over_keeps_the_copy_and_names_it() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    fs::hard_link(&path, dir.path().join("b")).unwrap();
+    let base = read(&path, MAX).unwrap().0;
+    let raced = save_or_write_over_with(&path, b"new", &Expect::Base(base), |step| {
+        if step == Step::WrittenOver {
+            fs::write(dir.path().join("b"), "new!").unwrap();
+        }
+    });
+    let Err(SaveError::Io(e)) = raced else {
+        panic!("{raced:?}");
+    };
+    let copy = dir.path().join("a.save");
+    assert!(e.to_string().contains(copy.to_str().unwrap()), "{e}");
+    assert_eq!(fs::read(&copy).unwrap(), b"new");
+}
+
+/// Rewritten, not replaced: still our inode, no longer our bytes.
+#[test]
+fn a_rewritten_temporary_file_is_not_renamed() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let raced = save_with(&path, b"new", &Expect::Anything, |step| {
+        if step == Step::Check {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let temp = names(dir.path()).into_iter().find(|n| n != "a").unwrap();
+            fs::write(dir.path().join(temp), "bad").unwrap();
+        }
+    });
+    assert!(matches!(raced, Err(SaveError::Io(_))), "{raced:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(names(dir.path()), ["a"]);
 }

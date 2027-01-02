@@ -197,9 +197,9 @@ impl Screen {
     /// meant it as the answer. It is read, not flushed, so that a paste that
     /// has begun is still a paste when the rest of it arrives.
     pub fn forget_input(&mut self) {
+        while self.buffered().is_some() {}
         // Bounded, for input that never stops.
         for _ in 0..1024 {
-            while self.buffered().is_some() {}
             let mut fd = poll_for(IN, libc::POLLIN);
             let mut buf = [0u8; 4096];
             // SAFETY: each pointer and length describe one live buffer.
@@ -214,6 +214,7 @@ impl Screen {
                 return;
             }
             self.bytes.extend(&buf[..n as usize]);
+            while self.buffered().is_some() {}
         }
     }
 
