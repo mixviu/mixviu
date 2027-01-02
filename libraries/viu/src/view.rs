@@ -1404,6 +1404,11 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
+        if node.family == "row"
+            && let Some(c) = &mut capture
+        {
+            c.row_children(children(node));
+        }
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -1932,7 +1937,7 @@ impl SceneView {
                             let mut draw=|ui:&mut egui::Ui| {
                                 for child in children(node) {self.node(ui,child,nodes,route,depth+1,events);}
                             };
-                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
+                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::scrolling_tools(ui,&mut draw);}
                             return;
                         }
                         let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
@@ -2269,8 +2274,15 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let scroll=egui::ScrollArea::vertical()
+                                        .id_salt(&key)
+                                        .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
+                                        .min_scrolled_height(0.0)
+                                        .max_height(flex_height.unwrap_or_else(||ui.available_height()));
                                     let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    if let Some(c) = &mut capture {
+                                        c.scroll(ui, &shown, children(node));
+                                    }
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     if flex_height.is_none() {
