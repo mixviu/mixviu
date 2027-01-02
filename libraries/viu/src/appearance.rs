@@ -259,6 +259,25 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }
+    match name {
+        "control.well" => return Some(toolkit::chrome::Chrome::of(ctx).palette.well()),
+        "control.well.hover" => return Some(toolkit::chrome::Chrome::of(ctx).palette.well_hover()),
+        "control.selected" | "control.selected.hover" | "control.selected.ink" => {
+            let selection = roles(ctx).control_selection();
+            return Some(toolkit::style::colour(match name {
+                "control.selected" => selection.fill,
+                "control.selected.hover" => selection.hover,
+                _ => selection.ink,
+            }));
+        }
+        "control.outline" if !toolkit::chrome::Chrome::of(ctx).high_contrast => return None,
+        _ => {}
+    }
+    let name = if name == "control.outline" {
+        "control.border"
+    } else {
+        name
+    };
     let colours = ctx.data(|d| {
         d.get_temp::<std::sync::Arc<std::collections::BTreeMap<String, Color32>>>(egui::Id::unique(
             "viu-design-colours",
