@@ -133,29 +133,48 @@ fn entry_wrapper($app, $prefix)
   return $app.exec_wrapper
 end
 
--- Give a version installed before there was a launcher its launcher, before it
--- becomes current. Otherwise a rollback turns current/bin/<product> back into
--- a bare link to the program, and every desktop entry and command not yet
--- relinked (another target sharing this opt, a cached entry) starts it
--- without our profile setting. The entry changes first: the old link with the
--- new entry is still wrapped, so stopping between the two steps is safe.
-fn mozilla_adopt_launcher($app, $prefix)
-  if $app.source != "mozilla" then return end
+-- A regular file this user may run, not a link to one.
+fn _program($path)
+  return is_file($path) and not stat($path, {follow_symlinks: false}).is_symlink and access($path, "x")
+end
+
+-- Ready a Mozilla version on disk to become current, or refuse with LAYOUT.
+-- A version installed before there was a launcher gets one first. Otherwise a
+-- rollback turns current/bin/<product> back into a bare link to the program,
+-- and every desktop entry and command not yet relinked (another target sharing
+-- this opt, a cached entry) starts it without our profile setting. The entry
+-- changes before the link: the old link with the new entry is still wrapped,
+-- so stopping between the two steps is safe.
+-- Somebody may have changed the version by hand. Options added to an Exec are
+-- kept; anything that would not start the launcher is refused.
+fn mozilla_ready($app, $prefix)
   $p = $app.product
-  $bin = $prefix .. "/bin/" .. $p
-  if not exists($bin, {follow_symlinks: false}) or not stat($bin, {follow_symlinks: false}).is_symlink or read_link($bin) != "../" .. $p then return end
-  $entry = $prefix .. "/share/applications/" .. $app.desktop_ids[0]
-  if not is_file($entry) or stat($entry, {follow_symlinks: false}).is_symlink then return end
-  $old = "Exec=@{prefix}/current/" .. $p .. " %U"
-  $new = "Exec=@{prefix}/current/bin/" .. $p .. " %U"
-  $text = read_file($entry)
-  if contains(split($text, "\n"), $old) then
-    write_atomic($entry, replace_must($text, $old, $new, {count: 1}))
-  elif not contains(split($text, "\n"), $new) then
-    return
+  $refuse = fn($why) = raise("LAYOUT", $p .. " " .. basename($prefix) .. " was changed after it was installed: " .. $why)
+  -- Nothing below may write through a link that leads out of the version.
+  for $rel in ["", "/bin", "/share", "/share/applications"]
+    $dir = $prefix .. $rel
+    if not is_dir($dir) or stat($dir, {follow_symlinks: false}).is_symlink then $refuse("not a directory of its own: " .. $dir) end
   end
-  -- rename, not write_atomic: that would follow the link and replace the program.
-  $tmp = $prefix .. "/bin/." .. $p .. "." .. uuid()
+  if not _program($prefix .. "/" .. $p) then $refuse("no program " .. $p) end
+  $bin = $prefix .. "/bin/" .. $p
+  $linked = exists($bin, {follow_symlinks: false}) and stat($bin, {follow_symlinks: false}).is_symlink and read_link($bin) == "../" .. $p
+  if not $linked and not _program($bin) then $refuse("no launcher bin/" .. $p) end
+  $entry = $prefix .. "/share/applications/" .. $app.desktop_ids[0]
+  if not is_file($entry) or stat($entry, {follow_symlinks: false}).is_symlink then $refuse("no desktop entry " .. basename($entry)) end
+  $old = "@{prefix}/current/" .. $p
+  $new = "@{prefix}/current/bin/" .. $p
+  $text = read_file($entry)
+  $moved = join(map(split($text, "\n"), fn($l) = if $l == "Exec=" .. $old or starts_with($l, "Exec=" .. $old .. " ") then "Exec=" .. $new .. slice($l, len("Exec=" .. $old)) else $l end), "\n")
+  $exec = (ini_parse($moved)["Desktop Entry"] ?? {}).Exec ?? ""
+  if split($exec, " ")[0] != $new then $refuse("its desktop entry does not start bin/" .. $p) end
+  if $moved != $text then write_atomic($entry, $moved) end
+  if not $linked then return end
+  -- rename, not write_atomic: that would follow the link and replace the
+  -- program. Staged outside bin, where a relink would publish a leftover.
+  for $left in glob($prefix .. "/.launcher.*")
+    remove($left)
+  end
+  $tmp = $prefix .. "/.launcher." .. uuid()
   write_new($tmp, mozilla_launcher($p), 0o755)
   rename($tmp, $bin)
 end
@@ -811,7 +830,7 @@ end
 
 -- Ready a version already on disk to become current.
 fn prepare_version($app, $prefix)
-  mozilla_adopt_launcher($app, $prefix)
+  if $app.source == "mozilla" then mozilla_ready($app, $prefix) end
   check_entries($app, $prefix)
 end
 

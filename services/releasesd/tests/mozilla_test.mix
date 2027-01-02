@@ -164,6 +164,57 @@ try
     end
     check(hash_file($was .. "/firefox", "sha256") == $program, "the program itself is untouched")
   end
+  -- A version changed by hand. Options survive; a version whose launcher
+  -- would not run is refused, with the current one untouched.
+  for $case in ["options", "wrapped entry", "no launcher", "launcher not executable", "no program", "linked bin", "linked share", "linked version", "leftover"]
+    $at = $tmp .. "/hand-" .. replace($case, " ", "-")
+    $c = $r.new_context({root: $at, state: $at .. "/state", share: $at .. "/share-data", bin: $at .. "/commands", offline: true})
+    $c.desktop_dirs = [$c.share_dir]
+    $r.install_tarball($c, $app, "161.0", $fixture, {proofs: ["fixture"]})
+    $was = $c.opt_dir .. "/firefox/161.0"
+    $tpl = $was .. "/share/applications/firefox.desktop"
+    if $case != "launcher not executable" then
+      remove($was .. "/bin/firefox")
+      symlink("../firefox", $was .. "/bin/firefox")
+      write_file($tpl, replace_must(read_file($tpl), "/current/bin/firefox %U", "/current/firefox %U", {count: 1}))
+    end
+    $r.install_tarball($c, $app, "162.0", $fixture, {proofs: ["fixture"]})
+    $outside = $at .. "/outside"
+    if $case == "options" then
+      write_file($tpl, replace_must(read_file($tpl), "/current/firefox %U", "/current/firefox --new-window %U", {count: 1}))
+    elif $case == "wrapped entry" then
+      write_file($tpl, replace_must(read_file($tpl), "Exec=", "Exec=/usr/bin/env A=1 ", {count: 1}))
+    elif $case == "no launcher" then
+      remove($was .. "/bin/firefox")
+    elif $case == "launcher not executable" then
+      chmod($was .. "/bin/firefox", 0o644)
+    elif $case == "no program" then
+      remove($was .. "/firefox")
+    elif starts_with($case, "linked ") then
+      $moved = if $case == "linked version" then $was elif $case == "linked bin" then $was .. "/bin" else $was .. "/share" end
+      rename($moved, $outside)
+      symlink($outside, $moved)
+    else
+      write_file($was .. "/.launcher.stopped", "left by a stop")
+    end
+    $entry_before = if is_file($tpl) then read_file($tpl) else nil end
+    if contains(["options", "leftover"], $case) then
+      check($r.rollback($c, $app).version == "161.0", "rollback with " .. $case)
+      $desktop = read_file($c.share_dir .. "/applications/firefox.desktop")
+      $options = if $case == "options" then " --new-window %U" else " %U" end
+      check(contains(split($desktop, "\n"), "Exec=" .. $c.view_opt .. "/firefox/current/bin/firefox" .. $options), "the entry starts the launcher with " .. $case)
+      check(starts_with(read_file($was .. "/bin/firefox"), "#!"), "the launcher is in place with " .. $case)
+      check(len(glob($was .. "/.launcher.*")) == 0 and len(glob($c.bin_dir .. "/*")) == 1, "nothing stray is left or published with " .. $case)
+    else
+      refuses("LAYOUT", fn() = $r.rollback($c, $app))
+      check($r.current_version($c, $app) == "162.0", "the current version stays after: " .. $case)
+      check((if is_file($tpl) then read_file($tpl) else nil end) == $entry_before, "nothing was written for: " .. $case)
+      if $case == "linked bin" or $case == "linked version" then
+        $link = if $case == "linked bin" then $outside .. "/firefox" else $outside .. "/bin/firefox" end
+        check(stat($link, {follow_symlinks: false}).is_symlink, "no launcher was written through the link: " .. $case)
+      end
+    end
+  end
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
