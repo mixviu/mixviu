@@ -19740,8 +19740,7 @@ impl Evaluator {
                 .and_then(|tokens| {
                     crate::parser::Parser::new_speculative(tokens, &line).parse_program()
                 });
-            if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || taken > 1)
-            {
+            if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || taken > 1) {
                 has_unambiguous_shell = true;
                 break;
             }

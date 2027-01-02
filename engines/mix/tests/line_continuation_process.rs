@@ -148,6 +148,15 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
             "echo 'C:\\'\n$x = 'it\\'s' .. \\\n  \"!\" -- note \\\nprint($x)\n",
             "C:\\\nit's!\n",
         ),
+        (
+            "echo 'C:\\'\n$x = 1; $y = 'a\\'b' \\\n.. 'c'\nprint($y)\n",
+            "C:\\\na'bc\n",
+        ),
+        (
+            "echo 'C:\\'\n$x = 1 \\\n  \nprint($x)\necho --a \\\n\necho end\n",
+            "C:\\\n1\n--a\nend\n",
+        ),
+        ("false 'C:\\' || echo a \\\nb\n", "a b\n"),
         ("alias sayit = \"echo --said\"\nsayit \\\nb\n", "--said b\n"),
     ] {
         let file = dir.write("lines.mix", source);

@@ -109,6 +109,9 @@ impl ReplShellHandler {
                     }
                 }
             }
+            // Mix up to a last `\`. An open quote is no such sign: the line may
+            // be a shell's, as `false 'C:\' || echo a` is.
+            Err(e) if e.is_incomplete_input() => Err(MixProbe::Incomplete(e)),
             Err(e) => Err(MixProbe::Error(e)),
         }
     }
@@ -250,11 +253,12 @@ impl ShellHandler for ReplShellHandler {
             return Ok(ShellLineKind::Empty);
         }
 
-        let logical = mix::continuation::splice_explicit_continuations(trimmed)
-            .unwrap_or(std::borrow::Cow::Borrowed(trimmed));
+        // Not from `trimmed`: a `\` may join an empty line.
+        let logical = mix::continuation::splice_explicit_continuations(line)
+            .unwrap_or(std::borrow::Cow::Borrowed(line));
         let expanded = shell::expand_alias(&logical, aliases);
         let work = expanded.trim();
-        let shell_source = shell::shell_text(trimmed, aliases);
+        let shell_source = shell::shell_text(line, aliases);
         let command = exec::strip_shell_comments(&shell_source);
         let shell_work = command.trim();
         if shell_work.is_empty() {

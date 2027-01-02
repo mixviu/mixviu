@@ -397,9 +397,11 @@ pub fn refuse_open_join(source: &str) -> Result<(), String> {
     if !ends_in_join(source) {
         return Ok(());
     }
-    Err("the last line ends in a `\\`, which joins it to a next line, and there is none. \
+    Err(
+        "the last line ends in a `\\`, which joins it to a next line, and there is none. \
          None of it was run."
-        .to_string())
+            .to_string(),
+    )
 }
 
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
