@@ -39,11 +39,22 @@ end
 -- goes first: it takes no keys until its own jobs are done, and every tab has
 -- several. Then come documents that somebody asked for. The rest keeps its order.
 fn front_first($s)
-  if len(keys($s.restore))==0 or len($s.queue)<2 then return $s end
+  if len($s.queue)<2 then return $s end
+  -- A registration probe, reopen and snapshot each need a free slot.
+  -- Finish the visible document first, keeping its requests in FIFO order.
+  $urgent=fn($j)=$j.kind=="reattach" or $j.payload.restart==true
+  $restart=filter($s.queue,$urgent)
+  if len($restart)>0 then
+    $visible=$s.tabs[$s.active]?.document
+    $first=fn($j)=$j.kind=="probe" or $j.payload.document==$visible
+    $restart=concat(filter($restart,$first),filter($restart,fn($j)=not $first($j)))
+    $s.queue=filter($s.queue,fn($j)=not $urgent($j))
+  end
+  if len(keys($s.restore))==0 then $s.queue=concat($restart,$s.queue);return $s end
   $front=$s.launch_focus ?? $s.tabs[$s.active]?.document
   $rank=fn($j)=if $front!=nil and $j.payload.document==$front then 0 elif $j.kind=="open" and $s.restore[$j.payload.document]==nil then 1 else 2 end
   $ranked=map($s.queue,fn($j)={rank:$rank($j),job:$j})
-  $s.queue=[]
+  $s.queue=$restart
   for $n in [0,1,2] $s.queue=concat($s.queue,map(filter($ranked,fn($r)=$r.rank==$n),fn($r)=$r.job)) end
   return $s
 end
@@ -154,6 +165,7 @@ fn reopen_late_text($s,$document)
   return queue_job($s,"open",{document:$key,args:{text:$text,language:"text"},late_text:true})
 end
 fn quit_pending($s)
+  if any($s.tabs,fn($t)=$t.unconfirmed) then return true end
   -- A toggle can commit before the session path and original tabs arrive.
   if $s.light_scope!=nil and not $s.session_loaded and any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="session-load") then return true end
   -- A late key makes the placeholder an ordinary tab, but its close still counts.
@@ -163,6 +175,13 @@ end
 fn begin_exit($s)
   $ced_session=require("session.mix")
   $s=refresh_tabs($s)
+  for $t in $s.tabs
+    if $t.unconfirmed then
+      $s=focus_document($s,$t.document)
+      $s.close_dialog=$t.document;$s.exit_after_save=false
+      return $s
+    end
+  end
   $s.exit_after_save=true
   $s=$ced_session.save_session($ced_session.session_changed($s))
   -- After a late key the tab is an ordinary one while its close is still running.
@@ -222,8 +241,21 @@ end
 fn refresh_tabs($s)
   for $i=0 to len($s.tabs)-1
     $old=$s.tabs[$i];$s.tabs[$i]=viu_document("state",$old.document,{});$t=$s.tabs[$i]
-    if $t.document==$s.placeholder and not $session.pristine($t) then $s.placeholder=nil end
+    -- Keep the session position stable while the service cannot use it.
+    -- Restore normal session writes on the first live refresh.
+    if $t.reattaching then
+      $s.tabs[$i].restart_position=$old.restart_position ?? {caret:$old.selection.head.offset,first_line:max(1,$old.first_line)}
+    elif $t.phase=="live" and $s.reattach_told[$t.document]!=nil then $s.reattach_told=delete($s.reattach_told,$t.document) end
     if $t.phase=="live" and $s.locations[$t.document]!=nil then $s=locate_open($s,$t.document,$s.locations[$t.document]);$s.locations=delete($s.locations,$t.document);$s.tabs[$i]=viu_document("state",$t.document,{}) end
+    -- Guard the draft through the last replay acknowledgement, including
+    -- the interval between the final snapshot page and that acknowledgement.
+    $s.tabs[$i].unconfirmed=$t.detached_copy or ($t.pending>0 and ($t.reattaching or $old.unconfirmed))
+    if $t.document==$s.placeholder and not $session.pristine($t) then
+      -- A first key cannot contain the mail header opener "---\n".
+      -- Avoid making the pane read-only for a classify job during typing.
+      if $t.bytes<4 then $s.classified[$t.document]=true end
+      $s.placeholder=nil
+    end
     $m=$s.mail[$t.document]
     if $m!=nil then
       $s.tabs[$i].path=$m.path
@@ -236,13 +268,15 @@ fn refresh_tabs($s)
       $s.classified[$t.document]=true
       $s=queue_job($s,"classify",{document:$t.document})
     end
-    if any(concat($s.queue,values($s.running)),fn($j)=contains(["classify","mail-seed"],$j.kind) and $j.payload.document==$t.document) then $s.tabs[$i].phase="bootstrapping" end
+    $seeding=any(concat($s.queue,values($s.running)),fn($j)=contains(["classify","mail-seed"],$j.kind) and $j.payload.document==$t.document)
+    if $seeding then $s.tabs[$i].phase="bootstrapping" end
+    $s.tabs[$i].restart_editable=$t.reattaching and not $seeding and $s.reattach_told[$t.document]==nil
     if $t.phase=="live" and $t.path!=nil and $s.diagnostics[$t.path]!=nil and ($old.phase!="live" or $old.resyncs!=$t.resyncs or ($old.dirty and not $t.dirty)) then
       for $source in keys($s.diagnostics[$t.path]) $s=queue_job($s,"diagnostics",{request:$s.diagnostics[$t.path][$source],documents:[$t.document]}) end
     end
   end
   for $t in $s.tabs
-    if $s.edit.epoch!=nil then
+    if $s.edit.epoch!=nil and $t.phase=="live" then
       $selection={buffer:$t.buffer,epoch:$t.epoch,anchor:$t.selection.anchor.offset,head:$t.selection.head.offset}
       if not deep_eq($s.caret_wanted[$t.document],$selection) then
         $s.caret_wanted[$t.document]=$selection;viu_timer($t.document..":caret",200,{kind:"caret",document:$t.document})
@@ -277,7 +311,7 @@ fn pump($s)
   for $t in $s.tabs
     if $t.reattach_needed then $s=$ced_session.request_reattach($s,$t) end
     $effects=viu_document("effects",$t.document,{})
-    for $request in $effects.out $s=queue_job($s,"io",{document:$t.document,request:$request}) end
+    for $request in $effects.out $s=queue_job($s,"io",{document:$t.document,request:$request,restart:$t.reattaching and $request.command=="edit.get"}) end
     if $effects.retry_ms!=nil then viu_timer($t.document..":retry",$effects.retry_ms,{document:$t.document,kind:"retry"}) end
     if $effects.echo!=nil then viu_timer($t.document..":echo",$effects.echo[1],{document:$t.document,kind:"echo",op_id:$effects.echo[0]}) end
     for $outcome in $effects.outcomes
@@ -336,8 +370,15 @@ fn operation($s,$op,$a)
   if $op=="apply" then return pump($s) end
   if $op=="refresh" then $v=viu_document("suspect",$t.document,{})
   elif $op=="close" then
+    if $t.unconfirmed and not ($a.force ?? false) then
+      if not ($a.prompt ?? true) then raise("CONFLICT","Resolve the kept edits before closing") end
+      $s.close_dialog=$t.document
+      return $s
+    end
     if lone_placeholder($s) and $session.pristine(viu_document("state",$t.document,{})) then return $s end
-    return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true}))
+    return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true,local_only:$t.phase=="detached" and $t.unconfirmed and ($a.force ?? false)}))
+  elif $op=="copy-draft" then
+    viu_platform("copy","ced-copy",viu_document("copy-draft",$t.document,{}))
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
     $v=viu_document("command",$t.document,{name:$op,path:$a.path,force:$a.force ?? false})
@@ -364,7 +405,7 @@ fn publish_ced($s)
   $inset=$prefs["ced.editor.padding"] ?? $pane.inset
   $edge_inset=min(127,2*$inset)
   $content_mode=tab_mode($s,$t)
-  $editor={id:"editor",kind:"editor",label:"Editing buffer",initial:"",properties:{native_document:true,font_size:max(3,min(144,(($text_pane.size($prefs))+($s.zoom ?? 0))*($look.text_scale ?? 1))),padding:$edge_inset,padding_bottom:$inset,light:$ced_actions.text_light($s),content_mode:$content_mode,soft_wrap:$s.wrap,line_numbers:$s.line_numbers,whitespace:$s.whitespace,remote_carets:$s.remote_carets,read_only:not $has or $t.phase!="live" or ($mail!=nil and ($mail.sending or ($mail.saving and not $mail.parked)))}}
+  $editor={id:"editor",kind:"editor",label:"Editing buffer",initial:"",properties:{native_document:true,font_size:max(3,min(144,(($text_pane.size($prefs))+($s.zoom ?? 0))*($look.text_scale ?? 1))),padding:$edge_inset,padding_bottom:$inset,light:$ced_actions.text_light($s),content_mode:$content_mode,soft_wrap:$s.wrap,line_numbers:$s.line_numbers,whitespace:$s.whitespace,remote_carets:$s.remote_carets,read_only:not $has or ($t.phase!="live" and not $t.restart_editable) or ($mail!=nil and ($mail.sending or ($mail.saving and not $mail.parked)))}}
   $model={editor:$editor,window_close:$s.window_close,tabs:{id:"tabs",kind:"tabs",label:"Documents",initial:if $has then to_string($s.active) else "none" end,properties:{labels:$labels,choices:$choices}},values:{editor:if $has then {document:$t.document} else "" end,"open-dialog":{open:$s.open_dialog,title:"Open file",body:"Absolute UTF-8 file path",field:$s.path,instance:$s.dialog_instance ?? 0,choices:[{id:"open",label:"Open",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}}}
   $model.on_shortcut="ced.key"
   $preview=if $has and $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end

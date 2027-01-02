@@ -996,6 +996,290 @@ fn saved_state_follows_the_list_row_and_never_goes_back() {
     );
 }
 
+/// A scratch as the service opens it: no path, never saved.
+fn scratch(fake: &mut FakeEditd, args: Value) -> wire::OpenReply {
+    let open = fake.handle("local:ced", "edit.open", &args);
+    assert_eq!(open.rc, 0, "open: {}", open.body);
+    serde_json::from_value(open.body).unwrap()
+}
+
+fn type_x(net: &mut Net) -> Step {
+    let e = LocalEdit {
+        items: vec![(0..0, "x".into())],
+        coalesce: true,
+        caret_after: Selection { anchor: 1, head: 1 },
+    };
+    net.mirror
+        .local_edit(e, Intent::ui(1), &mut net.ids)
+        .unwrap()
+}
+
+#[test]
+fn an_untouched_scratch_is_clean() {
+    let mut net = Net::new("", None, 1, None);
+    net.mirror.note_saved(None, false);
+    assert!(!net.mirror.meta().dirty, "nobody has typed yet");
+    let step = type_x(&mut net);
+    assert!(net.mirror.meta().dirty, "the first key");
+    net.process(step);
+    net.mirror.note_saved(None, false);
+    assert!(net.mirror.meta().dirty, "a late list row keeps the mark");
+
+    let mut net = Net::new("", None, 1, None);
+    net.mirror.note_saved(None, true);
+    assert!(net.mirror.meta().dirty, "recovered contents");
+
+    let mut net = Net::new("seed", None, 1, None);
+    net.mirror.note_saved(None, false);
+    assert!(net.mirror.meta().dirty, "text that it was opened with");
+}
+
+#[test]
+fn before_the_first_snapshot_the_open_reply_says_whether_a_scratch_is_empty() {
+    // Ced sends the list row before the text is there.
+    for (args, dirty) in [(json!({}), false), (json!({"text": "Body"}), true)] {
+        let open = scratch(&mut FakeEditd::new(EPOCH), args);
+        let (mut mirror, _) = Mirror::bootstrap(&open).unwrap();
+        mirror.note_saved(None, false);
+        assert_eq!(mirror.meta().dirty, dirty);
+    }
+}
+
+#[test]
+fn restart_without_typing_leaves_an_untouched_scratch_clean() {
+    let mut net = Net::new("", None, 1, None);
+    let _ = net.mirror.epoch_changed();
+    assert!(!net.mirror.meta().dirty);
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({}));
+    let step = net.mirror.reattach(&open);
+    net.mirror.note_saved(None, false);
+    net.process(step);
+    assert!(!net.mirror.meta().dirty);
+    assert!(net.mirror.detached_copy().is_none());
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+}
+
+#[test]
+fn restart_sends_only_the_missing_suffix() {
+    for (restored, missing) in [("abc", 3), ("aλc", 2), ("aλ!c", 1)] {
+        let mut net = Net::new("abc", Some(DOC), 1, None);
+        for (range, text) in [(1..2, "λ"), (3..3, "!")] {
+            let edit = LocalEdit {
+                items: vec![(range, text.into())],
+                coalesce: false,
+                caret_after: Selection { anchor: 3, head: 3 },
+            };
+            let step = net
+                .mirror
+                .local_edit(edit, Intent::ui(1), &mut net.ids)
+                .unwrap();
+            net.process(step);
+        }
+        let old = net.send_next(true, None).op_id.unwrap();
+        let _ = net.mirror.epoch_changed();
+        let step = type_x(&mut net);
+        net.process(step);
+        net.epoch_change("0000e2e2", Some(restored));
+        assert_eq!(net.mirror.pending(), missing, "{restored}");
+        // A late refusal from the previous buffer must not reject the replay.
+        let no = refused(wire::ErrorCode::NotFound, "epoch_mismatch");
+        let late = net.mirror.on_reply(&old, Err(no));
+        net.process(late);
+        for _ in 0..missing {
+            net.send_next(false, None);
+            net.deliver_all();
+        }
+        assert_eq!(net.server_text(), "xaλ!c");
+        assert_eq!(text_of(net.mirror.text()), net.server_text());
+        assert!(net.mirror.detached_copy().is_none());
+        assert!(net.mirror.is_idle() && net.outbox.is_empty());
+    }
+}
+
+#[test]
+fn restart_during_paging_keeps_both_generations_of_typing() {
+    let mut net = Net::new("", Some(DOC), 1, None);
+    let step = type_x(&mut net);
+    net.process(step);
+    net.send_next(true, None);
+    let _ = net.mirror.epoch_changed();
+    let open = scratch(&mut FakeEditd::new("0000e2e2"), json!({}));
+    let page = net.mirror.reattach(&open);
+    let step = type_x(&mut net);
+    net.process(step);
+    let no = refused(wire::ErrorCode::NotFound, "epoch_mismatch");
+    let step = net
+        .mirror
+        .on_reply(page.out[0].op_id.as_ref().unwrap(), Err(no));
+    net.process(step);
+    assert!(net.mirror.reattaching());
+    let step = type_x(&mut net);
+    net.process(step);
+    net.epoch_change("0000e3e3", Some(""));
+    assert_eq!(net.mirror.pending(), 3);
+    for _ in 0..3 {
+        net.send_next(false, None);
+        net.deliver_all();
+    }
+    assert_eq!(net.server_text(), "xxx");
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+}
+
+#[test]
+fn restart_page_failure_offers_the_typed_view() {
+    let mut net = Net::new("", None, 1, None);
+    let open = scratch(&mut FakeEditd::new("0000e2e2"), json!({}));
+    let page = net.mirror.reattach(&open);
+    let step = type_x(&mut net);
+    net.process(step);
+    let step = net
+        .mirror
+        .on_reply(page.out[0].op_id.as_ref().unwrap(), Ok(json!({})));
+    net.process(step);
+    assert!(!net.mirror.reattaching());
+    assert_eq!(net.mirror.detached_copy().unwrap().text, "x");
+    assert!(matches!(
+        net.notices.last(),
+        Some(Notice::DetachedCopy { bytes: 1 })
+    ));
+}
+
+#[test]
+fn restart_orders_history_with_typing_and_refuses_it_on_a_difference() {
+    for restored in ["", "other"] {
+        let mut net = Net::new("", Some(DOC), 1, None);
+        let _ = net.mirror.epoch_changed();
+        let step = type_x(&mut net);
+        net.process(step);
+        let undo = ServerOp::Undo { lane: LaneArg::Own };
+        let _ = net.mirror.server_op(undo, Intent::ui(1), &mut net.ids);
+        net.fake = FakeEditd::new("0000e2e2");
+        let open = scratch(&mut net.fake, json!({"text":restored}));
+        let page = net.mirror.reattach(&open);
+        let redo = ServerOp::Redo { lane: LaneArg::Own };
+        let _ = net.mirror.server_op(redo, Intent::ui(1), &mut net.ids);
+        net.process(page);
+        if restored.is_empty() {
+            assert!(net.mirror.take_outcomes().is_empty());
+            for command in ["edit.insert", "edit.undo", "edit.redo"] {
+                assert_eq!(net.send_next(false, None).command, command);
+                net.deliver_all();
+            }
+        } else {
+            assert_eq!(net.mirror.take_outcomes().len(), 2);
+            assert_eq!(net.mirror.detached_copy().unwrap().text, "x");
+        }
+        assert!(net.outbox.is_empty() && net.mirror.is_idle());
+    }
+}
+
+#[test]
+fn restart_mail_seed_already_contains_the_typing() {
+    let mut net = Net::new("body", Some(DOC), 1, None);
+    let _ = net.mirror.epoch_changed();
+    let step = type_x(&mut net);
+    net.process(step);
+    net.epoch_change("0000e2e2", Some("xbody"));
+    assert!(net.mirror.detached_copy().is_none());
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+    assert_eq!(net.server_text(), "xbody");
+}
+
+#[test]
+fn restart_mail_seed_leaves_later_typing_queued() {
+    let mut net = Net::new("body", Some(DOC), 1, None);
+    let _ = net.mirror.epoch_changed();
+    let step = type_x(&mut net);
+    net.process(step);
+    let seed = net.mirror.reattach_seed().unwrap();
+    assert_eq!(seed, "xbody");
+    let step = type_x(&mut net);
+    net.process(step);
+    net.epoch_change("0000e2e2", Some(&seed));
+    assert_eq!(net.mirror.pending(), 1);
+    net.send_next(false, None);
+    net.deliver_all();
+    assert_eq!(net.server_text(), "xxbody");
+    assert!(net.mirror.detached_copy().is_none());
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+}
+
+#[test]
+fn reattach_keeps_the_latest_view_when_the_service_text_changed() {
+    let mut net = Net::new("", None, 1, None);
+    let _ = net.mirror.epoch_changed();
+    let first = type_x(&mut net);
+    net.process(first);
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({"text":"theirs"}));
+    let snapshot = net.mirror.reattach(&open);
+    let second = type_x(&mut net);
+    net.process(second);
+    assert!(net.outbox.is_empty());
+    net.process(snapshot);
+    assert_eq!(text_of(net.mirror.text()), "theirs");
+    assert_eq!(net.mirror.detached_copy().unwrap().text, "xx");
+    assert!(matches!(
+        net.notices.last(),
+        Some(Notice::DetachedCopy { bytes: 2 })
+    ));
+    assert!(net.mirror.is_idle());
+    assert!(net.outbox.is_empty());
+}
+
+#[test]
+fn a_replayed_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
+    let mut net = Net::new("", None, 1, None);
+    let step = type_x(&mut net);
+    net.process(step);
+    // The service goes away before the edit reaches it, and has no recovery file.
+    let _ = net.mirror.epoch_changed();
+    net.outbox.clear();
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({}));
+    // No list row here: Ced asks for none when it opens with an empty document.
+    let step = net.mirror.reattach(&open);
+    assert!(net.mirror.meta().dirty, "the draft is still in the view");
+    net.process(step);
+    assert!(net.mirror.detached_copy().is_none());
+    assert_eq!(net.mirror.pending(), 1);
+    assert!(net.mirror.meta().dirty, "the draft is being sent");
+}
+
+#[test]
+fn refused_text_keeps_the_mark_of_an_empty_scratch_until_it_is_dismissed() {
+    let mut net = Net::new("", None, 1, None);
+    let step = type_x(&mut net);
+    net.process(step);
+    let op = net.outbox.remove(0).op_id.unwrap();
+    let no = refused(wire::ErrorCode::ResourceLimit, "budget");
+    let step = net.mirror.on_reply(&op, Err(no));
+    net.process(step);
+    assert!(net.mirror.text().is_empty());
+    assert!(net.mirror.meta().dirty, "only the conflict has the text");
+    let rev = net.mirror.conflicts()[0].rev;
+    assert!(net.mirror.dismiss_conflict(rev));
+    assert!(!net.mirror.meta().dirty, "it is given up");
+}
+
+#[test]
+fn dismissing_a_conflict_does_not_hide_typing_that_never_arrived() {
+    let mut net = Net::new("hello world\n", Some(DOC), 1, None);
+    let op = typed(&mut net).op_id.unwrap();
+    let no = refused(wire::ErrorCode::ResourceLimit, "budget");
+    let step = net.mirror.on_reply(&op, Err(no));
+    net.process(step);
+    let _ = typed(&mut net);
+    // The service goes away. The unconfirmed text stays pending.
+    let _ = net.mirror.epoch_changed();
+    assert_eq!(net.mirror.pending(), 1);
+    assert!(net.mirror.meta().dirty);
+    let rev = net.mirror.conflicts()[0].rev;
+    assert!(net.mirror.dismiss_conflict(rev));
+    assert!(net.mirror.meta().dirty, "the typing is in the view only");
+}
+
 #[test]
 fn cursor_events_from_another_session_are_ignored() {
     let mut net = Net::new("hello world\n", Some(DOC), 1, None);

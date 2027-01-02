@@ -47,7 +47,8 @@ fn open_recovery($a)
   end
   if $a.mail!=nil then
     if $a.existing_document!=nil then
-      send "edit" "edit.open" body={text:$ced_mail.document_text($a.existing_document,8388608),language:"markdown",origin:"human:ced"} timeout=30
+      $seed=viu_document("reattach-seed",$a.existing_document,{})
+      send "edit" "edit.open" body={text:$seed.text,language:"markdown",origin:"human:ced"} timeout=30
       if $rc!=0 then return {refused:json_encode($reply ?? $result)} end
       return $reply
     end
@@ -159,6 +160,7 @@ on job.run
     end
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
+    if $a.local_only then reply(0,"{}");return end
     if $a.placeholder then
       $t=viu_document("state",$a.document,{})
       if $t.buffer!=$a.buffer or not $ced_session.pristine($t) then reply(10,"{}");return end
