@@ -357,25 +357,8 @@ impl Parser {
         opening_line: usize,
         body: &[Stmt],
     ) -> MixResult<()> {
-        if self.is_at_end() {
-            // A final standalone if statement always ends in its own `end`.
-            let hint = if matches!(
-                body.last().map(|stmt| &stmt.kind),
-                Some(StmtKind::If { .. })
-            ) {
-                " (the last `end` closed the `if`)"
-            } else {
-                ""
-            };
-            let keyword = construct.trim_end_matches(" each");
-            return Err(MixError::IncompleteInput {
-                msg: format!("missing `end` for `{keyword}` opened on line {opening_line}{hint}"),
-                span: self.peek_span(),
-            });
-        }
-        if self.check(&Token::End) {
-            self.advance();
-            return Ok(());
+        if self.is_at_end() || self.check(&Token::End) {
+            return self.expect_end(construct.trim_end_matches(" each"), opening_line, body);
         }
         if self.check(legacy) {
             let line = self.current_line();
@@ -437,6 +420,25 @@ impl Parser {
     const PIPE_HINT: &str = " — a shell pipe follows a statement on the same line. \
                             To capture a shell pipeline, use `run_rc(\"ls | head -n 2\").stdout`; \
                             for Mix values use function calls (see: mix man from-bash)";
+
+    fn expect_end(&mut self, keyword: &str, opening_line: usize, body: &[Stmt]) -> MixResult<()> {
+        if !self.is_at_end() {
+            return self.expect(&Token::End);
+        }
+        // A final standalone if statement always ends in its own `end`.
+        let hint = if matches!(
+            body.last().map(|stmt| &stmt.kind),
+            Some(StmtKind::If { .. })
+        ) {
+            " (the last `end` closed the `if`)"
+        } else {
+            ""
+        };
+        Err(MixError::IncompleteInput {
+            msg: format!("missing `end` for `{keyword}` opened on line {opening_line}{hint}"),
+            span: self.peek_span(),
+        })
+    }
 
     fn expect(&mut self, expected: &Token) -> MixResult<()> {
         self.expect_with_hint(expected, "")
@@ -1146,6 +1148,7 @@ impl Parser {
     fn parse_if_parts(
         &mut self,
     ) -> MixResult<(Expr, Vec<Stmt>, Vec<(Expr, Vec<Stmt>)>, Option<Vec<Stmt>>)> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'if'
         let condition = self.parse_expression()?;
         self.expect(&Token::Then)?;
@@ -1185,7 +1188,7 @@ impl Parser {
             }
         }
 
-        self.expect(&Token::End)?;
+        self.expect_end("if", opening_line, &[])?;
         Ok((condition, then_body, else_ifs, else_body))
     }
 
@@ -1373,9 +1376,11 @@ impl Parser {
     }
 
     fn parse_function_def(&mut self) -> MixResult<StmtKind> {
+        let opener = self.pos;
         self.advance(); // skip 'function'
         let name = self.expect_identifier()?;
-        let (params, body) = self.parse_function_tail(/*expression_position=*/ false)?;
+        let (params, body) =
+            self.parse_function_tail(opener, /*expression_position=*/ false)?;
         Ok(StmtKind::FunctionDef { name, params, body })
     }
 
@@ -1390,6 +1395,7 @@ impl Parser {
     /// `$f = function($x) = $x * 2`).
     fn parse_function_tail(
         &mut self,
+        opener: usize,
         expression_position: bool,
     ) -> MixResult<(Vec<Param>, FunctionBody)> {
         self.expect(&Token::LParen)?;
@@ -1423,7 +1429,8 @@ impl Parser {
 
         self.skip_statement_separators();
         let body = self.parse_block(&[Token::End])?;
-        self.expect(&Token::End)?;
+        let keyword = self.bus_segment_at(opener).unwrap_or_else(|| "fn".into());
+        self.expect_end(&keyword, self.tokens[opener].line, &body)?;
         if !expression_position {
             self.expect_end_of_statement()?;
         }
@@ -1452,6 +1459,7 @@ impl Parser {
     }
 
     fn parse_select(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'select'
         let value = self.parse_expression()?;
         self.skip_statement_separators();
@@ -1475,7 +1483,7 @@ impl Parser {
             self.skip_statement_separators();
         }
 
-        self.expect(&Token::End)?;
+        self.expect_end("select", opening_line, &[])?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::Select {
@@ -1595,7 +1603,7 @@ impl Parser {
             });
         }
 
-        self.expect(&Token::End)?;
+        self.expect_end("try", opening_line, &[])?;
         self.expect_end_of_statement()?;
 
         Ok(StmtKind::TryCatch {
@@ -1688,11 +1696,12 @@ impl Parser {
 
     /// `provide MAP`, a newline, a body, `end`.
     fn parse_provide(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'provide'
         let fakes = self.parse_expression()?;
         self.expect_end_of_statement()?;
         let body = self.parse_block(&[Token::End])?;
-        self.expect(&Token::End)?;
+        self.expect_end("provide", opening_line, &body)?;
         self.expect_end_of_statement()?;
         Ok(StmtKind::Provide { fakes, body })
     }
@@ -2077,6 +2086,7 @@ impl Parser {
 
     /// Parse: `address "target" ... end`
     fn parse_address(&mut self) -> MixResult<StmtKind> {
+        let opening_line = self.current_line();
         self.advance(); // skip 'address'
         let target_origin_start = self.literal_origins.len();
         let target = self.parse_send_target()?;
@@ -2136,7 +2146,7 @@ impl Parser {
             ));
             self.expect_end_of_statement()?;
         }
-        self.expect(&Token::End)?;
+        self.expect_end("address", opening_line, &body)?;
         self.expect_end_of_statement()?;
         Ok(StmtKind::Address { target, body })
     }
@@ -2731,9 +2741,10 @@ impl Parser {
                 // `function name(...)` is dispatched earlier (parser.rs:206)
                 // and never reaches expression parsing; reaching here means
                 // the next token after `function` is `(` (no identifier).
+                let opener = self.pos;
                 self.advance(); // skip 'function'
                 let (params, body) =
-                    self.parse_function_tail(/*expression_position=*/ true)?;
+                    self.parse_function_tail(opener, /*expression_position=*/ true)?;
                 Expr::FunctionLiteral {
                     params,
                     body: Box::new(body),

@@ -483,11 +483,15 @@ impl SessionLockHandler for Dispatch {
         // now, not at the policy's next pass.
         // A grab that holds the keyboard away from every client (the window
         // menu) names the surface it goes back to.
-        self.session_lock.prior_focus = self.seat.seat.get_keyboard().and_then(|keyboard| {
+        let prior = self.seat.seat.get_keyboard().and_then(|keyboard| {
             keyboard
                 .current_focus()
                 .or_else(|| keyboard.grab_start_data()?.focus)
         });
+        // Order the snapshot with Dormant and Destroyed in the registry drain.
+        let handle = prior.as_ref().map(SurfaceHandle::resolve);
+        self.push_surface_event(SurfaceEvent::LockFocus(handle));
+        self.session_lock.prior_focus = prior;
         self.session_lock.before_entry = true;
         self.session_lock.retarget_owed = false;
         self.suspend_input_methods(true);

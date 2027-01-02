@@ -10,9 +10,10 @@ $key="ced.editor.light"
 fn check($ok,$message)
   if not $ok then raise("LIGHT_ORDER",$message) end
 end
-fn delivery($s,$revision,$value)
-  return $light.accepted($s,{confirmed:true,lost:false,binding:{instance:"example",profile:"default"},incarnation:"test",revision:$revision,values:{"ced.editor.light":$value,"state.imported.ced_light":{state:"completed"}}})
+fn snapshot($revision,$value)
+  return {confirmed:true,lost:false,binding:{instance:"example",profile:"default"},incarnation:"test",revision:$revision,values:{"ced.editor.light":$value,"state.imported.ced_light":{state:"completed"}}}
 end
+fn delivery($s,$revision,$value) = $light.accepted($s,snapshot($revision,$value))
 fn receipt($job,$revision)
   return {rc:0,body:{status:"changed",receipt:{operation_id:$job.payload.request.operation_id,incarnation:"test",revision:$revision,outcome:"changed"}}}
 end
@@ -69,14 +70,35 @@ mkdir($dir)
 try
   $source=read_file(path_join($app,"session.mix"))
   $source=replace_must($source,"viu_atomic_replace(","test_replace(")
-  write_file(path_join($dir,"session.mix"),$source.."\nfn test_replace($path,$body,$limit) = write_file($path,$body)\n")
+  $stub="\nfn test_replace($path,$body,$limit)\n  write_file($path..'.tries',read_file($path..'.tries')..'x')\n  if read_file($path..'.refuse')=='1' then write_file($path..'.refuse','0');raise('REFUSED','no room') end\n  write_file($path,$body)\nend\n"
+  write_file(path_join($dir,"session.mix"),$source..$stub)
   $source=read_file(path_join($app,"core.mix"))
   $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')
   $source=replace_must($source,'require("bus.mix")','{check_calls:fn($s)=$s}')
   $source=replace_must($source,'require("mail.mix")','require('..json_encode(path_join($app,"mail.mix"))..')')
+  $log=path_join($dir,"log")
+  write_file($log,"")
+  $source=replace($source,"eprint(","test_log(").."\nfn test_log($line) = append_file("..json_encode($log)..",$line..'!')\n"
   write_file(path_join($dir,"core.mix"),$source)
   $owner=require(path_join($dir,"core.mix"))
   $file=path_join($dir,"session.json")
+  write_file($file..".tries","");write_file($file..".refuse","0")
+  -- Exercise the whole handler, including its final session check.
+  $intent=before(after(read_file(path_join($app,"app.mix")),"on ced.intent\n"),"\nend\n")
+  write_file(path_join($dir,"intent.mix"),'fn ignored($s) = nil
+fn answered($rc,$body) = nil
+fn intent($state,$event)
+  $ced_core=require("core.mix")
+  $ced_session=require("session.mix")
+'..replace(replace($intent,"$ced_core.publish_ced(","ignored("),"reply(","answered(").."
+  return $state
+end")
+  $handler=require(path_join($dir,"intent.mix"))
+  write_file($file..".refuse","1")
+  $s=$handler.intent(merge($start,{session_path:$file,session_dirty:true}),{args:{id:"editor",action:"edit"}})
+  check(read_file($file..".tries")=="x" and $s.session_error!=nil,"one editor intent tries once")
+  $s=$handler.intent($s,{args:{id:"editor",action:"edit"}})
+  check(read_file($file..".tries")=="xx" and $s.session_error==nil,"the next intent retries")
   for $restoring in [false,true]
     $s=press($start)
     $s.session_path=$file
@@ -93,10 +115,61 @@ try
     check($s.window_close and deep_eq(json_parse(read_file($file)),merge($original,{text_light:true})),"quit exports only the committed choice before any delta")
   end
 
+  -- The write fails once. With the tabs changed, and with them back as they
+  -- were, the first Close says so and stays, and the second one closes.
+  for $recent in [["two"],$start.recent]
+    $s=merge($start,{session_path:$file,session_dirty:true,recent:$recent})
+    write_file($file..".tries","");write_file($file..".refuse","1")
+    $s=$owner.pump($owner.begin_exit($s))
+    check(read_file($file..".tries")=="x" and not ($s.window_close ?? false) and contains($s.session_error ?? "","no room") and $s.session_dirty,"one Close tries once and keeps the reason")
+    $s=$owner.pump($owner.begin_exit($s))
+    check(read_file($file..".tries")=="xx" and $s.window_close and $s.session_error==nil,"the next Close saves and closes")
+    write_file($file..".refuse","1")
+    $s=$owner.pump($owner.begin_exit(merge($start,{session_path:$file,session_dirty:true,recent:$recent})))
+    $s=$owner.pump($s)
+    check($s.window_close and not $s.exit_dialog and $s.session_error==nil and not $s.session_dirty,"the next event saves and completes the pending close")
+  end
+
+  -- A Bus refusal must not leave a close armed. A confirmed close makes
+  -- exactly one further attempt, even if a publish is still outstanding.
+  $initial=merge($start,{session_path:$file,session_dirty:true,recent:["new"]})
+  for $bus in [false,true]
+    write_file($file,"last good");write_file($file..".tries","");write_file($file..".refuse","1")
+    $s=$owner.pump($owner.begin_exit($initial,$bus))
+    check($s.exit_dialog==not $bus and not $s.window_close,"only a person gets a dialog")
+    $retry=$owner.pump($owner.begin_exit($s,$bus,true))
+    check($retry.window_close and not $retry.exit_dialog and $retry.session_error==nil and read_file($log)=="","successful retry closes normally")
+    write_file($file,"last good");write_file($file..".tries","");write_file($file..".refuse","1")
+    $s.running.publish={kind:"action-publish",payload:{}}
+    $retry=$owner.pump($owner.begin_exit($s,$bus,true))
+    check(not $retry.window_close,"wait for the publication")
+    $retry.running={}
+    $retry=$owner.pump($retry)
+    check($retry.window_close and read_file($file)=="last good" and read_file($file..".tries")=="x","one failed retry leaves the old file intact")
+    check(contains(read_file($log),"no room") and len(split(read_file($log),"!"))==2,"log the failure once")
+    write_file($log,"")
+  end
+  -- The last document gets its saved place in the pump that also writes the
+  -- session and closes: the file must hold that place, not the one before it.
+  $place=path_join($dir,"place.json")
+  write_file($place,json_encode({caret:0,first_line:1}))
+  write_file(path_join($dir,"placed-core.mix"),replace($source,"viu_document(","fake_document(").."\nfn fake_document($op,$document,$args)
+  if $op=='effects' then return {out:[],outcomes:[]} end
+  if $op=='restore-view' then write_file("..json_encode($place)..",json_encode($args)) end
+  $at=json_parse(read_file("..json_encode($place).."))
+  return {document:$document,path:'/tmp/one.txt',phase:'live',idle:true,dirty:false,language:'text',rev:1,view_gen:1,pending:0,inflight:false,resyncs:0,conflicts:0,selection:{anchor:{offset:$at.caret},head:{offset:$at.caret}},first_line:$at.first_line}
+end\n")
+  $placed=require(path_join($dir,"placed-core.mix"))
+  write_file($file..".refuse","0")
+  $s=merge($start,{session_path:$file,tabs:[{document:"1",phase:"bootstrapping"}],restore:{"1":{caret:9,first_line:4}},classified:{"1":true},edit:{},locations:{},diagnostics:{},previews:{},lex_requested:{},outcomes:{},save_prompts:{}})
+  $s=$placed.pump($placed.begin_exit($s))
+  $row=json_parse(read_file($file)).tabs[0]
+  check($s.window_close and $row.caret==9 and $row.first_line==4,"a close during the restore keeps the saved place")
   -- Bus callers wait for their own write, even when the second is deferred.
   $source=read_file(path_join($app,"light.mix"))
   $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')
-  write_file(path_join($dir,"light.mix"),$source)
+  $source=replace_must($source,"viu_atomic_replace(","test_replace(")
+  write_file(path_join($dir,"light.mix"),$source..$stub)
   write_file(path_join($dir,"bus.mix"),'fn finish_call($s,$token,$rc,$body)
     $s.answers[$token]=$rc
     $s.waits=delete($s.waits,$token)
@@ -111,6 +184,15 @@ try
   $job=$s.queue[0];$s.queue=[]
   $s=$calls.completed($s,$job,receipt($job,"3"))
   check(deep_eq($s.answers,{first:0,second:0}),"both Bus callers succeed")
+
+  -- A cache that cannot be written is for ced.specimen, not for the status line.
+  $look=path_join($dir,"look")
+  write_file($look..".tries","");write_file($look..".refuse","1")
+  $s=merge($start,{light_cache:$look,cache_binding:snapshot("2",true).binding,cached_light:false,status:"Saved",status_failure:"kept"})
+  $s=$calls.accepted($s,snapshot("2",true))
+  check(contains($s.light_cache_error ?? "","no room") and $s.status=="Saved" and $s.status_failure=="kept","a refused cache leaves the line alone")
+  $s=$calls.accepted($s,snapshot("3",true))
+  check($s.light_cache_error==nil and read_file($look)=="true" and $s.status=="Saved" and $s.status_failure=="kept","the next delivery writes it and clears the error")
 finally
   run_argv_must(["rm","-r","--",$dir])
 end

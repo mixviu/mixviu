@@ -77,6 +77,11 @@ fn mail_pump($s)
   $ced_core=require("core.mix")
   for $tab in $s.tabs
     $key=$tab.document;$m=$s.mail[$key]
+    if $m!=nil and $m.parked and $m.save.close_after and $tab.detached_copy then
+      -- The body we would write is now the service's older copy.
+      $s=mail_completed($s,{kind:"mail-save",payload:merge($m.save,{document:$key})},{rc:10,body:{error_code:"CONFLICT",message:$ced_core.close_reason($tab)}})
+      continue
+    end
     if $m!=nil and $m.parked and $tab.idle and $tab.phase=="live" then
       $s.mail[$key].parked=false
       $s=$ced_core.queue_job($s,"mail-save",{document:$key,headers:$m.headers,expected:$m.disk,original_path:$m.path,path:$m.save.path,send:$m.save.send,action:$m.save.action,call:$m.save.call,close_after:$m.save.close_after})
@@ -114,13 +119,19 @@ fn mail_completed($s,$job,$reply)
           if $s.status_failure=="conflict" then $s.status="";$s.status_failure=nil end
           $s.mail_conflict_document=nil
         end
+        if $reply.rc==0 and $job.payload.close_after then
+          $tab=viu_document("state",$key,{})
+          $tab.path=$m.path
+          $why=$ced_core.close_reason($tab)
+          if $why!=nil then $reply.rc=10;$body={error_code:"CONFLICT",message:$why} end
+        end
         $m.notice=if $reply.rc==0 then $body.message ?? "Saved" else $body.message end
         if $job.payload.call!=nil and $reply.rc==0 and $job.payload.close_after then
           $s.waits[$job.payload.call]=merge($s.waits[$job.payload.call],{kind:"close",tab:to_number($key),action:$job.payload.action})
         elif $job.payload.call!=nil then
           $s=$ced_bus.finish_call($s,$job.payload.call,$reply.rc,if $reply.rc==0 then {id:$job.payload.action,ok:true,result:{message:$m.notice}} else $body end)
         end
-        if $reply.rc==0 and $job.payload.close_after then $s=$ced_core.queue_job($s,"close",{document:$key,buffer:viu_document("state",$key,{}).buffer,force:true}) end
+        if $reply.rc==0 and $job.payload.close_after then $s=$ced_core.queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:true}) end
       end
       $s.mail[$key]=$m
     end

@@ -746,6 +746,14 @@ impl Orchestrator {
                 continue;
             };
             for w in world.inner.state.elements() {
+                // A null-buffer unmap leaves the window in Space. Its next
+                // commit needs the initial configure. Sending it now, while
+                // activating the successor, would leave the remap waiting.
+                if w.toplevel()
+                    .is_some_and(|top| !top.is_initial_configure_sent())
+                {
+                    continue;
+                }
                 // `Window::set_activated` already writes `_NET_WM_STATE_FOCUSED` for an
                 // X11 window (immediately — nothing to send afterwards), so only the xdg
                 // half needs the configure.

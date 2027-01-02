@@ -96,7 +96,8 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
         let f = &s.f;
         let file = s.upload(f.alice, "file.txt", b"file").await;
         let gate = s.stand.gate.lock().await;
-        s.stand.state.lock().unwrap().block_pin = Some(s.owner(f.bob));
+        let bob = s.owner(f.bob);
+        s.stand.state.lock().unwrap().block_pin = Some(bob.clone());
         let race = async {
             while s.stand.state.lock().unwrap().block_pin.is_some() {
                 tokio::task::yield_now().await;
@@ -144,6 +145,14 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
             assert!(f.copies(f.alice).is_empty());
         }
         assert!(f.copies(f.bob).is_empty());
+        // A refused line lets its hold run out: 20 seconds of calls and 60 for a late one.
+        s.files.testing.pass(Duration::from_secs(85));
+        s.files.tidy().await;
+        // maild never changes a key. It keeps the pins of one that it does not
+        // know as removed.
+        if change != "recipient key" {
+            assert!(s.stand.pins(&bob).is_empty(), "{change}: a pin is left");
+        }
     }
 }
 
@@ -458,6 +467,44 @@ async fn a_wrong_accounts_database_costs_nobody_a_file() {
     assert!(s.needed(f.bob).is_empty());
 }
 
+#[tokio::test]
+async fn a_retry_leaves_the_first_pin_held_until_its_call_expires() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let bob = s.owner(f.bob);
+    let file = s.upload(f.alice, "a", b"same").await;
+    s.upload(f.bob, "b", b"same").await;
+    let hash = &file["blob"].as_str().unwrap()[3..];
+
+    // Both lane checks and the sender's pin succeed. Bob's pin gets no answer.
+    let args = with_files(BOB, "", &[&file, &file]);
+    s.stand.state.lock().unwrap().calls_left = Some(3);
+    assert_eq!(f.send(f.alice, args.clone()).await["state"], "failed");
+    s.stand.state.lock().unwrap().down = false;
+    // A hold of the retry would last 30 seconds longer than the first one.
+    s.files.testing.pass(Duration::from_secs(30));
+    let line = f.send(f.alice, args).await;
+    assert_eq!(line["state"], "delivered");
+    s.files.tidy().await;
+    s.assert_pins(f.bob, &[&file]);
+
+    remove_account(&f.db.conn, f.bob);
+    s.files.tidy().await;
+    assert!(s.needed(f.bob).is_empty());
+    assert_eq!(s.stand.pins(&bob), [hash]);
+    s.assert_pins(f.alice, &[&file]);
+
+    // One distinct hash allows two 10-second calls and 60 seconds for a late call:
+    // 80 seconds from the first send, of which 30 have passed.
+    s.files.testing.pass(Duration::from_secs(40));
+    s.files.tidy().await;
+    assert_eq!(s.stand.pins(&bob), [hash]);
+    s.files.testing.pass(Duration::from_secs(20));
+    s.files.tidy().await;
+    assert!(s.stand.pins(&bob).is_empty());
+    s.assert_pins(f.alice, &[&file]);
+}
+
 /// xorshift64*, so that a printed seed repeats a run.
 struct Random(u64);
 
@@ -523,6 +570,7 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         };
         let stop = (random.below(2) == 0).then(|| *random.of(stops).unwrap());
         s.files.testing.stop_at(stop);
+        let mut cut = false;
         if random.below(10) == 0 {
             s.stand.state.lock().unwrap().calls_left = Some(random.below(8));
         }
@@ -574,6 +622,8 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
                 seen[2] += usize::from(!theirs);
                 if theirs && random.below(2) == 0 {
                     let mut state = s.stand.state.lock().unwrap();
+                    // The retry gets an answer. The call before it may still run.
+                    cut |= state.down;
                     (state.down, state.calls_left) = (false, None);
                     drop(state);
                     s.files.testing.stop_at(None);
@@ -604,11 +654,11 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         for point in s.files.testing.stopped.lock().unwrap().drain(..) {
             *reached.entry(point).or_insert(0) += 1;
         }
-        let cut = {
+        {
             let mut state = s.stand.state.lock().unwrap();
             state.calls_left = None;
-            std::mem::replace(&mut state.down, false)
-        };
+            cut |= std::mem::replace(&mut state.down, false);
+        }
         if stop.is_some() || cut {
             seen[6] += 1;
             s.restart();

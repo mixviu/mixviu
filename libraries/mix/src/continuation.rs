@@ -20,10 +20,30 @@ pub(crate) struct ContinuationSite {
     pub(crate) newline_chars: usize,
 }
 
-pub(crate) struct SplicedContinuations<'a> {
-    pub(crate) source: Cow<'a, str>,
+pub struct SplicedContinuations<'a> {
+    pub source: Cow<'a, str>,
+    sites: Vec<ContinuationSite>,
     /// One-based logical line numbers containing at least one splice.
     pub(crate) continued_lines: Vec<usize>,
+}
+
+impl SplicedContinuations<'_> {
+    /// Restore physical lines after lexing the trimmed logical input. Leave
+    /// offsets alone: the parser still slices the joined text (a splice may
+    /// even be inside a word).
+    pub fn restore_lines(&self, tokens: &mut [crate::token::SpannedToken]) {
+        let prefix = &self.source[..self.source.len() - self.source.trim_start().len()];
+        let mut skipped = prefix.chars().count();
+        let mut lines = prefix.matches('\n').count();
+        let mut sites = self.sites.iter().peekable();
+        for token in tokens {
+            while let Some(site) = sites.next_if(|s| s.backslash <= token.offset + skipped) {
+                skipped += 1 + site.newline_chars;
+                lines += 1;
+            }
+            token.line += lines;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -223,11 +243,12 @@ pub(crate) fn continuation_sites(source: &str) -> MixResult<Vec<ContinuationSite
 ///
 /// The returned source is the logical input that must be classified and, for
 /// shell dispatch, executed. No allocation occurs when no continuation exists.
-pub(crate) fn splice_with_metadata(source: &str) -> MixResult<SplicedContinuations<'_>> {
+pub fn splice_with_metadata(source: &str) -> MixResult<SplicedContinuations<'_>> {
     let sites = continuation_sites(source)?;
     if sites.is_empty() {
         return Ok(SplicedContinuations {
             source: Cow::Borrowed(source),
+            sites,
             continued_lines: Vec::new(),
         });
     }
@@ -257,6 +278,7 @@ pub(crate) fn splice_with_metadata(source: &str) -> MixResult<SplicedContinuatio
     }
     Ok(SplicedContinuations {
         source: Cow::Owned(out),
+        sites,
         continued_lines,
     })
 }
