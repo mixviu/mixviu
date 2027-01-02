@@ -26,6 +26,11 @@ pub(super) struct Property {
 }
 
 impl Property {
+    pub fn uri_link(&self) -> bool {
+        self.parameter("VALUE")
+            .is_none_or(|value| value.eq_ignore_ascii_case("URI"))
+    }
+
     pub fn parameter(&self, name: &str) -> Option<&str> {
         self.parameters()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -250,6 +255,10 @@ impl<'a> Document<'a> {
         spans: &mut Vec<Splice>,
     ) {
         for (name, lines) in edits {
+            if matches!(*name, "CONTACT" | "LINK" | "RELATED-TO") {
+                Self::patch_list(component, name, lines, spans);
+                continue;
+            }
             let mut properties = component.properties.iter().filter(|p| p.name == *name);
             if let Some(first) = properties.next() {
                 spans.push((first.span.clone(), lines.clone()));
@@ -257,6 +266,42 @@ impl<'a> Document<'a> {
             } else if !lines.is_empty() {
                 Self::append_lines(component, lines.clone(), spans);
             }
+        }
+    }
+
+    fn patch_list(component: &Component, name: &str, lines: &[String], spans: &mut Vec<Splice>) {
+        let listed = |value: &str| {
+            if name == "LINK" {
+                value.to_owned()
+            } else {
+                super::unescape_text(value)
+            }
+        };
+        let mut wanted = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (index, line) in lines.iter().enumerate().rev() {
+            if let Some((_, value)) = line.split_once(':') {
+                wanted.entry(listed(value)).or_default().push(index);
+            }
+        }
+        let mut added = vec![true; lines.len()];
+        for property in component.properties.iter().filter(|p| p.name == name) {
+            if name == "LINK" && !property.uri_link() {
+                continue;
+            }
+            if let Some(index) = wanted.get_mut(&listed(&property.value)).and_then(Vec::pop) {
+                added[index] = false;
+            } else {
+                spans.push((property.span.clone(), Vec::new()));
+            }
+        }
+        let lines: Vec<_> = lines
+            .iter()
+            .zip(added)
+            .filter(|(_, added)| *added)
+            .map(|(line, _)| line.clone())
+            .collect();
+        if !lines.is_empty() {
+            Self::append_lines(component, lines, spans);
         }
     }
 

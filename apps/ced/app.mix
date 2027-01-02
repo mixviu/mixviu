@@ -46,8 +46,7 @@ on ced.intent
   $a=$event.args
   if $a.id=="editor" then
     if $a.action=="context" and contains(["edit.cut","edit.copy","edit.paste","edit.select_all"],$a.value.command) then
-      $target=$ced_bus.tab_index($state,{tab:to_number($a.value.document)})
-      if $target>=0 then $state=$ced_actions.do_action($state,$a.value.command,{},nil,$target,nil,"menu").state end
+      $state=$ced_actions.context_action($state,$a.value.command,$a.value.document)
     else $state=$ced_core.pump($state) end
   elif contains(["problems-list","close-dialog","disk-dialog","find-bar","save-dialog","goto-dialog","help-dialog","macros-dialog","mail-fields","notice-actions","recovered-dialog"],$a.id) then $state=$ced_ui.ced_ui_intent($state,$a)
   elif $a.id=="tabs" then
@@ -75,7 +74,7 @@ on viu.frame.intent
   $op=$event.args.value.command
   if $op=="open" then $state=$ced_actions.ui_action($state,"file.open","ui")
   elif contains(["wrap","line_numbers"],$op) then $state[$op]=not $state[$op]
-  elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($state,$op,{})
+  elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($ced_actions.clear_conflict($state),$op,{})
   else $state=$ced_actions.ui_action($state,$op,if $event.args.id=="gold-menu" then "menu" else "ui" end) end
   $ced_core.publish_ced($state);reply(0,"{}")
 end
