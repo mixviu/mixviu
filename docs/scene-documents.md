@@ -294,7 +294,7 @@ The ten shared families can produce different boxes and pixels.
 | window | kind:s! (edge/dialog/toast), edge:s=right, title:s?, w:n?, h:n?, chrome:b=true; header-only `panel:s?` on edge windows (see above) | `libraries/scene/src/schema.rs:94`, `libraries/scene/src/lib.rs:300` |
 | column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false, stretch_last:b? | `libraries/scene/src/schema.rs` |
 | row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
-| section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
+| section | children:l!, titles:l!, frame:s=plain (plain/dock/sidebar), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18 (share of the width), right_fraction:n=0.42 (share of what the left pane leaves; both hold when the window changes, and only a moved divider sends `on_change` with `left` and `right`), right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
@@ -306,7 +306,7 @@ The ten shared families can produce different boxes and pixels.
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:257` |
 | drawing | primitives:l!, w:n?, h:n?, color:s?, sample_time:n?, shadow:o?, motion_profile:s? | `libraries/scene/src/schema.rs` |
-| control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
+| control | definition:o!, on_intent:s?, fill:b? | `libraries/scene/src/schema.rs:258` |
 | grid | children:l!, columns:n/s! (integer 1..16 or auto), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
 | dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, outline_offset:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
@@ -321,8 +321,8 @@ Use `selected: true` or `false` for a model-owned choice. The button
 reports selection to accessibility and never flips the value itself.
 In a set with exactly one choice, set `exclusive: true` on each button.
 Only the selected button has a resting fill. The others fill on hover.
-`button_style: pill` rounds the ends to half the shorter side. Pressing
-uses the full accent and its paired ink. Keyboard focus has its own ring.
+`button_style: pill` rounds the ends to half the shorter side. A pressed
+button takes the highlight of a selected one. Keyboard focus has its own ring.
 With `activate_on_press: true` the primary press emits one click with
 `activation: "pointer"`. Release emits nothing more. Enter and Space
 activate once and a right click uses the context menu or `on_context`.

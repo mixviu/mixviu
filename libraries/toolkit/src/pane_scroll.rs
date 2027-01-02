@@ -110,7 +110,9 @@ pub fn show_viewport<R>(
         return scroll.show_viewport(ui, |ui, viewport| {
             if let Some(gutter) = gutter {
                 let right = (original.right() - gutter).max(original.left());
-                let width = (right - ui.cursor().left()).clamp(0.0, ui.available_width());
+                // A full row can leave less than nothing.
+                let room = ui.available_width().max(0.0);
+                let width = (right - ui.cursor().left()).clamp(0.0, room);
                 ui.set_width(width);
                 let mut clip = ui.clip_rect();
                 clip.max.x = clip.max.x.min(right);

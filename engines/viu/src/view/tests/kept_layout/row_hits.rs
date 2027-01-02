@@ -111,6 +111,50 @@ fn inner_gap_context_keeps_the_flat_outer_item() {
 }
 
 #[test]
+fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
+    for key in ["", ", scroll_key:page"] {
+        let source = format!(
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[pane], height:240, on_click:card, motion:false}}\npane: {{widget:column, scroll:true, height:200, min_height:200, max_height:200, shrink:0, min_width:390, children:[tile]{key}}}\ntile: {{widget:row, children:[caption], min_width:300, min_height:900, shrink:0, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+        );
+        for app in [false, true] {
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            frame(vec![]).0.drop_without_applying_deltas();
+            let (out, _) = frame(vec![]);
+            let width = ctx.global_style().spacing.scroll.bar_width;
+            let shapes: Vec<_> = out
+                .shapes
+                .iter()
+                .map(|s| s.shape.visual_bounding_rect())
+                .filter(|r| r.is_positive())
+                .collect();
+            out.drop_without_applying_deltas();
+            let bar = shapes
+                .iter()
+                .find(|r| r.width() <= width + 1. && r.height() > 100. && r.left() > 300.)
+                .unwrap_or_else(|| panic!("{key} app={app}: no bar {width} in {shapes:?}"));
+            let mut press = |pos: egui::Pos2| {
+                let mut events = Vec::new();
+                for event in [
+                    egui::Event::PointerMoved(pos),
+                    primary(pos, true),
+                    primary(pos, false),
+                ] {
+                    let (out, emitted) = frame(vec![event]);
+                    out.drop_without_applying_deltas();
+                    events.extend(emitted);
+                }
+                events
+            };
+            let card = press(egui::pos2(100., 60.));
+            assert_eq!(card.len(), 1, "{key} app={app}: the card");
+            assert_eq!(press(bar.center()), [], "{key} app={app}: {bar:?}");
+        }
+    }
+}
+
+#[test]
 fn transformed_button_beats_its_clickable_parent() {
     for transform in ["offset:[24,0], motion:false", "enter:up"] {
         let source = format!(

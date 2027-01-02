@@ -22,11 +22,11 @@ app_icon: {"h":"design.icon_large","src":"= $item.cells[2]","w":"design.icon_lar
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":"design.space_xs","widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":"design.body_size","text":"= $item.cells[0]","widget":"text"}
 app_sub: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $item.cells[1]","widget":"text"}
-app_open: {"height":"design.control","hidden":"= not $item.open","icon":"play","label":"Open app","on_click":"primary","widget":"button","width":"design.control"}
+app_open: {"height":"design.control","hidden":"= not $item.open","icon":"play","label":"Open app","on_click":"primary","tooltip":{"title":"Open app"},"widget":"button","width":"design.control"}
 app_badge: {"align":"center","children":["app_badge_i"],"height":"design.control","hidden":"= $item.cells[8] != \"\" or $item.cells[3] == \"\" or $item.cells[3] == \"running\" or ($item.open and $item.cells[3] == \"installed\")","hover":"panel.hover","justify":"center","max_width":"design.control","min_width":"design.control","on_click":"row_action","radius":"design.control_radius","tooltip":"= {title: $item.update != \"\" ? $item.update : $item.cells[6]}","widget":"row"}
-app_remove: {"height":"design.control","hidden":"= not $item.remove","icon":"trash","label":"Remove app","on_click":"remove","widget":"button","width":"design.control"}
-empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
-tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other","tabs_fill","update_all"],"gap":"design.space_snug","widget":"row","wrap":false}
+app_remove: {"height":"design.control","hidden":"= not $item.remove","icon":"trash","label":"Remove app","on_click":"remove","tooltip":{"title":"Remove app"},"widget":"button","width":"design.control"}
+empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text","wrap":true}
+tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other","tabs_fill","update_all"],"gap":"design.space_snug","widget":"row","wrap":true}
 tab_mixviu: {"button_style":"pill","exclusive":true,"label":"MixViu","on_click":"tab","selected":"= $model.tab == \"mixviu\"","widget":"button"}
 tab_craft: {"button_style":"pill","exclusive":true,"label":"Craft","on_click":"tab","selected":"= $model.tab == \"craft\"","widget":"button"}
 tab_other: {"button_style":"pill","exclusive":true,"label":"Other","on_click":"tab","selected":"= $model.tab == \"other\"","widget":"button"}
