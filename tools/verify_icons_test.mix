@@ -6,7 +6,7 @@ $repo=dirname(dirname(script_path()))
 $temp=trim(run_argv_must(["mktemp","-d"]))
 $assets=$temp.."/libraries/icons/assets/"
 $list=$temp.."/provenance/icons.json"
-$top={source:"example/icons",revision:"0123456789abcdef",scope:"fixture"}
+$top={source:"markc/mixos",revision:"0123456789abcdef",scope:"fixture"}
 
 fn entry($name,$source)
   return {path:"libraries/icons/assets/"..$name,sha256:hash_file($assets..$name,"sha256"),source:$source}
@@ -42,6 +42,17 @@ try
   check(not contains($r.text,"kept.svg"),"a good file is not named")
 
   named(verify({files:$good}),["no top-level source","no top-level revision"])
+  for $file in ["changed.svg","gone.svg"] write_file($assets..$file,"<svg id='"..$file.."'/>") end
+  remove($assets.."new.svg")
+  $linked=map($good,fn($file)=merge($file,{source:"https://example.com/icon.svg"}))
+  $r=verify({files:$linked})
+  check($r.ok,"addresses alone need no top level: "..$r.text)
+  for $prefix in ["https://","https://example.com","libs/"]
+    $linked[0].source=$prefix
+    named(verify(merge($top,{files:$linked})),["kept.svg has a source that names no place"])
+  end
+  remove_dir($assets)
+  named(verify(merge($top,{files:$good})),["kept.svg is listed and not there","libraries/icons/assets is not there"])
   print("PASS verify_icons")
 finally
   remove_dir($temp)
