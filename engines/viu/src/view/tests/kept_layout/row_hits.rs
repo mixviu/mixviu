@@ -111,31 +111,27 @@ fn inner_gap_context_keeps_the_flat_outer_item() {
 }
 
 #[test]
-fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
+fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
     let rows = (0..40)
         .map(|i| format!("{{id:r{i}}}"))
         .collect::<Vec<_>>()
         .join(",");
-    let list = format!(
-        "root: {{widget:list, rows:[{rows}], row:tile, row_height:32, on_click:pick, fill:true}}"
-    );
-    let column = "root: {widget:column, scroll:true, scroll_key:page, children:[tile]}";
-    for (name, root, height) in [
-        ("list", list.as_str(), "32"),
-        ("column", column, "900, on_click:pick"),
+    let list = format!("{{widget:list, rows:[{rows}], row:tile, row_height:32, fill:true}}");
+    let column = "{widget:column, scroll:true, fill:true, children:[tile]}";
+    let keyed = "{widget:column, scroll:true, fill:true, scroll_key:page, children:[tile]}";
+    for (name, pane, height) in [
+        ("list", list.as_str(), 32),
+        ("column", column, 900),
+        ("keyed column", keyed, 900),
     ] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[caption], min_width:400, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:column, children:[pane], height:240, on_click:card, motion:false}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:300, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
-            // A thin bar over the rows; the solid one has a column of its own.
-            ctx.global_style_mut(|style| {
-                style.spacing.scroll.floating = true;
-                style.spacing.scroll.floating_allocated_width = 0.0;
-            });
             frame(vec![]).0.drop_without_applying_deltas();
+            let bar = ctx.global_style().spacing.scroll;
             let mut press = |x: f32| {
                 let pos = egui::pos2(x, 40.);
                 let mut events = Vec::new();
@@ -150,8 +146,9 @@ fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
                 }
                 events
             };
-            assert_eq!(press(100.).len(), 1, "{name} app={app}: the row");
-            assert_eq!(press(397.), [], "{name} app={app}: the bar");
+            assert_eq!(press(100.).len(), 1, "{name} app={app}: the card");
+            let x = 400. - bar.bar_outer_margin - bar.bar_width / 2.;
+            assert_eq!(press(x), [], "{name} app={app}: the bar");
         }
     }
 }

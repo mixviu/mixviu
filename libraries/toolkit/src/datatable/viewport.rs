@@ -19,6 +19,7 @@ impl Viewport {
         anchor: Option<&str>,
         keys: &[String],
         tops: &[f32],
+        height: f32,
     ) -> Option<f32> {
         if self.key != key {
             return Some(
@@ -44,7 +45,7 @@ impl Viewport {
         if self.offset == 0.0
             && visible_anchor
                 .and_then(|row| positions.get(&self.keys[row]))
-                .is_none_or(|&row: &usize| tops[row + 1] <= self.height)
+                .is_none_or(|&row: &usize| tops[row + 1] <= height)
         {
             return Some(0.0);
         }
@@ -90,16 +91,16 @@ mod tests {
         };
         let keys = ["div", "a", "b", "c"].map(str::to_owned);
         let tops = [0.0, 18.0, 42.0, 66.0, 90.0];
-        assert_eq!(view.restore("inbox", None, None, &keys, &tops), Some(48.0));
+        assert_eq!(view.restore("inbox", None, None, &keys, &tops, view.height), Some(48.0));
         assert_eq!(
-            view.restore("other", Some("c"), None, &keys, &tops),
+            view.restore("other", Some("c"), None, &keys, &tops, view.height),
             Some(66.0)
         );
-        assert_eq!(view.restore("other", None, None, &keys, &tops), Some(0.0));
+        assert_eq!(view.restore("other", None, None, &keys, &tops, view.height), Some(0.0));
         let keys = ["a", "b", "div", "c"].map(str::to_owned);
         let tops = [0.0, 24.0, 48.0, 66.0, 90.0];
         assert_eq!(
-            view.restore("inbox", None, Some("c"), &keys, &tops),
+            view.restore("inbox", None, Some("c"), &keys, &tops, view.height),
             Some(48.0)
         );
         assert_eq!(
@@ -108,7 +109,8 @@ mod tests {
                 None,
                 None,
                 &["a".to_owned(), "c".to_owned()],
-                &[0.0, 24.0, 48.0]
+                &[0.0, 24.0, 48.0],
+                view.height
             ),
             Some(6.0)
         );
@@ -127,7 +129,7 @@ mod tests {
         let tops = [0., 30., 60., 90., 120.];
         for anchor in [None, Some("a"), Some("b")] {
             assert_eq!(
-                view.restore("inbox", None, anchor, &view.keys, &tops),
+                view.restore("inbox", None, anchor, &view.keys, &tops, view.height),
                 Some(52.5)
             );
         }
@@ -145,7 +147,7 @@ mod tests {
         };
         let tops = [0., 48., 96., 144., 192.];
         let at = |anchor| {
-            view.restore("inbox", None, anchor, &view.keys, &tops)
+            view.restore("inbox", None, anchor, &view.keys, &tops, view.height)
                 .unwrap()
         };
         // "d" starts 60 below the top of the viewport and keeps that place.
@@ -170,7 +172,7 @@ mod tests {
         let tops = [0., 30., 60., 90., 120.];
         for anchor in [None, Some("a")] {
             assert_eq!(
-                view.restore("inbox", None, anchor, &keys, &tops),
+                view.restore("inbox", None, anchor, &keys, &tops, view.height),
                 Some(52.5)
             );
         }
@@ -188,16 +190,33 @@ mod tests {
         };
         let keys = ["new", "a", "b"].map(str::to_owned);
         let tops = [0., 30., 60., 90.];
-        let at = |anchor| view.restore("inbox", None, Some(anchor), &keys, &tops);
+        let at = |anchor| view.restore("inbox", None, Some(anchor), &keys, &tops, view.height);
         assert_eq!(at("a"), Some(0.));
         // "b" would be cut by the lower edge, so it keeps its place.
         assert_eq!(at("b"), Some(30.));
         // Two lines a row push "b" out; it keeps its place as well.
         let tops = [0., 48., 96.];
         assert_eq!(
-            view.restore("inbox", None, Some("b"), &view.keys, &tops),
+            view.restore("inbox", None, Some("b"), &view.keys, &tops, view.height),
             Some(18.)
         );
+    }
+
+    #[test]
+    fn a_list_at_the_top_counts_the_room_its_header_leaves() {
+        // Two lines a row and no header: 30 more points for the rows.
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+            tops: vec![0., 30., 60., 90., 120.],
+            offset: 0.,
+            height: 180.,
+            end_sent: false,
+        };
+        let tops = [0., 48., 96., 144., 192.];
+        let at = |height| view.restore("inbox", None, Some("d"), &view.keys, &tops, height);
+        assert_eq!(at(210.), Some(0.));
+        assert_eq!(at(180.), Some(54.));
     }
 
     #[test]
@@ -214,7 +233,8 @@ mod tests {
                 None,
                 None,
                 &["new".into(), "old".into()],
-                &[0.0, 24.0, 48.0]
+                &[0.0, 24.0, 48.0],
+                view.height
             ),
             Some(0.0)
         );

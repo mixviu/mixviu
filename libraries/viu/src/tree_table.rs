@@ -692,6 +692,20 @@ $model=$core.project($s)"#,
     }
 
     #[test]
+    fn a_narrow_cell_gives_up_its_padding_before_its_text() {
+        let cell = |width| Rect::from_min_size(egui::pos2(100., 0.), vec2(width, 30.));
+        let text = |width, letter| cell_text(cell(width), 16., 16., letter);
+        // Room for all: the padding on both sides and the indent.
+        assert_eq!(text(100., 14.).x_range(), egui::Rangef::new(132., 184.));
+        // Large text in a narrow cell, as in Monitor at 3× and 500 points.
+        for width in [28., 42., 60.] {
+            let room = text(width, 40.);
+            assert!(room.width() >= 40_f32.min(width) - 0.01, "{width}: {room:?}");
+            assert!(cell(width).contains_rect(room), "{width}: {room:?}");
+        }
+    }
+
+    #[test]
     fn monitor_keeps_every_scaled_column_of_its_connections() {
         // The page beside the chooser in the default window, and in a narrow one.
         for width in [700., 500.] {
@@ -2425,6 +2439,15 @@ pub(crate) fn draw(
     result.response
 }
 
+/// Where a cell's text goes. In a cell that is too narrow the padding and the
+/// indent yield before the room for one letter does.
+fn cell_text(cell: Rect, pad: f32, indent: f32, letter: f32) -> Rect {
+    let pad = pad.min(((cell.width() - letter) / 2.0).max(0.0));
+    let mut rect = cell.shrink2(vec2(pad, 0.0));
+    rect.min.x += indent.min((rect.width() - letter).max(0.0));
+    rect
+}
+
 /// Resizable, striped native table. Column sizing and cell semantics are
 /// supplied by Mix; this renderer has no resource or application knowledge.
 fn draw_grid(
@@ -2448,6 +2471,7 @@ fn draw_grid(
     );
     ui.scope(|ui| {
         let read_only = widget.properties["read_only"] == true;
+        let letter = TextStyle::Body.resolve(ui.style()).size;
         ui.spacing_mut().item_spacing.y = 0.0;
         if widget.properties["frame"] == "dock" {
             let scroll = &mut ui.spacing_mut().scroll;
@@ -2638,7 +2662,6 @@ fn draw_grid(
                     row.set_selected(selected);
                     for (i, column) in columns.iter().enumerate() {
                         let (_, response) = row.col(|ui| {
-                            let mut rect = ui.max_rect().shrink2(vec2(metrics.pad, 0.0));
                             let indent = if i == 0 {
                                 number(data, "depth", 0.0) * metrics.icon
                             } else if column["leading_gap"] == true {
@@ -2646,7 +2669,7 @@ fn draw_grid(
                             } else {
                                 0.0
                             };
-                            rect.min.x = (rect.left() + indent).min(rect.right());
+                            let rect = cell_text(ui.max_rect(), metrics.pad, indent, letter);
                             let weak = column["weak"] == true;
                             let ink = if !selected && data["tone"] == "danger" {
                                 palette.danger

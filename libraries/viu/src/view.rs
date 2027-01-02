@@ -3412,7 +3412,7 @@ impl SceneView {
         ui.allocate_rect(area, Sense::hover());
     }
 
-    /// A scroll bar that floats over its content keeps the presses on it.
+    /// A scroll bar keeps the presses on it from a clickable node around it.
     fn press_bar<R>(&mut self, ui: &egui::Ui, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
         if self.presses.active()
             && let Some(bar) = toolkit::pane_scroll::vertical_track(ui, shown)
