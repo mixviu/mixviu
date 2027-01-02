@@ -96,7 +96,9 @@ pub struct State {
     pub pointer_axes: u64,
     pub keys: u64,
     pub key_codes: Vec<u32>,
+    pub key_press_serial: Option<u32>,
     pub keyboard_enters: u64,
+    pub last_keyboard_enter: Option<u32>,
     pub keyboard_mods: u32,
     pub keyboard_focus: Option<WlSurface>,
     pub keyboard_group: u32,
@@ -909,6 +911,10 @@ impl Pattern {
     }
 
     pub fn popup(&mut self, grab: bool) -> (WlSurface, XdgPopup) {
+        self.popup_on(&self.xdg.clone(), grab)
+    }
+
+    pub fn popup_on(&mut self, parent: &XdgSurface, grab: bool) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -918,7 +924,7 @@ impl Pattern {
         positioner.set_gravity(Gravity::BottomRight);
         positioner.set_offset(180, 40);
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
-        let popup = xdg.get_popup(Some(&self.xdg), &positioner, &qh, ());
+        let popup = xdg.get_popup(Some(parent), &positioner, &qh, ());
         if grab {
             let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
             popup.grab(&seat, serial);
@@ -1090,6 +1096,11 @@ impl Pattern {
 
     pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
         let lock = self.request_lock();
+        self.wait_locked(deadline);
+        lock
+    }
+
+    pub fn wait_locked(&mut self, deadline: Instant) {
         while !self.state.locked {
             assert!(
                 Instant::now() < deadline,
@@ -1098,7 +1109,6 @@ impl Pattern {
             self.pump();
             thread::sleep(Duration::from_millis(5));
         }
-        lock
     }
 
     /// Ask for a lock and give it up in the same breath: the compositor reads
@@ -1108,7 +1118,7 @@ impl Pattern {
         self.pump();
     }
 
-    fn request_lock(&mut self) -> ExtSessionLockV1 {
+    pub fn request_lock(&mut self) -> ExtSessionLockV1 {
         self.state.locked = false;
         let (n, _, v) = self
             .state
@@ -1583,11 +1593,22 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { key, .. } => {
+            wl_keyboard::Event::Key {
+                key,
+                serial,
+                state: key_state,
+                ..
+            } => {
+                if key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    state.key_press_serial = Some(serial);
+                }
                 state.keys += 1;
                 state.key_codes.push(key);
             }
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter {
+                surface, serial, ..
+            } => {
+                state.last_keyboard_enter = Some(serial);
                 state.keyboard_enters += 1;
                 state.keyboard_focus = Some(surface);
             }

@@ -5,7 +5,8 @@ $state.entries = collect().value.entries
 for $id in ["mixviu:native-a","other:foreign-f","craft:photocraft"]
   set_tab(before($id,":"))
   $calls.rows=[]
-  ui_pick({args:{item:{id:$id}}})
+  ui_pick({args:{item:{id:$id},release_serial:35}})
+  check($calls.rows[1].args.release_serial == 35, "the close names the pick")
   check($calls.last.ok,"installed row launches: " .. $id)
   check($calls.rows[0].command=="apps.launch" and $calls.rows[1].command=="scenes.close","row launch closes the left panel")
 end
