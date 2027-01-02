@@ -150,7 +150,10 @@ fn a_write_during_the_save_is_caught_and_no_temporary_file_is_left() {
     let dir = scratch();
     let path = seed(dir.path(), "a", "old");
     let (base, _) = read(&path, MAX).unwrap();
-    let raced = save_with(&path, b"mine", &Expect::Base(base), || {
+    let raced = save_with(&path, b"mine", &Expect::Base(base), |step| {
+        if step != Step::Check {
+            return;
+        }
         fs::write(&path, "theirs").unwrap();
     });
     assert!(matches!(raced, Err(SaveError::Changed)));
@@ -158,7 +161,10 @@ fn a_write_during_the_save_is_caught_and_no_temporary_file_is_left() {
     assert_eq!(names(dir.path()), ["a"]);
 
     let new = path.with_file_name("new");
-    let raced = save_with(&new, b"mine", &Expect::Absent, || {
+    let raced = save_with(&new, b"mine", &Expect::Absent, |step| {
+        if step != Step::Check {
+            return;
+        }
         fs::write(&new, "theirs").unwrap();
     });
     assert!(matches!(raced, Err(SaveError::Appeared)));
@@ -295,7 +301,11 @@ fn a_new_link_mode_or_file_during_the_save_is_caught() {
         };
         for expect in [Expect::Base(base), Expect::Anything] {
             assert!(matches!(
-                save_with(&path, b"mine", &expect, by),
+                save_with(&path, b"mine", &expect, |step| {
+                    if step == Step::Check {
+                        by();
+                    }
+                }),
                 Err(SaveError::Changed)
             ));
         }
@@ -313,7 +323,10 @@ fn a_new_link_mode_or_file_during_the_save_is_caught() {
     let links = std::cell::Cell::new(0);
     let (base, _) = read(&path, MAX).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
-    let raced = save_with(&path, b"mine", &Expect::Base(base), || {
+    let raced = save_with(&path, b"mine", &Expect::Base(base), |step| {
+        if step != Step::Check {
+            return;
+        }
         links.set(links.get() + 1);
         fs::hard_link(&path, dir.path().join("link")).unwrap();
     });
@@ -326,7 +339,10 @@ fn a_new_link_mode_or_file_during_the_save_is_caught() {
 fn a_replaced_temporary_file_is_never_taken_for_ours() {
     let dir = scratch();
     let path = seed(dir.path(), "a", "old");
-    let raced = save_with(&path, b"mine", &Expect::Anything, || {
+    let raced = save_with(&path, b"mine", &Expect::Anything, |step| {
+        if step != Step::Check {
+            return;
+        }
         let temp = names(dir.path()).into_iter().find(|n| n != "a").unwrap();
         fs::remove_file(dir.path().join(&temp)).unwrap();
         fs::write(dir.path().join(&temp), "someone else").unwrap();
@@ -353,4 +369,69 @@ fn a_folder_that_cannot_be_listed_still_saves() {
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     saved.unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+/// The version reported is the one written, never another program's file that
+/// took its place straight after.
+#[test]
+fn the_saved_version_is_ours_even_when_another_writer_follows() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let (base, _) = read(&path, MAX).unwrap();
+    let saved = save_with(&path, b"mine", &Expect::Base(base), |step| {
+        if step == Step::Renamed {
+            let theirs = dir.path().join("theirs");
+            fs::write(&theirs, "their text").unwrap();
+            fs::rename(&theirs, &path).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(saved.base.stat.size, 4);
+    assert_eq!(saved.base.blake3, *blake3::hash(b"mine").as_bytes());
+    let now = read(&path, MAX).unwrap().0;
+    assert_ne!(saved.base.stat, now.stat);
+
+    // The file vanishing after the rename is still a completed save.
+    save_with(&path, b"again", &Expect::Base(now), |step| {
+        if step == Step::Renamed {
+            fs::remove_file(&path).unwrap();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_path_swapped_after_the_check_is_not_opened() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "held");
+    let held = hold(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    // An open by path would wait for the pipe's writer, or read nothing.
+    assert_eq!(read_held(&held, &path, MAX).unwrap().1, b"held");
+    assert!(matches!(read(&path, MAX), Err(SaveError::NotRegular(_))));
+}
+
+#[test]
+fn with_nobody_to_ask_a_hard_linked_file_is_written_over() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let other = path.with_file_name("b");
+    let (base, _) = read(&path, MAX).unwrap();
+    let (saved, why) = save_or_write_over(&path, b"one", &Expect::Base(base)).unwrap();
+    assert_eq!(why, None);
+    fs::hard_link(&path, &other).unwrap();
+    let (_, why) = save_or_write_over(&path, b"two", &Expect::Base(saved.base)).unwrap();
+    assert_eq!(why, Some(InPlace::HardLinks));
+    assert_eq!(fs::read(&other).unwrap(), b"two");
+    assert_eq!(names(dir.path()), ["a", "b"], "no copy left");
+    // One that changed meanwhile is refused here too, and leaves no copy.
+    fs::write(&path, "theirs").unwrap();
+    assert!(matches!(
+        save_or_write_over(&path, b"mine", &Expect::Base(saved.base)),
+        Err(SaveError::Changed)
+    ));
+    assert_eq!(names(dir.path()), ["a", "b"]);
 }
