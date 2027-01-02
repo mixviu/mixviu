@@ -35,12 +35,18 @@ impl Edits {
         let mut out = String::new();
         let mut cursor = range.start;
         for (span, text) in self.0 {
-            out.push_str(raw.get(cursor..span.start).context("overlapping calendar edits")?);
+            out.push_str(
+                raw.get(cursor..span.start)
+                    .context("overlapping calendar edits")?,
+            );
             out.push_str(&text);
             check_size(out.len())?;
             cursor = span.end;
         }
-        out.push_str(raw.get(cursor..range.end).context("invalid calendar range")?);
+        out.push_str(
+            raw.get(cursor..range.end)
+                .context("invalid calendar range")?,
+        );
         check_size(out.len())?;
         Ok(out)
     }
@@ -83,10 +89,14 @@ fn line(p: &Property) -> String {
 }
 
 fn answered(p: &Property, answer: Answer) -> String {
-    let mut head = p.head_parts().filter(|part| {
-        let key = part.split('=').next().unwrap_or_default();
-        !key.eq_ignore_ascii_case("PARTSTAT") && !key.eq_ignore_ascii_case("RSVP")
-    }).collect::<Vec<_>>().join(";");
+    let mut head = p
+        .head_parts()
+        .filter(|part| {
+            let key = part.split('=').next().unwrap_or_default();
+            !key.eq_ignore_ascii_case("PARTSTAT") && !key.eq_ignore_ascii_case("RSVP")
+        })
+        .collect::<Vec<_>>()
+        .join(";");
     head.push_str(";PARTSTAT=");
     head.push_str(answer.token());
     format!("{head}:{}", p.value)
@@ -101,7 +111,10 @@ pub(super) fn mark(edits: &mut Edits, p: &Property, answer: Answer) {
 /// Strip sender-controlled reminders and extensions. Pass None for a silent add.
 pub fn prepare(raw: &str, response: Option<(&str, Answer)>) -> Result<String> {
     let cal = Calendar::parse(raw, None, true)?;
-    ensure!(matches!(cal.method, Some(Method::Request | Method::Publish)), "expected REQUEST or PUBLISH");
+    ensure!(
+        matches!(cal.method, Some(Method::Request | Method::Publish)),
+        "expected REQUEST or PUBLISH"
+    );
     let mut edits = strip(&cal);
     if let Some((me, answer)) = response {
         ensure!(cal.method == Some(Method::Request), "cannot answer PUBLISH");
@@ -116,15 +129,6 @@ pub fn prepare(raw: &str, response: Option<(&str, Answer)>) -> Result<String> {
 }
 
 impl Calendar<'_> {
-    pub(super) fn find(&self, key: Option<&str>) -> Result<Option<&Component>> {
-        for event in self.doc.items() {
-            if self.key(event)?.as_deref() == key {
-                return Ok(Some(event));
-            }
-        }
-        Ok(None)
-    }
-
     pub(super) fn original(&self, key: &str) -> Result<WrittenTime> {
         let start = time_property(self.main(), "DTSTART").context("missing series start")?;
         ensure!(key.len() <= 32, "invalid occurrence key");
@@ -135,7 +139,10 @@ impl Calendar<'_> {
         } else {
             start.at(key.parse().ok().context("invalid occurrence time")?)
         };
-        ensure!(self.zones.original_key(&original, &start).as_deref() == Some(key), "invalid occurrence key");
+        ensure!(
+            self.zones.original_key(&original, &start).as_deref() == Some(key),
+            "invalid occurrence key"
+        );
         Ok(original)
     }
 
@@ -143,7 +150,10 @@ impl Calendar<'_> {
         let master = self.doc.master()?;
         let date = self.original(key)?;
         for p in &master.properties {
-            if matches!(p.name.as_str(), "RRULE" | "RDATE" | "EXDATE" | "EXRULE" | "DTEND") {
+            if matches!(
+                p.name.as_str(),
+                "RRULE" | "RDATE" | "EXDATE" | "EXRULE" | "DTEND"
+            ) {
                 edits.replace(p.span.clone(), String::new());
             }
         }
@@ -157,8 +167,15 @@ impl Calendar<'_> {
     }
 
     pub(super) fn alarms<'a>(&'a self, event: &Component) -> impl Iterator<Item = &'a Component> {
-        let index = self.doc.components.iter().position(|c| std::ptr::eq(event, c));
-        self.doc.components.iter().filter(move |c| c.parent == index && c.kind == "VALARM")
+        let index = self
+            .doc
+            .components
+            .iter()
+            .position(|c| std::ptr::eq(event, c));
+        self.doc
+            .components
+            .iter()
+            .filter(move |c| c.parent == index && c.kind == "VALARM")
     }
 }
 
@@ -172,7 +189,7 @@ pub fn set_answer(
     now: i64,
 ) -> Result<String> {
     let cal = Calendar::parse(stored, zone, false)?;
-    let existing = cal.find(occurrence)?;
+    let existing = cal.find(occurrence);
     let event = existing.unwrap_or(cal.main());
     let mut edits = Edits::default();
     if let Some(p) = guest(event, me)? {
@@ -202,12 +219,20 @@ pub fn set_answer(
 
 fn reply_lines(cal: &Calendar<'_>, me: &str, key: Option<&str>, now: i64) -> Result<Vec<String>> {
     let master = cal.main();
-    let event = cal.find(key)?.context("no stored answer for this date")?;
+    let event = cal.find(key).context("no stored answer for this date")?;
     let p = guest(event, me)?.context("address not invited")?;
-    let answer = person(p).answer.filter(|a| *a != Answer::Unanswered).context("guest has no answer")?;
-    let organiser = event.property("ORGANIZER").or_else(|| master.property("ORGANIZER"))
+    let answer = person(p)
+        .answer
+        .filter(|a| *a != Answer::Unanswered)
+        .context("guest has no answer")?;
+    let organiser = event
+        .property("ORGANIZER")
+        .or_else(|| master.property("ORGANIZER"))
         .context("missing organiser")?;
-    ensure!(contact_address(&mailbox(organiser)).is_some(), "invalid organiser address");
+    ensure!(
+        contact_address(&mailbox(organiser)).is_some(),
+        "invalid organiser address"
+    );
     let mut lines = vec![
         "BEGIN:VEVENT".to_owned(),
         line(event.property("UID").context("missing UID")?),
@@ -216,8 +241,13 @@ fn reply_lines(cal: &Calendar<'_>, me: &str, key: Option<&str>, now: i64) -> Res
         line(organiser),
         answered(p, answer),
     ];
-    if let Some(summary) = event.property("SUMMARY").or_else(|| master.property("SUMMARY")) {
+    if let Some(summary) = event
+        .property("SUMMARY")
+        .or_else(|| master.property("SUMMARY"))
+    {
         lines.push(line(summary));
+    } else {
+        lines.push("SUMMARY:".to_owned());
     }
     if let Some(key) = key {
         let id = if master.property("RECURRENCE-ID").is_some() {
@@ -227,30 +257,57 @@ fn reply_lines(cal: &Calendar<'_>, me: &str, key: Option<&str>, now: i64) -> Res
         };
         lines.push(id.line("RECURRENCE-ID"));
     }
-    lines.push(line(event.property("DTSTART").context("missing reply start")?));
-    if let Some(p) = event.property("DTEND").or_else(|| event.property("DURATION")) {
+    lines.push(line(
+        event.property("DTSTART").context("missing reply start")?,
+    ));
+    if let Some(p) = event
+        .property("DTEND")
+        .or_else(|| event.property("DURATION"))
+    {
         lines.push(line(p));
     } else if let Some(d) = duration(master, &cal.zones) {
         lines.push(format!("DURATION:{d}"));
+    } else if matches!(time_property(event, "DTSTART"), Some(WrittenTime::Date(_))) {
+        lines.push("DURATION:P1D".to_owned());
+    } else {
+        lines.push("DURATION:PT0S".to_owned());
     }
     lines.push("END:VEVENT".to_owned());
     Ok(lines)
 }
 
 /// Build a METHOD:REPLY from the saved answer, using UTC seconds for now.
-pub fn reply(stored: &str, me: &str, occurrence: Option<&str>, zone: Option<&str>, now: i64) -> Result<String> {
+pub fn reply(
+    stored: &str,
+    me: &str,
+    occurrence: Option<&str>,
+    zone: Option<&str>,
+    now: i64,
+) -> Result<String> {
     let cal = Calendar::parse(stored, zone, false)?;
-    let event = cal.find(occurrence)?.context("missing reply event")?;
-    let mut times = ["DTSTART", "DTEND"].into_iter()
-        .filter_map(|name| time_property(event, name)).collect::<Vec<_>>();
+    let event = cal.find(occurrence).context("missing reply event")?;
+    let mut times = ["DTSTART", "DTEND"]
+        .into_iter()
+        .filter_map(|name| time_property(event, name))
+        .collect::<Vec<_>>();
     if occurrence.is_some() {
         let master = cal.main();
-        times.extend(time_property(master, "RECURRENCE-ID").or_else(|| time_property(master, "DTSTART")));
+        times.extend(
+            if master.property("RECURRENCE-ID").is_some() {
+                time_property(event, "RECURRENCE-ID")
+            } else {
+                time_property(master, "DTSTART")
+            },
+        );
     }
-    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MixViu//maild//EN\r\nMETHOD:REPLY\r\n");
+    let mut out = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MixViu//maild//EN\r\nMETHOD:REPLY\r\n",
+    );
     for c in cal.doc.components.iter().filter(|c| c.kind == "VTIMEZONE") {
         if let Some(id) = c.value("TZID")
-            && times.iter().any(|t| matches!(t, WrittenTime::Local(_, name) if name.eq_ignore_ascii_case(id)))
+            && times
+                .iter()
+                .any(|t| matches!(t, WrittenTime::Local(_, name) if name.eq_ignore_ascii_case(id)))
         {
             out.push_str(&stored[c.start..c.after_end]);
         }

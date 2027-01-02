@@ -3,7 +3,7 @@
 //! iTIP documents carried by mail. Sender verification and delivery belong to the caller.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -107,7 +107,9 @@ fn address(value: &str) -> String {
 fn mailbox(p: &Property) -> String {
     let value = address(&p.value);
     // Some clients use a directory URI and supply the mailbox separately.
-    if value.starts_with("urn:") && let Some(email) = p.parameter("EMAIL") {
+    if value.starts_with("urn:")
+        && let Some(email) = p.parameter("EMAIL")
+    {
         return address(email);
     }
     value
@@ -175,13 +177,14 @@ struct Calendar<'a> {
     zones: Zones,
     method: Option<Method>,
     primary: usize,
+    dates: HashMap<String, usize>,
 }
 
 fn method(doc: &Document<'_>, mail: bool) -> Result<Option<Method>> {
     let mut methods = doc.components.iter().enumerate().flat_map(|(i, c)| {
-        c.properties.iter().filter_map(move |p| {
-            (p.name == "METHOD").then_some((i, p.value.as_str()))
-        })
+        c.properties
+            .iter()
+            .filter_map(move |p| (p.name == "METHOD").then_some((i, p.value.as_str())))
     });
     let first = methods.next();
     if !mail {
@@ -207,7 +210,10 @@ fn validate_event(event: &Component, method: Option<Method>) -> Result<()> {
         match p.name.as_str() {
             "UID" | "ORGANIZER" | "SEQUENCE" | "DTSTAMP" | "RECURRENCE-ID" | "DTSTART"
             | "DTEND" | "DURATION" | "STATUS" => {
-                ensure!(seen.insert(&p.name), "duplicate event identity, time or status");
+                ensure!(
+                    seen.insert(&p.name),
+                    "duplicate event identity, time or status"
+                );
             }
             "DUE" | "COMPLETED" => bail!("to-do fields on VEVENT"),
             _ => {}
@@ -251,7 +257,10 @@ impl<'a> Calendar<'a> {
                     if c.property("RECURRENCE-ID").is_none() {
                         ensure!(master.replace(i).is_none(), "multiple master events");
                     }
-                    ensure!(uid.is_none() || uid == c.value("UID"), "multiple event UIDs");
+                    ensure!(
+                        uid.is_none() || uid == c.value("UID"),
+                        "multiple event UIDs"
+                    );
                     uid = c.value("UID");
                 }
                 ("VCALENDAR", "VTIMEZONE") => {
@@ -266,16 +275,35 @@ impl<'a> Calendar<'a> {
         let zones = Zones::from_document(&doc, zone);
         model::validate_components(&doc, &zones)
             .map_err(|_| anyhow::anyhow!("invalid event duration or end (maximum 732 days)"))?;
-        let calendar = Self { doc, zones, method, primary };
-        let mut keys = HashSet::new();
-        for c in calendar.doc.items() {
-            ensure!(keys.insert(calendar.key(c)?), "duplicate recurrence date");
+        let mut calendar = Self {
+            doc,
+            zones,
+            method,
+            primary,
+            dates: HashMap::new(),
+        };
+        for (i, c) in calendar.doc.components.iter().enumerate() {
+            if c.kind == "VEVENT"
+                && let Some(key) = calendar.key(c)?
+            {
+                ensure!(
+                    calendar.dates.insert(key, i).is_none(),
+                    "duplicate recurrence date"
+                );
+            }
         }
         Ok(calendar)
     }
 
     fn main(&self) -> &Component {
         &self.doc.components[self.primary]
+    }
+
+    fn find(&self, key: Option<&str>) -> Option<&Component> {
+        match key {
+            Some(key) => self.dates.get(key).map(|&i| &self.doc.components[i]),
+            None => self.doc.items().find(|c| c.property("RECURRENCE-ID").is_none()),
+        }
     }
 
     fn key(&self, event: &Component) -> Result<Option<String>> {
@@ -286,7 +314,11 @@ impl<'a> Calendar<'a> {
             return Ok(Some(id.key()));
         }
         let start = time_property(self.main(), "DTSTART").context("missing series DTSTART")?;
-        Ok(Some(self.zones.original_key(&id, &start).context("unknown recurrence zone")?))
+        Ok(Some(
+            self.zones
+                .original_key(&id, &start)
+                .context("unknown recurrence zone")?,
+        ))
     }
 
     fn event(&self, c: &Component) -> Result<Event> {
@@ -308,14 +340,27 @@ pub fn read(raw: &str, zone: Option<&str>) -> Result<Invitation> {
     let cal = Calendar::parse(raw, zone, true)?;
     let main = cal.main();
     let event = cal.event(main)?;
-    let changes = cal.doc.items().filter(|c| !std::ptr::eq(*c, main))
-        .map(|c| cal.event(c)).collect::<Result<Vec<_>>>()?;
+    let changes = cal
+        .doc
+        .items()
+        .filter(|c| !std::ptr::eq(*c, main))
+        .map(|c| cal.event(c))
+        .collect::<Result<Vec<_>>>()?;
     let method = cal.method.context("missing METHOD")?;
     let uid = unescape_text(main.value("UID").context("missing UID")?);
-    let repeats = event.original.is_some() || !changes.is_empty()
-        || main.property("RRULE").is_some() || main.property("RDATE").is_some();
+    let repeats = event.original.is_some()
+        || !changes.is_empty()
+        || main.property("RRULE").is_some()
+        || main.property("RDATE").is_some();
     let last_end = end::last(cal)?;
-    Ok(Invitation { method, uid, event, changes, repeats, last_end })
+    Ok(Invitation {
+        method,
+        uid,
+        event,
+        changes,
+        repeats,
+        last_end,
+    })
 }
 
 /// Read exactly one guest's answer. Authenticating the guest is the caller's job.
@@ -327,8 +372,12 @@ pub fn read_reply(raw: &str) -> Result<Reply> {
     let mut guests = attendees(event);
     let guest = guests.next().context("reply has no guest")?;
     ensure!(guests.next().is_none(), "reply has multiple guests");
-    let mut answers = guest.parameters().filter(|(k, _)| k.eq_ignore_ascii_case("PARTSTAT"));
-    let answer = answers.next().and_then(|(_, value)| Answer::parse(value))
+    let mut answers = guest
+        .parameters()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("PARTSTAT"));
+    let answer = answers
+        .next()
+        .and_then(|(_, value)| Answer::parse(value))
         .filter(|answer| *answer != Answer::Unanswered)
         .context("invalid reply PARTSTAT")?;
     ensure!(answers.next().is_none(), "multiple reply PARTSTAT values");

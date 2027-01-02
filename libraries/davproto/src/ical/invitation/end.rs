@@ -65,9 +65,15 @@ pub(super) fn last(cal: Calendar<'_>) -> Result<Option<i64>> {
     }
 
     // Bound work even for impossible rules and expensive custom zone tables.
-    let cost = cal.doc.components.len() + cal.doc.components.iter()
-        .flat_map(|c| &c.properties).filter(|p| p.name == "RDATE")
-        .map(|p| p.value.split(',').count()).sum::<usize>();
+    let cost = cal.doc.components.len()
+        + cal
+            .doc
+            .components
+            .iter()
+            .flat_map(|c| &c.properties)
+            .filter(|p| p.name == "RDATE")
+            .map(|p| p.value.split(',').count())
+            .sum::<usize>();
     let limit = 100_000.min(2_000_000 / cost);
     let mut day = start.local().date();
     let mut counted = 1;
@@ -78,12 +84,16 @@ pub(super) fn last(cal: Calendar<'_>) -> Result<Option<i64>> {
             break;
         }
         ensure!(n < limit, "invitation recurrence expansion limit");
-        day = day.tomorrow().context("recurrence outside calendar range")?;
+        day = day
+            .tomorrow()
+            .context("recurrence outside calendar range")?;
         let next = start.at(day.to_datetime(start.local().time()));
         if rule.past_until(&next, zones) {
             break;
         }
-        if rule.selected(day, start, zones, &mut selection).context("invalid recurrence selection")?
+        if rule
+            .selected(day, start, zones, &mut selection)
+            .context("invalid recurrence selection")?
             && zones.instant(&next, true).is_some()
         {
             counted += 1;

@@ -10,7 +10,8 @@ const ME: &str = "guest@example.org";
 const GUEST: &str = "ATTENDEE;CN=\"Lu: Li; Jr\";RSVP=TRUE:MaIlTo:Guest@example.org\r\n";
 const OTHER: &str = "ATTENDEE;ROLE=CHAIR:mailto:chair@example.com\r\n";
 const HOST: &str = "ORGANIZER;SENT-BY=\"mailto:helper@example.net\":mailto:host@example.org\r\n";
-const ALARM: &str = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nX-LOCAL:a\r\nEND:VALARM\r\n";
+const ALARM: &str =
+    "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nX-LOCAL:a\r\nEND:VALARM\r\n";
 const ZONE: &str = concat!(
     "BEGIN:VTIMEZONE\r\nTZID:Eastern Standard Time\r\nX-LIC-LOCATION:Local\r\n",
     "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n",
@@ -36,10 +37,19 @@ fn instant(value: &str) -> Option<i64> {
 #[test]
 fn google_one_date_without_master() {
     let long = "DESCRIPTION:notes\r\n".to_owned() + &" more notes\r\n".repeat(4000);
-    let raw = request(&format!("{SECOND}{FIRST}{OTHER}{GUEST}{long}SUMMARY:Thé\r\n âtre\r\n"));
+    let raw = request(&format!(
+        "{SECOND}{FIRST}{OTHER}{GUEST}{long}SUMMARY:Thé\r\n âtre\r\n"
+    ));
     let inv = read(&raw, None).unwrap();
     assert_eq!(inv.event.title.as_deref(), Some("Théâtre"));
-    assert_eq!(inv.event.guest(&[ME, "chair@example.com"]).unwrap().name.as_deref(), Some("Lu: Li; Jr"));
+    assert_eq!(
+        inv.event
+            .guest(&[ME, "chair@example.com"])
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Lu: Li; Jr")
+    );
     assert_eq!(inv.event.original.unwrap().key(), "2026-01-02T10:00:00");
     assert_eq!(inv.last_end, instant("20260101T110000Z"));
     for err in [
@@ -48,8 +58,11 @@ fn google_one_date_without_master() {
     ] {
         assert_eq!(err.to_string(), "calendar item has no master component");
     }
-    let two = calendar("REQUEST", &(component(&format!("{SECOND}{FIRST}"))
-        + &component(&format!("RECURRENCE-ID:20260103T100000Z\r\n{FIRST}"))));
+    let two = calendar(
+        "REQUEST",
+        &(component(&format!("{SECOND}{FIRST}"))
+            + &component(&format!("RECURRENCE-ID:20260103T100000Z\r\n{FIRST}"))),
+    );
     assert_eq!(read(&two, None).unwrap().changes.len(), 1);
 }
 
@@ -61,7 +74,10 @@ fn exchange_windows_zone_name() {
     ));
     let inv = read(&calendar("REQUEST", &format!("{ZONE}{event}")), None).unwrap();
     assert_eq!(inv.event.start_at, instant("20260101T100000Z"));
-    assert_eq!(inv.event.organiser.unwrap().sent_by.as_deref(), Some("helper@example.net"));
+    assert_eq!(
+        inv.event.organiser.unwrap().sent_by.as_deref(),
+        Some("helper@example.net")
+    );
 }
 
 #[test]
@@ -79,7 +95,10 @@ fn apple_all_day_and_directory_address() {
 fn thunderbird_finite_and_open_series() {
     for (rule, end) in [
         ("FREQ=DAILY;COUNT=3", Some("20260103T110000Z")),
-        ("FREQ=WEEKLY;UNTIL=20260110T000000Z", Some("20260108T110000Z")),
+        (
+            "FREQ=WEEKLY;UNTIL=20260110T000000Z",
+            Some("20260108T110000Z"),
+        ),
         ("FREQ=MONTHLY;BYDAY=1TH;COUNT=2", Some("20260205T110000Z")),
         ("FREQ=WEEKLY", None),
     ] {
@@ -92,14 +111,20 @@ fn thunderbird_finite_and_open_series() {
     );
     let moved = component(&format!("{SECOND}DTSTART:20260107T120000Z\r\n"));
     let raw = calendar("REQUEST", &(component(&dates) + &moved));
-    assert_eq!(read(&raw, None).unwrap().last_end, instant("20260107T130000Z"));
+    assert_eq!(
+        read(&raw, None).unwrap().last_end,
+        instant("20260107T130000Z")
+    );
 }
 
 #[test]
 fn nextcloud_answer_and_sparse_cancel() {
-    let raw = calendar("REPLY", &component(&format!(
-        "{SECOND}DTSTAMP:20250101T000000Z\r\nSEQUENCE:4\r\nATTENDEE;SCHEDULE-STATUS=2.0;PARTSTAT=ACCEPTED:mailto:{ME}\r\n"
-    )));
+    let raw = calendar(
+        "REPLY",
+        &component(&format!(
+            "{SECOND}DTSTAMP:20250101T000000Z\r\nSEQUENCE:4\r\nATTENDEE;SCHEDULE-STATUS=2.0;PARTSTAT=ACCEPTED:mailto:{ME}\r\n"
+        )),
+    );
     let reply = read_reply(&raw).unwrap();
     assert_eq!(reply.guest, ME);
     assert_eq!(reply.answer, Answer::Yes);
@@ -113,11 +138,19 @@ fn nextcloud_answer_and_sparse_cancel() {
 
 #[test]
 fn order_needs_a_later_stamp_to_break_a_tie() {
-    let version = |s: &str| read(&request(&format!("{FIRST}{s}")), None).unwrap().event.version;
+    let version = |s: &str| {
+        read(&request(&format!("{FIRST}{s}")), None)
+            .unwrap()
+            .event
+            .version
+    };
     let old = version("DTSTAMP:20250101T000000Z\r\n");
     assert_eq!(version("").compare(old), Ordering::Equal);
     assert_eq!(version("DTSTAMP:bad\r\n").compare(old), Ordering::Equal);
-    assert_eq!(version("DTSTAMP:20250102T000000Z\r\n").compare(old), Ordering::Greater);
+    assert_eq!(
+        version("DTSTAMP:20250102T000000Z\r\n").compare(old),
+        Ordering::Greater
+    );
     assert_eq!(old.compare(version("SEQUENCE:1\r\n")), Ordering::Less);
 }
 
@@ -131,17 +164,33 @@ fn attachments_and_limits() {
         good.replace("UID:", "UID:two\r\nUID:"),
         good.replace("REQUEST", "COUNTER"),
         good.replace("END:VEVENT", "END:VTODO"),
-        calendar("REQUEST", &(component(FIRST) + &component(SECOND).replace("one", "two"))),
+        calendar(
+            "REQUEST",
+            &(component(FIRST) + &component(SECOND).replace("one", "two")),
+        ),
         request(&format!("{FIRST}{}", GUEST.repeat(MAX_GUESTS + 1))),
         request(&format!("{FIRST}{}", ALARM.repeat(MAX_ALARMS + 1))),
         request(&format!("{FIRST}{}", "X-A:1\r\n".repeat(MAX_LINES))),
         request(&format!("{FIRST}X-A:{}\r\n", "a".repeat(MAX_ITEM_BYTES))),
-        request(&format!("{FIRST}RDATE:{}\r\n", "20260101,".repeat(MAX_RECURRENCE_DATES))),
-        request(&format!("{FIRST}{}", "BEGIN:A\r\nEND:A\r\n".repeat(MAX_COMPONENTS))),
-        request(&format!("{FIRST}{}{}", "BEGIN:A\r\n".repeat(7), "END:A\r\n".repeat(7))),
+        request(&format!(
+            "{FIRST}RDATE:{}\r\n",
+            "20260101,".repeat(MAX_RECURRENCE_DATES)
+        )),
+        request(&format!(
+            "{FIRST}{}",
+            "BEGIN:A\r\nEND:A\r\n".repeat(MAX_COMPONENTS)
+        )),
+        request(&format!(
+            "{FIRST}{}{}",
+            "BEGIN:A\r\n".repeat(7),
+            "END:A\r\n".repeat(7)
+        )),
         request("DTSTART:20260101T100000Z\r\nDURATION:P733D\r\n"),
         request("DTSTART:20260101T100000Z\r\nDURATION:secret\r\n"),
-        request(&format!("{FIRST}SUMMARY;alt=1;TZID={}:test\r\n", "a".repeat(256))),
+        request(&format!(
+            "{FIRST}SUMMARY;alt=1;TZID={}:test\r\n",
+            "a".repeat(256)
+        )),
     ] {
         let err = read(&raw, None).unwrap_err();
         assert!(!format!("{err:#}").contains("secret"));
@@ -164,12 +213,21 @@ fn series() -> String {
 fn strip_only_sender_extensions_and_alarms() {
     let body = format!("{FIRST}{OTHER}{GUEST}{TEXT}{ALARM}X-ALT-DESC:html\r\n more\r\n");
     let raw = calendar("REQUEST", &format!("X-CAL:a\r\n{ZONE}{}", component(&body)));
-    let clean = raw.replace("METHOD:REQUEST\r\n", "").replace("X-CAL:a\r\n", "")
-        .replace("X-LIC-LOCATION:Local\r\n", "").replace(ALARM, "")
+    let clean = raw
+        .replace("METHOD:REQUEST\r\n", "")
+        .replace("X-CAL:a\r\n", "")
+        .replace("X-LIC-LOCATION:Local\r\n", "")
+        .replace(ALARM, "")
         .replace("X-ALT-DESC:html\r\n more\r\n", "");
     assert_eq!(prepare(&raw, None).unwrap(), clean);
-    assert_eq!(prepare(&raw, Some((ME, Answer::Yes))).unwrap(), clean.replace(GUEST, YES));
-    assert_eq!(set_answer(&clean, ME, Answer::Yes, None, None, 0).unwrap(), clean.replace(GUEST, YES));
+    assert_eq!(
+        prepare(&raw, Some((ME, Answer::Yes))).unwrap(),
+        clean.replace(GUEST, YES)
+    );
+    assert_eq!(
+        set_answer(&clean, ME, Answer::Yes, None, None, 0).unwrap(),
+        clean.replace(GUEST, YES)
+    );
     assert!(set_answer(&clean, "absent@example.net", Answer::No, None, None, 0).is_err());
 }
 
@@ -200,7 +258,9 @@ fn exchange_detached_change_replies_in_series_zone() {
     let master = component(&format!("{STAMP}{local}{RULE}{HOST}{GUEST}"));
     let raw = calendar("REQUEST", &format!("{ZONE}{master}"));
     let saved = prepare(&raw, Some((ME, Answer::Yes))).unwrap();
-    let moved = request(&format!("{HOST}{GUEST}{SECOND}SEQUENCE:3\r\nDTSTART:20260102T120000Z\r\n"));
+    let moved = request(&format!(
+        "{HOST}{GUEST}{SECOND}SEQUENCE:3\r\nDTSTART:20260102T120000Z\r\n"
+    ));
     let changed = apply(&saved, &moved, Some(ME), None).unwrap();
     let key = Some("2026-01-02T05:00:00");
     let answered = set_answer(&changed, ME, Answer::No, key, None, 0).unwrap();
@@ -214,7 +274,8 @@ fn exchange_detached_change_replies_in_series_zone() {
 
 #[test]
 fn apple_new_all_day_date_and_google_detached_reply() {
-    let body = format!("DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260103\r\n{RULE}{GUEST}{HOST}");
+    let body =
+        format!("DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260103\r\n{RULE}{GUEST}{HOST}");
     let stored = prepare(&request(&body), None).unwrap();
     let key = Some("2026-01-02");
     let saved = set_answer(&stored, ME, Answer::Yes, key, None, 0).unwrap();
@@ -248,16 +309,33 @@ fn new_date_keeps_master_and_inherits_relative_alarm() {
 fn full_change_keeps_local_alarm_and_only_sequence_reopens_answer() {
     let stored = series();
     let later = "DTSTAMP:20251202T000000Z\r\n";
-    let change = request(&format!("{later}{FIRST}{RULE}{HOST}{GUEST}{OTHER}SUMMARY:New\r\n{ALARM}"));
+    let change = request(&format!(
+        "{later}{FIRST}{RULE}{HOST}{GUEST}{OTHER}SUMMARY:New\r\n{ALARM}"
+    ));
     let saved = apply(&stored, &change, Some(ME), None).unwrap();
-    assert_eq!(saved, stored.replace(STAMP, later).replace(TEXT, "SUMMARY:New\r\n"));
+    assert_eq!(
+        saved,
+        stored
+            .replace(STAMP, later)
+            .replace(TEXT, "SUMMARY:New\r\n")
+    );
     let newer = change.replace(later, "SEQUENCE:2\r\n");
     let reset = apply(&saved, &newer, Some(ME), None).unwrap();
-    assert_eq!(reset, saved.replace(later, "SEQUENCE:2\r\n").replace("ACCEPTED", "NEEDS-ACTION"));
+    assert_eq!(
+        reset,
+        saved
+            .replace(later, "SEQUENCE:2\r\n")
+            .replace("ACCEPTED", "NEEDS-ACTION")
+    );
     assert_eq!(apply(&reset, &change, Some(ME), None).unwrap(), reset);
     let cancel = calendar("CANCEL", &component("SEQUENCE:3\r\n"));
     let cancelled = apply(&reset, &cancel, Some(ME), None).unwrap();
-    assert_eq!(cancelled, reset.replace("SEQUENCE:2", "SEQUENCE:3").replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT"));
+    assert_eq!(
+        cancelled,
+        reset
+            .replace("SEQUENCE:2", "SEQUENCE:3")
+            .replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT")
+    );
 }
 
 #[test]
@@ -267,19 +345,28 @@ fn thunderbird_cancel_then_newer_change_of_same_date() {
     let cancelled = apply(&stored, &cancel, Some(ME), None).unwrap();
     assert_eq!(compare(&cancelled, &cancel, None).unwrap(), Ordering::Equal);
     assert!(cancelled.contains("STATUS:CANCELLED"));
-    assert_eq!(apply(&cancelled, &cancel, Some(ME), None).unwrap(), cancelled);
-    let body = format!("{SECOND}SEQUENCE:2\r\nDTSTART:20260104T110000Z\r\n{HOST}{OTHER}{GUEST}{TEXT}");
+    assert_eq!(
+        apply(&cancelled, &cancel, Some(ME), None).unwrap(),
+        cancelled
+    );
+    let body =
+        format!("{SECOND}SEQUENCE:2\r\nDTSTART:20260104T110000Z\r\n{HOST}{OTHER}{GUEST}{TEXT}");
     let moved = request(&body);
     let saved = apply(&cancelled, &moved, Some(ME), None).unwrap();
-    let change = component(&body.replace(GUEST, &YES.replace("ACCEPTED", "NEEDS-ACTION")));
-    assert_eq!(saved, stored.replace("END:VCALENDAR", &format!("{change}END:VCALENDAR")));
+    let change = component(&(body.replace(GUEST, &YES.replace("ACCEPTED", "NEEDS-ACTION")) + ALARM));
+    assert_eq!(
+        saved,
+        stored.replace("END:VCALENDAR", &format!("{change}END:VCALENDAR"))
+    );
     assert_eq!(compare(&saved, &cancel, None).unwrap(), Ordering::Less);
     assert_eq!(apply(&saved, &cancel, Some(ME), None).unwrap(), saved);
 }
 
 #[test]
 fn malformed_text_never_panics() {
-    let raw = request(&format!("{STAMP}{FIRST}{RULE}{HOST}{OTHER}{GUEST}{TEXT}{ALARM}"));
+    let raw = request(&format!(
+        "{STAMP}{FIRST}{RULE}{HOST}{OTHER}{GUEST}{TEXT}{ALARM}"
+    ));
     let stored = series();
     for (i, _) in raw.char_indices() {
         let mut sample = raw.clone();
@@ -291,4 +378,84 @@ fn malformed_text_never_panics() {
         let _ = reply(&sample, ME, Some(KEY), None, i64::MIN);
         let _ = set_answer(&sample, ME, Answer::Maybe, None, None, i64::MAX);
     }
+}
+
+#[test]
+fn hand_written_client_sequences() {
+    // Each row supplies a request, full update, detached update, cancel and reply.
+    let google = "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;RSVP=TRUE";
+    let apple = "ATTENDEE;EMAIL=guest@example.org";
+    let exchange = "ATTENDEE;CN=\"Lee; Jo\";ROLE=REQ-PARTICIPANT";
+    let nextcloud = "ATTENDEE;SCHEDULE-STATUS=1.2";
+    let thunderbird = "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE";
+    for head in [google, apple, exchange, nextcloud, thunderbird] {
+        let (zone, start, id, moved) = match head {
+            h if h == apple => (
+                "",
+                "DTSTART;VALUE=DATE:20260101",
+                "RECURRENCE-ID;VALUE=DATE:20260102",
+                "DTSTART;VALUE=DATE:20260104",
+            ),
+            h if h == exchange => (
+                ZONE,
+                "DTSTART;TZID=Eastern Standard Time:20260101T050000",
+                "RECURRENCE-ID:20260102T100000Z",
+                "DTSTART;TZID=Eastern Standard Time:20260102T080000",
+            ),
+            _ => (
+                "",
+                "DTSTART:20260101T100000Z",
+                "RECURRENCE-ID:20260102T100000Z",
+                "DTSTART:20260102T130000Z",
+            ),
+        };
+        let mail = |method: &str, sequence: u32, body: &str| {
+            let event = component(&format!("{STAMP}SEQUENCE:{sequence}\r\n{HOST}{body}"));
+            calendar(method, &format!("{zone}{event}"))
+        };
+        let guest = format!("{head}:mailto:{ME}\r\n");
+        let series = format!("{start}\r\n{RULE}{guest}");
+        let original = mail("REQUEST", 0, &series);
+        let changed = mail("REQUEST", 1, &format!("{series}SUMMARY:Change\r\n"));
+        let detached = mail("REQUEST", 2, &format!("{id}\r\n{moved}\r\n{guest}"));
+        let cancel = mail("CANCEL", 3, &format!("{id}\r\nSTATUS:CANCELLED\r\n"));
+        let answer_head = head.replace(";PARTSTAT=NEEDS-ACTION", "").replace(";RSVP=TRUE", "");
+        let answer = mail("REPLY", 2, &format!("{id}\r\n{answer_head};PARTSTAT=ACCEPTED:mailto:{ME}\r\n"));
+        let saved = prepare(&original, Some((ME, Answer::Yes))).unwrap();
+        let updated = apply(&saved, &changed, Some(ME), None).unwrap();
+        assert!(updated.contains("PARTSTAT=NEEDS-ACTION"));
+        let merged = apply(&updated, &detached, Some(ME), None).unwrap();
+        assert!(merged.contains(moved));
+        let cancelled = apply(&merged, &cancel, Some(ME), None).unwrap();
+        assert!(cancelled.contains("STATUS:CANCELLED"));
+        assert!(cancelled.contains(moved));
+        let reply = read_reply(&answer).unwrap();
+        assert_eq!(reply.answer, Answer::Yes);
+        assert_eq!(reply.guest, ME);
+        assert!(reply.original.is_some());
+    }
+}
+
+#[test]
+fn publish_is_add_only_and_changes_cannot_cross_uids() {
+    let raw = calendar("PUBLISH", &component(FIRST));
+    let stored = prepare(&raw, None).unwrap();
+    assert_eq!(stored, raw.replace("METHOD:PUBLISH\r\n", ""));
+    assert!(prepare(&raw, Some((ME, Answer::No))).is_err());
+    let wrong = request(&format!("SEQUENCE:4\r\n{FIRST}")).replace("UID:one", "UID:two");
+    assert!(apply(&stored, &wrong, None, None).is_err());
+}
+
+#[test]
+fn one_date_alarms_survive_a_full_update_and_another_move() {
+    let saved = set_answer(&series(), ME, Answer::Maybe, Some(KEY), None, 0).unwrap();
+    let later = "DTSTAMP:20251202T000000Z\r\n";
+    let new = request(&format!("{later}{FIRST}{RULE}{HOST}{GUEST}{TEXT}"));
+    let updated = apply(&saved, &new, Some(ME), None).unwrap();
+    assert_eq!(updated.matches(ALARM).count(), 2);
+    assert_eq!(updated.matches("TENTATIVE").count(), 1);
+    let moved = request(&format!("{SECOND}SEQUENCE:2\r\n{FIRST}{HOST}{GUEST}{ALARM}"));
+    let merged = apply(&updated, &moved, Some(ME), None).unwrap();
+    assert_eq!(merged.matches(ALARM).count(), 2);
+    assert!(!merged.contains("TENTATIVE"));
 }
