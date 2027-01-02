@@ -96,10 +96,7 @@ fn execute($a,$transport=nil)
       $answer=$protocol.list($e,$s,$p)
     elif contains(["email.get","email.open","email.reply","email.forward"],$command) then
       $answer=$protocol.get($e,$s,$p.id,$transport,contains(["email.get","email.open"],$command))
-      if $answer.invitation!=nil then
-        if $command=="email.open" then $answer.invitation=$invitation.timed($answer.invitation)
-        else $answer.invitation=$invitation.public_card($answer.invitation) end
-      end
+      if $answer.invitation!=nil and $command!="email.open" then $answer.invitation=$invitation.public_card($answer.invitation) end
     elif $command=="email.print" then $answer=$printing.execute($protocol.get($e,$s,$p.id),$p.markdown ?? false)
     elif $command=="contacts.auto" then $answer=$chat_contacts_job.execute($e,$s,$p)
     elif $command=="contacts.cache" then $answer=$contact_cache.read_cards($e,$s,$p)

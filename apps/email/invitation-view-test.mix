@@ -24,7 +24,7 @@ $cases=[
   [{state:"old"},"An older version.",[],""],
   [{state:"view",conflict:"own"},"Has the id of one of your own events.",[],""],
   [{state:"view",conflict:"organiser"},"Your calendar has this id from another organiser.",[],""],
-  [{state:"view",item:{start:{date:"2000-01-01"}},can:["add"]},"This event is over.",["add"],""],
+  [{state:"view",over:true,can:["add"]},"This event is over.",["add"],""],
   [{state:"view",can:["maybe"]},"",["maybe"],""]
 ]
 for $case in $cases
@@ -54,9 +54,10 @@ for $pair in [["DAILY","Every day"],["WEEKLY;BYDAY=MO","Every Monday"],["MONTHLY
   same($v.repeat_line({rule:"FREQ="..$pair[0]}),$pair[1])
 end
 for $zone in ["UTC","America/New_York"]
-  $c=require("invitation-wire.mix").timed(merge($base,{item:{start:{local:"2027-02-01T10:00:00",zone:$zone}}}))
-  same($c.at,date_parse($zone=="UTC" ? "2027-02-01T10:00:00Z" : "2027-02-01T15:00:00Z")*1000)
-  $view=show($c)
+  $at=date_parse($zone=="UTC" ? "2027-02-01T10:00:00Z" : "2027-02-01T15:00:00Z")
+  $view=show({at:$at*1000,item:{start:{local:"2027-02-01T10:00:00",zone:$zone}}})
+  $clock=require("one-list-clock.mix")
+  same($view.when,"When: "..require("when.mix").send_label($at,floor(time()),$clock.settings()).label)
   same(contains($view.written,$zone),$zone!=require("one-list-clock.mix").desk_zone())
   same(starts_with($view.when,"When: "),true)
 end
@@ -67,8 +68,5 @@ same([$series.event.id,$v.card($series,{},$can,$one).series],["series","For ever
 same($v.event_card(delete($row,"answer"),$can),nil)
 same($v.event_card(merge($row,{organiser:{me:true}}),$can),nil)
 same($v.allowed($v.event_card(delete($row,"rule"),$can),$can),[])
-for $rule in ["FREQ=DAILY;COUNT=3","FREQ=WEEKLY;UNTIL=20000131"]
-  same($v.allowed($v.event_card(merge($row,{start:{date:"2000-01-01"},rule:$rule}),$can),$can),[])
-end
 same($v.allowed($v.event_card(merge($row,{status:"CANCELLED"}),$can),$can),[])
 print("Invitation lines, buttons and rows pass")
