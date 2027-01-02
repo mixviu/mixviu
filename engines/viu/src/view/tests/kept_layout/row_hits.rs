@@ -132,6 +132,7 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
         for app in [false, true] {
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
             frame(vec![]).0.drop_without_applying_deltas();
             let (out, _) = frame(vec![]);
             let width = ctx.global_style().spacing.scroll.bar_width;
