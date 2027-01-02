@@ -856,7 +856,7 @@ impl std::fmt::Display for EventStateMismatch {
 impl std::error::Error for EventStateMismatch {}
 
 pub(crate) fn check_event_state(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     account_id: i32,
     expected: Option<String>,
 ) -> Result<()> {

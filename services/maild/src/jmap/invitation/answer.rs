@@ -127,6 +127,7 @@ pub(super) fn offer(mail: &Summary, events: &Events, addresses: &[String], now: 
         ));
     }
     let mut invited = true;
+    let mut ours = mail.me.as_ref().is_some_and(|a| addresses.contains(a));
     if let Some(held) = events.get(&mail.uid) {
         let Some(held) = held else {
             return blocked(DUPLICATE);
@@ -155,10 +156,14 @@ pub(super) fn offer(mail: &Summary, events: &Events, addresses: &[String], now: 
                 } else {
                     m.event
                 };
-                invited = mail
-                    .me
-                    .as_ref()
-                    .is_some_and(|me| guest.guest(&[me]).is_some());
+                // The invited alias may be gone since, with another line still ours.
+                let another = guest.guest(addresses).is_some();
+                invited = another
+                    || mail
+                        .me
+                        .as_ref()
+                        .is_some_and(|me| guest.guest(&[me]).is_some());
+                ours |= another;
                 match state(mail, events, addresses, i64::MIN).0 {
                     "changed" => return blocked(CHANGED),
                     "old" => return blocked(OLD),
@@ -201,7 +206,7 @@ pub(super) fn offer(mail: &Summary, events: &Events, addresses: &[String], now: 
         answer,
         add: Ok(()),
         conflict: None,
-        allowed: mail.me.as_ref().is_some_and(|a| addresses.contains(a)),
+        allowed: ours,
     }
 }
 
@@ -707,7 +712,10 @@ impl Target<'_> {
                     key: format!("invitation:{id}:{}", history.n),
                 });
             }
-            history.added = false;
+            if history.added {
+                let stored = itip::stored(raw, zone).map_err(|_| UNREADABLE)?;
+                history.end_quiet_add(&stored.main);
+            }
         }
         Ok((reply, changed))
     }
@@ -820,8 +828,18 @@ async fn attempt(
     let store = mail.store.clone();
     let reader = db.clone();
     let req = request.clone();
-    let snapshot =
-        tokio::task::spawn_blocking(move || snapshot(&reader, &store, account, &req)).await??;
+    let state = expected.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        {
+            let conn = reader
+                .conn
+                .lock()
+                .map_err(|_| anyhow::anyhow!("calendar unavailable"))?;
+            calendar::check_event_state(&conn, account, state)?;
+        }
+        snapshot(&reader, &store, account, &req)
+    })
+    .await??;
     let addresses = addresses(db, &snapshot.page.email).await?;
     let (snapshot, change, reply) = tokio::task::spawn_blocking(move || -> Result<_> {
         let (change, reply) = plan(&snapshot, &request, &addresses)?;

@@ -123,6 +123,19 @@ impl Guest {
         ])
     }
 
+    /// Every body in the mail store, also those that nothing names.
+    fn bodies(&self) -> Result<usize> {
+        fn count(dir: &std::path::Path) -> Result<usize> {
+            let mut n = 0;
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                n += if path.is_dir() { count(&path)? } else { 1 };
+            }
+            Ok(n)
+        }
+        count(&self.built.app_state.mailstore.mds().blobs_root())
+    }
+
     async fn replies(&self) -> Result<Vec<Vec<u8>>> {
         let s = &self.built.app_state;
         let mut bytes = Vec::new();
@@ -424,6 +437,8 @@ async fn admission_failures_leave_every_table_untouched() -> Result<()> {
     let g = Guest::new(document(PRIMARY)).await?;
     let baseline = g.counts()?;
     assert_eq!(baseline, [0; 5]);
+    let bodies = g.bodies()?;
+    assert!(bodies > 0);
     for (policy, kind) in [
         ("password='!locked'", "forbiddenToSend"),
         ("password='x',send_rate=0", "tooManyRequests"),
@@ -442,7 +457,16 @@ async fn admission_failures_leave_every_table_untouched() -> Result<()> {
             assert_eq!(error["missingContacts"], json!([HOST]));
         }
         assert_eq!(g.counts()?, baseline);
+        assert_eq!(g.bodies()?, bodies);
     }
+    g.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients=NULL WHERE id=?1",
+        [g.account],
+    )?;
+    let mut stale = g.create("yes");
+    stale["ifInState"] = json!("stale");
+    assert!(g.call(stale).await.is_err());
+    assert_eq!((g.counts()?, g.bodies()?), (baseline, bodies));
     let id = g.answer("add").await?;
     assert_eq!(g.card().await?["state"], "added");
     assert!(g.event(&id).await?["told"].is_null());
@@ -505,6 +529,20 @@ async fn one_date_stays_independent_even_when_series_agrees() -> Result<()> {
         );
     }
     assert_eq!(g.counts()?, [1, 1, 4, 4, 4]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_to_one_date_keeps_the_quiet_add_of_the_series() -> Result<()> {
+    let g = Guest::new(document(PRIMARY).replace("SUMMARY:", &format!("{RULE}SUMMARY:"))).await?;
+    let id = g.answer("add").await?;
+    let result = g
+        .call(json!({"update":{(id.as_str()):{"answer":"no","occurrence":SECOND}}}))
+        .await?;
+    assert_eq!(result["updated"][&id]["sent"], true, "{result}");
+    assert_eq!(g.card().await?["state"], "added");
+    g.answer("yes").await?;
+    assert_eq!(g.card().await?["state"], "yes");
     Ok(())
 }
 
