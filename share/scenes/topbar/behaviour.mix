@@ -368,7 +368,8 @@ end
 
 on apps
   $args = $r.event_args($event)
-  $r.respond(press_popup("launcher",$args,fn($t,$c,$a)=$r.call($t,$c,$a),$args.kind=="click" and $r.scene_input($ctx,$event)=="physical"))
+  $physical = ($args.kind=="click" or $args.kind=="context") and $r.scene_input($ctx,$event)=="physical"
+  $r.respond(press_popup("launcher",$args,fn($t,$c,$a)=$r.call($t,$c,$a),$physical))
 end
 on calendar
   $r.respond(press_popup("calendar",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))

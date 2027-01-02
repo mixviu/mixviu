@@ -434,6 +434,12 @@ fn queue_release(queue: &mut BTreeMap<Key, Option<u32>>, key: Key, serial: Optio
 }
 
 impl State {
+    fn page_held(&self, output: &str) -> bool {
+        self.holds
+            .iter()
+            .any(|((target, _), hold)| target == output && hold.page.is_some())
+    }
+
     fn release_panel_keyboard(&mut self, key: &Key) {
         if self.keyboard_requested.remove(key) {
             self.keyboard_releases.entry(key.clone()).or_default();
@@ -1061,6 +1067,7 @@ impl State {
     }
 }
 enum Outgoing {
+    BarPick(window_menu::BarPick),
     ReadMenu(std::sync::Weak<window_menu::Popup>),
     PickApp(std::sync::Weak<window_menu::Popup>, Value),
     #[cfg(test)]
@@ -1854,11 +1861,9 @@ impl LayerProgram for Program {
             if let SceneMessage::Menu(route, point, entries) = message {
                 activated = true;
                 let mut state = self.state.lock().unwrap();
-                if let Some(key) = state.resolve_output(Some(&output))
-                    && let Some(origin) = origin
-                {
+                if let Some(origin) = origin {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
-                    window_menu::open_scene(&mut state, ui.ctx(), key, anchor, &route, entries);
+                    window_menu::open_scene(&mut state, ui.ctx(), &key, anchor, &route, entries);
                 }
                 continue;
             }
@@ -2438,34 +2443,30 @@ impl Program {
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
         let used = egui::Id::unique("bar-activated-press");
-        if activated
-            && !other_action
-            && let Some(serial) = event.down
-        {
-            ctx.data_mut(|data| data.insert_temp(used, serial));
+        if activated && let Some(serial) = event.down {
+            ctx.data_mut(|data| data.insert_temp(used, (serial, other_action)));
         }
         let Some(serial) = event.up.or(waiting.filter(|_| event.down.is_none())) else {
             return;
         };
-        if ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial) {
+        // A control that fired in the pass of the person's press or release used
+        // it. If another seat or a Bus request could have fired it, look at the
+        // holds in the next pass, once: nobody else may put the return off longer.
+        let on_press = ctx
+            .data(|data| data.get_temp::<(u32, bool)>(used))
+            .filter(|(pressed, _)| *pressed == serial)
+            .map(|(_, other)| other);
+        let on_release = (activated && event.up.is_some()).then_some(other_action);
+        if on_press == Some(false) || on_release == Some(false) {
             return;
         }
-        // A control that fired in the pass of the person's release used it. If
-        // another seat or a Bus request could have fired it, look at the holds
-        // in the next pass, once: nobody else may put the return off longer.
-        if activated && event.up.is_some() {
-            if other_action {
-                ctx.data_mut(|data| data.insert_temp(deferred, serial));
-                ctx.request_repaint();
-            }
+        if event.up.is_some() && (on_press.is_some() || on_release.is_some()) {
+            ctx.data_mut(|data| data.insert_temp(deferred, serial));
+            ctx.request_repaint();
             return;
         }
         let state = self.state.lock().unwrap();
-        if !state
-            .holds
-            .iter()
-            .any(|((output, _), hold)| *output == key.0 && hold.page.is_some())
-        {
+        if !state.page_held(&key.0) {
             let _ = self
                 .send
                 .send(Outgoing::PanelRelease(key.clone(), Some(serial)));
@@ -3366,8 +3367,11 @@ async fn worker_connected(
                             }
                         });
                     }
+                    Outgoing::BarPick(pick)=>{
+                        launch_events.0.remove(&pick.citizen);
+                        tokio::spawn(pick.run(state.clone(),client.clone()));
+                    }
                     Outgoing::Fire(to,command,body)=>{
-                        // Scene-menu choices go directly to the citizen through this path.
                         launch_events.0.remove(&to);
                         let _=client.send(&to,&command,body).await;
                     }
@@ -3514,6 +3518,12 @@ async fn worker_connected(
                     match window_menu::drive(&state,&comp,&args,&format!("local:{}",command.from)) {
                         Ok((body, action)) => {
                             match action {
+                                Some(Outgoing::BarPick(pick)) => {
+                                    launch_events.0.remove(&pick.citizen);
+                                    state.lock().unwrap().autofocus_events.0.remove(&pick.citizen);
+                                    tokio::spawn(pick.run(state.clone(),client.clone()));
+                                    (0,body)
+                                }
                                 Some(Outgoing::Fire(to,command,args)) => {
                                     // A driven pick is not a person's click on the edge.
                                     launch_events.0.remove(&to);
@@ -3532,7 +3542,7 @@ async fn worker_connected(
                         }
                         Err((message,hint)) => {
                             let mut refusal = json!({"error_code":"MENU_REFUSED","message":message,"hint":hint});
-                            if (message,hint) == window_menu::STALE {
+                            if matches!((message,hint), window_menu::STALE | window_menu::SCENE_STALE) {
                                 refusal["reason"] = json!("STALE");
                             }
                             (10,refusal)

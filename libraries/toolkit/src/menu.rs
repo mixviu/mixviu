@@ -600,6 +600,7 @@ pub struct Current {
 #[derive(Clone, Default)]
 struct State {
     layer: Option<egui::LayerId>,
+    panel_context: bool,
     nav: Nav,
     /// The current press began on a menu title (the opening press).
     title_press: bool,
@@ -1629,12 +1630,33 @@ pub fn context_at(
     anchor: Pos2,
     opening: bool,
 ) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, false)
+}
+
+/// Panel menus have no adjacent titles. Escape backs out one level.
+pub fn panel_context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, true)
+}
+
+fn draw_context(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+    panel_context: bool,
+) -> Option<Cow<'static, str>> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
     if opening {
         take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
+            panel_context,
             ..Default::default()
         };
         state.nav.open(0);
@@ -2096,7 +2118,7 @@ fn render_picked(
                             menus,
                             chrome.narrow_form == NarrowForm::Accordion,
                         )
-                    } else if standalone.is_some() {
+                    } else if st.panel_context && standalone.is_some() {
                         // A context menu has no neighbouring titles. Back out
                         // of the deepest visible level, including a hovered one.
                         if matches!(nav, NavKey::Escape | NavKey::Left) && st.nav.levels() > 1 {
@@ -3834,6 +3856,52 @@ mod tests {
     }
 
     #[test]
+    fn row_return_app_context_keeps_main_escape_and_left_on_hover() {
+        for key in [Key::Escape, Key::ArrowLeft] {
+            let ctx = Context::default();
+            let menu = &menus()[0];
+            let draw = |opening, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        context_at(ui, menu, Pos2::ZERO, opening);
+                    },
+                )
+                .drop_without_applying_deltas();
+                current(&ctx)
+            };
+            draw(true, vec![]);
+            let id = state_id(&ctx);
+            let point = ctx.data(|d| {
+                let rows = d.get_temp::<State>(id).unwrap().context_rows;
+                let open = rows.iter().find(|(id, _)| id == "open").unwrap().1;
+                open.center() + vec2(0.0, open.height())
+            });
+            let hovered = draw(false, vec![egui::Event::PointerMoved(point)]).unwrap();
+            assert_eq!(hovered.path, [Some("recent".into()), None]);
+            draw(
+                false,
+                vec![egui::Event::Key {
+                    key,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let after = draw(false, vec![]);
+            if key == Key::Escape {
+                assert!(after.is_none());
+            } else {
+                assert_eq!(after.unwrap().path, [None]);
+            }
+        }
+    }
+
+    #[test]
     fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
         let ctx = Context::default();
         let menu = &menus()[0];
@@ -3854,7 +3922,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    context_at(ui, menu, Pos2::ZERO, opening);
+                    panel_context_at(ui, menu, Pos2::ZERO, opening);
                 },
             )
             .drop_without_applying_deltas();

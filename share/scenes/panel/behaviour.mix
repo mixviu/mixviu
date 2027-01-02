@@ -913,7 +913,7 @@ fn toggle_popup($key, $event)
   $args = {name: $POPUPS[$key]}
   $input = $r.event_args($event)
   if $input.release_serial != nil then $args.release_serial = $input.release_serial end
-  if $input.kind == "click" and $r.scene_input($ctx, $event) == "physical" then $args.autofocus = true end
+  if ($input.kind == "click" or $input.kind == "context") and $r.scene_input($ctx, $event) == "physical" then $args.autofocus = true end
   $output = $input.output
   if $output != nil then $args.output = $output end
   $out = $r.call($ctx.loader, $command, $args)

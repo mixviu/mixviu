@@ -54,6 +54,8 @@ end
 for each $event in [
   {kind:"click",source:"physical",activation:"pointer",focus:true},
   {kind:"click",source:"physical",focus:true},
+  {kind:"context",source:"physical",focus:true},
+  {kind:"context",source:"bus",focus:false},
   {kind:"hover",source:"physical",focus:false},
   {kind:"click",source:"bus",focus:false}
 ]
