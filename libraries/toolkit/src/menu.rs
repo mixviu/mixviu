@@ -589,6 +589,7 @@ pub struct Current {
 #[derive(Clone, Default)]
 struct State {
     layer: Option<egui::LayerId>,
+    panel_context: bool,
     nav: Nav,
     /// The current press began on a menu title (the opening press).
     title_press: bool,
@@ -1618,12 +1619,33 @@ pub fn context_at(
     anchor: Pos2,
     opening: bool,
 ) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, false)
+}
+
+/// Panel menus have no adjacent titles. Escape backs out one level.
+pub fn panel_context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, true)
+}
+
+fn draw_context(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+    panel_context: bool,
+) -> Option<Cow<'static, str>> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
     if opening {
         take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
+            panel_context,
             ..Default::default()
         };
         state.nav.open(0);
@@ -2091,7 +2113,7 @@ fn render_picked(
                             menus,
                             chrome.narrow_form == NarrowForm::Accordion,
                         )
-                    } else if standalone.is_some() {
+                    } else if st.panel_context && standalone.is_some() {
                         // A context menu has no neighbouring titles. Back out
                         // of the deepest visible level, including a hovered one.
                         if matches!(nav, NavKey::Escape | NavKey::Left) && st.nav.levels() > 1 {
@@ -3866,7 +3888,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    context_at(ui, menu, Pos2::ZERO, opening);
+                    panel_context_at(ui, menu, Pos2::ZERO, opening);
                 },
             )
             .drop_without_applying_deltas();

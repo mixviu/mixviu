@@ -40,8 +40,9 @@ struct Choice {
 const APP_ROW: &str = "app-menu";
 const BUDGET: Duration = Duration::from_millis(150);
 const TIMEOUT: &str = "The app did not answer within 150 ms. Reopen the window menu to retry.";
-const REOPEN: &str = "Reopen the menu and list its current rows.";
-pub(super) const STALE: (&str, &str) = ("The target or menu changed", REOPEN);
+const REOPEN: &str = "Reopen the target window's menu and list its current rows.";
+pub(super) const STALE: Refusal = ("The target window or menu changed", REOPEN);
+pub(super) const SCENE_STALE: Refusal = ("The target or menu changed", "Reopen the menu and list its current rows.");
 type Refusal = (&'static str, &'static str);
 
 struct App {
@@ -52,6 +53,7 @@ struct App {
 }
 
 pub(super) struct Popup {
+    bar_press: Option<BarPress>,
     serial: u64,
     picking: AtomicBool,
     open_path: Mutex<Option<Vec<String>>>,
@@ -149,6 +151,7 @@ impl Popup {
         }
         let anchor = &model["anchor"];
         Ok(Self {
+            bar_press: None,
             serial: model["serial"].as_u64().ok_or("missing menu serial")?,
             picking: AtomicBool::new(false),
             open_path: Mutex::default(),
@@ -221,6 +224,15 @@ impl Popup {
 
     fn dispatch(self: &Arc<Self>, comp: &str, pick: &str) -> Option<Outgoing> {
         if let Some(citizen) = &self.citizen {
+            if let Some(press) = &self.bar_press {
+                return Some(Outgoing::BarPick(BarPick {
+                    press: press.clone(),
+                    citizen: citizen.clone(),
+                    command: pick.into(),
+                    body: self.target.clone(),
+                    physical: false,
+                }));
+            }
             return Some(Outgoing::Fire(
                 citizen.clone(),
                 pick.into(),
@@ -409,7 +421,7 @@ pub(super) fn drive(
     if matches!(op, Some("open" | "pick" | "close"))
         && (args["serial"].as_u64() != Some(popup.serial) || popup.picking.load(Ordering::Acquire))
     {
-        return Err(STALE);
+        return Err(if popup.citizen.is_some() { SCENE_STALE } else { STALE });
     }
     match args["op"].as_str() {
         Some("list") => {
@@ -417,6 +429,12 @@ pub(super) fn drive(
             result["hint"] = json!(hint);
             result["title_bar_hint"] = json!(popup.bar_hint);
             result["target"] = popup.target.clone();
+            if popup.citizen.is_some()
+                && let Some(item) = result["target"].as_object_mut().unwrap().remove("item")
+                && let Some(id) = item.get("id").filter(|id| id.is_string() || id.is_number())
+            {
+                result["target"]["item"] = id.clone();
+            }
             result["serial"] = json!(popup.serial);
             return Ok((result, None));
         }
@@ -485,18 +503,64 @@ pub(super) fn drive(
                 args["driver"] = json!(driver);
                 return Ok((json!({"open":false}), outgoing));
             }
-            if popup.citizen.is_some()
-                && let Some(Outgoing::Fire(_, _, body)) = &mut outgoing
-            {
-                body["driver"] = json!(driver);
+            match &mut outgoing {
+                Some(Outgoing::BarPick(pick)) => pick.body["driver"] = json!(driver),
+                Some(Outgoing::Fire(_, _, body)) if popup.citizen.is_some() => {
+                    body["driver"] = json!(driver);
+                }
+                _ => {}
             }
         }
-        Some("close") => {}
+        Some("close") => {
+            if let Some(press) = popup.bar_press.clone() {
+                press.finish(&mut shared);
+            }
+        }
         _ => return Err(("Unknown menu operation", "Use list, open, pick or close.")),
     }
     shared.window_menu = None;
     shared.wake_window_menu();
     Ok((json!({"open":false}), outgoing))
+}
+
+#[derive(Clone)]
+struct BarPress {
+    key: Key,
+    serial: u32,
+}
+
+impl BarPress {
+    fn finish(self, state: &mut State) {
+        // Like a bar click, a menu lends the keyboard to a held page.
+        // Presentation checks for human focus, viud checks for a newer press.
+        if !state.page_held(&self.key.0) {
+            if let Some(ctx) = state.contexts.get(&self.key) {
+                ctx.request_repaint();
+            }
+            queue_release(&mut state.page_keyboard_returns, self.key, Some(self.serial));
+        }
+    }
+}
+
+pub(super) struct BarPick {
+    press: BarPress,
+    pub(super) citizen: String,
+    command: String,
+    body: Value,
+    physical: bool,
+}
+
+impl BarPick {
+    // The citizen may call the loader, which calls back into this shell.
+    // Keep the Bus loop free and check holds after the handler replies.
+    pub(super) async fn run(self, state: Shared, client: Arc<bus::SupervisedClient>) {
+        let input = if self.physical { "physical" } else { "bus" };
+        let headers = BTreeMap::from([("viu_input".into(), input.into())]);
+        let _ = client
+            .call_with_headers_raw(&self.citizen, &self.command, &headers, &self.body.to_string())
+            .await;
+        self.press.finish(&mut state.lock().unwrap());
+    }
 }
 
 // Only the opening surface forwards keys. Intercept them before egui can
@@ -506,6 +570,7 @@ pub(super) fn drive(
 pub(super) struct SceneKeys {
     popup: Weak<Popup>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    held: BTreeSet<egui::Key>,
 }
 
 impl egui::Plugin for SceneKeys {
@@ -514,16 +579,39 @@ impl egui::Plugin for SceneKeys {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let Some(popup) = self.popup.upgrade() else {
+        let popup = self.popup.upgrade();
+        if popup.is_none() && self.held.is_empty() {
             return;
-        };
+        }
         let human = toolkit::layer::has_human_keyboard(ctx)
             && !toolkit::layer::other_seat_input(ctx)
             && toolkit::drive::input_request(ctx).is_none();
-        let mut keys = popup.keys.lock().unwrap();
-        let before = keys.len();
+        let mut keys = Vec::new();
+        // The layer sends text immediately after its key. A repeating
+        // Space must keep both events out of the underlying editor.
+        let mut drop_text = false;
         input.events.retain(|event| {
+            if std::mem::take(&mut drop_text) && matches!(event, egui::Event::Text(_)) {
+                return false;
+            }
             if !menu::keyboard_event(event) {
+                return true;
+            }
+            if human && let egui::Event::Key { key, pressed, repeat, .. } = event {
+                if !pressed || !repeat {
+                    // A fresh press replaces a hold released on another surface.
+                    if self.held.remove(key) && !pressed {
+                        return false;
+                    }
+                } else if popup.is_none() && self.held.contains(key) {
+                    drop_text = true;
+                    return false;
+                }
+                if *pressed && popup.is_some() {
+                    self.held.insert(*key);
+                }
+            }
+            if popup.is_none() {
                 return true;
             }
             if human
@@ -536,10 +624,11 @@ impl egui::Plugin for SceneKeys {
             }
             false
         });
-        if keys.len() != before
-            && let Some(wake) = &self.wake
-        {
-            wake();
+        if let Some(popup) = popup && !keys.is_empty() {
+            popup.keys.lock().unwrap().extend(keys);
+            if let Some(wake) = &self.wake {
+                wake();
+            }
         }
     }
 }
@@ -549,11 +638,19 @@ impl egui::Plugin for SceneKeys {
 pub(super) fn open_scene(
     state: &mut State,
     ctx: &egui::Context,
-    output: String,
+    source: &Key,
     anchor: egui::Pos2,
     route: &view::Route,
     entries: Vec<Entry>,
 ) {
+    let Some(output) = state.resolve_output(Some(&source.0)) else {
+        return;
+    };
+    let event = toolkit::layer::activation(ctx);
+    let bar_press = event.up
+        .filter(|_| is_bar(&source.1) && toolkit::layer::pointer_keyboard(ctx)
+            && !event.other_action && toolkit::drive::input_request(ctx).is_none())
+        .map(|serial| BarPress { key: source.clone(), serial });
     let mut target =
         json!({"scene":route.scene,"node":route.node,"kind":"context","output":output});
     if let Some(item) = &route.item {
@@ -563,6 +660,7 @@ pub(super) fn open_scene(
     // upper half of the exact integer range shared by JSON and Mix.
     static SCENE_SERIAL: AtomicU64 = AtomicU64::new(1 << 52);
     let popup = Arc::new(Popup {
+        bar_press,
         serial: SCENE_SERIAL.fetch_add(1, Ordering::Relaxed),
         picking: AtomicBool::new(false),
         open_path: Mutex::default(),
@@ -744,13 +842,24 @@ impl LayerProgram for Program {
             // after any pending Bus expansion has reached the widget.
             ui.input_mut(|input| {
                 input.events.retain(|event| !menu::keyboard_event(event));
-                if path.is_none() {
+                if input.pointer.primary_released() {
+                    // A completed click wins over keys queued for this frame.
+                    popup.keys.lock().unwrap().clear();
+                } else if path.is_none() {
                     input.events.append(&mut popup.keys.lock().unwrap());
                 }
             });
         }
-        let picked =
-            menu::with_tooltips(ui, &tips, |ui| menu::context_at(ui, rows, anchor, opening));
+        let picked = menu::with_tooltips(ui, &tips, |ui| {
+            if popup.citizen.is_some() {
+                let picked = menu::panel_context_at(ui, rows, anchor, opening);
+                // The widget leaves events following a pick to its host.
+                ui.input_mut(|input| input.events.retain(|event| !menu::keyboard_event(event)));
+                picked
+            } else {
+                menu::context_at(ui, rows, anchor, opening)
+            }
+        });
         if let Some(path) = path {
             let _ = menu::open_path(ui.ctx(), &path);
         }
@@ -776,18 +885,24 @@ impl LayerProgram for Program {
             || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(false)))
         {
             let mut shared = self.state.lock().unwrap();
-            // A menu pick is not a click on the edge, so an earlier click no longer counts.
-            if let (Some(_), Some(citizen)) = (&picked, &popup.citizen) {
-                shared.autofocus_events.0.remove(citizen);
-            }
             if shared
                 .window_menu
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, &popup))
             {
-                let action = picked
+                let mut action = picked
                     .as_deref()
                     .and_then(|id| popup.dispatch(&self.comp, id));
+                if let Some(Outgoing::BarPick(pick)) = &mut action {
+                    pick.physical = !toolkit::layer::other_seat_input(ui.ctx())
+                        && toolkit::drive::input_request(ui.ctx()).is_none();
+                    pick.body["release_serial"] = json!(pick.press.serial);
+                    shared.autofocus_events.note(ui.ctx(), &pick.citizen, &pick.body, Some(&pick.press.key));
+                } else if let (Some(_), Some(citizen)) = (&picked, &popup.citizen) {
+                    shared.autofocus_events.0.remove(citizen);
+                } else if let Some(press) = popup.bar_press.clone() {
+                    press.finish(&mut shared);
+                }
                 if !matches!(action, Some(Outgoing::PickApp(..))) {
                     shared.window_menu = None;
                     shared.wake_window_menu();
@@ -1523,7 +1638,7 @@ mod tests {
         open_scene(
             &mut state.lock().unwrap(),
             &egui::Context::default(),
-            "o_test".into(),
+            &("test".into(), "top".into()),
             egui::Pos2::ZERO,
             &route,
             vec![Entry::Row(Row::command("choose", "Choose", None, true))],
