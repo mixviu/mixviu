@@ -263,20 +263,21 @@ map_test!(placement_focus_41_unlock_after_the_window_went, {
 
         let order = f.survivors("a");
         let lock = f.b.lock_session();
+        let counts = |f: &Fixture| {
+            [&f.a, &f.b].map(|client| (client.state.keyboard_enters, client.state.keys))
+        };
+        let before = counts(&f);
         if gone == "unmapped" {
             f.a.unmap();
         } else {
             f.a.destroy_window();
         }
         f.pump_for(60);
-        let counts = |f: &Fixture| {
-            [&f.a, &f.b].map(|client| (client.state.keyboard_enters, client.state.keys))
-        };
-        let before = counts(&f);
+        // This locker maps no lock surface, so there is no keyboard target.
         let reply = f
             .bus
             .request(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
-        assert!(reply.to_string().contains("locked"), "{reply}");
+        assert_eq!(reply["body"]["error_code"], "no_keyboard_target");
         f.pump_for(40);
         assert_eq!(counts(&f), before);
         lock.unlock_and_destroy();
