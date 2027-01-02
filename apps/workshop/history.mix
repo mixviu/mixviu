@@ -14,13 +14,15 @@ fn files($active)
   $old=sort_by(filter(glob(path_join($dir,"bus-*.jsonl")),fn($p)=re_match($p,"/bus-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{8})?\\.jsonl$")),fn($p)=strip_suffix($p,".jsonl"))
   return concat($old,[$active])
 end
-fn rows_at($path,$offset,$max)
-  $text=bytes_to_string(read_file_bytes($path,{offset:$offset,max:$max}),{lossy:true});$lines=split($text,"\n");$out=[]
+fn rows_at($path,$offset,$max,$skipping=false)
+  $lines=bytes_split(read_file_bytes($path,{offset:$offset,max:$max}),"\n");$out=[]
   -- The last piece is a row still being written, or one the limit cut.
   for $line in take($lines,len($lines)-1)
     $row=nil
-    try $row=json_parse($line) catch $why $row=nil end
-    push($out,{row:$row,size:byte_length($line)+1})
+    if not $skipping then
+      try $row=json_parse(bytes_to_string($line,{lossy:true})) catch $why $row=nil end
+    end
+    push($out,{row:$row,size:bytes_len($line)+1});$skipping=false
   end
   return $out
 end
@@ -57,26 +59,46 @@ end
 fn read($active,$cursor,$max)
   $all=files($active)
   if $cursor.path==$active and stat($active).size<$cursor.offset then
-    $cursor=if len($all)>1 then {path:$all[len($all)-2],offset:$cursor.offset} else {path:$active,offset:0} end
+    $cursor=if len($all)>1 then merge($cursor,{path:$all[len($all)-2]}) else {path:$active,offset:0} end
   end
-  $entries=if stat($cursor.path).size>$cursor.offset then rows_at($cursor.path,$cursor.offset,$max) else [] end
-  if len($entries)==0 and $cursor.path!=$active then
+  while true
+    $left=stat($cursor.path).size-$cursor.offset
+    $entries=if $left>0 then rows_at($cursor.path,$cursor.offset,$max,$cursor.skipping) else [] end
+    if len($entries)>0 then
+      $cursor.skipping=false
+      break
+    end
+    if $left>=$max then
+      -- A whole buffer without a newline is a gap. Charge every fragment
+      -- against the budget and ignore the suffix through its newline. With
+      -- only part of a tick left, wait for a full read before deciding.
+      if $max>=$READ then
+        $entries=[{row:nil,size:$max}];$cursor.skipping=true
+      end
+      break
+    end
+    if $cursor.path==$active then break end
     $next=$active
     for $i=0 to len($all)-2
       if $all[$i]==$cursor.path then $next=$all[$i+1] end
     end
     $cursor={path:$next,offset:0}
-    $entries=if stat($next).size>0 then rows_at($next,0,$max) else [] end
   end
   return {cursor:$cursor,entries:$entries}
 end
 -- svc-N names one program only until noded restarts (BUS-HISTORY.md).
-fn restart($broker_ms) return if $broker_ms==nil then nil else substr($mesh.iso_ms($broker_ms),0,19) end end
+-- noded.info gives whole seconds. A handle in that second might still
+-- belong to the previous process. Use a finer boundary when available.
+fn restart($broker_ms)
+  if $broker_ms==nil then return nil end
+  return if $broker_ms%1000==0 then $broker_ms+1000 else $broker_ms end
+end
 fn handle($name,$ts,$restart)
   if type($name)!="string" or $name=="" then return nil end
   if not re_match($name,"^svc-[0-9]+$") then return $name end
-  if $restart==nil or type($ts)!="string" then return "svc-unknown" end
-  return if $ts<$restart then "svc-old" else $name end
+  $ms=$mesh.ts_ms($ts)
+  if $restart==nil or $ms==nil then return "svc-unknown" end
+  return if $ms<$restart then "svc-old" else $name end
 end
 fn tally($totals,$rows,$broker_ms)
   $flows=$totals.flows;$messages=$totals.messages;$bytes=$totals.bytes;$unnamed=$totals.unnamed
@@ -143,6 +165,10 @@ fn due($active,$replay,$elapsed_ms)
   $replay.clock_ms=if $caught_up then $clock else $last end
   $replay.cursor=$cursor;$replay.ended=$caught_up and $clock==$replay.end_ms
   return {replay:$replay,rows:$rows}
+end
+fn displayed_totals($h)
+  if $h.error!=nil or $h.wanted!=nil then return nil end
+  return if $h.replay!=nil then $h.replay.totals else $h.totals end
 end
 fn program($name,$ids,$self=nil)
   if $name=="svc-unknown" then return "unidentified program" end
