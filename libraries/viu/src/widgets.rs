@@ -2573,7 +2573,19 @@ impl Widgets {
                     label = label.halign(egui::Align::Max);
                 }
                 if widget.properties["centered_justified"] == true {
-                    ui.centered_and_justified(|ui| ui.add(label)).response
+                    let pane = ui.available_rect_before_wrap();
+                    let inset = f32::from(toolkit::panel::inset(ui)).min(pane.width() * 0.5);
+                    // Fill the height to centre the block. Horizontal justification
+                    // would also spread the words of each wrapped line.
+                    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown)
+                        .with_cross_justify(false);
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(pane.shrink2(egui::vec2(inset, 0.)))
+                            .layout(layout),
+                        |ui| ui.add(label),
+                    )
+                    .response
                 } else if matches!(
                     widget.properties["role"].as_str(),
                     Some("title" | "status" | "status-band")

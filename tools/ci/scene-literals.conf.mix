@@ -472,7 +472,6 @@
 {"id":"[\"apps/backdrop/train.mix\",\"function:model\",[\"id:train-history-\",\"series\",\"{2\"],\"radius\",\"length\",0]","reason":"Numeric chart point radius","value":3},
 {"id":"[\"apps/backdrop/train.mix\",\"function:model\",[\"id:train-history-\"],\"height\",\"length\",0]","reason":"Training chart viewport","value":140},
 {"id":"[\"apps/bustap/view.mix\",\"function:project\",[\"$model\",\"options\",\"initial\",\"right\",\"id:filter\",\"properties\"],\"width\",\"length\",0]","reason":"Native filter field extent","value":220},
-{"id":"[\"apps/bustap/view.mix\",\"function:project\",[\"{0\"],\"min_width\",\"length\",0]","reason":"Bus row identifier column floor","value":35},
 {"id":"[\"apps/calc/scene.mix\",\"scene\",[\"row0\"],\"min_height\",\"length\",0]","reason":"Keypad touch-target floor","value":32},
 {"id":"[\"apps/calc/scene.mix\",\"scene\",[\"row1\"],\"min_height\",\"length\",0]","reason":"Keypad touch-target floor","value":32},
 {"id":"[\"apps/calc/scene.mix\",\"scene\",[\"row2\"],\"min_height\",\"length\",0]","reason":"Keypad touch-target floor","value":32},

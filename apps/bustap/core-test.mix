@@ -67,6 +67,10 @@ $s.selected=to_string($s.rows[len($s.rows)-1].id);$s=$actions.execute($s,"view.h
 check(contains($s.filter.hide,"example"),"one action hides selected service")
 $s=$actions.execute($s,"view.unhide")
 $model=$view.project($s)
+$columns=$model.table.initial.columns
+check(deep_eq($columns[5].samples,["request","reply"]) and $columns[5].fixed_samples,"Kind fits both message types")
+check(deep_eq($columns[7].samples,["delivered","broker_handled","rejected","dropped"]) and $columns[7].fixed_samples,"Outcome fits all broker results")
+check($columns[4].remainder and len(filter($columns,fn($c)=$c.remainder))==1,"Command takes the remaining space")
 check(len($model.table.initial.columns)==10 and $model.table.initial.columns[1].id=="direction" and $model.table.properties.stick_to_bottom,"table projection and direction")
 $s.paused=true;check(not $view.project($s).table.properties.stick_to_bottom,"pause stops following")
 print("bustap core: pairing, collision, reject-first, expiry, midnight, loss, filtering, bounds and actions passed")
