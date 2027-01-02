@@ -20,11 +20,35 @@ end
 on scout.completed
   push($events, {topic: $event.headers.topic, body: $event.args})
 end
+on scout.error
+  push($events, {topic: $event.headers.topic, body: $event.args})
+end
+subscribe("scout.error")
 on fixture.events kind "query"
   reply(0, json_encode({events: $events}))
 end
 subscribe("scout.triggered")
 subscribe("scout.completed")
+
+$registered = []
+on "topic.*"
+  if $event.headers.topic == "noded.props.changed" and $event.args.path == "services.registered" then
+    $registered = $event.args.new
+  end
+end
+subscribe("noded.props.changed")
+on fixture.registered kind "query"
+  reply(0, json_encode({services: $registered}))
+end
+
+$title = nil
+on settingsd.desktop.keys.default.scouts
+  $title = $event.args.values["scouts.mail.title"]
+end
+subscribe("settingsd.desktop.keys.default.scouts")
+on fixture.title kind "query"
+  reply(0, json_encode({title: $title}))
+end
 
 on fixture.traffic kind "query"
   reply(0, json_encode({sent: $sent, lost: $lost, subscription: $subscription}))
