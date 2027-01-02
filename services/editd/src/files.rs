@@ -391,7 +391,7 @@ mod tests {
                 (&new, Expect::Absent),
             ] {
                 let err = save(to, b"mine", expect).unwrap_err();
-                assert_eq!(err.code, ErrorCode::Conflict);
+                assert_eq!(err.error_code, ErrorCode::Conflict);
                 assert_eq!(err.reason, None);
                 assert!(err.message.contains("another place"), "{}", err.message);
             }
