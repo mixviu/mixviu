@@ -556,7 +556,7 @@ pub(crate) async fn sender_addresses(
             && (names(&address, &account)
                 || targets_from_value(&record.value)
                     .is_ok_and(|targets| targets.iter().any(|t| names(t, &account))))
-            && may_send_as(store, &address, &account).await
+            && may_send_as(store, &address, &account).await?
         {
             addresses.insert(address);
         }
@@ -570,20 +570,25 @@ pub(crate) async fn sender_addresses(
 /// transient alias-store error returns `false` (an unverifiable sender
 /// is not authorized — never lets a `From` through on a read fault).
 pub async fn sender_authorized(runtime: &Arc<Runtime>, from: &str, authed: &str) -> bool {
-    may_send_as(runtime.store().as_ref(), from, authed).await
+    may_send_as(runtime.store().as_ref(), from, authed)
+        .await
+        .unwrap_or(false)
 }
 
-async fn may_send_as(store: &dyn PropertyStore, from: &str, authed: &str) -> bool {
+async fn may_send_as(store: &dyn PropertyStore, from: &str, authed: &str) -> Result<bool> {
     let from_c = canon(from);
     let authed_c = canon(authed);
     if crate::smtp::envelope::mailbox_addresses(&from_c).contains(&authed_c) {
-        return true;
+        return Ok(true);
     }
     if from_c.starts_with('@') {
-        return false;
+        return Ok(false);
     }
-    matches!(exact_targets(store, &from_c).await, Ok(Some(targets))
-        if targets.iter().any(|target| crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c)))
+    Ok(exact_targets(store, &from_c).await?.is_some_and(|targets| {
+        targets.iter().any(|target| {
+            crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c)
+        })
+    }))
 }
 
 /// True if `email` (canonical) has a `maild.accounts` row. Best-effort:

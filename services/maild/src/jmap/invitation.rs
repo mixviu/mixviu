@@ -36,7 +36,7 @@ struct Summary {
 }
 
 fn candidate(part: &MessagePart<'_>) -> bool {
-    !matches!(part.body, PartType::Message(_) | PartType::Multipart(_))
+    !matches!(part.body, PartType::Message(_))
         && (part.is_content_type("text", "calendar")
             || part.is_content_type("application", "ics")
             || part.attachment_name().is_some_and(|name| {
@@ -95,21 +95,20 @@ pub(crate) struct Incoming {
 
 pub(crate) fn read(
     message: &Message<'_>,
-    zone: impl FnOnce() -> Option<String>,
+    zone: impl FnOnce() -> Result<Option<String>>,
 ) -> Option<Incoming> {
-    // Embedded messages have their own parts vector. The outer multipart
-    // container is the envelope of the parts, not the first attachment.
-    let skip = usize::from(matches!(
-        message.parts.first()?.body,
-        PartType::Multipart(_)
-    ));
+    // Embedded messages have their own parts vector. Containers only hold the
+    // parts and do not count among the 20.
+    let parts = message.parts.iter().enumerate();
+    let parts = parts.filter(|(_, p)| !matches!(p.body, PartType::Multipart(_)));
     let zone = std::cell::LazyCell::new(zone);
-    for (part, body) in message.parts.iter().enumerate().skip(skip).take(20) {
+    for (part, body) in parts.take(20) {
         if !candidate(body) {
             continue;
         }
         let Some(raw) = decoded(body) else { continue };
-        let zone = zone.as_deref();
+        // Without the account's zone a floating time would be read wrongly for good.
+        let zone = (*zone).as_ref().ok()?.as_deref();
         let Ok(invite) = itip::read(&raw, zone) else {
             continue;
         };
@@ -175,18 +174,24 @@ fn answer(guest: Option<&itip::Person>) -> Option<&'static str> {
     }
 }
 
-fn own(event: &itip::Event, addresses: &[String]) -> bool {
-    event.organiser.as_ref().is_none_or(|host| {
-        addresses
-            .iter()
-            .any(|address| address.to_lowercase() == host.address)
-    })
+fn own(host: Option<&String>, addresses: &[String]) -> bool {
+    host.is_none_or(|host| addresses.iter().any(|a| a.to_lowercase() == *host))
 }
 
-fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<&'a itip::Event> {
+struct Matched<'a> {
+    event: &'a itip::Event,
+    // The mail names one date and only its series is held.
+    first_change: bool,
+}
+
+fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Matched<'a>> {
     let main = &event.main;
+    let held = |event| Matched {
+        event,
+        first_change: false,
+    };
     let Some(original) = &mail.original else {
-        return main.original.is_none().then_some(main);
+        return main.original.is_none().then_some(held(main));
     };
     let original = WrittenTime::from_json(original)?;
     let key = if main.original.is_some() {
@@ -194,65 +199,89 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<&'a itip::Eve
     } else {
         event.zones.original_key(&original, main.start.as_ref()?)?
     };
-    event
-        .dates
-        .get(&key)
-        .or_else(|| main.original.is_none().then_some(main))
+    if let Some(date) = event.dates.get(&key) {
+        return Some(held(date));
+    }
+    main.original.is_none().then_some(Matched {
+        event: main,
+        first_change: true,
+    })
 }
 
 /// First matching row wins. Junk and Trash are removed by the mail query.
+/// Nothing here applies a change: `changed` says the calendar is behind the mail.
 ///
-/// | Calendar / mail                                      | State            |
-/// | Absent, REQUEST for me, no established expiry yet    | ask              |
-/// | Absent otherwise                                     | view             |
-/// | Ambiguous, unreadable, ours or different organiser   | view             |
-/// | Older sequence or older stamp on the same sequence  | old              |
-/// | Cancelled series or matching date                    | cancelled        |
-/// | ACCEPTED / TENTATIVE / DECLINED on our guest line    | yes / maybe / no |
-/// | Held without an answer                               | added            |
+/// | Calendar / mail                                          | State            |
+/// | Absent, REQUEST for me from somebody else                | ask              |
+/// | Absent otherwise                                         | view             |
+/// | Ambiguous, unreadable, ours or different organiser       | view             |
+/// | Neither REQUEST nor CANCEL                               | view             |
+/// | Older than the held series or date                       | old              |
+/// | Newer, or a CANCEL of what is not cancelled              | changed          |
+/// | Cancelled series or matching date                        | cancelled        |
+/// | ACCEPTED / TENTATIVE / DECLINED on our guest line        | yes / maybe / no |
+/// | Our guest line is open                                   | ask              |
+/// | We are not on the guest list                             | added            |
+///
+/// `ask` and `changed` become `view` once the mail's own event is over.
 fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
-    let view = ("view", Value::Null);
+    let over = mail.end.is_some_and(|end| end <= now);
     let Some(held) = events.get(&mail.uid) else {
-        return if mail.method == "REQUEST" && mail.me.is_some() && mail.end.is_none_or(|t| t > now)
-        {
-            ("ask", Value::Null)
-        } else {
-            view
-        };
+        let open = mail.method == "REQUEST"
+            && mail.me.is_some()
+            && !own(mail.organiser.as_ref(), addresses)
+            && !over;
+        return (if open { "ask" } else { "view" }, Value::Null);
     };
-    let Some(held) = held else { return view };
+    let Some(held) = held else {
+        return ("view", Value::Null);
+    };
     let main = &held.event.main;
-    let Some(date) = matching(&held.event, mail) else {
-        return view;
-    };
+    let matched = matching(&held.event, mail);
+    let event = matched.as_ref().map_or(main, |m| m.event);
+    let guest = if event.guests.is_empty() { main } else { event }.guest(addresses);
+    let answer = answer(guest);
+    let reference = json!({"id":held.id,"calendarId":held.calendar,"answer":answer});
     let host = main.organiser.as_ref().map(|p| &p.address);
-    if addresses.is_empty()
-        || own(main, addresses)
+    let foreign = addresses.is_empty()
+        || own(host, addresses)
         || host != mail.organiser.as_ref()
-        || date
+        || event
             .organiser
             .as_ref()
-            .is_some_and(|p| Some(&p.address) != host)
-    {
-        return view;
-    }
-    let guest = if date.guests.is_empty() { main } else { date }.guest(addresses);
-    let answer = answer(guest);
+            .is_some_and(|p| Some(&p.address) != host);
+    let cancel = mail.method == "CANCEL";
+    let Some(matched) = matched.filter(|_| !foreign && (cancel || mail.method == "REQUEST")) else {
+        return ("view", reference);
+    };
     let version = itip::Version {
         sequence: mail.sequence,
         stamp: mail.stamp,
     };
-    let state = if version.compare(date.version).is_lt() {
-        "old"
-    } else if main.cancelled || date.cancelled {
-        "cancelled"
+    let order = if matched.first_change {
+        version.compare_to_series(event.version)
     } else {
-        answer.unwrap_or("added")
+        version.compare(event.version)
     };
-    (
-        state,
-        json!({"id":held.id,"calendarId":held.calendar,"answer":answer}),
-    )
+    let cancelled = main.cancelled || event.cancelled;
+    let state = if order.is_lt() {
+        "old"
+    } else if order.is_gt() || cancel && !cancelled {
+        "changed"
+    } else if cancelled {
+        "cancelled"
+    } else if let Some(answer) = answer {
+        answer
+    } else if guest.is_some() {
+        "ask"
+    } else {
+        "added"
+    };
+    let state = match state {
+        "ask" | "changed" if over => "view",
+        state => state,
+    };
+    (state, reference)
 }
 
 fn summaries(
@@ -433,12 +462,15 @@ pub(super) async fn account_addresses(db: &Db, account: i32) -> Result<Vec<Strin
 
 pub(super) fn annotate(item: &mut Value, raw: &str, zone: Option<&str>, addresses: &[String]) {
     item["answer"] = Value::Null;
-    if !addresses.is_empty()
+    // Most events have no organiser, and need no second reading.
+    if item["organiser"].is_object()
+        && !addresses.is_empty()
         && let Ok(stored) = itip::stored(raw, zone)
     {
-        if item["organiser"].is_object() {
-            item["organiser"]["me"] = json!(own(&stored.main, addresses));
-        }
+        item["organiser"]["me"] = json!(own(
+            stored.main.organiser.as_ref().map(|p| &p.address),
+            addresses
+        ));
         item["answer"] = json!(answer(stored.main.guest(addresses)));
     }
 }

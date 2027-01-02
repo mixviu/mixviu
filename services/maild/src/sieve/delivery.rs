@@ -269,8 +269,8 @@ async fn prepare_filings(
             .parse(&data)
             .ok_or_else(|| anyhow::anyhow!("parse message"))?;
         let invitation = crate::jmap::invitation::read(&message, || {
-            let conn = conn.lock().ok()?;
-            db::account::zone(&conn, account).ok().flatten()
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            db::account::zone(&conn, account)
         });
         let message = EmailImport {
             blob: ms.mds().put_blob(&data)?,

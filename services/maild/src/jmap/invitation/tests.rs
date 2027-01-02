@@ -5,6 +5,8 @@ use super::*;
 const HOST: &str = "ORGANIZER:mailto:host@example.org\r\n";
 const ME: &str = "guest@example.org";
 const START: &str = "DTSTART:20300101T100000Z\r\n";
+const OPEN: &str = "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.org\r\n";
+const YES: &str = "ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.org\r\n";
 const DATE: &str = "RECURRENCE-ID:20300102T100000Z\r\n";
 
 fn mail(extra: &str) -> Summary {
@@ -14,7 +16,7 @@ fn mail(extra: &str) -> Summary {
          END:VEVENT\r\nEND:VCALENDAR\r\n"
     );
     let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
-    let mut incoming = read(&parsed, || None).unwrap();
+    let mut incoming = read(&parsed, || Ok(None)).unwrap();
     incoming.summary.me = Some(ME.into());
     incoming.summary
 }
@@ -36,7 +38,7 @@ fn calendar(host: &str, fields: &str) -> Events {
 fn check(mail: &Summary, events: &Events, expected: &str) {
     let (actual, event) = state(mail, events, &[ME.into()], 1);
     assert_eq!(actual, expected);
-    if expected == "view" || expected == "ask" {
+    if events.values().all(Option::is_none) {
         assert!(event.is_null());
     } else {
         assert_eq!(event["id"], "event");
@@ -60,6 +62,14 @@ fn absent_without_an_open_request() {
     invite.end = Some(1);
     check(&invite, &Events::new(), "view");
     invite.end = Some(2);
+    check(&invite, &Events::new(), "ask");
+    for host in [Some(ME.to_owned()), None] {
+        let mine = Summary {
+            organiser: host,
+            ..invite.clone()
+        };
+        check(&mine, &Events::new(), "view");
+    }
     invite.me = None;
     check(&invite, &Events::new(), "view");
 }
@@ -132,11 +142,39 @@ fn guest_answers_include_aliases() {
 
 #[test]
 fn held_without_answer() {
-    for line in [
-        "",
-        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.org\r\n",
-    ] {
-        check(&mail(""), &calendar(HOST, line), "added");
+    check(&mail(""), &calendar(HOST, ""), "added");
+    let open = calendar(HOST, OPEN);
+    let mut invite = mail("");
+    check(&invite, &open, "ask");
+    invite.end = Some(1);
+    check(&invite, &open, "view");
+    invite.method = "REPLY".into();
+    check(&invite, &calendar(HOST, YES), "view");
+}
+
+#[test]
+fn a_newer_mail_never_shows_the_answer_to_the_older_one() {
+    let held = calendar(HOST, YES);
+    let mut moved = mail("SEQUENCE:1\r\n");
+    check(&moved, &held, "changed");
+    moved.end = Some(1);
+    check(&moved, &held, "view");
+    // A cancellation counts at the held version too, and until it is applied.
+    let mut cancel = mail("");
+    cancel.method = "CANCEL".into();
+    check(&cancel, &held, "changed");
+    let gone = calendar(HOST, "STATUS:CANCELLED\r\n");
+    check(&cancel, &gone, "cancelled");
+    check(&mail("SEQUENCE:1\r\n"), &gone, "changed");
+}
+
+#[test]
+fn first_change_of_a_date_goes_by_its_stamp() {
+    let series = format!("RRULE:FREQ=DAILY;COUNT=3\r\nSEQUENCE:4\r\nDTSTAMP:20260102T000000Z\r\n{YES}");
+    let held = calendar(HOST, &series);
+    for (stamp, expected) in [("20260103", "changed"), ("20260101", "old")] {
+        let date = format!("{DATE}SEQUENCE:1\r\nDTSTAMP:{stamp}T000000Z\r\n");
+        check(&mail(&date), &held, expected);
     }
 }
 

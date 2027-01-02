@@ -77,7 +77,7 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
             doc(i).replace("BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT")
         );
         let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
-        let invitation = crate::jmap::invitation::read(&message, || None)
+        let invitation = crate::jmap::invitation::read(&message, || Ok(None))
             .unwrap()
             .for_mailbox(&db, "owner@example.org")
             .await;
