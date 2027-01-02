@@ -110,6 +110,15 @@ try
       check($saw.launcher == $launcher, "launcher names itself as the desktop entry does")
     end
   end
+  -- The file itself, through its own #! line, naming the Mix under test.
+  $shipped = read_file($launcher)
+  write_file($launcher, replace_must($shipped, "#!" .. mix_path("prefix", "bin/mix") .. "\n", "#!" .. $mix .. "\n", {count: 1}))
+  for $case in [{argv: [$launcher]}, {argv: ["./current/bin/firefox"], cwd: $ctx.view_opt .. "/firefox"}, {argv: ["././firefox"], cwd: $ctx.bin_dir}]
+    $ran = run_argv($case.argv, if $case.cwd != nil then {cwd: $case.cwd} else {} end)
+    check($ran.exit_code == 0, "launcher starts through its #! line as " .. $case.argv[0] .. " " .. $ran.stderr)
+    check(json_parse($ran.stdout).launcher == $launcher, "launcher has one spelling from " .. $case.argv[0])
+  end
+  write_file($launcher, $shipped)
   -- A version installed before there was a launcher keeps the wrapper.
   $old = $ctx.opt_dir .. "/firefox/163.0"
   remove($old .. "/bin/firefox")
@@ -117,6 +126,44 @@ try
   write_file($old .. "/share/applications/firefox.desktop", "[Desktop Entry]\nType=Application\nName=Firefox\nExec=@{prefix}/current/firefox %U\n")
   $r.relink($ctx, $app)
   check(contains(read_file($ctx.share_dir .. "/applications/firefox.desktop"), "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "a version without the launcher stays wrapped")
+  -- Rolling back to such a version must not change the profile of a second
+  -- target sharing opt, whose entry is not relinked yet.
+  $recorder = read_file($ctx.opt_dir .. "/firefox/163.0/firefox")
+  for $stopped in [false, true]
+    $name = if $stopped then "two" else "one" end
+    $a = $r.new_context({root: $tmp .. "/shared-" .. $name, state: $tmp .. "/sa-" .. $name, share: $tmp .. "/share-a-" .. $name, bin: $tmp .. "/bin-a-" .. $name, offline: true})
+    $b = $r.new_context({root: $tmp .. "/shared-" .. $name, state: $tmp .. "/sb-" .. $name, share: $tmp .. "/share-b-" .. $name, bin: $tmp .. "/bin-b-" .. $name, offline: true})
+    $a.desktop_dirs = [$a.share_dir]
+    $b.desktop_dirs = [$b.share_dir]
+    $r.install_tarball($a, $app, "161.0", $fixture, {proofs: ["fixture"]})
+    $was = $a.opt_dir .. "/firefox/161.0"
+    remove($was .. "/bin/firefox")
+    symlink("../firefox", $was .. "/bin/firefox")
+    $tpl = $was .. "/share/applications/firefox.desktop"
+    write_file($tpl, replace_must(read_file($tpl), "/current/bin/firefox %U", "/current/firefox %U", {count: 1}))
+    $r.install_tarball($a, $app, "162.0", $fixture, {proofs: ["fixture"]})
+    $r.link($b, [$app])
+    write_file($was .. "/firefox", $recorder)
+    chmod($was .. "/firefox", 0o755)
+    $program = hash_file($was .. "/firefox", "sha256")
+    $b_entry = read_file($b.share_dir .. "/applications/firefox.desktop")
+    if $stopped then
+      -- Stopped after the entry changed, before the launcher did.
+      write_file($tpl, replace_must(read_file($tpl), "/current/firefox %U", "/current/bin/firefox %U", {count: 1}))
+    end
+    check($r.rollback($a, $app).version == "161.0", "rollback to a version from before the launcher (" .. $name .. ")")
+    check(read_file($b.share_dir .. "/applications/firefox.desktop") == $b_entry, "the second target is not relinked")
+    $way = $b.view_opt .. "/firefox/current/bin/firefox"
+    check(contains($b_entry, "Exec=" .. $way .. " %U"), "the second target starts the launcher")
+    check(contains(read_file($a.share_dir .. "/applications/firefox.desktop"), "Exec=" .. $way .. " %U"), "and so does the first")
+    for $start in [$way, $b.bin_dir .. "/firefox"]
+      $ran = run_argv([$mix, $start])
+      check($ran.exit_code == 0, "it still runs " .. $ran.stderr)
+      $saw = json_parse($ran.stdout)
+      check($saw.legacy == "1" and $saw.launcher == $way, "with the same profile choice after the rollback")
+    end
+    check(hash_file($was .. "/firefox", "sha256") == $program, "the program itself is untouched")
+  end
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
