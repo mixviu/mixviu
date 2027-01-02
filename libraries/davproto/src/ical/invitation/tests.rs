@@ -646,11 +646,14 @@ fn an_answer_to_one_date_never_answers_the_series() {
         ),
     )
     .replace("METHOD:REQUEST\r\n", "");
-    let saved = apply(&stored, &full(1), Some(ME), None).unwrap();
-    let main = Calendar::parse(&saved, None, false).unwrap();
-    let guest = main.event(main.find(None).unwrap()).unwrap();
-    assert_eq!(guest.guest(&[ME]).unwrap().answer, Some(Answer::Unanswered));
-    assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+    let once = request(&format!("{STAMP}SEQUENCE:1\r\n{FIRST}{HOST}{GUEST}"));
+    for mail in [full(1), once] {
+        let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+        let main = Calendar::parse(&saved, None, false).unwrap();
+        let guest = main.event(main.find(None).unwrap()).unwrap();
+        assert_eq!(guest.guest(&[ME]).unwrap().answer, Some(Answer::Unanswered));
+        assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+    }
 }
 
 #[test]

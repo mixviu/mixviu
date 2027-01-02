@@ -191,8 +191,7 @@ fn replace(
     let version = Version::read(main)?;
     let series = main.property("RRULE").is_some() || main.property("RDATE").is_some();
     let master = old.find(None);
-    let matched = master.or_else(|| (!series).then(|| old.main()));
-    let mut size = restore(old, main, None, matched, me, &mut edits)?;
+    let mut size = restore(old, main, None, master, me, &mut edits)?;
     let mut prior = std::collections::BTreeMap::new();
     for c in old.doc.items() {
         if let Some(key) = new.key_from(c, old)? {
