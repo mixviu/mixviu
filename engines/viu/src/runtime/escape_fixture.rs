@@ -311,9 +311,11 @@ fn mixed_seat_bar_return_follows_only_the_human_release() {
     toolkit::layer::set_other_seat_input(&bar.ctx, true);
     bar.pointer_pass(None, Some(51), false);
     let calls = bar.draw(vec![egui::Event::PointerMoved(pos), button(false)]);
-    assert!(calls.iter().any(|(_, cmd, args)| {
-        cmd == "comp.panel.focus" && args["release_serial"] == 51
-    }));
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cmd, args)| { cmd == "comp.panel.focus" && args["release_serial"] == 51 })
+    );
 
     bar.pointer_pass(None, None, true);
     let agent = bar.draw(vec![button(true), button(false)]);

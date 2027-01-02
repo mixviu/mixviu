@@ -2394,7 +2394,10 @@ impl Program {
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
         let used = egui::Id::unique("bar-activated-press");
-        if activated && !event.other_action && let Some(serial) = event.down {
+        if activated
+            && !event.other_action
+            && let Some(serial) = event.down
+        {
             ctx.data_mut(|data| data.insert_temp(used, serial));
         }
         let Some(serial) = event.up.or(waiting.filter(|_| event.down.is_none())) else {
