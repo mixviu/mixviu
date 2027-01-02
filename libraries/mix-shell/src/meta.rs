@@ -3246,10 +3246,49 @@ fn cmd_what(name: &str) {
     // backlog asked for: `mix what pad` now finds lpad/rpad/…). An
     // empty/whitespace name skips the preamble and lets apropos emit its own
     // one-line error, so a `mix what ""` typo yields one message, not two.
-    if !name.trim().is_empty() {
+    // What another language calls it is answered first; the search then only
+    // speaks if it finds something.
+    let answered = print_name_in_mix(name);
+    if answered {
+        println!();
+    } else if !name.trim().is_empty() {
         println!("'{name}' is not an exact builtin/keyword name — searching…\n");
     }
-    cmd_apropos(name);
+    search(name, false, answered);
+}
+
+/// Says what Mix calls `name`, if it is what another language calls something
+/// that Mix has. A dotted name is looked up whole first and then without its
+/// first part, and so on: `os.path.join` is `path_join`, not `join`.
+fn print_name_in_mix(name: &str) -> bool {
+    let name = name.trim();
+    if name.contains(char::is_whitespace) {
+        return false;
+    }
+    let bare = name.trim_end_matches("()");
+    let parts: Vec<&str> = bare.split(['.', ':']).filter(|p| !p.is_empty()).collect();
+    let Some(found) = (0..parts.len())
+        .flat_map(|at| [parts[at..].join("_"), parts[at..].concat()])
+        .find_map(|spelling| {
+            mix::analyzer::name_in_mix(&spelling).or_else(|| {
+                // The last part can be a Mix name as it stands: `os.rename`.
+                all_builtin_entries()
+                    .find(|(n, _, _)| spelling != bare && *n == spelling)
+                    .map(|(n, _, _)| mix::analyzer::NameInMix {
+                        answer: format!("did you mean '{n}'?"),
+                        builtin: Some(n),
+                    })
+            })
+        })
+    else {
+        return false;
+    };
+    println!("'{name}' is not a name in Mix: {}", found.answer);
+    if let Some((n, cat, desc)) = all_builtin_entries().find(|(n, _, _)| Some(*n) == found.builtin)
+    {
+        println!("\n  {n}  ({cat})  — {}", first_line(desc));
+    }
+    true
 }
 
 /// First line of a (possibly multi-line) description, trimmed — the one-liner
@@ -3315,6 +3354,22 @@ fn matches_apropos_terms(terms: &[&str], primary: &str, secondary: &str) -> bool
         .all(|t| primary_lc.contains(t) || secondary_lc.contains(t))
 }
 
+/// Whether `term` stands at the start of a word in `text` (both small letters):
+/// `pad` does in "left-pad" and "padding", `pty` does not in "empty".
+fn starts_a_word(text: &str, term: &str) -> bool {
+    text.match_indices(term)
+        .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
+}
+
+/// A match that is probably meant: each term is part of the name, or starts a
+/// word of the text. The others have it only inside a longer word.
+fn is_close_match(terms: &[&str], name: &str, text: &str) -> bool {
+    let (name, text) = (name.to_lowercase(), text.to_lowercase());
+    terms
+        .iter()
+        .all(|t| name.contains(t) || starts_a_word(&text, t))
+}
+
 struct AproposMatches<'a> {
     builtins: Vec<(&'a str, &'a str, &'a str)>,
     keywords: Vec<(&'a str, &'a str)>,
@@ -3323,7 +3378,34 @@ struct AproposMatches<'a> {
 
 impl AproposMatches<'_> {
     fn is_empty(&self) -> bool {
-        self.builtins.is_empty() && self.keywords.is_empty() && self.sections.is_empty()
+        self.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        self.builtins.len() + self.keywords.len() + self.sections.len()
+    }
+
+    /// Puts the close matches first. With `only` the others go, unless there is
+    /// no close match at all; returns how many went.
+    fn close_first(&mut self, terms: &[&str], only: bool) -> usize {
+        let before = self.len();
+        let builtin = |m: &(&str, &str, &str)| is_close_match(terms, m.0, m.2);
+        let keyword = |m: &(&str, &str)| is_close_match(terms, m.0, m.1);
+        // A section is found by its heading alone, never by its page's name.
+        let section = |m: &(String, String)| is_close_match(terms, "", &m.1);
+        let any_close = self.builtins.iter().any(builtin)
+            || self.keywords.iter().any(keyword)
+            || self.sections.iter().any(section);
+        if only && any_close {
+            self.builtins.retain(builtin);
+            self.keywords.retain(keyword);
+            self.sections.retain(section);
+        } else {
+            self.builtins.sort_by_key(|m| !builtin(m));
+            self.keywords.sort_by_key(|m| !keyword(m));
+            self.sections.sort_by_key(|m| !section(m));
+        }
+        before - self.len()
     }
 }
 
@@ -3437,6 +3519,13 @@ fn apropos_phrase_has_hits(term: &str) -> bool {
 /// `"in place"`), and splits into significant words only when the whole
 /// phrase finds nothing.
 fn cmd_apropos(term: &str) {
+    search(term, true, false);
+}
+
+/// The search behind `mix apropos`, which shows every match (`all`), and
+/// behind `mix what`, which leaves out those inside a longer word. After an
+/// answer (`answered`) it says nothing when it finds nothing.
+fn search(term: &str, all: bool, answered: bool) {
     let needle = term.trim().to_lowercase();
     if needle.is_empty() {
         eprintln!("mix apropos: empty search term");
@@ -3444,10 +3533,12 @@ fn cmd_apropos(term: &str) {
     }
     let pages = apropos_manual_pages();
     let mut matches = collect_apropos_matches(&[needle.as_str()], &pages);
+    let mut terms = vec![needle.as_str()];
     if matches.is_empty() && needle.split_whitespace().count() > 1 {
-        let terms = apropos_terms(&needle);
+        terms = apropos_terms(&needle);
         matches = collect_apropos_matches(&terms, &pages);
     }
+    let left_out = matches.close_first(&terms, !all);
 
     let mut hits = 0;
 
@@ -3479,9 +3570,14 @@ fn cmd_apropos(term: &str) {
     }
 
     if hits == 0 {
-        println!("no builtins, keywords, or manual sections match '{term}'");
+        if !answered && !print_name_in_mix(term) {
+            println!("no builtins, keywords, or manual sections match '{term}'");
+        }
     } else {
         println!("\n{hits} match(es). Read more: mix what NAME · mix man TOPIC");
+    }
+    if left_out > 0 {
+        println!("{left_out} more have it inside a longer word: mix apropos {term}");
     }
 }
 

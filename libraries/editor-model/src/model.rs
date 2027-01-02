@@ -711,6 +711,17 @@ fn sel_lines(text: &Text, r: &Range<usize>) -> (usize, usize) {
     (l1, l2)
 }
 
+/// What a cut takes: the selection, or with none the caret's whole line with
+/// its line ending.
+pub fn cut_range(text: &Text, sel: &Selection) -> Range<usize> {
+    let r = sel_range(sel);
+    if !r.is_empty() {
+        return r;
+    }
+    let line = line_of(text, r.start);
+    text.line_start(line).unwrap_or(0)..text.line_start(line + 1).unwrap_or(text.len())
+}
+
 /// Map a range through one edit as a non-expanding range anchor.
 fn map_range(r: Range<usize>, e: &edit::ot::Edit) -> Range<usize> {
     use edit::anchor::{Bias, map_point};

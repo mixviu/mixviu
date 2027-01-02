@@ -80,12 +80,13 @@ check($nodes.app_running_i.widget=="row" and $nodes.app_running_i.background=="p
 $got = collect()
 check($got.ok, "fixture registry and releases reply collected")
 $state.entries = $got.value.entries
+$state.listed = true
 check(len($state.entries)==6,"two native, two foreign, two Craft; no duplicated installed Craft")
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Alpha","Zebra"]),"native prefix sorted by name")
 check(model().rows[1].cells[1]=="Native tool","subtitle has no MixViu prefix")
 check(model().rows[1].tip==nil,"registry-only rows keep their original lack of a details tooltip")
 ui_filter({args:{value:"Firefox"}})
-check(model().empty,"MixViu search cannot leak a foreign result")
+check(model().empty and model().empty_text=="No matching apps" and model().count=="0 apps","MixViu search cannot leak a foreign result")
 ui_launcher_tab({args:{tab:"other"}})
 check(len(model().rows)==1 and model().rows[0].cells[0]=="Firefox","same search filters the active tab")
 ui_filter({args:{value:""}})

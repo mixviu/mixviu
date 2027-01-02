@@ -6378,6 +6378,69 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
         "push",
         " (it adds one value in place and returns nil; concat(a, b) joins two lists)",
     ),
+    // Names that `mix what` found nothing for, 2027-01-02.
+    ("read_dir", "ls", LIST_DIR_CAVEAT),
+    ("scan_dir", "ls", LIST_DIR_CAVEAT),
+    ("list_files", "ls", LIST_DIR_CAVEAT),
+    ("make_dirs", "mkdir", " (it makes the missing parents too)"),
+    ("mv", "rename", " (within one filesystem)"),
+    ("move_file", "rename", " (within one filesystem)"),
+    (
+        "cp",
+        "copy",
+        " (one file; copy_tree(src, dst) for a directory)",
+    ),
+    ("file_get_contents", "read_file", ""),
+    ("slurp", "read_file", ""),
+    ("file_put_contents", "write_file", ""),
+    ("join_path", "path_join", ""),
+    ("trim_right", "rtrim", ""),
+    (
+        "chomp",
+        "rtrim",
+        " (all trailing whitespace; rtrim(s, \"\\n\") for line ends only)",
+    ),
+    ("trim_left", "ltrim", ""),
+    ("to_lower_case", "lower", ""),
+    ("str_to_lower", "lower", ""),
+    ("to_upper_case", "upper", ""),
+    ("str_to_upper", "upper", ""),
+    ("has_prefix", "starts_with", ""),
+    ("has_suffix", "ends_with", ""),
+    ("pad_start", "lpad", ""),
+    ("pad_left", "lpad", ""),
+    ("pad_end", "rpad", ""),
+    ("pad_right", "rpad", ""),
+    (
+        "gsub",
+        "re_replace",
+        " (the text first, then the pattern and the replacement)",
+    ),
+    ("replace_all", "replace", " (it replaces every one)"),
+    ("explode", "split", " (the text first, then the delimiter)"),
+    ("implode", "join", " (the list first, then the delimiter)"),
+    ("type_of", "type", ""),
+    ("includes", "contains", ""),
+    ("sorted", "sort", ""),
+    ("reversed", "reverse", ""),
+    ("dedup", "unique", " (it returns a new list)"),
+    ("distinct", "unique", ""),
+    ("fold", "reduce", " (list, initial value, function)"),
+    (
+        "rand_int",
+        "random",
+        " (random(1, 6) gives a whole number from 1 to 6)",
+    ),
+    ("get_pid", "pid", ""),
+    ("get_uid", "uid", ""),
+    ("parse_json", "json_parse", ""),
+    ("stringify", "json_encode", ""),
+    ("b64_encode", "base64_encode", ""),
+    ("b64_decode", "base64_decode", ""),
+    ("encode_uri_component", "url_encode", ""),
+    ("decode_uri_component", "url_decode", ""),
+    ("md5", "hash_md5", ""),
+    ("sha1", "hash_sha1", ""),
 ];
 
 /// Foreign names, such as get/set/find → the Mix FORM that does the job.
@@ -6437,6 +6500,60 @@ pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// A name without the marks that languages differ in: `read_dir`, `readDir`
+/// and `READ-DIR` are all `readdir`.
+fn plain_spelling(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What Mix calls a function known by another name elsewhere, for `mix what`.
+pub struct NameInMix {
+    /// The answer as lint and the runtime give it.
+    pub answer: String,
+    /// The builtin it names, if it is one rather than a form.
+    pub builtin: Option<&'static str>,
+}
+
+/// The answer for a name that another language uses, or for a Mix name in
+/// another spelling (`startsWith`). `None` for a name nobody knows: unlike
+/// [`function_suggestion`] this makes no guess from the edit distance.
+pub fn name_in_mix(name: &str) -> Option<NameInMix> {
+    if let Some((_, suggestion)) = FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
+        return Some(NameInMix {
+            answer: (*suggestion).to_string(),
+            builtin: None,
+        });
+    }
+    let found = |target: &'static str, caveat: &str| {
+        Some(NameInMix {
+            answer: format!("did you mean '{target}'?{caveat}"),
+            builtin: Some(target),
+        })
+    };
+    if let Some((_, target, caveat)) = FOREIGN_FUNCTION_SYNONYMS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+    {
+        return found(target, caveat);
+    }
+    let plain = plain_spelling(name);
+    if let Some((_, target, caveat)) = FOREIGN_FUNCTION_SYNONYMS
+        .iter()
+        .find(|(n, _, _)| plain_spelling(n) == plain)
+    {
+        return found(target, caveat);
+    }
+    // Exact names are no question for this function.
+    builtins::BUILTIN_NAMES
+        .iter()
+        .chain(crate::builtins_hof::HOF_NAMES.iter())
+        .find(|n| **n != name && plain_spelling(n) == plain)
+        .and_then(|n| found(n, ""))
+}
+
 /// The "did you mean" for an undefined function, WITHOUT framing — shared by
 /// the runtime ([`undefined_function_hint`]) and lint's MIX-E1102 hint, so the
 /// two can never disagree about the same name. Four sources, in order:
@@ -6451,6 +6568,9 @@ pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
 ///   3. [`FOREIGN_FUNCTION_SYNONYMS`] — the semantic answer, which beats a
 ///      closer lexical neighbour (`json_decode` → `json_parse`, not
 ///      `json_encode`).
+///      Then the same rows, and the builtins, without regard to case and `_`
+///      ([`name_in_mix`], which `mix what` asks too). A caller-supplied
+///      function that differs in only that comes before all of these rows.
 ///   4. Nearest live name (builtin, HOF, or a caller-supplied user function)
 ///      within an edit distance that tightens for short names (≤1 for ≤4
 ///      chars, else ≤2), so `lenght`→`length` is caught but two unrelated
@@ -6464,9 +6584,6 @@ pub(crate) fn function_suggestion<'a>(
 ) -> Option<String> {
     if let Some((_, _, replacement)) = DEPRECATED_REGEX_CALLS.iter().find(|(n, _, _)| *n == name) {
         return Some(format!("deleted in mix 0.73.0; use {replacement}"));
-    }
-    if let Some((_, suggestion)) = FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
-        return Some((*suggestion).to_string());
     }
     let foreign_form = match name {
         "argv" | "sys.argv" => return Some(ARGUMENTS_HINT.to_string()),
@@ -6486,14 +6603,6 @@ pub(crate) fn function_suggestion<'a>(
     if !foreign_form.is_empty() {
         return Some(format!("{foreign_form} (see: mix man from-bash)"));
     }
-    if let Some((_, target, caveat)) = FOREIGN_FUNCTION_SYNONYMS
-        .iter()
-        .find(|(n, _, _)| *n == name)
-    {
-        return Some(format!("did you mean '{target}'?{caveat}"));
-    }
-    let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
-    let mut best: Option<(usize, String)> = None;
     // Sorted HERE, in the one place both callers share: the runtime hands
     // over a HashSet, whose iteration order changes per process, so an
     // equal-distance tie between two user functions used to flip between
@@ -6501,6 +6610,20 @@ pub(crate) fn function_suggestion<'a>(
     let mut user_fns: Vec<&str> = user_fns.into_iter().collect();
     user_fns.sort_unstable();
     user_fns.dedup();
+    // The caller's own function in another spelling is meant before a name
+    // from another language: `readDir` with a `read_dir` in the script.
+    let plain = plain_spelling(name);
+    if let Some(own) = user_fns
+        .iter()
+        .find(|own| **own != name && plain_spelling(own) == plain)
+    {
+        return Some(format!("did you mean '{own}'?"));
+    }
+    if let Some(found) = name_in_mix(name) {
+        return Some(found.answer);
+    }
+    let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
+    let mut best: Option<(usize, String)> = None;
     // Candidates: leaf builtins, the HOF registry (map/filter/sort_by/… live in
     // a separate table, not BUILTIN_NAMES — a `mapp` typo must still resolve),
     // and in-scope user functions.
@@ -8536,6 +8659,39 @@ mod instructional_error_tests {
             .unwrap();
         let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
         assert!(!diags.iter().any(|d| d.code == "MIX-E1102"), "{diags:?}");
+    }
+
+    #[test]
+    fn another_spelling_finds_the_same_name() {
+        for (name, target) in [
+            ("readDir", "ls"),
+            ("listDir", "ls"),
+            ("trimEnd", "rtrim"),
+            ("toLowerCase", "lower"),
+            ("startsWith", "starts_with"),
+            ("readFileBytes", "read_file_bytes"),
+            ("sortBy", "sort_by"),
+        ] {
+            let found = name_in_mix(name).expect(name);
+            assert_eq!(found.builtin, Some(target), "{name}");
+            assert_eq!(
+                function_suggestion(name, std::iter::empty()),
+                Some(found.answer),
+                "{name}"
+            );
+        }
+        // A function of the script itself comes first.
+        for (name, own) in [("readDir", "read_dir"), ("Chomp", "chomp")] {
+            assert_eq!(
+                function_suggestion(name, [own]),
+                Some(format!("did you mean '{own}'?")),
+                "{name}"
+            );
+        }
+        // No guess by distance, and nothing for a name that exists.
+        for name in ["lenght", "pad", "pty", "ls", ""] {
+            assert!(name_in_mix(name).is_none(), "{name}");
+        }
     }
 
     #[test]

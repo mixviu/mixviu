@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Prepended only to the test copy. Drive the same handler as a real interval.
+$clock = 1800000000
+$active = {}
+$lose = []
+fn clock_time() = $clock
+
+on fixture.lose
+  $lose = $event.args.replies
+  reply(0, "{}")
+end
+
+fn lose_answer($kind)
+  global $lose
+  if $lose[0] != $kind then return false end
+  $lose = slice($lose, 1)
+  return true
+end
+
+-- Only the fixture knows the id from a lost reply. Wait until scoutd
+-- has handled its event before probing the broker on the same connection.
+$lost_id = nil
+$delivered = false
+fn lost_start($id)
+  global $lost_id, $delivered
+  $lost_id = $id
+  $delivered = false
+end
+
+on noded.observe.event
+  if $event.headers.subscription_id == $lost_id then $delivered = true end
+end
+
+on fixture.delivered
+  reply(0, json_encode({seen: $delivered}))
+end
+
+on fixture.probe_stop
+  send noded noded.observe.stop body={subscription_id: $lost_id}
+  reply($rc, json_encode($reply))
+end
+
+fn clock_once($seconds, $tag)
+  global $active
+  $token = uuid()
+  $active[$token] = {tag: $tag, due: $clock + $seconds, delay: $seconds}
+  return $token
+end
+
+fn clock_interval($seconds, $tag)
+  global $active
+  $token = interval($seconds, $tag)
+  $active[$token] = {tag: $tag, period: $seconds, due: $clock + $seconds}
+  return $token
+end
+
+fn clock_cancel($token)
+  global $active
+  if $active[$token].period != nil and not cancel_timer($token) then raise("TIMER", "cancelled a dead interval") end
+  $active = delete($active, $token)
+end
+
+fn advance_clock($seconds, $deliver)
+  global $clock, $active
+  $clock = $clock + $seconds
+  for $token in keys($active)
+    $a = $active[$token]
+    if $a.due <= $clock then
+      if $a.period == nil then
+        $active = delete($active, $token)
+      else
+        $active[$token].due = $a.due + (1 + floor(($clock - $a.due) / $a.period)) * $a.period
+      end
+      $deliver({tag: $a.tag, id: $token, due_at: $a.due, now: $clock})
+    end
+  end
+end

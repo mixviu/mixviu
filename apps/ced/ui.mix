@@ -100,6 +100,13 @@ fn ced_status($s,$t)
   end
   $errors=[]
   if starts_with($s.status,"Failed:") then push($errors,$s.status) end
+  for $tab in $s.tabs
+    $words=($s.save_refused ?? {})[$tab.document]
+    if $words!=nil then
+      $name=$tab.path ?? "untitled-"..$tab.document
+      push($errors,"Failed: "..if contains($words,$name) then $words else $name..": "..$words end)
+    end
+  end
   $warned=filter($s.tabs,fn($tab)=$tab.reattach_needed and $s.reattach_told[$tab.document]!=nil)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
@@ -108,6 +115,8 @@ fn ced_status($s,$t)
     push($errors,$words)
   end
   $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end
+  -- Beside the line of the moment, never in its place: a notice shows for seconds only.
+  if $s.session_error!=nil then $left=join(filter([$left,"Couldn't save the list of open files and your place in each file: "..$s.session_error],fn($words)=$words!=""), " · ") end
   return {left:$left,right:$right,connected:$s.edit.epoch!=nil,error:$s.edit.epoch==nil}
 end
 fn tab_items($s)
@@ -121,6 +130,11 @@ fn tab_items($s)
     push($items,$item)
   end
   return $items
+end
+fn exit_form($s)
+  $d=require("dialogs.mix").exit_prompt($s)
+  -- Escape dismisses a form without a cancel button with the id "close".
+  return {open:true,title:$d.title,body:$d.body,choices:map($d.buttons,fn($b)={id:$b.id,label:$b.label,enabled:true,default:$b.role=="default",destructive:$b.id=="anyway"})}
 end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
@@ -136,7 +150,7 @@ fn ced_ui_model($s,$model)
   $close_tabs=filter($s.tabs,fn($t)=$t.document==$s.close_dialog);$disk_tabs=filter($s.tabs,fn($t)=$t.document==$s.disk_dialog)
   $close_name=if len($close_tabs)>0 then basename($close_tabs[0].path ?? "untitled-"..$close_tabs[0].document) else "" end
   $disk_name=if len($disk_tabs)>0 then basename($disk_tabs[0].path ?? "untitled-"..$disk_tabs[0].document) else "" end
-  $model.values["close-dialog"]={open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
+  $model.values["close-dialog"]=if $s.exit_dialog then exit_form($s) else {open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]} end
   $model.values["disk-dialog"]={open:$s.disk_dialog!=nil,title:"The file changed on disk",body:$disk_name.." was changed on disk since it was opened. Save over it anyway?",choices:[{id:"save",label:"Save Anyway",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["open-dialog"].title="Open";$model.values["open-dialog"].body="Path to a file, optionally :line[:col]"
   $model.values["open-dialog"].quick_entrance=true
@@ -171,7 +185,7 @@ fn ced_ui_model($s,$model)
   end
   $model.show_notice=len($model.values["notice-actions"] )>0
   $model.show_problems=$s.problems;$model.show_output=$s.output
-  $modal=$s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
+  $modal=$s.exit_dialog or $s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
   $model.editor.properties.enabled=not $modal
   $model.problems_text=if $has and $s.problems then join(map(viu_document("problems",$t.document,{}),fn($p)=to_string($p.line)..":"..to_string($p.col ?? 1).."  "..$p.severity.."  "..$p.code.."  "..$p.message),"\n") else "" end
   if $model.problems_text=="" then $model.problems_text="No problems" end
@@ -212,7 +226,28 @@ fn ced_ui_intent($s,$a)
   $ced_mail=require("mail.mix")
   $dialogs=require("dialogs.mix")
   if $a.id=="problems-list" then $s=$ced_actions.do_action($s,"search.goto_line",{line:$a.value.line,col:$a.value.col ?? 1}).state
+  elif $a.id=="close-dialog" and $s.exit_dialog then
+    $s=$ced_core.refresh_tabs($s)
+    $choice=$a.value.choice
+    $dirty=$ced_session.unsaved($s)
+    if $choice=="anyway" and len($dirty)==0 then
+      return $ced_core.pump($ced_core.begin_exit($s,false,true))
+    end
+    if contains(["keep","close","cancel"],$choice) or (len($dirty)>0 and $choice=="save-first:"..$dirty[0].document) then
+      $s.exit_after_save=false;$s.exit_dialog=false
+      $s.exit_save_op=nil;$s.exit_save_as=false
+      $s=$dialogs.clear_busy($s)
+      if starts_with($choice,"save-first:") then
+        $s.active=$ced_bus.tab_index($s,{tab:to_number($dirty[0].document)})
+        $out=$ced_actions.do_action($s,"file.save",{})
+        $s=$out.state
+        $s.exit_save_op=$out.op_id
+        $s.exit_save_as=$s.save_dialog
+        return $s
+      end
+    end
   elif $a.id=="close-dialog" then
+    if $s.close_dialog==nil or not contains(["save","discard","cancel"],$a.value.choice) then return $s end
     $i=$ced_bus.tab_index($s,{tab:to_number($s.close_dialog)});$s.close_dialog=nil
     $s=$dialogs.clear_busy($s)
     if $i>=0 and $a.value.choice!="cancel" then
@@ -244,12 +279,16 @@ fn ced_ui_intent($s,$a)
         else
           $token=if $s.dialog_call?.field==$dialog then $s.dialog_call.token else nil end
           $out=$ced_actions.do_action($s,$action,$args,nil,$index,$token);$out.target=to_number($document)
+          if $save and $s.exit_save_as then $out.state.exit_save_op=$out.op_id end
           if $out.op_id==nil then $out.result=$out.result ?? $args end
-          $s=$ced_session.dialog_complete($out.state,$out,$token)
+          if $out.kind=="close-refused" and $token!=nil then
+            $s=$ced_bus.finish_call($out.state,$token,10,{error_code:"CONFLICT",message:$out.message})
+            $s.dialog_call=nil
+          else $s=$ced_session.dialog_complete($out.state,$out,$token) end
         end
       else $s=$ced_session.dialog_cancel($s,$dialog) end
       $s[$dialog]=false
-      if $save then $s.chooser_hint=nil end
+      if $save then $s.chooser_hint=nil;$s.exit_save_as=false end
       $s=$dialogs.clear_busy($s)
     end
   elif $a.id=="help-dialog" then $s.help=nil;$s=$dialogs.clear_busy($s)

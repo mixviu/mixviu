@@ -25,6 +25,12 @@ end
 for $command in ["ced.tabs","ced.actions","ced.execute"] check(contains($hinted,$command),"expected a hint naming "..$command..", found "..join($hinted,", ")) end
 for $command in $hinted check(contains($declared,$command),"hinted command is not declared: "..$command) end
 $replace=filter($rows,fn($r)=$r.id=="search.replace_all")[0]
+$quit=filter($rows,fn($r)=$r.id=="file.exit")[0]
+check($quit.args!=nil and starts_with($quit.args["close_anyway?"],"boolean") and $io.argument_error("file.exit",{close_anyway:"yes"})!=nil,"Exit advertises and checks the optional boolean")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+for $commands in [$contract.info_commands,$contract.host.command_descriptors]
+  check(any($commands,fn($c)=$c.name=="app.quit" and contains($c.args,"close_anyway?")),"app.quit advertises the same option")
+end
 check(starts_with($replace.args.pattern,"string"),"pattern is a required string")
 check(starts_with($replace.args.replacement,"string"),"replacement is a required string")
 check(starts_with($replace.args["regex?"],"boolean"),"regex is an optional boolean")

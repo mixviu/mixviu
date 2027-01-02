@@ -78,6 +78,12 @@ try
   if not $model.dialog_form($asking).open then raise("CHOOSER","without a requester the app's own dialog must show") end
   $asking.chooser={id:"r1",kind:"save_as",serial:4}
   if $model.dialog_form($asking).open then raise("CHOOSER","two file dialogs at once") end
+  -- Only Files answers for its requester, whatever a message is called.
+  $choice={headers:{broker_origin:"local",from:"files",topic:"files.chosen"},args:{request:"r1",response:0,uris:["file:///tmp/a.png"]}}
+  if not $chooser.answers($asking,$choice) or $chooser.answers(delete($asking,"chooser"),$choice) or $chooser.answers($asking,merge($choice,{args:{request:"other"}})) then raise("CHOOSER","Files must answer the open request, and no other") end
+  for $headers in [nil,{},{topic:"files.chosen"},{broker_origin:"local"},{broker_origin:"local",from:"example",topic:"files.chosen"},{from:"files"},{broker_origin:"mesh",from:"files"}]
+    if $chooser.answers($asking,merge($choice,{headers:$headers})) then raise("CHOOSER","a choice was taken with headers "..json_encode($headers)) end
+  end
   if not deep_eq($chooser.chosen($asking,{request:"other",response:0}),$asking) then raise("CHOOSER","another request's answer was taken") end
   if $fmt.file_uri_to_path("file:///tmp/a%20b+c.png")!="/tmp/a b+c.png" or $fmt.file_uri_to_path("sftp://example.org/a.png")!=nil then raise("CHOOSER","wrong path from the requester") end
   -- A name may end in a space: the one that was chosen is the one that is used.
