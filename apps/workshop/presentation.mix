@@ -66,7 +66,7 @@ fn project_dirty($s,$old,$dirty,$now=nil)
   $mesh=$mesh_view.project($s,$now)
   $traffic=if $old!=nil and not $dirty.traffic then retained($old,"traffic_") else $traffic_view.project($s) end
   for $key in keys($mesh) $extra[$key]=$mesh[$key] end
-  $pages=$health_view.project($s);for $key in keys($pages) $extra[$key]=$pages[$key] end
+  $pages=$health_view.project($s,$now);for $key in keys($pages) $extra[$key]=$pages[$key] end
   for $key in keys($traffic) $extra[$key]=$traffic[$key] end
   for $key in keys($agents) $extra[$key]=$agents[$key] end
   $sv=$stream_view.project($s)

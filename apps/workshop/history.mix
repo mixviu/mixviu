@@ -224,8 +224,8 @@ fn programs($totals,$ids,$self,$me)
   return $out
 end
 -- Messages and failures of each of the last $n minutes, oldest first.
-fn minutes($totals,$n)
-  $end=floor($totals.until_ms/60000);$out=[]
+fn minutes($totals,$n,$now)
+  $end=floor($now/60000);$out=[]
   for $i=0 to $n-1
     $m=$totals.minutes[substr($mesh.iso_ms(($end-($n-1)+$i)*60000),0,16)] ?? [0,0]
     push($out,{messages:$m[0],failed:$m[1]})

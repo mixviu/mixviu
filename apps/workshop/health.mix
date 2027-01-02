@@ -23,6 +23,12 @@ fn judge($name,$identity,$answers)
   $declared=if type($identity)=="map" and type($identity.meta)=="map" then $identity.meta["noded.commands"] else nil end
   $help=$answers.help;$out={name:$name,state:"answers",findings:[],commands:nil,actions:$answers.actions?.count,ms:$help?.ms}
   if $help==nil then return merge($out,{state:"unchecked",findings:["The check could not start: "..($answers.error ?? "no reason given")]}) end
+  -- Raw Bus replies carry noded's error text when a service goes away.
+  for $a in [$help,$answers.describe]
+    if $a!=nil and not $a.ok and not $a.silent and ($a.transport==true or contains(["Service '"..$name.."' not found","Service '"..$name.."' disconnected"],$a.error)) then
+      return merge($out,{state:"unchecked",ms:nil,findings:["Check interrupted: "..$a.error]})
+    end
+  end
   -- A mesh link says so itself; for the others noded knows.
   if not $help.ok and ($declared==0 or contains($help.error ?? "","mesh links do not serve commands")) then return merge($out,{state:"connection",ms:nil,findings:["Connected to the Bus, but offers no commands"]}) end
   if $help.silent then return merge($out,{state:"silent",ms:nil,findings:["No answer to HELP within 2 seconds"]}) end

@@ -6,7 +6,7 @@ fn ask($service,$command)
   $t=monotonic()
   send $service $command body={} timeout=2 reply_mode="raw"
   $ms=round((monotonic()-$t)*1000)
-  if type($reply)!="map" or $reply.transport_error!=nil then return {ok:false,silent:$ms>=1900,error:if type($reply)=="map" then $reply.transport_error else "no reply" end,ms:$ms} end
+  if type($reply)!="map" or $reply.transport_error!=nil then return {ok:false,transport:true,silent:$ms>=1900,error:if type($reply)=="map" then $reply.transport_error else "no reply" end,ms:$ms} end
   if $reply.rc>=10 then
     $why=trim($reply.error ?? "")
     if $why=="" then

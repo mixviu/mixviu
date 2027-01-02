@@ -26,9 +26,8 @@ fn ensure($s)
   if $s.connected and not $s.quitting and $s.subscription==nil and $s.mesh.observe_ticket==nil then return queue($s,"observe",{on:true},nil) end
   return $s
 end
--- noded.observe costs a message for every message on the Bus, so it runs only
--- while the Traffic pane is open. Opening or closing it decides; between the
--- two, "Observe traffic" still turns it on or off by hand.
+-- Opening Traffic starts observation and closing it stops even a manual
+-- subscription. "Observe traffic" can switch it either way between changes.
 fn watch($s)
   if not $s.connected or $s.quitting or $s.mesh.observe_ticket!=nil or $s.mesh.watched==$s.dock_open then return $s end
   $s.mesh.watched=$s.dock_open
