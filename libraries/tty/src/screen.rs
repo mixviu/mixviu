@@ -193,12 +193,29 @@ impl Screen {
         None
     }
 
-    /// Drop everything typed so far: nobody can have meant it as an answer to
-    /// a question not yet on the screen.
+    /// Drop everything typed so far, for a question just drawn: nobody can have
+    /// meant it as the answer. It is read, not flushed, so that a paste that
+    /// has begun is still a paste when the rest of it arrives.
     pub fn forget_input(&mut self) {
-        self.bytes.clear();
-        // SAFETY: a plain call on a descriptor number.
-        unsafe { libc::tcflush(IN, libc::TCIFLUSH) };
+        while self.buffered().is_some() {}
+        // Bounded, for input that never stops.
+        for _ in 0..1024 {
+            let mut fd = poll_for(IN, libc::POLLIN);
+            let mut buf = [0u8; 4096];
+            // SAFETY: each pointer and length describe one live buffer.
+            let n = unsafe {
+                if libc::poll(&mut fd, 1, 0) <= 0 || fd.revents & libc::POLLIN == 0 {
+                    return;
+                }
+                libc::read(IN, buf.as_mut_ptr().cast(), buf.len())
+            };
+            // The next wait reports an end or an error.
+            if n <= 0 {
+                return;
+            }
+            self.bytes.extend(&buf[..n as usize]);
+            while self.buffered().is_some() {}
+        }
     }
 
     /// The next key or event, waiting for it.

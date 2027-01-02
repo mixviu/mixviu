@@ -16,6 +16,9 @@ use tty::{Frame, Key, Mods, Named};
 
 use crate::view;
 
+/// Replace asks at each place; a list of more would only fill the memory.
+const MAX_MATCHES: usize = 1_000_000;
+
 const HELP: &[&str] = &[
     "mix edit: nano's keys.  ^X is Ctrl+X, M-X is Alt+X.",
     "",
@@ -301,8 +304,8 @@ impl Editor {
         self.warning.as_deref()
     }
 
-    /// The last key raised a yes or no question, which keys typed before it
-    /// was drawn must not answer.
+    /// The last key raised a yes or no question, or ended a prompt early: keys
+    /// typed before that was drawn were meant for something else.
     pub fn asks(&self) -> bool {
         self.asks
     }
@@ -353,8 +356,6 @@ impl Editor {
             Mode::Replace(r) => self.replace_key(r, key),
             Mode::Help(top) => self.help_key(top, key),
         }
-        // An unrelated key leaves the same question standing.
-        self.asks = matches!(self.mode, Mode::Ask(..)) && std::mem::take(&mut self.asks);
         false
     }
 
@@ -759,6 +760,12 @@ impl Editor {
                 p.text.insert_str(p.at, first);
                 p.at += first.len();
             }
+            // Going on without it would replace with nothing.
+            Key::PasteTooLong => {
+                self.message = "That paste is over 1 MB: cancelled".into();
+                self.asks = true;
+                return;
+            }
             Key::Alt('c' | 'C') if matches!(p.want, Want::Search { .. } | Want::ReplaceWhat) => {
                 self.match_case = !self.match_case;
             }
@@ -895,11 +902,19 @@ impl Editor {
             .mark
             .take()
             .map_or(0..text.len(), |m| m.at.min(caret)..m.at.max(caret));
-        let all = pattern
+        let all: Vec<_> = pattern
             .find_iter(&text[within.clone()])
-            .map(|m| m.start() + within.start..m.end() + within.start);
+            .map(|m| m.start() + within.start..m.end() + within.start)
+            .take(MAX_MATCHES + 1)
+            .collect();
+        if all.len() > MAX_MATCHES {
+            self.message = "Found in over a million places: mark a part of the text first".into();
+            self.asks = true;
+            return;
+        }
         // From the caret to the end, then once around.
-        let (after, before): (VecDeque<_>, VecDeque<_>) = all.partition(|r| r.start >= caret);
+        let (after, before): (VecDeque<_>, VecDeque<_>) =
+            all.into_iter().partition(|r| r.start >= caret);
         let mut rest = after;
         rest.extend(before);
         if rest.is_empty() {

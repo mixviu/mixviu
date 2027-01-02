@@ -118,6 +118,8 @@ fn session(editor: &mut Editor, screen: &mut Screen) -> io::Result<bool> {
                     screen.repaint();
                 }
                 if editor.asks() {
+                    let (columns, rows) = screen.size();
+                    screen.draw(&editor.frame(columns, rows))?;
                     screen.forget_input();
                 }
             }
