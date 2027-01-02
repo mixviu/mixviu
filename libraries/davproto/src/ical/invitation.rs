@@ -327,10 +327,14 @@ impl<'a> Calendar<'a> {
         let Some(id) = time_property(event, "RECURRENCE-ID") else {
             return Ok(None);
         };
+        // A sparse CANCEL can name the master and dates without giving a start.
+        // apply resolves those dates against the stored series zone.
+        let Some(start) = time_property(self.main(), "DTSTART") else {
+            return Ok(Some(id.key()));
+        };
         if self.main().property("RECURRENCE-ID").is_some() {
             return Ok(Some(id.key()));
         }
-        let start = time_property(self.main(), "DTSTART").context("missing series DTSTART")?;
         Ok(Some(
             self.zones
                 .original_key(&id, &start)
