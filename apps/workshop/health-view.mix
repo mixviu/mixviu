@@ -34,7 +34,7 @@ fn graph($t,$now)
 end
 fn project_health($s,$shown,$now=nil)
   $programs=if $shown then $flow.programs($s) else [] end;$nodes=if $shown then $flow.nodes($s) else [] end
-  $t=if $shown and $s.connected and $s.mesh_history.error==nil then $s.mesh_history.totals else nil end;$h=$s.health;$busy=$flow.running($s)
+  $t=if $shown then $flow.totals($s) else nil end;$h=$s.health;$busy=$flow.running($s)
   $problems=$health.grouped($flow.problems($programs,$nodes))
   $when=if $h.wanted then "Waiting for the list of programs…" elif len($h.waiting)>0 then "Checking, "..to_string(len($h.waiting)).." to go…" elif $h.checked_ms==nil then "Not checked yet" else "Checked at "..date_format(floor($h.checked_ms/1000),"%H:%M:%S") end
   $counts=concat([{text:$health.plural(len($programs),"program","programs").." here:"}],said($programs,"answers","answer fully"),said($programs,"incomplete","incomplete"),said($programs,"refused","refuse"),said($programs,"silent","silent"),said($programs,"connection","connection only"),said($programs,"unchecked","not checked"))
@@ -111,9 +111,10 @@ fn node_page($s,$r)
   $info=if type($node.info)=="map" then $node.info else {} end;$identity=$s.snapshot.identities[if $node.local then "noded" else "noded."..$node.name..".bus" end]
   $facts=identity_rows($identity,$info.uptime_s);push($facts,["Programs",if $node.error==nil then to_string(len($node.services)) else "–" end])
   $t=nil
-  if $s.mesh_history.totals!=nil then
+  $totals=$flow.totals($s)
+  if $totals!=nil then
     $t={sent:0,received:0,sent_bytes:0,received_bytes:0,replies:0,failed:0,rejected:0,reply_ms:nil,timed:0,slowest_ms:0,total_ms:0,peers:{}}
-    for $f in values($s.mesh_history.totals.flows)
+    for $f in values($totals.flows)
       $ids=$s.mesh_history.ids;$from=traffic_node($f.from,$ids,$s.mesh.self_name);$to=traffic_node($f.to,$ids,$s.mesh.self_name)
       if $from!=$node.name and $to!=$node.name then continue end
       if $from==$node.name then

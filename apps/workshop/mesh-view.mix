@@ -6,8 +6,8 @@ fn clock_text($ms,$seconds) return date_format(floor($ms/1000),if $seconds then 
 -- Totals of the last hour and of a replay, from noded's history.
 fn project_history($s,$inspected,$self)
   $h=$s.mesh_history;$r=$h.replay
-  $t=$history.displayed_totals($h)
-  $head=if $h.error!=nil then "No traffic totals" elif $h.wanted!=nil then "Finding the start…" elif $t==nil then "Counting the last hour…" elif $r!=nil then (if $r.ended then "Replay ended at " else "Replaying " end)..clock_text($r.clock_ms,true).." · "..to_string($r.speed).."×" else "Since "..clock_text($t.since_ms,false) end
+  $t=if $s.connected then $history.displayed_totals($h) else nil end
+  $head=if not $s.connected then "No history while disconnected" elif $h.error!=nil then "No traffic totals" elif $h.wanted!=nil then "Finding the start…" elif $t==nil then "Counting the last hour…" elif $r!=nil then (if $r.ended then "Replay ended at " else "Replaying " end)..clock_text($r.clock_ms,true).." · "..to_string($r.speed).."×" else "Since "..clock_text($t.since_ms,false) end
   $tail=if $t==nil then "" else to_string($t.messages)..(if $t.messages==1 then " message · " else " messages · " end)..size_text($t.bytes) end
   $grid=[["From","To","Messages","Size"]]
   if $t!=nil then

@@ -35,7 +35,7 @@ check($h.actions_command("example",[{name:"example.actions",read_only:false}])==
 $t0=$mesh.ts_ms("2026-10-26T00:00:00.000Z")
 fn message($ms,$from,$to,$type,$extra={}) return merge({kind:"message",ts_utc:$mesh.iso_ms($t0+$ms),from:$from,to:$to,message_type:$type,outcome:"delivered",size:100,correlation_id:"7"},$extra) end
 $rows=[message(0,"svc-1","webd","request"),message(0,"svc-2","webd","request"),message(250,"webd","svc-1","response",{rc:0}),message(900,"webd","svc-2","response",{rc:10}),message(61000,"svc-1","webd","request",{outcome:"rejected",correlation_id:"8"}),message(62000,"svc-1","webd","request",{reason:"no-manifest",command:"unknown",correlation_id:"9"}),message(62010,"webd","svc-1","response",{reason:"no-manifest",command:"unknown",correlation_id:"9",rc:0})]
-$t=$history.tally($history.empty_totals($t0),$rows,$t0);$ids={"svc-1":"ced","svc-2":"workshop"}
+$t=$history.tally($history.empty_totals($t0),$rows,$t0-1000);$ids={"svc-1":"ced","svc-2":"workshop"}
 check($t.messages==7 and $t.failed==1 and $t.rejected==1,"totals")
 $p=$history.programs($t,$ids,"alpha","workshop");$w=$p.webd
 check($p.ced.undeclared==0 and $w.received==4 and $w.sent==3 and $w.rejected==1 and $w.undeclared==1,"both directions")
@@ -55,10 +55,17 @@ fn asked($s) return filter($s.queue,fn($t)=$t.owner=="health") end
 $s=$c.select_row($s,"nodes:health").state
 check(len(asked($s))==2 and $flow.running($s) and not $m.busy($s),"opening the page asks each program, and Workshop is not busy")
 $p=$view.project($s);check($p.show_health and not $p.show_command and $p.health_check.properties.enabled==false,"the page, while it checks")
+$actions=require("actions.mix")
+fn enabled($s) return filter($actions.registry($s),fn($a)=$a.id=="bus.health")[0].enabled end
+check(not enabled($s) and $c.execute($s,"bus.health","menu").body.error_code=="DISABLED","a second menu check cannot replace pending replies")
+$waiting=$s;$waiting.health.waiting={};$waiting.health.wanted=true
+check(not enabled($waiting),"the menu waits for discovery too")
 check(deep_eq(drop($p.health_programs.initial.rows[0].cells,4),["–","–","–"]),"no figures before the count")
 check($p.health_has_traffic==false,"no zero graph before the count")
 $off=$s;$off.connected=false;$p=$view.project($off)
 check(contains($p.health_totals.initial[0].text,"disconnected"),"no count while disconnected")
+$mv=require("mesh-view.mix");$off.row_key="nodes:mesh"
+check(contains($mv.project_history($off,"alpha",true).mesh_totals.initial[0].text,"disconnected"),"Mesh explains why history is unavailable")
 $off=$s;$off.mesh_history.error="missing";$p=$view.project($off)
 check(not contains(json_encode($p.health_totals.initial),"Counting") and contains($p.health_history_error,"missing"),"read error replaces counting")
 $lost=$s;$lost.snapshot.nodes=take($s.snapshot.nodes,1)
@@ -80,8 +87,11 @@ for $task in asked($s)
 end
 $s.queue=filter($s.queue,fn($t)=$t.owner!="health")
 check(not $flow.running($s) and $s.health.checked_ms!=nil,"done")
+check(enabled($s),"the menu allows another check after completion")
 $s=$c.select_row($c.select_row($s,"nodes:mesh").state,"nodes:health").state
 check(len(asked($s))==0,"coming back asks nobody again")
+-- Keep the fixture at EOF when opening a row ticks the history reader.
+$s.mesh_history.path=script_path();$s.mesh_history.cursor={path:script_path(),offset:stat(script_path()).size}
 $s.mesh_history.totals=$t;$s.mesh_history.ids=$ids;$a=$flow.answer($s)
 check(deep_eq(map($a.programs,fn($r)=[$r.name,$r.state]),[["webd","incomplete"],["log-helper","connection"]]),"worst first")
 check(deep_eq(map($a.nodes,fn($r)=[$r.name,$r.state]),[["alpha","answers"],["beta","refused"]]),"a refusal is not an unreachable node")
@@ -90,6 +100,16 @@ $p=$view.project($s);check($p.health_has_problems and len($p.health_programs.ini
 $s=$c.open_row($s,split($p.health_problems.initial.rows[0].key,"#")[0]);$p=$view.project($s)
 check($s.row_key=="service:alpha:webd" and contains($s.expanded,"node:alpha") and $p.show_subject and not $p.show_command,"a problem opens its program")
 check($p.subject_has_findings and $p.subject_has_traffic and $p.subject_has_peers and $p.subject_can_check,"the program's page")
+check(any($a.problems,fn($problem)=$problem.state=="observed"),"available history contributes findings")
+for $connected in [true,false]
+  $stale=$s;$stale.connected=$connected
+  if $connected then $stale.mesh_history.error="unreadable" end
+  $answer=$flow.answer($stale,$now);$subject=$view.project($stale,$now)
+  check($answer.traffic==nil and all($answer.programs,fn($program)=$program.traffic==nil),"no stale history in workshop.health")
+  check(not any($answer.problems,fn($problem)=$problem.state=="observed"),"no stale observations in problems")
+  check(not $subject.subject_has_traffic and not $subject.subject_has_peers,"no stale program traffic or peers")
+  check($hv.node_page($stale,{key:"node:alpha"}).traffic==nil,"no stale node traffic")
+end
 $s=$c.check_selected($s);check(len(asked($s))==1 and asked($s)[0].service=="webd" and $s.row_key=="service:alpha:webd","one program is asked from its own page")
 $s=$c.select_row($s,"node:beta").state;$p=$view.project($s);check($p.show_subject and contains($p.subject_findings.initial[0].text,"Doesn't allow") and not $p.subject_can_check,"a node that refuses says why")
 fn refuses($args) return $flow.refuse($s,$args)?.error_code end

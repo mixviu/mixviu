@@ -51,8 +51,11 @@ fn turn($s)
   if $s.health.wanted and $s.connected and not $s.quitting and $s.discovery==nil then return begin($s,nil,nil) end
   return $s
 end
+fn totals($s)
+  return if $s.connected and $s.mesh_history.error==nil then $s.mesh_history.totals else nil end
+end
 fn traffic($s)
-  $t=$s.mesh_history.totals
+  $t=totals($s)
   return if $t==nil then {} else $history.programs($t,$s.mesh_history.ids,$s.mesh.self_name,$s.mesh.observer) end
 end
 -- One row for each program registered on this node.
@@ -84,6 +87,6 @@ fn problems($programs,$nodes)
   return $out
 end
 fn answer($s,$now=nil)
-  $programs=programs($s);$nodes=nodes($s);$t=$s.mesh_history.totals
+  $programs=programs($s);$nodes=nodes($s);$t=totals($s)
   return {checking:running($s),left:len($s.health.waiting),checked_at:$mesh.iso_ms($s.health.checked_ms),programs:$programs,nodes:$nodes,problems:problems($programs,$nodes),traffic:if $t==nil then nil else {since:$mesh.iso_ms($t.since_ms),until:$mesh.iso_ms($t.until_ms),messages:$t.messages,bytes:$t.bytes,failed:$t.failed,rejected:$t.rejected,unnamed:$t.unnamed,per_minute:$history.minutes($t,60,$now ?? $mesh.now_ms())} end}
 end
