@@ -345,6 +345,32 @@ fn another_seat_puts_the_persons_return_off_for_one_pass_only() {
 }
 
 #[test]
+fn a_press_that_another_seat_may_have_fired_is_judged_by_the_holds() {
+    for open in [false, true] {
+        let mut bar = Bar::new(PanelInput::Pin);
+        toolkit::layer::set_human_keyboard(&bar.ctx, true);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+        });
+        let key = ("test".into(), "top".into());
+        bar.pointer_pass(Some(61), None, true);
+        bar.program.finish_bar_press(&bar.ctx, &key, true);
+        // The button comes up while the page's hold is still on its way.
+        bar.pointer_pass(None, Some(61), false);
+        bar.program.finish_bar_press(&bar.ctx, &key, false);
+        assert!(bar.receive.try_recv().is_err());
+        if open {
+            bar.calendar_hold(true);
+        }
+        bar.pointer_pass(None, None, false);
+        bar.program.finish_bar_press(&bar.ctx, &key, false);
+        let returned = std::iter::from_fn(|| bar.receive.try_recv().ok())
+            .any(|message| matches!(message, Outgoing::PanelRelease(_, Some(61))));
+        assert_eq!(returned, !open);
+    }
+}
+
+#[test]
 fn empty_press_and_cancelled_button_return_on_release() {
     for on_button in [false, true] {
         let mut bar = Bar::new(PanelInput::Pin);

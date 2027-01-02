@@ -2392,26 +2392,26 @@ impl Program {
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
         let used = egui::Id::unique("bar-activated-press");
-        if activated
-            && !other_action
-            && let Some(serial) = event.down
-        {
-            ctx.data_mut(|data| data.insert_temp(used, serial));
+        if activated && let Some(serial) = event.down {
+            ctx.data_mut(|data| data.insert_temp(used, (serial, other_action)));
         }
         let Some(serial) = event.up.or(waiting.filter(|_| event.down.is_none())) else {
             return;
         };
-        if ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial) {
+        // A control that fired in the pass of the person's press or release used
+        // it. If another seat or a Bus request could have fired it, look at the
+        // holds in the next pass, once: nobody else may put the return off longer.
+        let on_press = ctx
+            .data(|data| data.get_temp::<(u32, bool)>(used))
+            .filter(|(pressed, _)| *pressed == serial)
+            .map(|(_, other)| other);
+        let on_release = (activated && event.up.is_some()).then_some(other_action);
+        if on_press == Some(false) || on_release == Some(false) {
             return;
         }
-        // A control that fired in the pass of the person's release used it. If
-        // another seat or a Bus request could have fired it, look at the holds
-        // in the next pass, once: nobody else may put the return off longer.
-        if activated && event.up.is_some() {
-            if other_action {
-                ctx.data_mut(|data| data.insert_temp(deferred, serial));
-                ctx.request_repaint();
-            }
+        if event.up.is_some() && (on_press.is_some() || on_release.is_some()) {
+            ctx.data_mut(|data| data.insert_temp(deferred, serial));
+            ctx.request_repaint();
             return;
         }
         let state = self.state.lock().unwrap();
