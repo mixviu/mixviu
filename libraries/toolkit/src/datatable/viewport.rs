@@ -64,7 +64,17 @@ impl Viewport {
         };
         Some(
             visible_anchor
-                .and_then(restore)
+                .and_then(|row| {
+                    let offset = restore(row)?;
+                    let &now = positions.get(&self.keys[row])?;
+                    // In a lower body its old place can be out of view. Then
+                    // the whole row goes to the bottom edge.
+                    Some(if tops[now] >= offset + height {
+                        (tops[now + 1] - height).clamp(0.0, tops[now])
+                    } else {
+                        offset
+                    })
+                })
                 .or_else(|| {
                     (first..self.keys.len())
                         .chain((0..first.min(self.keys.len())).rev())
@@ -223,6 +233,30 @@ mod tests {
         let at = |height| view.restore("inbox", None, Some("d"), &view.keys, &tops, height);
         assert_eq!(at(210.), Some(0.));
         assert_eq!(at(180.), Some(54.));
+    }
+
+    #[test]
+    fn a_lower_body_keeps_the_anchor_in_view() {
+        let keys: Vec<_> = (1..=12).map(|i| format!("r{i}")).collect();
+        let tops = |row: f32| (0..=12).map(|i| i as f32 * row).collect::<Vec<_>>();
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: keys.clone(),
+            tops: tops(30.),
+            offset: 0.,
+            height: 300.,
+            end_sent: false,
+        };
+        // Row ten sits at 648 to 720 now, in a body of 258.
+        assert_eq!(
+            view.restore("inbox", None, Some("r10"), &keys, &tops(72.), 258.),
+            Some(462.)
+        );
+        // A row higher than the body shows its top.
+        assert_eq!(
+            view.restore("inbox", None, Some("r10"), &keys, &tops(72.), 60.),
+            Some(648.)
+        );
     }
 
     #[test]

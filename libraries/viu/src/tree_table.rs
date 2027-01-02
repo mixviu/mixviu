@@ -706,6 +706,11 @@ $model=$core.project($s)"#,
             );
             assert!(cell(width).contains_rect(room), "{width}: {room:?}");
         }
+        // A child stays to the right of its parent while there is room.
+        let parent = cell_text(cell(63.), 16., 0., 44.);
+        let child = cell_text(cell(63.), 16., 16., 44.);
+        assert!(child.left() >= parent.left() + 7., "{parent:?} {child:?}");
+        assert!(child.width() >= 44., "{child:?}");
     }
 
     #[test]
@@ -2442,12 +2447,13 @@ pub(crate) fn draw(
     result.response
 }
 
-/// Where a cell's text goes. In a cell that is too narrow the padding and the
-/// indent yield before the room for one letter does.
+/// Where a cell's text goes. In a cell that is too narrow the padding yields
+/// first, then the indent, and the room for one letter last.
 fn cell_text(cell: Rect, pad: f32, indent: f32, letter: f32) -> Rect {
-    let pad = pad.min(((cell.width() - letter) / 2.0).max(0.0));
-    let mut rect = cell.shrink2(vec2(pad, 0.0));
-    rect.min.x += indent.min((rect.width() - letter).max(0.0));
+    let spare = (cell.width() - letter).max(0.0);
+    let indent = indent.min(spare);
+    let mut rect = cell.shrink2(vec2(pad.min((spare - indent) / 2.0), 0.0));
+    rect.min.x += indent;
     rect
 }
 
