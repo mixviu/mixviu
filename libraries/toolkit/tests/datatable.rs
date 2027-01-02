@@ -596,6 +596,16 @@ fn right_click_on_a_selected_row_keeps_the_ctrl_click_start() {
                 ["m2", "m3"],
                 "kept {kept}, divider {divider:?}"
             );
+
+            // Toggling m3 off also picks it as the start.
+            h.get_by_label_contains("Minutes")
+                .click_modifiers(egui::Modifiers::COMMAND);
+            h.run();
+            assert_eq!(h.state().0.state.selection, ["m2"]);
+            h.get_by_label_contains("Quarterly report").click_secondary();
+            h.run();
+            shift_click(&mut h, "Lunch on Friday");
+            assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
         }
     }
 }
@@ -733,47 +743,24 @@ fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
 
 #[test]
 fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
-    let mut h = Harness::builder()
-        .with_size(vec2(720.0, 360.0))
-        .with_step_dt(0.05)
-        .build_ui_state(
-            |ui, (sample, divider): &mut (Sample, bool)| {
-                let rows = DividerRows {
-                    rows: sample.rows(),
-                    divider: divider.then_some(7),
-                };
-                for event in DataTable::new("messages", &sample.columns, &sample.state)
-                    .selection(SelectionMode::Multi)
-                    .viewport("inbox", None, false)
-                    .show(ui, &rows)
-                {
-                    sample.state.apply(&event, SelectionMode::Multi);
-                }
-            },
-            (Sample::new(10), true),
-        );
-    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
-    h.run();
+    let mut h = range_table(true, Some(2));
     h.get_by_label_contains("Lunch on Friday").click();
     h.run();
-    h.get_by_label_contains("Minutes")
-        .click_modifiers(egui::Modifiers::SHIFT);
-    h.run();
+    shift_click(&mut h, "Minutes");
     assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
 
-    h.state_mut().1 = false;
+    h.state_mut().1 = None;
+    h.state_mut().0.state.focus = Some(2);
     h.run();
     h.get_by_label_contains("Quarterly report").click();
     h.run();
-    h.get_by_label_contains("Re: build cluster")
-        .click_modifiers(egui::Modifiers::SHIFT);
-    h.run();
+    shift_click(&mut h, "Re: build cluster");
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4"]);
 
-    h.state_mut().1 = true;
+    h.state_mut().1 = Some(2);
+    h.state_mut().0.state.focus = Some(4);
     h.run();
-    h.get_by_label_contains("Photos")
-        .click_modifiers(egui::Modifiers::SHIFT);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
     h.run();
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
 }
