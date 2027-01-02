@@ -18,6 +18,12 @@ impl Edits {
         self.replace(parent.end..parent.end, text);
     }
 
+    fn property(&mut self, event: &Component, text: String) {
+        // VEVENT has at least UID. Its properties precede any VALARMs.
+        let at = event.properties.last().map_or(event.end, |p| p.span.end);
+        self.replace(at..at, text);
+    }
+
     pub(super) fn set(&mut self, event: &Component, name: &str, line: &str) {
         let mut text = String::new();
         if !line.is_empty() {
@@ -26,12 +32,12 @@ impl Edits {
         if let Some(p) = event.property(name) {
             self.replace(p.span.clone(), text);
         } else {
-            self.append(event, text);
+            self.property(event, text);
         }
     }
 
     pub(super) fn render(mut self, raw: &str, range: Range<usize>) -> Result<String> {
-        self.0.sort_by_key(|(span, _)| span.start);
+        self.0.sort_by_key(|(span, _)| (span.start, span.end));
         let mut out = String::new();
         let mut cursor = range.start;
         for (span, text) in self.0 {
@@ -88,24 +94,48 @@ fn line(p: &Property) -> String {
     format!("{}:{}", p.head, p.value)
 }
 
-fn answered(p: &Property, answer: Answer) -> String {
+fn answered(p: &Property, answer: Answer, reply: bool) -> String {
     let mut head = p
         .head_parts()
         .filter(|part| {
-            let key = part.split('=').next().unwrap_or_default();
-            !key.eq_ignore_ascii_case("PARTSTAT") && !key.eq_ignore_ascii_case("RSVP")
+            let key = part.split('=').next().unwrap_or_default().to_ascii_uppercase();
+            if reply {
+                matches!(
+                    key.as_str(),
+                    "ATTENDEE"
+                        | "CN"
+                        | "CUTYPE"
+                        | "ROLE"
+                        | "MEMBER"
+                        | "DELEGATED-TO"
+                        | "DELEGATED-FROM"
+                        | "SENT-BY"
+                        | "DIR"
+                        | "LANGUAGE"
+                )
+            } else {
+                !matches!(key.as_str(), "PARTSTAT" | "RSVP")
+            }
         })
         .collect::<Vec<_>>()
         .join(";");
     head.push_str(";PARTSTAT=");
     head.push_str(answer.token());
-    format!("{head}:{}", p.value)
+    if reply && address(&p.value).starts_with("urn:") {
+        format!("{head}:mailto:{}", mailbox(p))
+    } else {
+        format!("{head}:{}", p.value)
+    }
 }
 
-pub(super) fn mark(edits: &mut Edits, p: &Property, answer: Answer) {
+pub(super) fn mark(edits: &mut Edits, event: &Component, p: &Property, answer: Answer) {
     let mut text = String::new();
-    fold(&mut text, &answered(p, answer));
-    edits.replace(p.span.clone(), text);
+    fold(&mut text, &answered(p, answer, false));
+    if attendees(event).any(|own| std::ptr::eq(own, p)) {
+        edits.replace(p.span.clone(), text);
+    } else {
+        edits.property(event, text);
+    }
 }
 
 /// Strip sender-controlled reminders and extensions. Pass None for a silent add.
@@ -121,7 +151,7 @@ pub fn prepare(raw: &str, response: Option<(&str, Answer)>) -> Result<String> {
         guest(cal.main(), me)?.context("address not invited")?;
         for c in cal.doc.items() {
             if let Some(p) = guest(c, me)? {
-                mark(&mut edits, p, answer);
+                mark(&mut edits, c, p, answer);
             }
         }
     }
@@ -192,14 +222,10 @@ pub fn set_answer(
     let existing = cal.find(occurrence);
     let event = existing.unwrap_or(cal.main());
     let mut edits = Edits::default();
-    if let Some(p) = guest(event, me)? {
-        mark(&mut edits, p, answer);
-    } else {
-        let p = guest(cal.main(), me)?.context("address not invited")?;
-        let mut text = String::new();
-        fold(&mut text, &answered(p, answer));
-        edits.append(event, text);
-    }
+    let p = guest(event, me)?
+        .or(guest(cal.main(), me)?)
+        .context("address not invited")?;
+    mark(&mut edits, event, p, answer);
     if existing.is_none() {
         cal.new_date(occurrence.context("missing series master")?, &mut edits)?;
         if Version::read(event)?.stamp.is_none() {
@@ -239,7 +265,7 @@ fn reply_lines(cal: &Calendar<'_>, me: &str, key: Option<&str>, now: i64) -> Res
         utc_time(now)?.line("DTSTAMP"),
         format!("SEQUENCE:{}", Version::read(event)?.sequence),
         line(organiser),
-        answered(p, answer),
+        answered(p, answer, true),
     ];
     if let Some(summary) = event
         .property("SUMMARY")

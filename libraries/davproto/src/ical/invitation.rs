@@ -324,17 +324,30 @@ impl<'a> Calendar<'a> {
     }
 
     fn key(&self, event: &Component) -> Result<Option<String>> {
+        self.key_from(event, self)
+    }
+
+    fn key_from(&self, event: &Component, source: &Calendar<'_>) -> Result<Option<String>> {
         let Some(id) = time_property(event, "RECURRENCE-ID") else {
             return Ok(None);
         };
+        // Without a master use the first original date's zone, never its moved start.
+        let start = time_property(self.main(), "RECURRENCE-ID")
+            .or_else(|| time_property(self.main(), "DTSTART"));
         // A sparse CANCEL can name the master and dates without giving a start.
         // apply resolves those dates against the stored series zone.
-        let Some(start) = time_property(self.main(), "DTSTART") else {
+        let Some(start) = start else {
             return Ok(Some(id.key()));
         };
-        if self.main().property("RECURRENCE-ID").is_some() {
-            return Ok(Some(id.key()));
-        }
+        let id = if matches!(id, WrittenTime::Local(..))
+            && !std::ptr::eq(self, source)
+            && source.zones.zone_known(&id)
+        {
+            let instant = source.zones.instant(&id, false).context("unknown date zone")?;
+            super::utc_time(instant)?
+        } else {
+            id
+        };
         Ok(Some(
             self.zones
                 .original_key(&id, &start)

@@ -252,7 +252,8 @@ fn nextcloud_schedule_status_and_folded_reply() {
     let saved = prepare(&raw, Some((ME, Answer::Maybe))).unwrap();
     let response = reply(&saved, ME, None, None, 0).unwrap();
     let unfolded = response.replace("\r\n ", "");
-    assert!(unfolded.contains("SCHEDULE-STATUS=2.0;PARTSTAT=TENTATIVE"));
+    assert!(unfolded.contains(&format!("CN=\"{name}\";PARTSTAT=TENTATIVE")));
+    assert!(!unfolded.contains("SCHEDULE-"));
     assert!(unfolded.contains("SUMMARY:Meeting\r\n"));
     assert!(unfolded.contains("DURATION:PT1H\r\n"));
     for absent in ["DESCRIPTION", "chair@", "RSVP", "NEEDS-ACTION"] {
@@ -346,7 +347,7 @@ fn full_change_keeps_local_alarm_and_only_sequence_reopens_answer() {
         cancelled,
         reset
             .replace("SEQUENCE:2", "SEQUENCE:3")
-            .replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT")
+            .replace(ALARM, &format!("STATUS:CANCELLED\r\n{ALARM}"))
     );
 }
 
@@ -368,7 +369,7 @@ fn series_cancel_covers_older_moves_and_leaves_newer_moves_alone() {
     let result = apply(&stored, &cancel, Some(ME), None).unwrap();
     let master = series()
         .replace(STAMP, stamp)
-        .replace("END:VEVENT", "STATUS:CANCELLED\r\nSEQUENCE:2\r\nEND:VEVENT");
+        .replace(ALARM, &format!("STATUS:CANCELLED\r\nSEQUENCE:2\r\n{ALARM}"));
     let cancelled = older
         .replace(STAMP, stamp)
         .replace("SEQUENCE:1", "SEQUENCE:2")
@@ -556,4 +557,217 @@ fn one_date_alarms_survive_a_full_update_and_another_move() {
     let merged = apply(&updated, &moved, Some(ME), None).unwrap();
     assert_eq!(merged.matches(ALARM).count(), 2);
     assert!(!merged.contains("TENTATIVE"));
+}
+
+const LATER: &str = "DTSTAMP:20251203T000000Z\r\n";
+const MOVED: &str = "DTSTART:20260102T150000Z\r\n";
+
+fn with_date(stored: &str, body: &str) -> String {
+    stored.replace("END:VCALENDAR", &format!("{}END:VCALENDAR", component(body)))
+}
+
+fn full(sequence: u32) -> String {
+    request(&format!("SEQUENCE:{sequence}\r\n{FIRST}{RULE}{HOST}{GUEST}"))
+}
+
+#[test]
+fn late_master_keeps_newer_move_and_answer() {
+    let date = format!("{SECOND}{MOVED}SEQUENCE:2\r\n{YES}");
+    let stored = with_date(&series(), &date);
+    let saved = apply(&stored, &full(1), Some(ME), None).unwrap();
+    assert!(saved.contains("SEQUENCE:1\r\n"));
+    assert!(saved.contains("PARTSTAT=NEEDS-ACTION"));
+    assert!(saved.contains(&component(&date)));
+    assert_eq!(apply(&saved, &full(1), Some(ME), None).unwrap(), saved);
+}
+
+#[test]
+fn newer_master_with_older_explicit_date_keeps_move() {
+    let master = prepare(&full(1), None).unwrap();
+    let date = format!("{SECOND}{MOVED}SEQUENCE:3\r\n{YES}");
+    let stored = with_date(&master, &date);
+    let mail = with_date(&full(2), &format!("{SECOND}{FIRST}SEQUENCE:1\r\n"));
+    let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+    assert!(saved.contains("SEQUENCE:2\r\n"));
+    assert!(saved.contains(&component(&date)));
+    assert_eq!(saved.matches(SECOND).count(), 1);
+}
+
+#[test]
+fn equal_master_still_delivers_newer_date() {
+    let stored = with_date(&series(), &format!("{SECOND}{FIRST}SEQUENCE:1\r\n"));
+    let date = format!("{SECOND}{MOVED}SEQUENCE:2\r\n");
+    let mail = with_date(&full(0), &date);
+    assert_eq!(compare(&stored, &mail, None).unwrap(), Ordering::Equal);
+    let saved = apply(&stored, &mail, None, None).unwrap();
+    assert_eq!(saved, with_date(&series(), &date));
+    assert_eq!(apply(&saved, &mail, None, None).unwrap(), saved);
+}
+
+#[test]
+fn older_full_request_cannot_revive_cancelled_date() {
+    let cancel = calendar("CANCEL", &component(&format!("{SECOND}SEQUENCE:3\r\n")));
+    let stored = apply(&series(), &cancel, Some(ME), None).unwrap();
+    for mail in [
+        full(2),
+        with_date(&full(2), &format!("{SECOND}{MOVED}SEQUENCE:2\r\n")),
+    ] {
+        let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+        assert!(saved.contains("STATUS:CANCELLED"));
+        assert!(saved.contains("SEQUENCE:3"));
+        assert!(!saved.contains(MOVED));
+    }
+}
+
+#[test]
+fn newer_master_reverts_move_but_keeps_alarm_and_answer() {
+    let no = YES.replace("ACCEPTED", "DECLINED");
+    let stored = with_date(&series(), &format!("{SECOND}{STAMP}{MOVED}{no}{ALARM}"));
+    let mail = request(&format!("{LATER}{FIRST}{RULE}{GUEST}"));
+    let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+    assert!(!saved.contains(MOVED));
+    assert!(saved.contains("DTSTART:20260102T100000Z"));
+    assert!(saved.contains(&no));
+    assert_eq!(saved.matches(ALARM).count(), 2);
+}
+
+#[test]
+fn removed_and_unproven_dates_do_not_return() {
+    let stored = set_answer(&series(), ME, Answer::No, Some(KEY), None, 0).unwrap();
+    for rule in [
+        "RRULE:FREQ=DAILY\r\nEXDATE:20260102T100000Z",
+        "RRULE:FREQ=DAILY;COUNT=1",
+        "RRULE:FREQ=DAILY;UNTIL=20260101T235959Z",
+        "RRULE:FREQ=WEEKLY",
+        "RDATE:20260103T100000Z",
+        "RRULE:FREQ=SECONDLY",
+    ] {
+        let mail = request(&format!("{LATER}{FIRST}{GUEST}{rule}\r\n"));
+        let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+        assert!(!saved.contains("RECURRENCE-ID"), "{rule}");
+        assert_eq!(saved.matches(ALARM).count(), 1);
+    }
+    let far = stored.replace("20260102", "60000102");
+    let mail = request(&format!("{LATER}{FIRST}{GUEST}RRULE:FREQ=DAILY;COUNT=2000000\r\n"));
+    let saved = apply(&far, &mail, Some(ME), None).unwrap();
+    assert!(!saved.contains("RECURRENCE-ID"));
+}
+
+#[test]
+fn unstamped_series_cancel_cannot_win_a_date_tie() {
+    let date = format!("{SECOND}{MOVED}{LATER}SEQUENCE:2\r\n");
+    let stored = with_date(&series(), &date);
+    let cancel = calendar("CANCEL", &component("SEQUENCE:2\r\n"));
+    let saved = apply(&stored, &cancel, None, None).unwrap();
+    assert_eq!(saved.matches("STATUS:CANCELLED").count(), 1);
+    assert!(saved.contains(&component(&date)));
+    assert_eq!(apply(&saved, &cancel, None, None).unwrap(), saved);
+}
+
+#[test]
+fn combined_cancel_keeps_known_stamp_on_existing_and_new_dates() {
+    for (whole, date) in [(LATER, ""), ("", LATER)] {
+        let mail = calendar("CANCEL", &component(&format!("{whole}SEQUENCE:2\r\n")));
+        let mail = with_date(&mail, &format!("{SECOND}{date}SEQUENCE:2\r\n"));
+        let late = request(&format!(
+            "{SECOND}{MOVED}SEQUENCE:2\r\nDTSTAMP:20251202T000000Z\r\n"
+        ));
+        for stored in [series(), with_date(&series(), &format!("{SECOND}{FIRST}{STAMP}"))] {
+            let saved = apply(&stored, &mail, None, None).unwrap();
+            assert_eq!(saved.matches("STATUS:CANCELLED").count(), 2);
+            assert_eq!(apply(&saved, &late, None, None).unwrap(), saved);
+        }
+    }
+}
+
+#[test]
+fn date_inheriting_guests_keeps_its_own_answer() {
+    let stored = set_answer(&series(), ME, Answer::No, Some(KEY), None, 0).unwrap();
+    let body = format!("{SECOND}{MOVED}{LATER}");
+    let full = request(&format!("{LATER}{FIRST}{RULE}{HOST}{GUEST}"));
+    for mail in [request(&body), with_date(&full, &body)] {
+        let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+        let out = reply(&saved, ME, Some(KEY), None, 1).unwrap();
+        assert_eq!(read_reply(&out).unwrap().answer, Answer::No);
+        assert!(out.contains(MOVED));
+    }
+}
+
+#[test]
+fn full_mail_after_two_detached_dates() {
+    let raw = request(&format!("{SECOND}{MOVED}"));
+    let raw = with_date(&raw, &format!("RECURRENCE-ID:20260103T100000Z\r\n{FIRST}"));
+    let stored = prepare(&raw, None).unwrap();
+    let cancel = calendar("CANCEL", &component("SEQUENCE:1\r\n"));
+    let saved = apply(&stored, &cancel, None, None).unwrap();
+    assert_eq!(saved.matches("STATUS:CANCELLED").count(), 2);
+    assert_eq!(compare(&stored, &full(1), None).unwrap(), Ordering::Greater);
+    let saved = apply(&stored, &full(1), None, None).unwrap();
+    assert_eq!(saved, prepare(&full(1), None).unwrap());
+}
+
+#[test]
+fn cancelled_request_date_inherits_no_alarm() {
+    let mail = request(&format!("{SECOND}{MOVED}SEQUENCE:1\r\nSTATUS:CANCELLED\r\n"));
+    let saved = apply(&series(), &mail, None, None).unwrap();
+    assert!(saved.contains("STATUS:CANCELLED"));
+    assert_eq!(saved.matches(ALARM).count(), 1);
+}
+
+#[test]
+fn unsupported_rule_set_has_unknown_end() {
+    for extra in [RULE, "EXRULE:FREQ=MONTHLY\r\n"] {
+        let mail = request(&format!("{FIRST}{RULE}{extra}"));
+        assert_eq!(read(&mail, None).unwrap().last_end, End::Unknown);
+    }
+}
+
+#[test]
+fn inserted_properties_precede_alarms() {
+    let stored = with_date(&series(), &format!("{SECOND}{MOVED}{ALARM}"));
+    let saved = set_answer(&stored, ME, Answer::Yes, Some(KEY), None, 0).unwrap();
+    assert!(saved.contains(&format!("{MOVED}{YES}{ALARM}")));
+    let cancel = calendar("CANCEL", &component(&format!("{LATER}SEQUENCE:1\r\n")));
+    let saved = apply(&saved, &cancel, None, None).unwrap();
+    assert_eq!(saved.matches("END:VALARM\r\nEND:VEVENT").count(), 2);
+    assert!(saved.contains(&format!("STATUS:CANCELLED\r\nSEQUENCE:1\r\n{LATER}{ALARM}")));
+}
+
+#[test]
+fn reply_only_sends_allowed_guest_parameters() {
+    let allowed = concat!(
+        "CN=\"A; B\";CUTYPE=INDIVIDUAL;ROLE=CHAIR;MEMBER=\"mailto:m@example.org\";",
+        "DELEGATED-TO=\"mailto:t@example.org\";DELEGATED-FROM=\"mailto:f@example.org\";",
+        "SENT-BY=\"mailto:s@example.org\";DIR=\"https://example.org/d\";LANGUAGE=en"
+    );
+    let guest = format!(
+        "ATTENDEE;{allowed};SCHEDULE-AGENT=SERVER;X-LOCAL=1;EMAIL={ME};RSVP=TRUE:mailto:{ME}\r\n"
+    );
+    let raw = request(&format!("{FIRST}{HOST}{guest}{TEXT}"));
+    let saved = prepare(&raw, Some((ME, Answer::Yes))).unwrap();
+    let out = reply(&saved, ME, None, None, 0).unwrap().replace("\r\n ", "");
+    assert!(out.contains(&format!("ATTENDEE;{allowed};PARTSTAT=ACCEPTED:mailto:{ME}\r\n")));
+    assert!(out.contains("SUMMARY:Meeting\r\n"));
+}
+
+#[test]
+fn detached_dates_match_across_zones_and_refuse_unknown_instants() {
+    let local = "RECURRENCE-ID;TZID=Eastern Standard Time:20260102T050000\r\n";
+    let body = component(&format!("{local}{MOVED}SEQUENCE:1\r\n"));
+    let mail = calendar("REQUEST", &format!("{ZONE}{body}"));
+    let only = prepare(&request(&format!("{SECOND}{FIRST}")), None).unwrap();
+    for stored in [only, with_date(&series(), &format!("{SECOND}{FIRST}"))] {
+        assert_eq!(compare(&stored, &mail, None).unwrap(), Ordering::Greater);
+        let saved = apply(&stored, &mail, None, None).unwrap();
+        assert_eq!(saved.matches("RECURRENCE-ID").count(), 1);
+        assert!(saved.contains(local));
+        assert!(saved.contains("BEGIN:VTIMEZONE"));
+        let back = request(&format!("{SECOND}{FIRST}SEQUENCE:2\r\n"));
+        let saved = apply(&saved, &back, None, None).unwrap();
+        assert_eq!(saved.matches("RECURRENCE-ID").count(), 1);
+        assert!(saved.contains(SECOND));
+        assert!(apply(&stored, &mail.replace(ZONE, ""), None, None).is_err());
+    }
+    let duplicate = with_date(&mail, &format!("{SECOND}{FIRST}"));
+    assert!(read(&duplicate, None).is_err());
 }

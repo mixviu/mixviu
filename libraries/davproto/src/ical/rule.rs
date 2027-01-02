@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use davproto::ical::{CivilDate, Weekday, WrittenTime, Zones, weekday};
+use super::{CivilDate, Weekday, WrittenTime, Zones, weekday};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frequency {
@@ -16,10 +16,10 @@ enum Frequency {
     Yearly,
 }
 
-pub(super) struct Rule {
+pub struct Rule {
     frequency: Frequency,
     interval: i64,
-    pub count: Option<u32>,
+    count: Option<u32>,
     until: Option<WrittenTime>,
     week_start: Weekday,
     months: Vec<i8>,
@@ -29,13 +29,13 @@ pub(super) struct Rule {
 }
 
 #[derive(Default)]
-pub(super) struct PeriodSelection {
+struct PeriodSelection {
     period: Option<CivilDate>,
     selected: Vec<CivilDate>,
 }
 
 impl Rule {
-    pub(super) fn parse(raw: &str, start: &WrittenTime) -> Option<Self> {
+    pub fn parse(raw: &str, start: &WrittenTime) -> Option<Self> {
         if raw.len() > 2048 {
             return None;
         }
@@ -123,7 +123,63 @@ impl Rule {
         Some(rule)
     }
 
-    pub(super) fn past_until(&self, time: &WrittenTime, zones: &Zones) -> bool {
+    /// Visit generated dates after DTSTART. Return false if a bound cut the
+    /// search short. The visitor returns true once it has enough dates.
+    pub fn visit(
+        &self,
+        start: &WrittenTime,
+        zones: &Zones,
+        earliest: i64,
+        before: i64,
+        deadline: Instant,
+        mut done: impl FnMut(&WrittenTime) -> bool,
+    ) -> bool {
+        let first = start.local().date();
+        let mut day = if self.count.is_none() {
+            zones
+                .local_at(earliest, start)
+                .map_or(first, |time| time.local().date().max(first))
+        } else {
+            first
+        };
+        let mut counted = 1;
+        let mut selection = PeriodSelection::default();
+        for _ in 0..100_000 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            if self.count.is_some_and(|count| counted >= count) {
+                return true;
+            }
+            let candidate = start.at(day.to_datetime(start.local().time()));
+            if self.past_until(&candidate, zones)
+                || zones
+                    .instant(&candidate, false)
+                    .is_some_and(|instant| instant >= before)
+            {
+                return true;
+            }
+            if day > first {
+                let Some(selected) = self.selected(day, start, zones, &mut selection, deadline)
+                else {
+                    return false;
+                };
+                if selected && zones.instant(&candidate, true).is_some() {
+                    counted += 1;
+                    if done(&candidate) {
+                        return true;
+                    }
+                }
+            }
+            let Ok(next) = day.tomorrow() else {
+                return true;
+            };
+            day = next;
+        }
+        false
+    }
+
+    fn past_until(&self, time: &WrittenTime, zones: &Zones) -> bool {
         match &self.until {
             Some(WrittenTime::Date(date)) => time.local().date() > *date,
             Some(until @ WrittenTime::Utc(_)) => zones
@@ -135,7 +191,7 @@ impl Rule {
         }
     }
 
-    pub(super) fn matches(&self, day: CivilDate, start: CivilDate) -> bool {
+    fn matches(&self, day: CivilDate, start: CivilDate) -> bool {
         let days = start.duration_until(day).as_secs() / 86_400;
         let years = i64::from(day.year()) - i64::from(start.year());
         let months = years * 12 + i64::from(day.month()) - i64::from(start.month());
@@ -187,7 +243,7 @@ impl Rule {
         }
     }
 
-    pub(super) fn selected(
+    fn selected(
         &self,
         day: CivilDate,
         start: &WrittenTime,
