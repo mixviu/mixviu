@@ -170,10 +170,8 @@ fn mozilla_ready($app, $prefix)
   if $moved != $text then write_atomic($entry, $moved) end
   if not $linked then return end
   -- rename, not write_atomic: that would follow the link and replace the
-  -- program. Staged outside bin, where a relink would publish a leftover.
-  for $left in glob($prefix .. "/.launcher.*")
-    remove($left)
-  end
+  -- program. Staged outside bin, where a relink would publish a leftover;
+  -- here it is harmless and goes with the version.
   $tmp = $prefix .. "/.launcher." .. uuid()
   write_new($tmp, mozilla_launcher($p), 0o755)
   rename($tmp, $bin)

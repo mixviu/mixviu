@@ -204,7 +204,10 @@ try
       $options = if $case == "options" then " --new-window %U" else " %U" end
       check(contains(split($desktop, "\n"), "Exec=" .. $c.view_opt .. "/firefox/current/bin/firefox" .. $options), "the entry starts the launcher with " .. $case)
       check(starts_with(read_file($was .. "/bin/firefox"), "#!"), "the launcher is in place with " .. $case)
-      check(len(glob($was .. "/.launcher.*")) == 0 and len(glob($c.bin_dir .. "/*")) == 1, "nothing stray is left or published with " .. $case)
+      -- A file with a name like ours may be somebody else's, so it stays.
+      $stray = map(glob($was .. "/.launcher.*"), fn($f) = read_file($f))
+      check(deep_eq($stray, if $case == "leftover" then ["left by a stop"] else [] end), "only what was there before is left with " .. $case)
+      check(len(glob($c.bin_dir .. "/*")) == 1, "nothing stray is published with " .. $case)
     else
       refuses("LAYOUT", fn() = $r.rollback($c, $app))
       check($r.current_version($c, $app) == "162.0", "the current version stays after: " .. $case)
