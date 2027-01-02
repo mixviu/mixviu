@@ -348,14 +348,35 @@ fn join_end(bytes: &[u8], at: usize) -> Option<usize> {
 /// scan reads quotes as Mix does, where `'C:\'` is still open. A `$(...)` is
 /// left as it is: the shell that runs it takes care of both.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
-    let bytes = source.as_bytes();
     let mut cuts = Vec::new();
-    let mut i = 0;
-    let mut quote = None;
+    find_cuts(source.as_bytes(), 0..source.len(), None, true, &mut cuts);
+    if cuts.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut clean = String::with_capacity(source.len());
+    let mut start = 0;
+    for cut in cuts {
+        clean.push_str(&source[start..cut.start]);
+        start = cut.end;
+    }
+    clean.push_str(&source[start..]);
+    Cow::Owned(clean)
+}
+
+/// Collect the joins in `span`, and the comments if `comments` is set, for
+/// [`strip_shell_comments`]. `quote` is the quote that `span` starts in.
+fn find_cuts(
+    bytes: &[u8],
+    span: Range<usize>,
+    mut quote: Option<u8>,
+    comments: bool,
+    cuts: &mut Vec<Range<usize>>,
+) {
+    let mut i = span.start;
     let mut word_start = true;
     // The character before, in the joined text, is a `$` that isn't escaped.
     let mut dollar = false;
-    while i < bytes.len() {
+    while i < span.end {
         let after_dollar = std::mem::take(&mut dollar);
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
@@ -373,29 +394,34 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
             b if quote == Some(b) => quote = None,
             b'$' => dollar = quote != Some(b'\''),
             b'(' if after_dollar => {
-                let end = cmdsubst_span_end(bytes, i + 1);
                 let mut next = i + 1;
                 while let Some(after) = join_end(bytes, next) {
                     next = after;
                 }
-                // `$((...))` stays in the text, so its lines are joined here.
-                if bytes.get(next) == Some(&b'(') {
-                    cut_joins(bytes, i..end, &mut cuts);
+                // `$((...))` and backticks are text to Mix: no comments in
+                // them, but joins. One inside the other needs no new scan.
+                let arithmetic = bytes.get(next) == Some(&b'(');
+                if comments || !arithmetic {
+                    let end = cmdsubst_span_end(bytes, i + 1);
+                    if arithmetic {
+                        find_cuts(bytes, i + 1..end, quote, false, cuts);
+                    }
+                    i = end;
+                    word_start = false;
+                    continue;
                 }
-                i = end;
-                word_start = false;
-                continue;
             }
-            b'`' if quote != Some(b'\'') => {
-                let open = i;
-                i += 1;
+            b'`' if comments && quote != Some(b'\'') => {
+                let open = i + 1;
+                i = open;
                 while i < bytes.len() && bytes[i] != b'`' {
                     i += if bytes[i] == b'\\' { 2 } else { 1 };
                 }
-                cut_joins(bytes, open..i.min(bytes.len()), &mut cuts);
+                find_cuts(bytes, open..i.min(bytes.len()), quote, false, cuts);
             }
-            b'#' if quote.is_none() && word_start => {
-                let end = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
+            b'#' if comments && quote.is_none() && word_start => {
+                let end = bytes[i..].iter().position(|b| *b == b'\n');
+                let end = end.map_or(bytes.len(), |end| i + end);
                 cuts.push(i..end);
                 i = end;
                 continue;
@@ -409,30 +435,6 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
         }
         word_start = false;
         i += 1;
-    }
-    if cuts.is_empty() {
-        return Cow::Borrowed(source);
-    }
-    let mut clean = String::with_capacity(source.len());
-    let mut start = 0;
-    for cut in cuts {
-        clean.push_str(&source[start..cut.start]);
-        start = cut.end;
-    }
-    clean.push_str(&source[start..]);
-    Cow::Owned(clean)
-}
-
-/// Add every join in `span`, whatever its quotes.
-fn cut_joins(bytes: &[u8], span: Range<usize>, cuts: &mut Vec<Range<usize>>) {
-    let mut i = span.start;
-    while i < span.end {
-        if let Some(end) = join_end(bytes, i) {
-            cuts.push(i..end);
-            i = end;
-        } else {
-            i += if bytes[i] == b'\\' { 2 } else { 1 };
-        }
     }
 }
 
@@ -3804,6 +3806,10 @@ mod redirect_tests {
 
             ("echo \"`a\\\nb\\`\\\n`\"", "echo \"`ab\\``\""),
             ("echo `a\\", "echo `a\\"),
+            ("a $((1 # \\\n))#b # c", "a $((1 # ))#b "),
+            // A command in them runs, so its single quotes count.
+            ("a $(( $(b 'c\\\nd') +\\\n1))", "a $(( $(b 'c\\\nd') +1))"),
+            ("a `b 'c\\\nd' \\\ne`", "a `b 'c\\\nd' e`"),
         ] {
             let clean = strip_shell_comments(source);
             assert_eq!(clean, joined, "source: {source:?}");
