@@ -351,23 +351,23 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
 /// The stored bodies that queued mails still need. A sent mail shares its body
 /// with the copy in Sent; when that copy is deleted for good while the mail
 /// waits for another server, only the queue still names the body.
-pub(crate) fn held_blobs(db: &Db) -> Result<std::collections::HashSet<BlobHash>> {
+pub(crate) fn keep_queued(
+    db: &Db,
+    unused: &mut std::collections::HashSet<BlobHash>,
+) -> Result<()> {
     let conn = db
         .conn
         .lock()
         .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
     let mut query =
-        conn.prepare("SELECT DISTINCT blob_hash FROM smtp_queue WHERE blob_hash IS NOT NULL")?;
-    let hashes = query
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    hashes
-        .iter()
-        .map(|hash| {
-            mds::blob::from_hex(hash)
-                .ok_or_else(|| anyhow::anyhow!("a queued mail has a broken hash"))
-        })
-        .collect()
+        conn.prepare("SELECT blob_hash FROM smtp_queue WHERE blob_hash IS NOT NULL")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let hash = mds::blob::from_hex(row.get_ref(0)?.as_str()?)
+            .ok_or_else(|| anyhow::anyhow!("a queued mail has a broken hash"))?;
+        unused.remove(&hash);
+    }
+    Ok(())
 }
 
 pub(crate) fn enqueue_entry(

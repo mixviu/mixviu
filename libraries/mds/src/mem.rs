@@ -232,7 +232,7 @@ impl Mds for MemMds {
     fn gc_keeping(
         &self,
         _dry_run: bool,
-        _held: &dyn Fn() -> Result<std::collections::HashSet<BlobHash>>,
+        _held: &dyn Fn(&mut std::collections::HashSet<BlobHash>) -> Result<()>,
     ) -> Result<GcReport> {
         unimplemented!()
     }

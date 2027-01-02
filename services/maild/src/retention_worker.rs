@@ -260,8 +260,8 @@ impl RetentionWorker {
             // pass actually removed a membership — an idle or dry-run pass
             // skips the (two-pass) store scan entirely.
             if !dry_run && agg.total_removed() > 0 {
-                let held = || {
-                    crate::smtp::queue::held_blobs(&db)
+                let held = |unused: &mut std::collections::HashSet<mds::BlobHash>| {
+                    crate::smtp::queue::keep_queued(&db, unused)
                         .map_err(|e| mds::Error::Other(format!("queued mails: {e:#}")))
                 };
                 match ms.mds().gc_keeping(false, &held) {
@@ -529,7 +529,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(crate::smtp::queue::held_blobs(db).is_err());
+        assert!(crate::smtp::queue::keep_queued(db, &mut Default::default()).is_err());
     }
 
     #[tokio::test]

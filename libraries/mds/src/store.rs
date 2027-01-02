@@ -305,16 +305,17 @@ pub trait Mds: Send + Sync {
     fn rebuild_index(&self) -> Result<RebuildReport>;
     fn verify_blobs(&self, scope: VerifyScope) -> Result<VerifyReport>;
     fn gc(&self, dry_run: bool) -> Result<GcReport> {
-        self.gc_keeping(dry_run, &|| Ok(HashSet::new()))
+        self.gc_keeping(dry_run, &|_| Ok(()))
     }
     /// [`Mds::gc`] for a store whose blobs are also named outside it, such as
-    /// by a mail queue in another database: `held` names those that must
-    /// outlive their last item. It is asked once, after the quiescence wait
-    /// and without a store lock. If it fails, nothing is deleted.
+    /// by a mail queue in another database: `held` gets the unused
+    /// blobs and takes out those that must stay. It is asked once, after the
+    /// quiescence wait and without a store lock, and not at all when nothing
+    /// is unused. If it fails, nothing is deleted.
     fn gc_keeping(
         &self,
         dry_run: bool,
-        held: &dyn Fn() -> Result<HashSet<BlobHash>>,
+        held: &dyn Fn(&mut HashSet<BlobHash>) -> Result<()>,
     ) -> Result<GcReport>;
     /// Trim the named per-set changelog stream to its newest `keep_n`
     /// entries, advancing the durable per-stream retention floor to the
@@ -1903,7 +1904,7 @@ impl Mds for SqliteCasMds {
     fn gc_keeping(
         &self,
         dry_run: bool,
-        held: &dyn Fn() -> Result<HashSet<BlobHash>>,
+        held: &dyn Fn(&mut HashSet<BlobHash>) -> Result<()>,
     ) -> Result<GcReport> {
         // Two-pass GC orchestration. The blobs.sqlite lock is held
         // *only* across each individual database operation — never
@@ -1935,10 +1936,13 @@ impl Mds for SqliteCasMds {
             std::thread::sleep(self.gc_quiescence);
         }
 
-        let held: HashSet<String> = held()?.iter().map(crate::blob::hex).collect();
         let mut candidates = pass1.candidates;
         let found = candidates.len();
-        candidates.retain(|candidate| !held.contains(&candidate.hash));
+        let hash = |c: &crate::blob_index::Pass1Candidate| crate::blob::from_hex(&c.hash);
+        let mut unused: HashSet<BlobHash> = candidates.iter().filter_map(hash).collect();
+        held(&mut unused)?;
+        // A row with a broken hash stays in the list: pass 2 refuses it.
+        candidates.retain(|c| hash(c).is_none_or(|h| unused.contains(&h)));
         report.skipped_held = (found - candidates.len()) as u64;
 
         {

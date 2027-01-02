@@ -270,9 +270,9 @@ fn gc_leaves_a_blob_that_is_stored_again_during_the_sweep() {
     let blob = unused_blob(&d, &mds, b"stored again");
     // `held` runs after the wait, just before pass 2: the latest moment.
     let report = mds
-        .gc_keeping(false, &|| {
+        .gc_keeping(false, &|_| {
             mds.put_blob(b"stored again")?;
-            Ok(Default::default())
+            Ok(())
         })
         .unwrap();
     assert_eq!(report.skipped_re_touched, 1, "{report:?}");
@@ -292,12 +292,18 @@ fn gc_keeps_held_blobs_and_stops_when_it_cannot_ask() {
     let held = unused_blob(&d, &mds, b"held");
     let free = unused_blob(&d, &mds, b"free");
     assert!(
-        mds.gc_keeping(false, &|| Err(mds::Error::Other("no answer".into())))
+        mds.gc_keeping(false, &|_| Err(mds::Error::Other("no answer".into())))
             .is_err()
     );
     assert!(mds.get_blob(&free).is_ok());
 
-    let report = mds.gc_keeping(false, &|| Ok([held].into())).unwrap();
+    let report = mds
+        .gc_keeping(false, &|unused| {
+            assert_eq!(unused.len(), 2);
+            unused.remove(&held);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!((report.skipped_held, report.blobs_deleted), (1, 1));
     assert!(mds.get_blob(&held).is_ok());
     assert!(mds.get_blob(&free).is_err());
