@@ -1012,7 +1012,7 @@ fn lint_structure(doc: &SceneDocument) -> Vec<Diagnostic> {
         out.push(Diagnostic::error(
             "cycle",
             1,
-            "scene child graph contains a cycle",
+            "scene children and list rows form a cycle. Use a separate, non-recursive row template",
         ));
     }
     sorted(out)
@@ -1383,6 +1383,13 @@ fn has_cycle(d: &SceneDocument) -> bool {
             return false;
         }
         a.insert(id.into());
+        if let Some(n) = d.nodes.get(id)
+            && n.widget == "list"
+            && let Some(row) = n.ports.get("row").and_then(JsonValue::as_str)
+            && go(row, d, a, done)
+        {
+            return true;
+        }
         if let Some(n) = d.nodes.get(id)
             && let Some(cs) = n.ports.get("children").and_then(JsonValue::as_array)
         {
