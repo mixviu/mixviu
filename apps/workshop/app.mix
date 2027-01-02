@@ -4,7 +4,7 @@
 -- lint: globals app_launch app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $controller=require("controller.mix");$model=require("model.mix");$frame=require("frame.mix");$presentation=require("presentation.mix");$discovery=require("discovery.mix");$work=require("work.mix");$counter=require("counter.mix")
-$saved=require("saved.mix")
+$saved=require("saved.mix");$history_flow=require("history-flow.mix");$mesh=require("mesh.mix")
 $actions=require("actions.mix");$macros=require("macro.mix")
 $agent_ui=require("agent-ui.mix");$stream_ui=require("streams-ui.mix")
 $state=$model.initial();$ctx=viu_context();$state.mesh.observer=$ctx.citizen
@@ -181,7 +181,7 @@ on workshop.intent
     if $a.action=="inspect" then $state.mesh_inspected=$a.value
     elif $a.action=="edge" then $state.traffic_filter=$a.value.id;$state.dock_open=true
     elif $a.action=="node" then $state.row_key="node:"..$a.value;$state.selection=nil;$state.macro_selected=nil end
-  elif $a.id=="mesh-ping" or $a.id=="mesh-start" then $out=$controller.execute($state,if $a.id=="mesh-ping" then "mesh.ping" else "bus.observe" end,"ui");$state=$out.state
+  elif contains(["mesh-ping","mesh-start","mesh-replay"],$a.id) then $out=$controller.execute($state,{"mesh-ping":"mesh.ping","mesh-start":"bus.observe","mesh-replay":"mesh.replay"}[$a.id],"ui");$state=$out.state
   elif starts_with($a.id,"agent-") then $state=$agent_ui.intent($state,$a,$event.headers)
   elif starts_with($a.id,"stream-") then $state=$stream_ui.intent($state,$a,$event.headers)
   elif $a.id=="macro-source" then
@@ -230,6 +230,7 @@ on viu.job.completed
   $state=$controller.follow_up($controller.received($state,$event.args));$dirty=true
 end
 on viu.tick
+  $state=$history_flow.turn($state,$mesh.now_ms())
   $dirty=$dirty or $publication.dirty
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
@@ -387,6 +388,10 @@ on workshop.mesh
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.mesh.ping
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.mesh.replay
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end

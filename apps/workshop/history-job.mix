@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Reads noded's history for history-flow.mix. Counting an hour takes longer
+-- than Workshop's own turn allows, so it happens here.
+$history=require("history.mix");$mesh=require("mesh.mix")
+fn ask($service,$command,$body)
+  send $service $command body=$body timeout=3 reply_mode="raw"
+  if $reply.transport_error!=nil then raise("UNAVAILABLE",$reply.transport_error) end
+  if $reply.rc>=10 then raise("UNAVAILABLE",$command..": "..to_string($reply.rc).." "..$reply.body) end
+  return json_parse($reply.body)
+end
+on job.run
+  $a=$event.args
+  try
+    if $a.op=="history.names" then reply(0,json_encode({ids:ask("noded","noded.history.identities",{})}));return end
+    if $a.op=="history.seek" then reply(0,json_encode({cursor:$history.seek($a.path,$a.when_ms)}));return end
+    $path=ask("log","log.props.get",{path:"config.log_path"})
+    if type($path)!="string" or not is_file($path) then raise("UNAVAILABLE","noded names no history file here") end
+    $info=ask("noded","noded.info",{});$broker_ms=$mesh.ts_ms($info.noded?.started_at)
+    $ids=ask("noded","noded.history.identities",{})
+    reply(0,json_encode(merge({path:$path,broker_ms:$broker_ms,ids:$ids},$history.count_since($path,$a.since_ms,$broker_ms))))
+  catch $message reply(10,json_encode({error_code:"UNAVAILABLE",message:$message})) end
+end
