@@ -41,8 +41,8 @@ fn menu_ids($rows)
 end
 for $has_calendar in [0,1]
   for $has_chat in [nil,{receive:true,send:true}]
-    $offered={accounts:1,connected:true,composable:true,calendars:$has_calendar,books:1,reading:true,targeted:true,bindings:{},chat:$has_chat}
-    $ids=menu_ids(require("actions.mix").menus($offered))
+    $offered=merge($s,{bindings:{},selection:nil,calendars:$has_calendar,chat:$has_chat})
+    $ids=menu_ids($actions.menus($offered))
     if len($ids)!=len(unique($ids)) then
       raise("TEST","A command is in the menus twice: "..join(filter(unique($ids),fn($id)=len(filter($ids,fn($other)=$other==$id))>1),", "))
     end
