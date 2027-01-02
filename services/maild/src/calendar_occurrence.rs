@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use davproto::ical::{Change, Rule, Schedule, WrittenTime};
 use davproto::ical::invitation::Answer;
+use davproto::ical::{Change, Participation, Rule, Schedule, WrittenTime};
 use serde::Serialize;
 
 pub const MAX_OCCURRENCES: usize = 1024;
@@ -152,8 +152,12 @@ fn expand_schedule(
                    time: Option<&WrittenTime>,
                    duration: Option<&str>,
                    generated: bool,
-                   (exclude, answer): (bool, Option<Answer>)| {
-        if !seen.insert(original.clone()) || exclude && excluded.contains(&original) {
+                   exclude: bool,
+                   participation: Participation| {
+        if !seen.insert(original.clone())
+            || exclude && excluded.contains(&original)
+            || participation.declined
+        {
             return false;
         }
         let Some(time) = time else { return false };
@@ -173,7 +177,7 @@ fn expand_schedule(
                     end,
                     start: time.clone(),
                     duration: duration.map(str::to_owned),
-                    answer,
+                    answer: participation.answer,
                 },
             );
             if occurrences.len() > MAX_OCCURRENCES + 1 {
@@ -183,19 +187,22 @@ fn expand_schedule(
         }
         false
     };
-    if result.status == ExpansionStatus::UnsupportedRule && !first_only {
+    if result.status == ExpansionStatus::UnsupportedRule
+        && !first_only
+        && !schedule.participation.declined
+    {
         let original = start.key();
-        if !schedule.participation.declined
-            && !schedule.changes.iter().any(|change| {
-                change.participation.declined && key(&change.original).as_deref() == Some(original.as_str())
-            })
-        {
+        if !schedule.changes.iter().any(|change| {
+            change.participation.declined
+                && key(&change.original).as_deref() == Some(original.as_str())
+        }) {
             add(
                 original,
                 Some(start),
                 schedule.duration.as_deref(),
                 false,
-                (true, schedule.participation.answer),
+                true,
+                schedule.participation,
             );
         }
     } else {
@@ -212,11 +219,11 @@ fn expand_schedule(
             // RDATE cannot offer them again as open occurrences.
             add(
                 original,
-                (!(change.cancelled || change.participation.declined || first_only && change.finished))
-                    .then_some(time),
+                (!(change.cancelled || first_only && change.finished)).then_some(time),
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
-                (false, change.participation.answer),
+                false,
+                change.participation,
             );
         }
         if schedule.participation.declined {
@@ -227,7 +234,8 @@ fn expand_schedule(
             Some(start),
             schedule.duration.as_deref(),
             false,
-            (true, schedule.participation.answer),
+            true,
+            schedule.participation,
         );
         for time in &schedule.added {
             if Instant::now() >= deadline {
@@ -240,7 +248,8 @@ fn expand_schedule(
                     Some(time),
                     schedule.duration.as_deref(),
                     false,
-                    (true, schedule.participation.answer),
+                    true,
+                    schedule.participation,
                 );
             }
         }
@@ -262,7 +271,8 @@ fn expand_schedule(
                     Some(candidate),
                     schedule.duration.as_deref(),
                     true,
-                    (true, schedule.participation.answer),
+                    true,
+                    schedule.participation,
                 ) && first_only
             });
             if !complete {

@@ -79,7 +79,7 @@ pub async fn put(
     }
 }
 
-async fn put_event(
+pub(crate) async fn put_event(
     db: &db::Db,
     account: i32,
     calendar_id: &str,

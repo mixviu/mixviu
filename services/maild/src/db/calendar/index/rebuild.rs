@@ -86,7 +86,12 @@ pub(super) fn read(
         let source = match stored {
             Ok((event, zone, raw)) => {
                 let participation = participation(db, account, &raw)?;
-                Ok(SourceEvent { event, zone, raw, participation })
+                Ok(SourceEvent {
+                    event,
+                    zone,
+                    raw,
+                    participation,
+                })
             }
             Err(error) => Err(error),
         };
@@ -133,27 +138,34 @@ pub(super) fn build(
                 retrying: source.retrying,
             };
         }
-        let rebuilt = row.source.and_then(|SourceEvent { event, zone, raw, participation }| {
-            let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
-            let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
-            let mut built = prepare(
-                &raw,
-                zone.as_deref(),
-                range,
-                (source.retrying || !first).then_some(deadline),
-                participation,
-            );
-            // The ready frame covers everything already ringing in this batch.
-            if let Some(times) = &mut built.alarm {
-                times.advance();
-            }
-            Ok(RebuildRow {
-                event,
-                parsed,
-                built,
-                needs_document,
-            })
-        });
+        let rebuilt = row.source.and_then(
+            |SourceEvent {
+                 event,
+                 zone,
+                 raw,
+                 participation,
+             }| {
+                let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
+                let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
+                let mut built = prepare(
+                    &raw,
+                    zone.as_deref(),
+                    range,
+                    (source.retrying || !first).then_some(deadline),
+                    participation,
+                );
+                // The ready frame covers everything already ringing in this batch.
+                if let Some(times) = &mut built.alarm {
+                    times.advance();
+                }
+                Ok(RebuildRow {
+                    event,
+                    parsed,
+                    built,
+                    needs_document,
+                })
+            },
+        );
         if !first && expired() {
             return Built {
                 rows,
@@ -347,13 +359,15 @@ fn rebuild_includes_a_calendar_event_without_an_index_row() {
 #[test]
 #[ignore = "measures a 10,000-event index upgrade"]
 fn calendar_participation_upgrade_10k() {
-    use datetime::{DateTime, Utc};
     use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
+    use datetime::{DateTime, Utc};
 
     let dir = tempfile::tempdir().unwrap();
     let db = Connection::open(dir.path().join("calendar.sqlite")).unwrap();
     db.execute_batch(crate::db::SCHEMA).unwrap();
-    JsonValuesMapping::new(crate::props::aliases::namespace_name()).bootstrap(&db).unwrap();
+    JsonValuesMapping::new(crate::props::aliases::namespace_name())
+        .bootstrap(&db)
+        .unwrap();
     db.execute_batch(
         "PRAGMA journal_mode=WAL;
          INSERT INTO accounts(id,email,password) VALUES(1,'owner@example.org','unused');
@@ -367,27 +381,43 @@ fn calendar_participation_upgrade_10k() {
     for n in 0..10_000 {
         let id = format!("event-{n:05}");
         let clock = DateTime::<Utc>::from_timestamp(start + DAY * 179 + n * 300, 0)
-            .unwrap().format("%Y%m%dT%H%M%SZ");
+            .unwrap()
+            .format("%Y%m%dT%H%M%SZ");
         let (address, answer) = match n % 4 {
             0 => ("owner@example.org", "ACCEPTED"),
             1 => ("team@example.org", "DECLINED"),
             2 => ("owner@example.org", "TENTATIVE"),
             _ => ("other@example.org", "DECLINED"),
         };
-        let rule = if n < 1_000 { "RRULE:FREQ=WEEKLY;COUNT=12\r\n" } else { "" };
+        let rule = if n < 1_000 {
+            "RRULE:FREQ=WEEKLY;COUNT=12\r\n"
+        } else {
+            ""
+        };
         let alarm = if n < 2_000 {
             "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"
-        } else { "" };
+        } else {
+            ""
+        };
         let raw = format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}ORGANIZER:mailto:host@example.org\r\nATTENDEE;PARTSTAT={answer}:mailto:{address}\r\n{alarm}END:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
-        tx.prepare_cached("INSERT INTO calendar_events(id,calendar_id,account_id,uid,data)
-            VALUES(?1,'cal',1,?1,?2)").unwrap().execute(params![id, data]).unwrap();
+        tx.prepare_cached(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data)
+            VALUES(?1,'cal',1,?1,?2)",
+        )
+        .unwrap()
+        .execute(params![id, data])
+        .unwrap();
         let built = prepare(&raw, None, &range, None, ParticipationByItem::default());
         write_prepared(&tx, 1, "cal", &id, &range, built).unwrap();
     }
-    tx.execute("UPDATE calendar_item_window SET ready=1, zone_data='10/test/UTC'", []).unwrap();
+    tx.execute(
+        "UPDATE calendar_item_window SET ready=1, zone_data='10/test/UTC'",
+        [],
+    )
+    .unwrap();
     tx.commit().unwrap();
 
     let start = Instant::now();
@@ -410,11 +440,17 @@ fn calendar_participation_upgrade_10k() {
             break;
         }
     }
-    println!("10,000 events: {:?} elapsed, {batches} batches, longest database phase {longest:?}", start.elapsed());
-    let count: i64 = db.query_row(
-        "SELECT COUNT(*) FROM calendar_item_index WHERE answer='no' AND last_end IS NULL",
-        [], |row| row.get(0)
-    ).unwrap();
+    println!(
+        "10,000 events: {:?} elapsed, {batches} batches, longest database phase {longest:?}",
+        start.elapsed()
+    );
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM calendar_item_index WHERE answer='no' AND last_end IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 2_500);
 }
 
@@ -438,7 +474,13 @@ fn timed_out_series_retry_without_blocking_other_rows() {
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw});
         db.execute("INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,'cal',1,?1,?2)",
             params![id,data.to_string()]).unwrap();
-        let expired = prepare(&raw, None, &range, Some(Instant::now()), ParticipationByItem::default());
+        let expired = prepare(
+            &raw,
+            None,
+            &range,
+            Some(Instant::now()),
+            ParticipationByItem::default(),
+        );
         assert!(expired.timed_out());
         write_prepared(&db, 1, "cal", id, &range, expired).unwrap();
     }

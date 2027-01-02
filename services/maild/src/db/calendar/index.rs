@@ -6,7 +6,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use davproto::ical::{ParticipationByItem, Schedule, invitation::Answer, item_addresses, zone_data_version};
+use davproto::ical::{
+    ParticipationByItem, Schedule, invitation::Answer, item_addresses, zone_data_version,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -34,11 +36,7 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
         )?;
     }
     for (table, column, declaration) in [
-        (
-            "calendar_item_index",
-            "retry_at",
-            "INTEGER",
-        ),
+        ("calendar_item_index", "retry_at", "INTEGER"),
         (
             "calendar_item_index",
             "retries",
@@ -54,7 +52,10 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
             |row| row.get(0),
         )?;
         if !exists {
-            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"), [])?;
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+                [],
+            )?;
         }
     }
     if !had_pim_index {
@@ -277,9 +278,12 @@ fn participation(conn: &Connection, account: i32, raw: &str) -> Result<Participa
         let primary = match &primary {
             Some(primary) => primary,
             None => {
-                let email: String = conn.prepare_cached("SELECT email FROM accounts WHERE id=?1")?
+                let email: String = conn
+                    .prepare_cached("SELECT email FROM accounts WHERE id=?1")?
                     .query_row([account], |row| row.get(0))?;
-                primary.insert(crate::smtp::envelope::mailbox_addresses(&email.to_lowercase()))
+                primary.insert(crate::smtp::envelope::mailbox_addresses(
+                    &email.to_lowercase(),
+                ))
             }
         };
         if let Some(rank) = primary.iter().position(|email| email == address) {
@@ -323,25 +327,28 @@ fn prepare(
     let people = item_addresses(raw).ok();
     let mut pim = None;
     let mut answer = None;
-    let expanded = Schedule::read_for(raw, zone, &participation).ok().map(|schedule| {
-        answer = schedule.participation.answer;
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
-        let (projection, status) = pim::project(&schedule, deadline);
-        pim = projection;
-        let mut expanded = expand_until(
-            &schedule,
-            window.after,
-            window.before,
-            MAX_OCCURRENCES,
-            deadline,
-        );
-        if status == ExpansionStatus::TimedOut
-            || status != ExpansionStatus::Complete && expanded.status != ExpansionStatus::TimedOut
-        {
-            expanded.status = status;
-        }
-        (schedule.event, expanded)
-    });
+    let expanded = Schedule::read_for(raw, zone, &participation)
+        .ok()
+        .map(|schedule| {
+            answer = schedule.participation.answer;
+            let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
+            let (projection, status) = pim::project(&schedule, deadline);
+            pim = projection;
+            let mut expanded = expand_until(
+                &schedule,
+                window.after,
+                window.before,
+                MAX_OCCURRENCES,
+                deadline,
+            );
+            if status == ExpansionStatus::TimedOut
+                || status != ExpansionStatus::Complete
+                    && expanded.status != ExpansionStatus::TimedOut
+            {
+                expanded.status = status;
+            }
+            (schedule.event, expanded)
+        });
     Prepared {
         alarm: alarm::prepare(raw, zone, deadline, &participation),
         expanded,
@@ -429,7 +436,7 @@ fn write_prepared(
          participation = excluded.participation, answer = excluded.answer",
         params![id, window.generation, serde_json::to_value(status)?.as_str(),
             ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration,
-            (!built.participation.is_empty()).then(|| serde_json::to_string(&built.participation)).transpose()?,
+            built.participation.encode()?,
             built.answer.and_then(Answer::label)],
     )?;
     Ok(())
@@ -879,11 +886,17 @@ fn read_outside_row(
         return Ok(None);
     }
     let participation = read_participation(row.get_ref(11)?.as_str().ok())?;
-    Ok(Some((event.id, Schedule::read_for(&raw, zone.as_deref(), &participation)?)))
+    Ok(Some((
+        event.id,
+        Schedule::read_for(&raw, zone.as_deref(), &participation)?,
+    )))
 }
 
 fn read_participation(value: Option<&str>) -> Result<ParticipationByItem> {
-    Ok(value.map(serde_json::from_str).transpose()?.unwrap_or_default())
+    Ok(value
+        .map(ParticipationByItem::decode)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 fn read_outside_window(

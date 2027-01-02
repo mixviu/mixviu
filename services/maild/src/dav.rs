@@ -29,6 +29,9 @@ mod report;
 mod write;
 mod xml;
 
+#[cfg(test)]
+pub(crate) use {get::calendar_object, write::put_event};
+
 /// Max REPORT/PROPFIND request body we'll buffer (multiget href lists are
 /// small; this bounds a hostile body).
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;

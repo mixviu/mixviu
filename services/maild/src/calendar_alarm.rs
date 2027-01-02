@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use anyhow::Result;
-use davproto::ical::{Alarm, ParticipationByItem, Schedule, Trigger, WrittenTime, acknowledge_alarm};
+use davproto::ical::{
+    Alarm, ParticipationByItem, Schedule, Trigger, WrittenTime, acknowledge_alarm,
+};
 
 use crate::calendar_occurrence::{
     self, ExpansionStatus, MAX_OCCURRENCES, expand_until, first_open, written_due,
@@ -150,7 +152,10 @@ impl Look<'_> {
             let Some(original) = zones.original_key(&change.original, start) else {
                 continue;
             };
-            if !changed.insert(original.clone()) || change.cancelled || change.participation.declined {
+            if !changed.insert(original.clone())
+                || change.cancelled
+                || change.participation.declined
+            {
                 continue;
             }
             let its: Vec<_> = alarms

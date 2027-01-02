@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use davproto::ical::ParticipationByItem;
 use datetime::Utc;
+use davproto::ical::ParticipationByItem;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -329,9 +329,7 @@ pub(crate) async fn batch_with_budget(
                 continue;
             };
             let deadline = Instant::now() + budget;
-            let found = doc
-                .raw()
-                .and_then(|raw| doc.alarms(&raw, now, deadline));
+            let found = doc.raw().and_then(|raw| doc.alarms(&raw, now, deadline));
             let found = match found {
                 Ok(found) => found,
                 // As when it is written: no row, and the others still ring.

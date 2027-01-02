@@ -29,7 +29,7 @@ pub enum Method {
     Reply,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Answer {
     Yes,
     Maybe,
@@ -57,7 +57,7 @@ impl Answer {
         }
     }
 
-    fn token(self) -> &'static str {
+    pub(super) fn token(self) -> &'static str {
         match self {
             Self::Yes => "ACCEPTED",
             Self::Maybe => "TENTATIVE",

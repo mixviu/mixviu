@@ -2,13 +2,12 @@
 // Copyright 2027 Mark Constable <mc@mixviu.ai>
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 
 use super::contact_address;
 use super::document::{Component, Document, Property};
 use super::invitation::{Answer, attendees, mailbox};
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Participation {
     pub answer: Option<Answer>,
     pub declined: bool,
@@ -16,7 +15,7 @@ pub struct Participation {
 
 /// The account's participation in each written component, in document order.
 /// This projection is valid only for the document from which it was read.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct ParticipationByItem(Vec<Participation>);
 
 impl ParticipationByItem {
@@ -57,8 +56,29 @@ impl ParticipationByItem {
         Ok(Self(items))
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    pub fn encode(&self) -> serde_json::Result<Option<String>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let items: Vec<_> = self
+            .0
+            .iter()
+            .map(|item| (item.answer.map(Answer::token), item.declined))
+            .collect();
+        serde_json::to_string(&items).map(Some)
+    }
+
+    pub fn decode(json: &str) -> serde_json::Result<Self> {
+        let items: Vec<(Option<String>, bool)> = serde_json::from_str(json)?;
+        Ok(Self(
+            items
+                .into_iter()
+                .map(|(answer, declined)| Participation {
+                    answer: answer.as_deref().and_then(Answer::parse),
+                    declined,
+                })
+                .collect(),
+        ))
     }
 
     pub(super) fn at(&self, index: usize) -> Participation {
@@ -67,7 +87,9 @@ impl ParticipationByItem {
 }
 
 fn partstat(guest: &Property) -> Option<Answer> {
-    guest.parameter("PARTSTAT").and_then(Answer::parse)
+    guest
+        .parameter("PARTSTAT")
+        .and_then(Answer::parse)
         .filter(|answer| *answer != Answer::Unanswered)
 }
 
@@ -83,7 +105,9 @@ fn guest_answer(
         let address = mailbox(guest);
         if contact_address(&address).is_some()
             && let Some(rank) = rank(&address)?
-            && own.as_ref().is_none_or(|(key, _)| (rank, &address) < (key.0, &key.1))
+            && own
+                .as_ref()
+                .is_none_or(|(key, _)| (rank, &address) < (key.0, &key.1))
         {
             own = Some(((rank, address), partstat(guest)));
         }
