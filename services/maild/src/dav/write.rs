@@ -487,7 +487,7 @@ mod tests {
                 "detached",
                 "RECURRENCE-ID;TZID=Australia/Sydney:20270101T100000\r\nDTSTART;TZID=Australia/Sydney:20270102T100000\r\n",
                 StatusCode::CREATED,
-                Some("unsupportedRule"),
+                Some("complete"),
             ),
             (
                 "long-duration",
