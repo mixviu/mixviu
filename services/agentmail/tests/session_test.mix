@@ -104,6 +104,13 @@ fn refused_read($b)
   return false
 end
 check("no other side with a key",refused_read({key:"mail:a",side:"past"}) and refused_read({key:"event:a",side:"ahead"}) and refused_read({key:"mail:a",side:"ahead",show:"mail"}))
+fn order($status,$at,$why = nil) = if $why == nil then {undoStatus:$status,sendAt:$at} else {undoStatus:$status,sendAt:$at,holdReason:$why} end
+fn said($orders) = delete($R.held_answer("mail:a",$orders),"key")
+check("held, also after a stop",deep_eq(said([order("canceled","10"),order("pending","12")]),{state:"held",at:"12"}))
+check("ordered for two times",deep_eq(said([order("pending","12"),order("pending","10")]),{state:"held",at:"10",also_at:["12"]}))
+check("sent",said([order("final","10"),order("canceled","12")]).state == "sent")
+check("refused when its time came",deep_eq(said([order("final","10","private reason")]),{state:"refused"}))
+check("stopped only after a stop",said([order("canceled","10")]).state == "stopped" and said([]).state == "no record")
 check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
 for $addr in ["\"do this\"@example.test","a@b@c","a#b@example.test","<a@example.test>","a@example.test\n",nil]
   check("hidden unsafe address",not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$addr}]},{}),"address"))

@@ -121,6 +121,24 @@ $b = {act:"mail.reply",key:"mail:1",text:"ok"}
 $draft = $M.draft_mail($box,$b,$M.destination($box,$b))
 check($M.submit_mail($box,merge($draft,{key:"reply-key"})).key == "mail:sent","submit reply")
 check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read event")
+-- A person moves the mail between the list of its orders and the look at them.
+$asked = []
+$moves = 1
+fn moving($body)
+  global $asked
+  global $moves
+  $c = json_parse($body).methodCalls[0]
+  push($asked,$c[0])
+  $now = to_string(min($moves,len(filter($asked,fn($n) = $n == "EmailSubmission/get"))))
+  $value = if $c[0] == "EmailSubmission/query" then {ids:["s" .. $now],queryState:$now,total:1} else {list:[{id:$c[1].ids[0],undoStatus:"pending",sendAt:"at " .. $now}],state:$now} end
+  return {status:200,body:json_encode({methodResponses:[[$c[0],$value,"a"]]})}
+end
+$moved = $M.read_item(merge($box,{post:fn($body,$timeout) = moving($body)}),{key:"mail:1",side:"ahead"},$contacts)
+check(deep_eq($moved.value,{key:"mail:1",state:"held",at:"at 1"}) and $moved.stranger == nil and len($asked) == 4,"a mail that moves is looked at again")
+$moves = 99
+$why = nil
+try $M.read_item(merge($box,{post:fn($body,$timeout) = moving($body)}),{key:"mail:1",side:"ahead"},$contacts) catch $msg $why = $msg end
+check($why == "EmailSubmission/get: stateMismatch","no answer while it keeps changing")
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
   $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}

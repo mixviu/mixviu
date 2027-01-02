@@ -785,14 +785,16 @@ fn read_page($box, $b, $contacts)
   return {stranger: $stranger, authors:$authors, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
 end
 
--- What became of a mail for later. It opens no text. A new time cancels the old
--- submission in the same write, so what is held comes first.
+-- What became of a mail for later. It opens no text. The list of its orders and
+-- the orders themselves have to be of one state: a person may move the mail meanwhile.
 fn held_state($box,$key)
-  $email = $R.key_id($key)
-  $ids = submissions($box,$email,"pending").ids
-  if len($ids) > 0 then return {key:$key,state:"held",at:one($box,"EmailSubmission/get",$ids[0]).sendAt} end
-  if len(submissions($box,$email,"final").ids) > 0 then return {key:$key,state:"sent"} end
-  return {key:$key,state:if len(submissions($box,$email).ids) > 0 then "stopped" else "never held" end}
+  for $try in range(1,3)
+    $found = submissions($box,$R.key_id($key),nil,50)
+    if len($found.ids) == 0 then return $R.held_answer($key,[]) end
+    $r = method($box,"EmailSubmission/get",{ids:$found.ids})
+    if type($found.queryState) == "string" and $r.state == $found.queryState and len($r.list ?? []) == len($found.ids) then return $R.held_answer($key,$r.list) end
+  end
+  raise("MAILD","EmailSubmission/get: stateMismatch")
 end
 
 fn read_item($box, $b, $contacts)

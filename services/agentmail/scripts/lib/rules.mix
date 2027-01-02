@@ -528,10 +528,25 @@ fn event_fields($b)
   return $patch
 end
 
+-- One mail can have several orders: maild keeps the stopped ones, and a person can
+-- order it for two times. `final` is also what maild refused to send when its time came.
+fn held_answer($key,$orders)
+  $times = sort(unique(map(filter($orders,fn($o) = $o.undoStatus == "pending"),fn($o) = $o.sendAt)))
+  if len($times) > 0 then
+    $answer = {key:$key,state:"held",at:$times[0]}
+    if len($times) > 1 then $answer.also_at = slice($times,1) end
+    return $answer
+  end
+  $final = filter($orders,fn($o) = $o.undoStatus == "final")
+  if any($final,fn($o) = $o.holdReason == nil) then return {key:$key,state:"sent"} end
+  if len($final) > 0 then return {key:$key,state:"refused"} end
+  return {key:$key,state:if any($orders,fn($o) = $o.undoStatus == "canceled") then "stopped" else "no record" end}
+end
+
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)
-  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Send it without at. If another mail is held and you may stop it, you can do that first."}[$why] ?? $why
+  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Nothing was sent. If another mail is held and you may stop it, you can do that first. Send this one without at only if it may go out now."}[$why] ?? $why
 end
 
 fn mail_failure($code, $message)
@@ -542,7 +557,7 @@ end
 
 -- A person may have set a new time or edited the event since the try whose answer
 -- is missing. A blind repeat would undo that.
-$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. Ask with read: this key and side ahead. Its state is held, stopped or sent. Stop it again only if it is held and that is still wanted.",
+$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. Ask with read: this key and side ahead. Stop it again only if its state is held, for the time that you know, and that is still wanted. Another time means that somebody changed it: leave it.",
   "event.change":"Nobody confirmed this. Open the event with read. Try again only if it did not happen and is still wanted.",
   "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, the calendar no longer shows it and there is nothing to try again. Try again only if it is still there and that is still wanted."}
 
