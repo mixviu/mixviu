@@ -45,6 +45,8 @@ const HELP: &[&str] = &[
 #[derive(Debug, Clone)]
 struct Saving {
     path: PathBuf,
+    /// Where `path` led when it was chosen: a question can stand for hours.
+    at: PathBuf,
     expect: Expect,
     in_place: bool,
     leave: bool,
@@ -292,6 +294,11 @@ impl Editor {
 
     pub fn path(&self) -> Option<&Path> {
         self.doc.path()
+    }
+
+    /// The file itself, links followed when it was opened or saved.
+    pub fn target(&self) -> Option<&Path> {
+        self.doc.target()
     }
 
     /// The text as a save would write it.
@@ -572,12 +579,24 @@ impl Editor {
             Some(_) if !self.doc.is_dirty() && self.doc.disk() != Expect::Absent => {
                 self.message = "No changes to save".into();
             }
-            Some(path) => self.save(Saving {
-                path,
-                expect: self.doc.disk(),
-                in_place: false,
-                leave,
-            }),
+            Some(path) => match self.leads_to(&path) {
+                Ok(at) => self.save(Saving {
+                    path,
+                    at,
+                    expect: self.doc.disk(),
+                    in_place: false,
+                    leave,
+                }),
+                Err(e) => self.not_saved(leave, &e.to_string()),
+            },
+        }
+    }
+
+    /// Where `path` leads; the document's own, where it led when opened.
+    fn leads_to(&self, path: &Path) -> Result<PathBuf, SaveError> {
+        match self.doc.target() {
+            Some(at) if self.doc.path() == Some(path) => Ok(at.to_path_buf()),
+            _ => edit_disk::resolve(path),
         }
     }
 
@@ -596,6 +615,10 @@ impl Editor {
             Some(p) if p.to_string_lossy() == name => p,
             _ => typed_path(name),
         };
+        let at = match self.leads_to(&path) {
+            Ok(at) => at,
+            Err(e) => return self.not_saved(leave, &e.to_string()),
+        };
         let mine = self.doc.path() == Some(path.as_path());
         let exists = path.symlink_metadata().is_ok();
         let saving = Saving {
@@ -605,6 +628,7 @@ impl Editor {
                 (false, false) => Expect::Absent,
             },
             path,
+            at,
             in_place: false,
             leave,
         };
@@ -629,20 +653,19 @@ impl Editor {
         }
         let mut copy = None;
         if s.in_place {
-            let target = edit_disk::resolve(&s.path).unwrap_or_else(|_| s.path.clone());
-            match crate::keep_copy(Some(&target), &self.doc.bytes()) {
+            match crate::keep_copy(Some(&s.at), &self.doc.bytes()) {
                 Ok(kept) => copy = Some(kept),
                 Err(e) => {
                     return self.not_saved(s.leave, &format!("no copy could be kept first ({e})"));
                 }
             }
         }
-        let saved = self.doc.save_to(&s.path, s.expect, s.in_place);
+        let saved = self.doc.save_to(&s.path, &s.at, s.expect, s.in_place);
         let untouched = matches!(saved, Err(Error::Disk(_)));
         if (saved.is_ok() || untouched)
             && let Some(kept) = copy.take()
         {
-            let _ = std::fs::remove_file(kept);
+            kept.remove();
         }
         match saved {
             Ok(durable) => {
@@ -683,7 +706,7 @@ impl Editor {
             Err(e) => {
                 let mut why = e.to_string();
                 if let Some(kept) = copy {
-                    why.push_str(&format!("; your text is in {}", kept.display()));
+                    why.push_str(&format!("; your text is in {}", kept.path.display()));
                 }
                 self.not_saved(s.leave, &why);
             }

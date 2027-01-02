@@ -132,6 +132,8 @@ pub enum SaveError {
     NeedsInPlace(InPlace),
     /// A symbolic link to a file that does not exist.
     DanglingLink,
+    /// A folder or link on the way was swapped: the path leads elsewhere now.
+    Moved,
     NotRegular(&'static str),
     Io(io::Error),
 }
@@ -146,6 +148,7 @@ impl std::fmt::Display for SaveError {
                 write!(f, "the file cannot be replaced safely: {}", why.why())
             }
             Self::DanglingLink => f.write_str("the link points to a file that does not exist"),
+            Self::Moved => f.write_str("its path leads to another place than before"),
             Self::NotRegular(what) => f.write_str(what),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -169,12 +172,17 @@ pub struct Saved {
 }
 
 /// Follow symbolic links to the file a save must replace. A missing file
-/// resolves through its directory; a link to nothing is refused.
+/// resolves through its directory; a link to nothing is refused, and so is a
+/// missing folder (`name/`), which is not a file to create.
 pub fn resolve(path: &Path) -> Result<PathBuf, SaveError> {
     match std::fs::canonicalize(path) {
         Ok(p) => return Ok(p),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         Err(_) => {}
+    }
+    let typed = path.as_os_str().as_bytes();
+    if typed.ends_with(b"/") || typed.ends_with(b"/.") {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no such folder").into());
     }
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(SaveError::DanglingLink);
@@ -292,7 +300,40 @@ impl Read for At<'_> {
     }
 }
 
+/// Open the directory at `path`, which [`resolve`] found to hold no link: one
+/// there now was put there since, and is refused. A kernel or sandbox without
+/// that call follows it.
+fn open_dir(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    let flags = libc::O_DIRECTORY | libc::O_CLOEXEC | flags;
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: plain data, for which zero is valid.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    // SAFETY: the name is NUL-terminated, and both it and `how`, whose size is
+    // given, outlive the call.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            &raw const how,
+            std::mem::size_of::<libc::open_how>(),
+        )
+    };
+    if fd >= 0 {
+        // SAFETY: a fresh descriptor nobody else owns.
+        return Ok(unsafe { File::from_raw_fd(fd as libc::c_int) });
+    }
+    let e = io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) {
+        return Err(e);
+    }
+    OpenOptions::new().read(true).custom_flags(flags).open(path)
+}
+
 /// A directory held open, so that every step of a save acts on the same one.
+#[derive(Debug)]
 struct Dir(File);
 
 impl Dir {
@@ -304,18 +345,16 @@ impl Dir {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let open = |flags| {
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | flags)
-                .open(parent)
-        };
-        let dir = match open(0) {
+        let dir = match open_dir(parent, 0) {
             // A directory that may be used but not listed.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open(libc::O_PATH)?,
-            opened => opened?,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open_dir(parent, libc::O_PATH),
+            opened => opened,
         };
-        Ok((Self(dir), name.to_os_string()))
+        match dir {
+            Ok(dir) => Ok((Self(dir), name.to_os_string())),
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(SaveError::Moved),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// What is at `name` right now: which inode, and when it last changed in
@@ -514,6 +553,7 @@ fn current(
         Expect::Anything => found(file, Vec::new()),
         Expect::Base(base) => {
             let size = base.stat.size;
+            small_enough(size)?;
             // One byte more is already a difference.
             match read_open(&file, size) {
                 Ok((now, bytes)) if base.same(&now) => found(file, bytes),
@@ -541,8 +581,8 @@ pub fn can_write(path: &Path) -> bool {
 /// Keep `bytes` beside `path` as `NAME.save`, or the first free
 /// `NAME.save.N`: unsaved text when the terminal goes away, and the text during
 /// [`save_in_place`]. Readable by this user only, as the original may be.
-pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let name = path.file_name().unwrap_or(OsStr::new("mix-edit"));
+pub fn save_copy(path: &Path, bytes: &[u8]) -> Result<SpareCopy, SaveError> {
+    let (dir, name) = Dir::of(path)?;
     // Most file systems allow 255 bytes: leave room for the ending.
     // Whole characters, or nobody could type the name this reports.
     let mut keep = name.len().min(240);
@@ -556,29 +596,38 @@ pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
         if n > 0 {
             copy.push(format!(".{n}"));
         }
-        let copy = path.with_file_name(copy);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&copy)
-        {
+        match dir.open(&copy, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600) {
             Ok(mut file) => {
                 let written = file.write_all(bytes).and_then(|()| file.sync_all());
                 if let Err(e) = written {
-                    let _ = std::fs::remove_file(&copy);
-                    return Err(e);
+                    dir.remove(&copy);
+                    return Err(e.into());
                 }
-                return Ok(copy);
+                return Ok(SpareCopy {
+                    path: path.with_file_name(&copy),
+                    dir,
+                    name: copy,
+                });
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no free name for a copy",
-    ))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name for a copy").into())
+}
+
+/// A copy of the text from [`save_copy`]. It stays unless removed.
+#[derive(Debug)]
+pub struct SpareCopy {
+    pub path: PathBuf,
+    dir: Dir,
+    name: OsString,
+}
+
+impl SpareCopy {
+    pub fn remove(self) {
+        self.dir.remove(&self.name);
+    }
 }
 
 /// Replace `path` (from [`resolve`]) with `bytes`, or create it. See the crate
@@ -622,10 +671,10 @@ fn save_or_write_over_with(
             let copy = save_copy(path, bytes)?;
             let written = save_in_place_with(path, bytes, expect, hook);
             if let Err(SaveError::Io(e)) = written {
-                let kept = format!("{e}; the new text is in {}", copy.display());
+                let kept = format!("{e}; the new text is in {}", copy.path.display());
                 return Err(io::Error::new(e.kind(), kept).into());
             }
-            let _ = std::fs::remove_file(copy);
+            copy.remove();
             written.map(|saved| (saved, Some(why)))
         }
         saved => saved.map(|saved| (saved, None)),
@@ -774,7 +823,8 @@ fn keep_identity(from: &File, meta: &Metadata, to: &File) -> Result<(), SaveErro
 }
 
 /// Write over the existing file itself, keeping its inode and so its owner,
-/// links and attributes. Not atomic: only after [`SaveError::NeedsInPlace`],
+/// links and attributes, except the privileges (set-ID bits, capabilities) that
+/// the kernel drops on any write. Not atomic: only after [`SaveError::NeedsInPlace`],
 /// with the person's agreement and a copy of the text kept elsewhere. Space is
 /// reserved first, and a failed write puts the old bytes back if it can.
 /// After any [`SaveError::Io`] the file may hold anything, so the caller must
@@ -783,15 +833,15 @@ pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved
     save_in_place_with(path, bytes, expect, |_| {})
 }
 
-/// The largest file an exact edit reads, or a save writes over: its old bytes
-/// are held in memory meanwhile.
+/// The largest file an exact edit reads, or a save compares or writes over: its
+/// old bytes are held in memory meanwhile.
 pub const MAX_IN_MEMORY: u64 = 256 * 1024 * 1024;
 
 fn small_enough(size: u64) -> io::Result<()> {
     if size > MAX_IN_MEMORY {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
-            "the file there is too large to be written over safely",
+            "the file there is too large to be saved over safely",
         ));
     }
     Ok(())

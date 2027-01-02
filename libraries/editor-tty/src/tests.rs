@@ -281,6 +281,55 @@ fn saving_under_another_name_asks_before_overwriting() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "a\n");
 }
 
+/// With `sudo mix edit` in a folder of somebody else's.
+#[test]
+fn a_folder_swapped_while_editing_does_not_choose_where_it_is_saved() {
+    for (name, before) in [("new", None), ("old", Some("theirs\n"))] {
+        let (dir, mine) = scratch("mine", "a\n");
+        let (sub, victim) = (dir.path().join("sub"), dir.path().join("victim"));
+        for folder in [&sub, &victim] {
+            fs::create_dir(folder).unwrap();
+            if let Some(text) = before {
+                fs::write(folder.join(name), text).unwrap();
+            }
+        }
+        let path = sub.join(name);
+        let mut own = open(&path);
+        keys(&mut own, "X");
+        // Another file, saved over this one: the swap comes with the question.
+        let mut other = open(&mine);
+        keys(&mut other, &format!("Y\x0f\x0b{}", path.display()));
+        if before.is_some() {
+            keys(&mut other, "\r");
+            assert!(other.asks());
+        }
+        fs::rename(&sub, dir.path().join("aside")).unwrap();
+        std::os::unix::fs::symlink(&victim, &sub).unwrap();
+        keys(&mut own, "\x13");
+        assert!(own.message().contains("another place"), "{}", own.message());
+        assert!(own.is_dirty());
+        if before.is_some() {
+            keys(&mut other, "y");
+            assert!(other.message().contains("another place"));
+        }
+        let now = fs::read_to_string(victim.join(name)).ok();
+        assert_eq!(now.as_deref(), before);
+    }
+}
+
+/// Nothing to overwrite, and the link could lead anywhere by the answer.
+#[test]
+fn a_link_to_nothing_is_refused_without_a_question() {
+    let (dir, path) = scratch("f", "a\n");
+    let (link, later) = (dir.path().join("link"), dir.path().join("later"));
+    std::os::unix::fs::symlink(&later, &link).unwrap();
+    let mut e = open(&path);
+    keys(&mut e, &format!("X\x0f\x0b{}\r", link.display()));
+    assert!(!e.asks() && e.is_dirty());
+    assert!(e.message().starts_with("Not saved"), "{}", e.message());
+    assert!(!later.exists());
+}
+
 #[test]
 fn inserting_a_file() {
     let (_dir, path) = scratch("f", "1\r\n2\r\n");

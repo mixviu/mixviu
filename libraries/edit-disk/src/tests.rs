@@ -277,8 +277,8 @@ fn only_regular_files_within_the_limit_are_read() {
 fn copies_are_private_and_never_replace_one_another() {
     let dir = scratch();
     let path = seed(dir.path(), "a.conf", "original");
-    let one = save_copy(&path, b"one").unwrap();
-    let two = save_copy(&path, b"two").unwrap();
+    let one = save_copy(&path, b"one").unwrap().path;
+    let two = save_copy(&path, b"two").unwrap().path;
     assert_eq!(
         names(dir.path()),
         ["a.conf", "a.conf.save", "a.conf.save.1"]
@@ -358,7 +358,7 @@ fn a_replaced_temporary_file_is_never_taken_for_ours() {
 fn a_copy_of_the_longest_name_still_has_a_name() {
     let dir = scratch();
     let path = dir.path().join("n".repeat(255));
-    let copy = save_copy(&path, b"text").unwrap();
+    let copy = save_copy(&path, b"text").unwrap().path;
     assert_eq!(fs::read(copy).unwrap(), b"text");
 }
 
@@ -487,7 +487,8 @@ fn a_writer_during_a_write_over_is_never_taken_for_ours() {
     }
 }
 
-/// A giant file in the way must not be read into memory to be put back.
+/// A giant file in the way must not be read into memory, to be compared or to
+/// be put back.
 #[test]
 fn a_giant_file_is_not_written_over() {
     let dir = scratch();
@@ -495,7 +496,12 @@ fn a_giant_file_is_not_written_over() {
     let big = fs::OpenOptions::new().write(true).open(&path).unwrap();
     big.set_len(1 << 40).unwrap();
     fs::hard_link(&path, dir.path().join("b")).unwrap();
+    let mut base = Base::new(Stat::of(&fs::metadata(&path).unwrap()), b"");
+    base.stat.size = 1 << 40;
     for refused in [
+        save(&path, b"new", &Expect::Base(base)).map(|_| ()),
+        save_or_write_over(&path, b"new", &Expect::Base(base)).map(|_| ()),
+        save_in_place(&path, b"new", &Expect::Base(base)).map(|_| ()),
         save_in_place(&path, b"new", &Expect::Anything).map(|_| ()),
         save_or_write_over(&path, b"new", &Expect::Anything).map(|_| ()),
     ] {
@@ -512,7 +518,7 @@ fn a_giant_file_is_not_written_over() {
 fn a_shortened_copy_name_keeps_whole_characters() {
     let dir = scratch();
     let path = dir.path().join("a".repeat(239) + "é");
-    let copy = save_copy(&path, b"text").unwrap();
+    let copy = save_copy(&path, b"text").unwrap().path;
     assert_eq!(
         copy.file_name().unwrap().to_str().unwrap(),
         "a".repeat(239) + ".save"
@@ -616,4 +622,36 @@ fn a_write_only_file_with_two_names_is_refused_without_a_trace() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"old");
     });
+}
+
+#[test]
+fn a_missing_folder_is_not_a_file_to_create() {
+    let dir = scratch();
+    for name in ["new/", "new/."] {
+        assert!(resolve(&dir.path().join(name)).is_err(), "{name}");
+    }
+}
+
+/// Whoever may rename a folder on the way must not choose where a save goes.
+#[test]
+fn a_folder_swapped_for_a_link_is_not_followed() {
+    let dir = scratch();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let (sub, victim) = (root.join("sub"), root.join("victim"));
+    fs::create_dir(&sub).unwrap();
+    fs::create_dir(&victim).unwrap();
+    let (new, old) = (sub.join("new"), sub.join("old"));
+    fs::write(victim.join("old"), "theirs").unwrap();
+    fs::rename(&sub, root.join("aside")).unwrap();
+    symlink(&victim, &sub).unwrap();
+    for refused in [
+        save(&new, b"x", &Expect::Absent).map(|_| ()),
+        save(&old, b"x", &Expect::Anything).map(|_| ()),
+        save_in_place(&old, b"x", &Expect::Anything).map(|_| ()),
+        save_copy(&old, b"x").map(|_| ()),
+    ] {
+        assert!(matches!(refused, Err(SaveError::Moved)), "{refused:?}");
+    }
+    assert_eq!(names(&victim), ["old"]);
+    assert_eq!(fs::read(victim.join("old")).unwrap(), b"theirs");
 }
