@@ -288,6 +288,8 @@ pub fn matching(menus: &[Menu], query: &str) -> Vec<Row> {
 pub enum NavKey {
     Up,
     Down,
+    Home,
+    End,
     Left,
     Right,
     Enter,
@@ -462,12 +464,15 @@ impl Nav {
         };
         let count = menus.len().max(1);
         match key {
-            NavKey::Down | NavKey::Up => {
+            NavKey::Down | NavKey::Up | NavKey::Home | NavKey::End => {
                 let Some(entries) = self.level(menus, self.depth) else {
                     return Outcome::Stay;
                 };
-                let from = self.highlight.get(self.depth).copied().flatten();
-                let next = step(entries, from, key == NavKey::Down);
+                let from = match key {
+                    NavKey::Home | NavKey::End => None,
+                    _ => self.highlight[self.depth],
+                };
+                let next = step(entries, from, matches!(key, NavKey::Down | NavKey::Home));
                 self.highlight.truncate(self.depth + 1);
                 self.just_opened.truncate(self.depth + 1);
                 self.highlight[self.depth] = next;
@@ -1383,9 +1388,11 @@ pub fn close(ctx: &Context) -> bool {
     was
 }
 
-const KEYS: [(Key, NavKey); 7] = [
+const KEYS: [(Key, NavKey); 9] = [
     (Key::ArrowDown, NavKey::Down),
     (Key::ArrowUp, NavKey::Up),
+    (Key::Home, NavKey::Home),
+    (Key::End, NavKey::End),
     (Key::ArrowLeft, NavKey::Left),
     (Key::ArrowRight, NavKey::Right),
     (Key::Enter, NavKey::Enter),
@@ -1415,6 +1422,20 @@ fn edits_text(event: &egui::Event) -> bool {
     }
 }
 
+/// Keyboard and text input that a menu must take before a focused field.
+pub fn keyboard_event(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::Cut
+            | egui::Event::Copy
+            | egui::Event::Ime(_)
+    )
+}
+
 /// The results are built from the query before this frame's typing reaches
 /// it, so a navigation key after typing in the same frame would act on the
 /// old results: take it, and the keyboard events after it, out of this
@@ -1439,20 +1460,8 @@ fn defer_after_typing(ui: &mut Ui) -> Vec<egui::Event> {
             false
         });
         let Some(at) = cut else { return Vec::new() };
-        let keyboard = |event: &egui::Event| {
-            matches!(
-                event,
-                egui::Event::Key { .. }
-                    | egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::PasteImage(_)
-                    | egui::Event::Cut
-                    | egui::Event::Copy
-                    | egui::Event::Ime(_)
-            )
-        };
         let tail = i.events.split_off(at);
-        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard);
+        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard_event);
         i.events.extend(kept);
         deferred
     })
@@ -2033,7 +2042,12 @@ fn render_picked(
                 else {
                     return true;
                 };
-                if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight) {
+                if typing
+                    && matches!(
+                        key,
+                        Key::Space | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End
+                    )
+                {
                     return true;
                 }
                 let nav = if narrow && *key == Key::Backspace && !typing {
@@ -2082,6 +2096,15 @@ fn render_picked(
                             menus,
                             chrome.narrow_form == NarrowForm::Accordion,
                         )
+                    } else if standalone.is_some() {
+                        // A context menu has no neighbouring titles. Back out
+                        // of the deepest visible level, including a hovered one.
+                        if matches!(nav, NavKey::Escape | NavKey::Left) && st.nav.levels() > 1 {
+                            st.nav.depth = st.nav.levels() - 1;
+                            st.nav.key(NavKey::Left, menus)
+                        } else {
+                            st.nav.key_vertical(nav, menus)
+                        }
                     } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
@@ -3808,6 +3831,55 @@ mod tests {
         let mut nav = Nav::default();
         nav.open(0);
         nav
+    }
+
+    #[test]
+    fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
+        let ctx = Context::default();
+        let menu = &menus()[0];
+        let draw = |opening, keys: &[Key]| {
+            let events = keys
+                .iter()
+                .map(|&key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    context_at(ui, menu, Pos2::ZERO, opening);
+                },
+            )
+            .drop_without_applying_deltas();
+            current(&ctx)
+        };
+        assert_eq!(draw(true, &[]).unwrap().path, [None]);
+        assert_eq!(
+            draw(false, &[Key::End]).unwrap().path,
+            [Some("close".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::Home]).unwrap().path,
+            [Some("new".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight])
+                .unwrap()
+                .depth,
+            1
+        );
+        assert_eq!(
+            draw(false, &[Key::Escape]).unwrap().path,
+            [Some("recent".into())]
+        );
+        assert!(draw(false, &[Key::Escape]).is_none());
     }
 
     #[test]

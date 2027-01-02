@@ -3878,9 +3878,11 @@ fn escape_closes_the_bars_context_menu_before_its_held_popup() {
     let mut bar = Bar::new(edges::PanelInput::Pin);
     bar.click_clock();
     bar.open_apps_menu();
+    let mut paint = crate::runtime::escape_fixture::menu_painter(&bar);
     assert!(bar.menu_open());
     let before = bar.snapshot("top");
     assert!(bar.escape().is_empty());
+    paint();
     assert!(!bar.menu_open());
     assert_eq!(bar.snapshot("right").target_fraction, 1.0);
     assert_eq!(bar.escape(), vec![close_calendar()]);

@@ -4,7 +4,7 @@ use super::*;
 use comp_model::observation::{PLACEMENT_REQUESTED_TOPIC_SUFFIX, WINDOW_MENU_LAYER};
 use comp_model::request::{APP_MENU_STRING_BYTES, app_menu_action_id, app_menu_control};
 use scene::evaluator::{Compiled, DEFAULT_EVALUATOR, Limits};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, Weak};
 use toolkit::menu::{self, Entry, Menu, Row};
 
@@ -40,8 +40,8 @@ struct Choice {
 const APP_ROW: &str = "app-menu";
 const BUDGET: Duration = Duration::from_millis(150);
 const TIMEOUT: &str = "The app did not answer within 150 ms. Reopen the window menu to retry.";
-const REOPEN: &str = "Reopen the target window's menu and list its current rows.";
-const STALE: (&str, &str) = ("The target window or menu changed", REOPEN);
+const REOPEN: &str = "Reopen the menu and list its current rows.";
+pub(super) const STALE: (&str, &str) = ("The target or menu changed", REOPEN);
 type Refusal = (&'static str, &'static str);
 
 struct App {
@@ -55,6 +55,7 @@ pub(super) struct Popup {
     serial: u64,
     picking: AtomicBool,
     open_path: Mutex<Option<Vec<String>>>,
+    keys: Mutex<Vec<egui::Event>>,
     bar_hint: Option<String>,
     app: Option<App>,
     output: String,
@@ -151,6 +152,7 @@ impl Popup {
             serial: model["serial"].as_u64().ok_or("missing menu serial")?,
             picking: AtomicBool::new(false),
             open_path: Mutex::default(),
+            keys: Mutex::default(),
             bar_hint: model["title_bar_hint"]
                 .as_str()
                 .or_else(|| model["title_bar_reason"].as_str())
@@ -389,7 +391,7 @@ pub(super) async fn read(state: Shared, client: Arc<bus::SupervisedClient>, curr
 }
 
 /// Resolve paths against the visible model, never take a service or action
-/// id from the caller. Mounted scene menus have their own owner.
+/// id from the caller. The opening determines the destination.
 pub(super) fn drive(
     state: &Shared,
     comp: &str,
@@ -398,15 +400,9 @@ pub(super) fn drive(
 ) -> Result<(Value, Option<Outgoing>), Refusal> {
     let mut shared = state.lock().unwrap();
     let popup = shared.window_menu.as_ref().ok_or((
-        "No window menu is open",
-        "Open comp.window.placement_menu first.",
+        "No menu is open",
+        "Open a panel row menu or comp.window.placement_menu first.",
     ))?;
-    if popup.citizen.is_some() {
-        return Err((
-            "A scene menu is open",
-            "Dismiss the scene menu and open comp.window.placement_menu.",
-        ));
-    }
     let (menu, hint) = popup.rows();
     let mut outgoing = None;
     let op = args["op"].as_str();
@@ -489,6 +485,11 @@ pub(super) fn drive(
                 args["driver"] = json!(driver);
                 return Ok((json!({"open":false}), outgoing));
             }
+            if popup.citizen.is_some()
+                && let Some(Outgoing::Fire(_, _, body)) = &mut outgoing
+            {
+                body["driver"] = json!(driver);
+            }
         }
         Some("close") => {}
         _ => return Err(("Unknown menu operation", "Use list, open, pick or close.")),
@@ -498,10 +499,56 @@ pub(super) fn drive(
     Ok((json!({"open":false}), outgoing))
 }
 
+// Only the opening surface forwards keys. Intercept them before egui can
+// move focus or let Escape blur a field. Closing drops the receiver with
+// the popup, so delayed input cannot reach a replacement.
+#[derive(Default)]
+pub(super) struct SceneKeys {
+    popup: Weak<Popup>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl egui::Plugin for SceneKeys {
+    fn debug_name(&self) -> &'static str {
+        "panel scene menu keys"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let Some(popup) = self.popup.upgrade() else {
+            return;
+        };
+        let human = toolkit::layer::has_human_keyboard(ctx)
+            && !toolkit::layer::other_seat_input(ctx)
+            && toolkit::drive::input_request(ctx).is_none();
+        let mut keys = popup.keys.lock().unwrap();
+        let before = keys.len();
+        input.events.retain(|event| {
+            if !menu::keyboard_event(event) {
+                return true;
+            }
+            if human
+                && matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                )
+            {
+                keys.push(event.clone());
+            }
+            false
+        });
+        if keys.len() != before
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+    }
+}
+
 /// Open the same output menu seat from a mounted scene. Commands return to
 /// the scene's citizen with its original row identity and output.
 pub(super) fn open_scene(
     state: &mut State,
+    ctx: &egui::Context,
     output: String,
     anchor: egui::Pos2,
     route: &view::Route,
@@ -515,10 +562,14 @@ pub(super) fn open_scene(
     if let Some(path) = &route.ancestors {
         target["ancestors"] = path.clone();
     }
-    state.window_menu = Some(Arc::new(Popup {
-        serial: 0,
+    // viud counts window serials up from one. Keep scene serials in the
+    // upper half of the exact integer range shared by JSON and Mix.
+    static SCENE_SERIAL: AtomicU64 = AtomicU64::new(1 << 52);
+    let popup = Arc::new(Popup {
+        serial: SCENE_SERIAL.fetch_add(1, Ordering::Relaxed),
         picking: AtomicBool::new(false),
         open_path: Mutex::default(),
+        keys: Mutex::default(),
         bar_hint: None,
         app: None,
         output,
@@ -531,23 +582,13 @@ pub(super) fn open_scene(
         },
         actions: Vec::new(),
         citizen: Some(route.citizen.clone()),
-    }));
+    });
+    ctx.with_plugin(|keys: &mut SceneKeys| {
+        keys.popup = Arc::downgrade(&popup);
+        keys.wake = state.window_menu_wake.clone();
+    });
+    state.window_menu = Some(popup);
     state.wake_window_menu();
-}
-
-pub(super) fn dismiss_scene(state: &mut State, output: &str, scene: &str) -> bool {
-    let Some(menu) = &state.window_menu else {
-        return false;
-    };
-    if menu.citizen.is_none()
-        || menu.target["scene"] != scene
-        || state.resolve_output(Some(output)).as_ref() != Some(&menu.output)
-    {
-        return false;
-    }
-    state.window_menu = None;
-    state.wake_window_menu();
-    true
 }
 
 /// The existing shell connection delivers this topic beside its normal command
@@ -700,9 +741,20 @@ impl LayerProgram for Program {
         if let Some(hint) = hint {
             tips.push((APP_ROW, hint.into()));
         }
+        let path = popup.open_path.lock().unwrap().take();
+        if popup.citizen.is_some() {
+            // This layer has no keyboard. Only use the opener's events,
+            // after any pending Bus expansion has reached the widget.
+            ui.input_mut(|input| {
+                input.events.retain(|event| !menu::keyboard_event(event));
+                if path.is_none() {
+                    input.events.append(&mut popup.keys.lock().unwrap());
+                }
+            });
+        }
         let picked =
             menu::with_tooltips(ui, &tips, |ui| menu::context_at(ui, rows, anchor, opening));
-        if let Some(path) = popup.open_path.lock().unwrap().take() {
+        if let Some(path) = path {
             let _ = menu::open_path(ui.ctx(), &path);
         }
         if let Some(app) = &popup.app
@@ -827,6 +879,19 @@ pub(super) fn start(
             std::process::exit(1);
         }
     })
+}
+
+#[cfg(test)]
+pub(super) fn test_program(
+    state: Shared,
+    send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
+) -> impl LayerProgram {
+    Program {
+        state,
+        comp: "comp".into(),
+        send,
+        paint: BTreeMap::new(),
+    }
 }
 
 #[cfg(test)]
