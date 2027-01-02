@@ -212,6 +212,7 @@ impl RetentionWorker {
             .collect();
 
         let ms = Arc::clone(&self.mailstore);
+        let db = self.db.clone();
         // One blocking task for the whole pass: each `retention_sweep_account`
         // is a synchronous `with_set_tx`, and the post-sweep `gc()` is a
         // store scan — all off the async runtime so the dispatch loop
@@ -259,7 +260,11 @@ impl RetentionWorker {
             // pass actually removed a membership — an idle or dry-run pass
             // skips the (two-pass) store scan entirely.
             if !dry_run && agg.total_removed() > 0 {
-                match ms.mds().gc(false) {
+                let held = |unused: &mut std::collections::HashSet<mds::BlobHash>| {
+                    crate::smtp::queue::keep_queued(&db, unused)
+                        .map_err(|e| mds::Error::Other(format!("queued mails: {e:#}")))
+                };
+                match ms.mds().gc_keeping(false, &held) {
                     Ok(_) => {
                         agg.gc_ran = true;
                         info!(target: "maild::retention", "post-sweep gc complete");
@@ -463,6 +468,68 @@ mod tests {
         assert_eq!(r.junk_removed, 1);
         assert!(r.gc_ran, "a real removal triggers post-sweep gc");
         assert_eq!(junk_count(&fx.mds, junk), 1, "only the aged item removed");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_mail_that_is_still_queued_keeps_its_body() {
+        let fx = fixture().await;
+        let junk = mk_junk(&fx.mds);
+        add_aged(&fx.mds, junk, 30);
+        add_aged(&fx.mds, junk, 31);
+        arm(&fx.runtime, 7, false, &["u@example.com"]).await;
+        // The bodies of the two mails above.
+        let queued = fx.mds.put_blob(b"p30").unwrap();
+        let unused = fx.mds.put_blob(b"p31").unwrap();
+        crate::smtp::queue::enqueue(
+            fx.worker.db(),
+            "u@example.com",
+            &["far@example.net".to_string()],
+            queued,
+        )
+        .await
+        .unwrap();
+
+        let report = fx.worker.sweep(None, None).await.unwrap();
+        assert_eq!(report.junk_removed, 2);
+        assert!(report.gc_ran);
+        assert_eq!(fx.mds.get_blob(&queued).unwrap(), b"p30");
+        assert!(fx.mds.get_blob(&unused).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_queue_stops_the_collection() {
+        let fx = fixture().await;
+        let junk = mk_junk(&fx.mds);
+        add_aged(&fx.mds, junk, 30);
+        arm(&fx.runtime, 7, false, &["u@example.com"]).await;
+        let unused = fx.mds.put_blob(b"p30").unwrap();
+        fx.worker
+            .db()
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE smtp_queue RENAME TO smtp_queue_gone")
+            .unwrap();
+
+        let report = fx.worker.sweep(None, None).await.unwrap();
+        assert_eq!(report.junk_removed, 1);
+        assert!(!report.gc_ran);
+        assert!(fx.mds.get_blob(&unused).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_broken_hash_in_the_queue_stops_the_collection() {
+        let fx = fixture().await;
+        let db = fx.worker.db();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO smtp_queue(from_addr,to_addrs,blob_hash) VALUES('a','[]','broken')",
+                [],
+            )
+            .unwrap();
+        assert!(crate::smtp::queue::keep_queued(db, &mut Default::default()).is_err());
     }
 
     #[tokio::test]

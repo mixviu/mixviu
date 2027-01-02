@@ -121,6 +121,16 @@ pub fn list_blob_rows(
     Ok(out)
 }
 
+/// Move `last_seen` of an unreferenced blob forward, always by at least one.
+pub(crate) fn touch_unused(conn: &Connection, hash: &BlobHash) -> Result<()> {
+    conn.execute(
+        "UPDATE blob SET last_seen = MAX(last_seen + 1, ?2) WHERE hash = ?1 AND refcount = 0",
+        params![blob::hex(hash), now_ms()],
+    )
+    .map_err(|e| map_sql_err("touch unused blob", e))?;
+    Ok(())
+}
+
 /// Inside an open per-set transaction (with `blobs_db` attached),
 /// record a new `(set, item, blob)` reference and bump the blob's
 /// refcount. The `blob` row is upserted; only `last_seen` updates on
@@ -272,7 +282,7 @@ pub(crate) fn delete_set_blobs(conn: &mut Connection, set: &SetId) -> Result<u64
 /// means a delivery raced and the candidate is no longer collectable
 /// in this sweep.
 pub(crate) struct Pass1Candidate {
-    hash: String,
+    pub(crate) hash: String,
     size_bytes: i64,
     last_seen: i64,
 }
@@ -515,6 +525,19 @@ mod tests {
 
     fn index_conn(root: &Path) -> Connection {
         Connection::open(root.join("blobs.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn a_body_swept_between_the_put_and_the_mark_is_written_again() {
+        let (d, mds, _, _) = store_with_two_blobs();
+        let hash = mds.put_blob(b"swept").unwrap();
+        // Pass 2 has just taken the file and its row.
+        std::fs::remove_file(blob::blob_path(&d.path().join("blobs"), &hash)).unwrap();
+        assert!(!mds.blob_exists(&hash).unwrap());
+        let again = || blob::put(&d.path().join("blobs"), b"swept");
+        mds.keep_from_sweep(&hash, again).unwrap();
+        assert_eq!(mds.get_blob(&hash).unwrap(), b"swept");
+        mds.keep_from_sweep(&hash, || unreachable!()).unwrap();
     }
 
     #[test]

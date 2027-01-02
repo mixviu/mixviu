@@ -37,7 +37,7 @@ use crate::schema;
 use crate::types::*;
 use parking_lot::{FairMutex, FairMutexGuard, Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -121,6 +121,8 @@ pub trait Mds: Send + Sync {
     fn container_status(&self, set: &SetId, id: &ContainerId) -> Result<ContainerStatus>;
 
     // ---- Blob-level ----
+    /// Store `bytes`. A blob that a running [`Mds::gc`] found unused is safe
+    /// again from here on, for as long as the quiescence wait.
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash>;
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>>;
     fn blob_size(&self, hash: &BlobHash) -> Result<u64>;
@@ -302,7 +304,19 @@ pub trait Mds: Send + Sync {
     // ---- Operational ----
     fn rebuild_index(&self) -> Result<RebuildReport>;
     fn verify_blobs(&self, scope: VerifyScope) -> Result<VerifyReport>;
-    fn gc(&self, dry_run: bool) -> Result<GcReport>;
+    fn gc(&self, dry_run: bool) -> Result<GcReport> {
+        self.gc_keeping(dry_run, &|_| Ok(()))
+    }
+    /// [`Mds::gc`] for a store whose blobs are also named outside it, such as
+    /// by a mail queue in another database: `held` gets the unused
+    /// blobs and takes out those that must stay. It is asked once, after the
+    /// quiescence wait and without a store lock, and not at all when nothing
+    /// is unused. If it fails, nothing is deleted.
+    fn gc_keeping(
+        &self,
+        dry_run: bool,
+        held: &dyn Fn(&mut HashSet<BlobHash>) -> Result<()>,
+    ) -> Result<GcReport>;
     /// Trim the named per-set changelog stream to its newest `keep_n`
     /// entries, advancing the durable per-stream retention floor to the
     /// highest deleted seq. Changelog reads use `seq > since`, so after
@@ -502,6 +516,37 @@ impl SqliteCasMds {
             return Ok(Arc::clone(c));
         }
         Err(Error::SetNotFound(set.0.to_string()))
+    }
+
+    /// The second half of a put. Moves `last_seen` of a blob that waits for
+    /// collection, so that pass 2 skips it. A pass 2 that came first has taken
+    /// the file and the row, and no longer knows the blob: `again` stores it
+    /// once more.
+    pub(crate) fn keep_from_sweep(
+        &self,
+        hash: &BlobHash,
+        again: impl FnOnce() -> Result<BlobHash>,
+    ) -> Result<()> {
+        let row = crate::blob_index::blob_row(&self.blobs.lock(), hash)?;
+        if row.is_some_and(|r| r.refcount == 0) {
+            let _write_guard = self.lock_write_gate()?;
+            crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
+        }
+        if !self.blob_exists(hash)? && again()? != *hash {
+            return Err(Error::Other(
+                "the source changed while it was stored".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A stream can't be read twice, so its caller has to start over.
+    fn keep_streamed(&self, hash: &BlobHash) -> Result<()> {
+        self.keep_from_sweep(hash, || {
+            Err(Error::Other(
+                "collected while it was stored; send it again".into(),
+            ))
+        })
     }
 
     /// Join the fair in-process writer queue, bounded by the same
@@ -1515,7 +1560,9 @@ impl Mds for SqliteCasMds {
 
     // ---- Blob CAS (Phase 1b) ----
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash> {
-        blob::put(&self.blobs_root(), bytes)
+        let hash = blob::put(&self.blobs_root(), bytes)?;
+        self.keep_from_sweep(&hash, || blob::put(&self.blobs_root(), bytes))?;
+        Ok(hash)
     }
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>> {
         blob::get(&self.blobs_root(), hash)
@@ -1527,17 +1574,24 @@ impl Mds for SqliteCasMds {
         blob::exists(&self.blobs_root(), hash)
     }
     fn put_blob_path(&self, src: &Path, mode: blob::PutMode) -> Result<BlobHash> {
-        blob::put_path(&self.blobs_root(), src, mode).map(|(hash, _)| hash)
+        let put = || blob::put_path(&self.blobs_root(), src, mode).map(|(hash, _)| hash);
+        let hash = put()?;
+        self.keep_from_sweep(&hash, put)?;
+        Ok(hash)
     }
     fn put_blob_reader(&self, r: &mut dyn Read) -> Result<BlobHash> {
-        blob::put_reader(&self.blobs_root(), r).map(|(hash, _)| hash)
+        let (hash, _) = blob::put_reader(&self.blobs_root(), r)?;
+        self.keep_streamed(&hash)?;
+        Ok(hash)
     }
     fn put_blob_reader_expect(
         &self,
         r: &mut dyn Read,
         expected: &BlobHash,
     ) -> Result<(BlobHash, u64)> {
-        blob::put_reader_expect(&self.blobs_root(), r, expected)
+        let stored = blob::put_reader_expect(&self.blobs_root(), r, expected)?;
+        self.keep_streamed(&stored.0)?;
+        Ok(stored)
     }
     fn blob_file(&self, hash: &BlobHash) -> Result<File> {
         blob::open(&self.blobs_root(), hash)
@@ -1870,7 +1924,11 @@ impl Mds for SqliteCasMds {
             }));
         Ok(report)
     }
-    fn gc(&self, dry_run: bool) -> Result<GcReport> {
+    fn gc_keeping(
+        &self,
+        dry_run: bool,
+        held: &dyn Fn(&mut HashSet<BlobHash>) -> Result<()>,
+    ) -> Result<GcReport> {
         // Two-pass GC orchestration. The blobs.sqlite lock is held
         // *only* across each individual database operation — never
         // across the quiescence wait — so an ongoing `delete_set` is
@@ -1901,13 +1959,22 @@ impl Mds for SqliteCasMds {
             std::thread::sleep(self.gc_quiescence);
         }
 
+        let mut candidates = pass1.candidates;
+        let found = candidates.len();
+        let hash = |c: &crate::blob_index::Pass1Candidate| crate::blob::from_hex(&c.hash);
+        let mut unused: HashSet<BlobHash> = candidates.iter().filter_map(hash).collect();
+        held(&mut unused)?;
+        // A row with a broken hash stays in the list: pass 2 refuses it.
+        candidates.retain(|c| hash(c).is_none_or(|h| unused.contains(&h)));
+        report.skipped_held = (found - candidates.len()) as u64;
+
         {
             let _write_guard = self.lock_write_gate()?;
             let mut bg = self.blobs.lock();
             crate::blob_index::gc_pass2_apply(
                 &mut bg,
                 &blobs_root,
-                &pass1.candidates,
+                &candidates,
                 dry_run,
                 &mut report,
             )?;
