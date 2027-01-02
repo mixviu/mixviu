@@ -11,16 +11,14 @@ pub(super) struct Viewport {
     /// The height the body was given. Unlike `height` it is not measured, so
     /// it compares exactly between two passes.
     pub body: f32,
-    /// The person moved the list, in this pass or since it began to shrink.
-    pub scrolled: bool,
     pub end_sent: bool,
 }
 
 impl Viewport {
-    /// Where to open so that `row`, in view before, stays in view in a shorter
-    /// body. `offset` is what [`Self::restore`] chose. A row that was out of
-    /// view stays out, and so does one that the person scrolls away from
-    /// while the body is still getting shorter.
+    /// Where to open so that `row` stays in view in a shorter body. `offset`
+    /// is what [`Self::restore`] chose. Only a row whose lower edge was in
+    /// view is followed, so a turn of the wheel that moves it out is the
+    /// person's, also while the body is still getting shorter.
     pub fn keep_in_view(
         &self,
         key: &str,
@@ -30,7 +28,7 @@ impl Viewport {
         keys: &[String],
         tops: &[f32],
     ) -> Option<f32> {
-        if self.key != key || self.scrolled || body >= self.body {
+        if self.key != key || body >= self.body {
             return offset;
         }
         let span = |keys: &[String], tops: &[f32]| {
@@ -38,7 +36,7 @@ impl Viewport {
             Some((tops[at], tops[at + 1]))
         };
         let seen = span(&self.keys, &self.tops)
-            .is_some_and(|(top, end)| top < self.offset + self.height && end > self.offset);
+            .is_some_and(|(_, end)| end > self.offset && end <= self.offset + self.body + 0.5);
         match span(keys, tops) {
             Some((top, end)) if seen && end > offset.unwrap_or(self.offset) + body => {
                 Some((end - body).min(top))
@@ -163,8 +161,9 @@ mod tests {
         ] {
             assert_eq!(keep(row, body), None, "{row:?} {body}");
         }
+        // The wheel moved its lower edge out of view.
         let scrolled = Viewport {
-            scrolled: true,
+            offset: 25.0,
             ..view.clone()
         };
         assert_eq!(

@@ -1099,6 +1099,8 @@ fn a_list_that_is_getting_shorter_leaves_the_wheel_to_the_person() {
     };
     let scrolled = shrink(&mut h);
     assert!(scrolled > before + 8.0, "{before} to {scrolled}");
+    // A rest at one height doesn't make the list forget it.
+    h.run_steps(3);
     let after = shrink(&mut h);
     assert!((after - scrolled).abs() < 0.5, "{scrolled} to {after}");
 }
