@@ -448,7 +448,7 @@ mod tests {
             Key::Char('x'),
             Key::Char('é'),
             Key::Enter,
-            Key::PageUp,
+            Key::Named(tty::Named::PageUp, tty::Mods::NONE),
             Key::Control('c'),
         ] {
             term.scroll_view(ScrollRequest::Top);

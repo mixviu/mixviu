@@ -43,7 +43,7 @@
 
 use std::path::{Path, PathBuf};
 
-use edit_disk::{Base, Expect, InPlace, SaveError};
+use edit_disk::{Base, Expect, SaveError};
 use editor_tty::Target;
 
 const USAGE: &str = "Usage: mix edit [--all] [-n|--dry-run] FILE OLD NEW
@@ -394,22 +394,10 @@ fn span_lines(content: &str, offset: usize, len: usize) -> (usize, Vec<String>) 
 /// between the last check and the rename is still overwritten.
 fn write_back(path: &Path, content: &str, before: Base) -> Result<Option<&'static str>, String> {
     let expect = Expect::Base(before);
-    let write = || {
+    let write = || -> Result<Option<&'static str>, SaveError> {
         let target = edit_disk::resolve(path)?;
-        match edit_disk::save(&target, content.as_bytes(), &expect) {
-            // Replacing these used to succeed, and quietly changed the owner
-            // or split the links. Anything else that cannot be replaced is
-            // refused, as before. The new text is kept beside it meanwhile.
-            Err(SaveError::NeedsInPlace(why @ (InPlace::Owner | InPlace::HardLinks))) => {
-                let copy = edit_disk::save_copy(&target, content.as_bytes())?;
-                let written = edit_disk::save_in_place(&target, content.as_bytes(), &expect);
-                if !matches!(written, Err(SaveError::Io(_))) {
-                    let _ = std::fs::remove_file(copy);
-                }
-                written.map(|_| Some(why.why()))
-            }
-            saved => saved.map(|_| None),
-        }
+        let (_, why) = edit_disk::save_or_write_over(&target, content.as_bytes(), &expect)?;
+        Ok(why.map(|why| why.why()))
     };
     write().map_err(|e| match e {
         SaveError::Changed | SaveError::Gone => {
