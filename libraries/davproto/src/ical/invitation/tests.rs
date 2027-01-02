@@ -624,14 +624,23 @@ fn first_change_of_a_date_goes_by_its_stamp() {
     let moved = |stamp: &str| request(&format!("{SECOND}{MOVED}{stamp}SEQUENCE:1\r\n{GUEST}"));
     let saved = apply(&stored, &moved(LATER), Some(ME), None).unwrap();
     assert!(saved.contains(MOVED));
-    assert_eq!(compare(&stored, &moved(LATER), None).unwrap(), Ordering::Greater);
+    assert_eq!(
+        compare(&stored, &moved(LATER), None).unwrap(),
+        Ordering::Greater
+    );
     let same = moved(STAMP);
     assert_eq!(compare(&stored, &same, None).unwrap(), Ordering::Less);
     let same = same.replace("SEQUENCE:1", "SEQUENCE:5");
     assert_eq!(compare(&stored, &same, None).unwrap(), Ordering::Greater);
     let early = "DTSTAMP:20251130T000000Z\r\n";
-    assert_eq!(apply(&stored, &moved(early), Some(ME), None).unwrap(), stored);
-    let gone = calendar("CANCEL", &component(&format!("{SECOND}{LATER}SEQUENCE:1\r\n")));
+    assert_eq!(
+        apply(&stored, &moved(early), Some(ME), None).unwrap(),
+        stored
+    );
+    let gone = calendar(
+        "CANCEL",
+        &component(&format!("{SECOND}{LATER}SEQUENCE:1\r\n")),
+    );
     let saved = apply(&stored, &gone, Some(ME), None).unwrap();
     assert_eq!(saved.matches("STATUS:CANCELLED").count(), 1);
 }
