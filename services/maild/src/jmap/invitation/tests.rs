@@ -30,6 +30,7 @@ fn calendar(host: &str, fields: &str) -> Events {
     let held = Held {
         id: "event".into(),
         calendar: "calendar".into(),
+        history: History::default(),
         event,
     };
     HashMap::from([("one".into(), Some(held))])

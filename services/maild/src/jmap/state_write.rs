@@ -13,6 +13,7 @@ const METHOD: &str = "CalendarEvent/set";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Point {
     BeforeWrite,
+    BeforeAnswer,
     InvalidEventId,
     BeforeEmailDestroy,
 }

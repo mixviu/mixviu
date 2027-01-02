@@ -288,7 +288,7 @@ async fn routes(
     Ok(Routes { local, remote })
 }
 
-struct Prepared {
+pub(super) struct Prepared {
     submission_id: Uuid,
     account_id: i32,
     email_uuid: Uuid,
@@ -303,6 +303,27 @@ struct Prepared {
 type Attempt = (queue::FirstAttempt, i32, String);
 
 impl Prepared {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn invitation(
+        db:&Db,store:&Arc<SqliteMailStore>,aliases:&Arc<::props::Runtime>,account_id:i32,
+        from_addr:String,to:String,bytes:Vec<u8>,key:String,
+    ) -> Result<Self> {
+        let to_addrs = vec![to];
+        let owner = sender(db,aliases,account_id,&from_addr,&to_addrs).await?;
+        crate::from_line::check(db,aliases,&owner,"jmap",&bytes).await?;
+        let routes = routes(db,aliases,&to_addrs).await?;
+        let ms = store.clone();
+        let blob_hash = tokio::task::spawn_blocking(move || ms.put_blob(&bytes)).await??;
+        Ok(Self {submission_id:Uuid::new_v4(),account_id,email_uuid:Uuid::nil(),authenticated:true,
+            key:Key {value:Some(key),hash:None},from_addr,to_addrs,blob_hash,routes})
+    }
+
+    pub(super) fn queue_reply(self,tx:&rusqlite::Transaction<'_>) -> Result<()> {
+        let at = scheduled::utc_date(datetime::Utc::now().timestamp_millis());
+        self.enqueue(tx,&at,None)?;
+        Ok(())
+    }
+
     fn enqueue(
         self,
         tx: &rusqlite::Transaction<'_>,

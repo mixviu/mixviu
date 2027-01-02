@@ -857,6 +857,7 @@ pub async fn get(
             account_id,
             ids,
             datetime::Utc::now().timestamp(),
+            true,
         )
         .await?
     } else {

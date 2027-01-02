@@ -11,6 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod index;
+pub(crate) mod invitation;
 pub(crate) use index::alarm;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use index::item::fill_benchmark_events;
@@ -596,6 +597,7 @@ pub async fn conditional_upsert_event_by_uid(
         let (id, created) = match existing {
             Some((id_str, _, _)) => {
                 let id = id_str.parse::<Uuid>()?;
+                invitation::reconcile(&tx, &id_str, &raw, zone.as_deref())?;
                 clear_preserved_etag(&tx, &id_str)?;
                 tx.execute(
                     "UPDATE calendar_events SET data = ?4, title = ?5, start_dt = ?6, \
@@ -842,7 +844,7 @@ impl std::fmt::Display for EventStateMismatch {
 
 impl std::error::Error for EventStateMismatch {}
 
-fn check_event_state(
+pub(crate) fn check_event_state(
     tx: &rusqlite::Transaction<'_>,
     account_id: i32,
     expected: Option<String>,
@@ -1044,6 +1046,7 @@ pub(crate) async fn edit_event<T: Send + 'static>(
         if !changed {
             return Ok(Some(result));
         }
+        invitation::reconcile(&tx, &id_str, &event.document()?, zone.as_deref())?;
         clear_preserved_etag(&tx, &id_str)?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
