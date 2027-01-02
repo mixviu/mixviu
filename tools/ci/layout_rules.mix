@@ -21,6 +21,12 @@ end
 fn mid($r) return $r.y + $r.h / 2 end
 fn right_edge($r) return $r.x + $r.w end
 fn point($name,$n) return {name:$name,value:$n} end
+fn bottom_edge($r) return $r.y+$r.h end
+fn overlap($a,$b) return min(right_edge($a),right_edge($b))-max($a.x,$b.x) end
+fn overlap_y($a,$b) return min(bottom_edge($a),bottom_edge($b))-max($a.y,$b.y) end
+fn intersection($a,$b)
+  return {x:max($a.x,$b.x),y:max($a.y,$b.y),w:max(0,overlap($a,$b)),h:max(0,overlap_y($a,$b))}
+end
 
 fn compare($rule,$a,$b)
   $delta = $a.value - $b.value
@@ -138,12 +144,63 @@ fn pane_edge($entries,$list)
   return $edge
 end
 
+fn interactive_control($kind)
+  return contains(["button","field","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$kind)
+end
+
+fn row_alignment($row,$by_id)
+  $items=[]
+  for $id in ($row.row_children ?? [])
+    $child=$by_id[$id]
+    if $child!=nil and interactive_control($child.kind) then
+      push($items,{owner:$id,rect:$child.rect,at:point($id,mid($child.rect))})
+    end
+  end
+  return neighbours($items,"row-centre")
+end
+
+fn scroll_findings($container,$by_id)
+  $out=[]
+  $scroll=$container.scroll
+  $bars=filter($container.parts ?? [],fn($p)=$p.part=="scrollbar")
+  for $id in $scroll.children
+    $child=$by_id[$id]
+    if $child==nil then continue end
+    $view=intersection($scroll.viewport,$child.clip_rect ?? $scroll.viewport)
+    $controls=[]
+    if $child.kind=="command-bar" then
+      for $p in filter($child.parts ?? [],fn($p)=$p.part!="separator")
+        push($controls,{name:$id.."/"..$p.part,rect:$p.rect})
+      end
+    elif interactive_control($child.kind) then
+      push($controls,{name:$id,rect:$child.rect})
+    end
+    for $c in $controls
+      $r=$c.rect
+      if abs($scroll.offset_y)<=0.5 then
+        $outside=max($r.w-max(0,overlap($r,$view)),$r.h-max(0,overlap_y($r,$view)))
+        $out=concat($out,compare("control-clipped",point($c.name,$outside),point($container.id.."/viewport",0)))
+      end
+      for $p in $bars
+        if overlap_y($r,$p.rect)>0.5 then
+          $out=concat($out,compare("scrollbar-overlap",point($c.name,max(0,overlap($r,$p.rect))),point($container.id.."/scrollbar",0)))
+        end
+      end
+    end
+  end
+  return $out
+end
+
 fn one_window($entries,$sizes)
   $out=[]
   $fonts={}
   $starts={}
   $headers=[]
   $buttons=[]
+  $by_id={}
+  for $w in $entries
+    $by_id[$w.id]=$w
+  end
   for $w in $entries
     $kind=$w.kind
     $list=contains(["tree-table","list"],$kind)
@@ -153,6 +210,8 @@ fn one_window($entries,$sizes)
     $items=[]
     $row=nil
     $insets={}
+    if $w.row_children!=nil then $out=concat($out,row_alignment($w,$by_id)) end
+    if $w.scroll!=nil then $out=concat($out,scroll_findings($w,$by_id)) end
     if not $vertical and contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
       $h=if $kind=="command-bar" then (if $title_tools then "title-tools" else "control-band" end) elif $kind=="status-line" then "row" elif $kind=="band" then "header" else $kind end
       $out=concat($out,named($sizes,"height",$h,$w.id,$w.rect.h))
@@ -173,7 +232,7 @@ fn one_window($entries,$sizes)
         $name=$row.name.."/"..$p.part
       end
       if $role=="scrollbar" then
-        $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w)))
+        if $list then $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w))) end
         continue
       end
       if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button" and not $vertical and not $title_tools and $w.bar_layout!="trailing") then

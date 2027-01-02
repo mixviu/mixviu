@@ -85,7 +85,7 @@ fn notes_scene_source()
     nh_fill: {widget: "spacer"},
     nh_filter: {widget:"row",align:"center",justify:"center",background:"= if $model.only_open then 'panel.selected' else 'panel.raised' end",hover:"panel.hover",children:["nh_filter_t"],height:"design.notes_header_height",hidden:"= $model.open == 0",on_click:"notes_toggle",padding:"design.space_md"},
     nh_filter_t: {widget:"text",color:"= if $model.only_open then 'panel.selected-foreground' else 'panel.foreground' end",size:"design.text_small",text:"= $model.filter_label"},
-    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.space_md", widget: "row"},
+    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.space_md", radius: "design.control_radius", widget: "row"},
     nh_clear_t: {color: "panel.foreground", size: "design.text_small", text: "Clear all", widget: "text"},
     n_empty: {color: "panel.muted", hidden: "= not $model.empty", size: "design.text_caption", text: "No notifications", widget: "text"},
     n_list: {fill: true, gap: "design.space_snug", hidden: "= $model.empty", on_click: "note_body", row: "n_row", row_fit: true, rows: "= $model.rows", scroll: false, widget: "list"},

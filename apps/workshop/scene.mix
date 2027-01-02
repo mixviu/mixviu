@@ -7,7 +7,7 @@ citizen: workshop
 {
 root:{widget:"dock",clip:false,children:["traffic","inspector"],placements:"= $model.placements",on_change:"workshop.layout"},
 inspector:{widget:"dock",children:["services","details"],placements:"= $model.inspector_placements",on_change:"workshop.layout"},
-services:{widget:"column",group_title:"Nodes and services",group_frame:false,background:"design.dock",padding:"design.space_md",children:["filter","services-tree"],gap:"design.space_snug"},
+services:{widget:"section",frame:"sidebar",titles:["Nodes and services"],children:["filter","services-tree"]},
 filter:{widget:"control",definition:{id:"filter",kind:"field",label:"Search services and commands",initial:"",properties:{placeholder:"Search services and commands",search:true}},on_intent:"workshop.intent"},
 "services-tree":{widget:"control",definition:"= $model.tree",on_intent:"workshop.intent"},
 details:{widget:"column",scroll:true,scroll_key:"= $model.details_key",reserve_panel_after:"= !$model.show_macro",background:"design.dock",children:["macro-new","command-panel","macro-panel","mesh-panel","agent-panel","stream-panel"],gap:"design.space_snug"},
@@ -120,7 +120,7 @@ reply:{widget:"control",definition:{id:"reply",kind:"editor",label:"Reply",initi
 "stream-send-row":{native_spacing:true,widget:"row",align:"end",children:["stream-send"]},
 "stream-send":{widget:"control",definition:"= $model.stream_send",on_intent:"workshop.intent"},
 traffic:{widget:"column",native_spacing:true,children:["traffic-controls","traffic-content"],gap:"design.space_snug"},
-"traffic-controls":{widget:"row",native_spacing:true,wrap:true,children:["traffic-toggle","traffic-side","traffic-pause","traffic-filter","traffic-state"],gap:"design.space_snug"},
+"traffic-controls":{widget:"row",fill:true,cross_align:"center",wrap:true,padding_x:"design.pane_inset",children:["traffic-toggle","traffic-side","traffic-pause","traffic-filter","traffic-state"],gap:"design.space_snug"},
 "traffic-toggle":{widget:"control",definition:"= $model.traffic_toggle",on_intent:"workshop.intent"},
 "traffic-side":{widget:"control",definition:"= $model.traffic_side",on_intent:"workshop.intent"},
 "traffic-pause":{widget:"control",hidden:"= $model.traffic_hidden",definition:{id:"traffic-pause",kind:"checkbox",label:"Pause",initial:false,properties:{text:"Pause"}},on_intent:"workshop.intent"},

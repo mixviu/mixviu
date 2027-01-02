@@ -523,7 +523,9 @@ fn mount_replacement(bar: &Bar) {
     let source = include_str!("../../../../share/scenes/launcher/scene.mix")
         .replace("name: launcher", "name: replacement")
         .replace("citizen: scene-launcher", "citizen: scene-replacement")
-        .replace("search", "second_field");
+        .replace("search", "second_field")
+        // The field keeps its own `search` port; only the node is renamed.
+        .replace("\"second_field\":true", "\"search\":true");
     bar.program
         .state
         .lock()
