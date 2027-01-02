@@ -269,7 +269,7 @@ pub enum TableEvent {
 impl TableEvent {
     /// Only a pick, a range or a collapse supplies a range start. Opening
     /// a menu can move focus without picking a row.
-    pub(super) fn range_anchor(&self) -> Option<&String> {
+    fn range_anchor(&self) -> Option<&String> {
         match self {
             Self::Selected { key, .. } => Some(key),
             Self::SelectionChanged { anchor, .. } => anchor.as_ref(),
@@ -303,7 +303,9 @@ pub struct TableState {
     /// Columns the person hid, by id.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<String>,
-    /// The last row picked without Shift, even if Ctrl toggled it off.
+    /// The last row picked without Shift, even if Ctrl toggled it off,
+    /// or the focused row after Escape. Clear this when replacing the
+    /// selection outside the table, including when restoring saved state.
     #[serde(skip)]
     pub anchor: Option<String>,
     pub density: Density,

@@ -675,6 +675,14 @@ fn a_range_from_a_divider_starts_on_the_first_item_towards_the_target() {
         assert_eq!(h.state().selection, ["m3", "m4"]);
         shift_click(&mut h, "Lunch on Friday");
         assert_eq!(h.state().selection, ["m1", "m2", "m3"]);
+
+        let mut h = range_table(kept, Some(2));
+        h.state_mut().focus = Some(2);
+        h.run();
+        shift_click(&mut h, "Lunch on Friday");
+        assert_eq!(h.state().selection, ["m1", "m2"]);
+        shift_click(&mut h, "Re: build cluster");
+        assert_eq!(h.state().selection, ["m2", "m3", "m4"]);
     }
 }
 

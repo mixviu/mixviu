@@ -54,6 +54,7 @@ use egui::{
 };
 use egui_extras::TableBuilder;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use crate::button::{IconButton, paint_icon};
 use crate::icons::Icon;
@@ -549,7 +550,7 @@ impl<'a> DataTable<'a> {
                         && press != TableKey::Enter
                         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key))
                     {
-                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state);
+                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state, &keys);
                         let event = if inline {
                             inline_move(press, self.state.focus, visible, &forms, true)
                                 .and_then(|index| from.range_to(index, &keys))
@@ -626,23 +627,25 @@ impl<'a> DataTable<'a> {
             if inline {
                 let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
                 for event in &mut events {
-                    if let TableEvent::SelectionChanged { keys: selected, focus, .. } = event {
+                    if let TableEvent::SelectionChanged { keys: selected, focus, anchor } = event {
+                        // A range starting on a divider takes the first item
+                        // towards its target, whichever way it was extended.
+                        let backwards = anchor.as_ref() == selected.last();
                         selected.retain(|key| keys.iter().position(|candidate| candidate == key).is_some_and(item));
                         if focus.is_some_and(|index| !item(index)) {
                             *focus = forms.iter().position(|form| *form == RowForm::Item);
                         }
+                        if anchor.is_some() {
+                            *anchor = if backwards { selected.last() } else { selected.first() }.cloned();
+                        }
                     }
                 }
-            }
-            if inline {
                 events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
             }
-            // Mirror the same event that TableState::apply uses for callers
-            // that pass back only selection and focus on the next frame.
             if self.selection == SelectionMode::Multi
-                && let Some(anchor) = events.iter().rev().find_map(|event| RememberedAnchor::new(event, self.state))
+                && events.iter().any(|event| matches!(event, TableEvent::Selected { .. } | TableEvent::SelectionChanged { .. }))
             {
-                ui.data_mut(|data| data.insert_temp(viewport_id.with("range"), anchor));
+                remember_selection(ui.ctx(), viewport_id.with("range"), self.state, &keys, &events);
             }
             if let Some((key, _, near_end)) = self.viewport
                 && !ui.is_sizing_pass()
@@ -881,8 +884,12 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            let from =
-                                range_start(&response.ctx, viewport_id.with("range"), self.state);
+                            let from = range_start(
+                                &response.ctx,
+                                viewport_id.with("range"),
+                                self.state,
+                                keys,
+                            );
                             events.extend(from.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
@@ -1182,40 +1189,68 @@ impl<'a> DataTable<'a> {
 #[derive(Clone)]
 struct RememberedAnchor {
     key: String,
-    // A Ctrl-click can leave the anchor outside the selection. In that
-    // case remember what remains so an app replacing it ends the range.
-    remaining: Option<Vec<String>>,
+    // None rejects a stale key still supplied by a retained TableState.
+    expected: Option<Vec<String>>,
 }
 
 impl RememberedAnchor {
-    fn new(event: &TableEvent, state: &TableState) -> Option<Self> {
-        let key = event.range_anchor()?;
-        let remaining = if let TableEvent::Selected { pick, .. } = event
-            && *pick == Pick::Toggle
-            && state.is_selected(key)
-        {
-            let mut remaining = state.selection.clone();
-            remaining.retain(|k| k != key);
-            Some(remaining)
-        } else {
-            None
+    fn matches(&self, selection: &[String], keys: &[String]) -> bool {
+        let Some(expected) = &self.expected else {
+            return false;
         };
-        Some(Self {
-            key: key.clone(),
-            remaining,
-        })
+        if expected == selection {
+            return true;
+        }
+        // Apps may reorder the selection and keep or prune filtered keys.
+        // Only a membership change on this page ends the range.
+        let expected: HashSet<_> = expected.iter().collect();
+        let actual: HashSet<_> = selection.iter().collect();
+        keys.iter()
+            .all(|key| expected.contains(key) == actual.contains(key))
     }
 }
 
-/// Only the anchor and focus take part in a range. A caller supplying
-/// its own anchor takes precedence, even if that row has since gone
-/// (range_to then falls back to the focus).
-fn range_start(ctx: &egui::Context, id: Id, state: &TableState) -> TableState {
-    let anchor = state.anchor.clone().or_else(|| {
-        ctx.data(|data| data.get_temp::<RememberedAnchor>(id))
-            .filter(|a| state.is_selected(&a.key) || a.remaining.as_ref() == Some(&state.selection))
-            .map(|a| a.key)
+/// Replay the events in order, including toggles and any select-all in
+/// the same pass. A select-all on its own preserves only a valid start.
+fn remember_selection(
+    ctx: &egui::Context,
+    id: Id,
+    state: &TableState,
+    keys: &[String],
+    events: &[TableEvent],
+) {
+    let mut next = TableState {
+        selection: state.selection.clone(),
+        ..Default::default()
+    };
+    for event in events {
+        next.apply(event, SelectionMode::Multi);
+    }
+    ctx.data_mut(|data| {
+        if let Some(key) = next.anchor {
+            let remembered = RememberedAnchor {
+                key,
+                expected: Some(next.selection),
+            };
+            data.insert_temp(id, remembered);
+        } else if let Some(mut prior) = data.get_temp::<RememberedAnchor>(id) {
+            let valid = prior.matches(&state.selection, keys);
+            prior.expected = valid.then_some(next.selection);
+            data.insert_temp(id, prior);
+        }
     });
+}
+
+/// Check the same selection for kept and rebuilt states. A different
+/// explicit anchor belongs to the app. A missing row falls back to focus
+/// in range_to.
+fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String]) -> TableState {
+    let anchor = match ctx.data(|data| data.get_temp::<RememberedAnchor>(id)) {
+        Some(prior) if state.anchor.as_ref().is_none_or(|key| key == &prior.key) => {
+            prior.matches(&state.selection, keys).then_some(prior.key)
+        }
+        _ => state.anchor.clone(),
+    };
     TableState {
         focus: state.focus,
         anchor,
