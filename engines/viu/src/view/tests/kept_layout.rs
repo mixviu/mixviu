@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+const LABEL: &str = r#"---
+scene: 1
+name: label
+citizen: test
+model: {"label":"Short"}
+---
+```mix
+root: {widget: row, children: [label, extra], gap: "design.space_sm"}
+label: {widget: text, text: "= $model.label"}
+extra: {widget: text, text: "Extra", hidden: true}
+```
+"#;
+
+fn draw(scene: &mut SceneUi, ctx: &egui::Context, width: f32, scale: f32) -> usize {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 240.),
+        )),
+        ..Default::default()
+    };
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
+    work::SCENE_LAYOUTS.set(0);
+    ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+    work::SCENE_LAYOUTS.take()
+}
+
+fn settle(source: &str) -> (SceneUi, egui::Context) {
+    let mut scene = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    for _ in 0..3 {
+        draw(&mut scene, &ctx, 400., 1.);
+    }
+    assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+    (scene, ctx)
+}
+
+#[test]
+fn replacement_binding_and_visibility_expire_the_previous_geometry() {
+    let (mut scene, ctx) = settle(LABEL);
+    let width = scene.layout.nodes["label"].width();
+    assert!(!scene.layout.nodes.contains_key("extra"));
+    let replace = |scene: &mut SceneUi, source: &str| {
+        scene.update(SceneMessage::Replace(content(source, None, false)));
+        assert_eq!(draw(scene, &ctx, 400., 1.), 1);
+        assert_eq!(draw(scene, &ctx, 400., 1.), 0);
+    };
+    // A different document, then only a binding, at the same revision.
+    let next = LABEL.replace("name: label", "name: next");
+    replace(&mut scene, &next);
+    replace(&mut scene, &next.replace("Short", "A much longer label"));
+    assert!(scene.layout.nodes["label"].width() > width);
+    Arc::make_mut(&mut scene.content).tree.nodes["extra"].ports["hidden"] = json!(false);
+    assert_eq!(draw(&mut scene, &ctx, 400., 1.), 1);
+    assert!(scene.layout.nodes.contains_key("extra"));
+}
+
+#[test]
+fn resolved_picture_can_disappear_and_return_without_a_new_revision() {
+    let (mut scene, ctx) = settle(
+        r#"---
+scene: 1
+name: panel
+citizen: test
+---
+```mix
+root: {widget: row, children: [launcher_text]}
+launcher_text: {widget: text, text: "Apps"}
+launcher_icon: {widget: image, src: "brand:cyclops", w: 28, h: 28}
+```
+"#,
+    );
+    let resolved = scene.images.clone();
+    assert!(scene.layout.nodes.contains_key("launcher_icon"));
+    for (images, present) in [(Default::default(), false), (resolved, true)] {
+        scene.set_images(images);
+        assert_eq!(draw(&mut scene, &ctx, 400., 1.), 1);
+        assert_eq!(scene.layout.nodes.contains_key("launcher_icon"), present);
+        assert_eq!(scene.layout.nodes.contains_key("launcher_text"), !present);
+        assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+    }
+}
+
+#[test]
+fn fit_and_paint_keep_separate_results_across_an_unchanged_refresh() {
+    let (mut scene, ctx) = settle(LABEL);
+    for expected in [1, 0, 0] {
+        assert!(scene.refresh(Some(scene.authored.clone()), None));
+        work::SCENE_LAYOUTS.set(0);
+        ctx.run_ui(Default::default(), |_| {
+            let fit = scene.fit_layout(&ctx, 320.);
+            assert!(fit.nodes["label"].is_positive());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(work::SCENE_LAYOUTS.take(), expected);
+        assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+    }
+}
+
+#[test]
+fn width_and_monitor_scale_expire_layout_independently() {
+    let (mut scene, ctx) = settle(LABEL);
+    for (width, scale) in [(680., 1.), (680., 1.5), (400., 1.5)] {
+        assert_eq!(draw(&mut scene, &ctx, width, scale), 1);
+        assert_eq!(draw(&mut scene, &ctx, width, scale), 0);
+    }
+}
+
+#[test]
+fn text_scale_density_and_font_installation_each_expire_layout() {
+    let (mut scene, ctx) = settle(LABEL);
+    for (scale, density, weight) in [
+        (1., 1., 400),
+        (1.5, 1., 400),
+        (1.5, 1.2, 400),
+        (1.5, 1.2, 700),
+    ] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        desktop.ui.density = density;
+        desktop.appearance.font_weight = Some(weight);
+        let look = crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap();
+        scene.apply_appearance(Arc::new(look));
+        assert!(draw(&mut scene, &ctx, 400., 1.) > 0);
+        // Fonts installed inside show bind on the next pass.
+        draw(&mut scene, &ctx, 400., 1.);
+        assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+    }
+    // A font replacement outside SceneUi changes neither look nor scale.
+    ctx.set_fonts(egui::FontDefinitions::default());
+    assert_eq!(draw(&mut scene, &ctx, 400., 1.), 1);
+    assert_eq!(draw(&mut scene, &ctx, 400., 1.), 0);
+}
+
+#[test]
+fn scrolling_moves_open_list_cells_without_solving_again() {
+    let mut scene = SceneUi::new(content(&volume_list_source(12, true), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    for _ in 0..3 {
+        edge_pass(&mut scene, &ctx, 600., vec![]).drop_without_applying_deltas();
+    }
+    let area = scene.layout.lists["v_outs"].rect;
+    let row = scene.layout.placed.iter().find(|p| p.cell).unwrap().clone();
+    work::SCENE_LAYOUTS.set(0);
+    edge_pass(&mut scene, &ctx, 600., wheel_at(area.center(), 32.)).drop_without_applying_deltas();
+    assert_eq!(work::SCENE_LAYOUTS.take(), 0);
+    let offset = scene.scrolled("v_outs");
+    assert!(offset > 0.);
+    let (rect, clip) = row.scrolled(&scene.layout, &scene.scroll, area);
+    assert_eq!(rect.top(), row.rect.top() - offset);
+    assert!(area.contains_rect(clip));
+}
