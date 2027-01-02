@@ -38,7 +38,7 @@ end
 $moved = 0
 $new_time = false
 $stopped = false
-$reordered = false
+$reordered = ""
 $draft_moved = false
 fn answer($name,$a)
   global $moved
@@ -146,7 +146,12 @@ fn answer($name,$a)
   if $name == "EmailSubmission/query" then
     check("query by email",deep_eq($a.filter.emailIds,["draft"]))
     if len($calls) == 1 then $stopped = false end
-    if $stopped then return if $reordered then {ids:["new"],total:1,queryState:"again"} else {ids:[],total:0,queryState:"after"} end end
+    if $stopped then
+      $removed = any($calls,fn($c) = $c[0] == "Email/set")
+      if $reordered == "down" then return {error:"serverFail"} end
+      if $reordered == "before" or ($reordered == "during" and $removed) then return {ids:["new"],total:1,queryState:"again"} end
+      return {ids:[],total:0,queryState:"after"}
+    end
     if $mode == "pending" or $mode == "final" then
       if $a.filter.undoStatus != $mode then return {ids:[],total:0,queryState:"z"} end
       if $mode == "pending" then return {ids:if $new_time and len($calls) > 2 then ["sub3"] else ["sub","sub2"] end,total:if $new_time and len($calls) > 2 then 1 else 2 end,queryState:"s" .. to_string(len($calls))} end
@@ -496,7 +501,7 @@ check("unsettled cannot stop",$R.confirming({unconfirmed:{g:{email:"draft"}}},$s
 $mode = "pending"
 $moved = 1
 $calls = []
-check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 7 and $calls[2][0] == "EmailSubmission/query")
+check("another mail's state in between: look again",$M.perform($box,$stop,{}).stopped and len($calls) == 8 and $calls[2][0] == "EmailSubmission/query")
 $moved = 1
 $calls = []
 $new_time = true
@@ -506,14 +511,17 @@ $moved = 0
 $draft_moved = true
 $calls = []
 check("a draft that a person changed stays, and the stop still counts",$M.perform($box,$stop,{}).stopped and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
-$reordered = true
-for $draft_moved_now in [true,false]
-  $draft_moved = $draft_moved_now
+for $case in ["before","during","during, draft changed","down"]
+  $reordered = split($case,",")[0]
+  $draft_moved = contains($case,"changed")
   $calls = []
   $result = $M.perform($box,$stop,{})
-  check("ordered again right after the stop: said, and left alone",$result.stopped and contains($result.held_again,"can still go out") and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
+  $says = if $case == "down" then "Nobody could check" else "can still go out" end
+  check("the draft of a new order stays: " .. $case,any($calls,fn($c) = $c[0] == "Email/set") == ($reordered == "during"))
+  check("ordered again after the stop: said, and left alone: " .. $case,$result.stopped and contains($result.held_again,$says) and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
 end
-$reordered = false
+$reordered = ""
+$draft_moved = false
 $moved = 3
 $calls = []
 $why = ""
@@ -524,7 +532,7 @@ for $mode_name in ["pending","canceled","final","never"]
   $calls = []
   $result = $M.perform($box,$stop,{})
   if $mode == "pending" then
-    check("stop active hold before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
+    check("stop active hold before removing draft",$result.stopped and $calls[4][0] == "Email/set" and $calls[4][1].ifInState == "fence" and deep_eq($calls[4][1].destroy,["draft"]))
   elif $mode == "canceled" then
     check("stop again, and leave the draft",$result.stopped and len($calls) == 5)
   elif $mode == "final" then

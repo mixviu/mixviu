@@ -939,6 +939,18 @@ end
 
 -- Only this call's own stop removes the draft: somebody else may have stopped the
 -- mail to work on it.
+-- Whether somebody ordered a mail again since it was stopped: a sentence, or nil.
+-- It never raises: the stop has happened, and a later try of the turn has to be
+-- warned before it stops the new order.
+fn ordered_again($box,$email)
+  try
+    return if len(submissions($box,$email,"pending").ids) > 0 then $R.HELD_AGAIN else nil end
+  catch $why
+    eprint("agentmail: after a stop: " .. $why)
+    return $R.HELD_UNKNOWN
+  end
+end
+
 fn stop_mail($box,$email,$ids,$state)
   $update = {}
   for $id in $ids $update[$id] = {undoStatus:"canceled"} end
@@ -946,24 +958,27 @@ fn stop_mail($box,$email,$ids,$state)
   for $id in $ids
     if not has_key($r.updated ?? {},$id) then return rejected("EmailSubmission/set",($r.notUpdated ?? {})[$id]) end
   end
-  -- The stop has happened. A draft that can't be removed now stays; that is no failed stop.
-  try
-    -- A person may have deleted the draft or filed it elsewhere.
-    $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
-    if not contains($draft.notFound ?? [],$email) then
-      $folders = email_row($draft,$email).mailboxIds
-      if len($folders) == 1 and $folders[$box.drafts] then
-        if type($draft.state) != "string" then raise("MAILD","Email/get: invalidResponse") end
-        discard_draft($box,$email,$draft.state)
+  -- The draft of a new order stays. That one still goes out.
+  $again = ordered_again($box,$email)
+  if $again == nil then
+    -- A draft that can't be removed now stays; that is no failed stop.
+    try
+      -- A person may have deleted the draft or filed it elsewhere.
+      $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
+      if not contains($draft.notFound ?? [],$email) then
+        $folders = email_row($draft,$email).mailboxIds
+        if len($folders) == 1 and $folders[$box.drafts] then
+          if type($draft.state) != "string" then raise("MAILD","Email/get: invalidResponse") end
+          discard_draft($box,$email,$draft.state)
+        end
       end
+    catch $why
+      eprint("agentmail: the draft of a stopped mail stays: " .. $why)
     end
-  catch $why
-    eprint("agentmail: the draft of a stopped mail stays: " .. $why)
+    -- An order placed while the draft went away goes out too: maild keeps its own copy.
+    $again = ordered_again($box,$email)
   end
-  -- Somebody may have ordered it again since. That one still goes out. It stays a stop
-  -- that happened, so that a later try of the turn is warned before it stops the new one.
-  if len(submissions($box,$email,"pending").ids) > 0 then return {stopped:true,held_again:$R.HELD_AGAIN} end
-  return {stopped:true}
+  return if $again == nil then {stopped:true} else {stopped:true,held_again:$again} end
 end
 
 fn settle_mail($box,$attempt,$now)

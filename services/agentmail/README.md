@@ -132,7 +132,8 @@ Only qualifying items carry `person: true`.
   when the mail goes out. The order uses a slot on the day it is placed.
 - `do {act: "mail.stop", key}` cancels a held mail and removes the draft,
   if it is still only in Drafts. `held_again` in the answer means that somebody
-  ordered the mail again meanwhile: that order still stands.
+  ordered the mail again meanwhile, or that agentmail couldn't check it. Such an
+  order still stands.
   Wait for confirmation of the order first. If nobody confirms a stop, an
   `event.change` or an `event.remove`, the tool doesn't repeat it: the agent looks first, since a
   person may have set a new time or edited the event. If one did so during the
