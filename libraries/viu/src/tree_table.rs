@@ -296,6 +296,9 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 }
 
 #[cfg(test)]
+mod two_line_tests;
+
+#[cfg(test)]
 mod focus_ring_tests {
     use super::*;
 
@@ -381,6 +384,59 @@ mod focus_ring_tests {
             draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn gold_inline_fields_use_the_cell_byte_limit() {
+        let mut value = json!({
+            "key":"messages","columns":[{"id":"title","label":"Title"}],
+            "rows":[{"key":"now","divider":"Now"},{"key":"more","action":"ahead","label":"More"}]
+        });
+        let props = json!({"style":"gold"});
+        for (row, field) in [(0, "divider"), (1, "action"), (1, "label")] {
+            value["rows"][row][field] = json!("é".repeat(2048));
+            validate_style(&value, &props).unwrap();
+            value["rows"][row][field] = json!("é".repeat(2049));
+            assert!(validate_style(&value, &props).is_err(), "{field}");
+            value["rows"][row][field] = json!("short");
+        }
+    }
+
+    #[test]
+    fn gold_inline_labels_elide_in_a_narrow_table() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
+        widget.properties = json!({"style":"gold","pager":false});
+        let divider = "Upcoming events and held email".repeat(8);
+        let action = "Load more upcoming events and held email".repeat(8);
+        let value = json!({
+            "key":"messages",
+            "columns":[{"id":"title","label":"Title","width":120}],
+            "rows":[{"key":"now","divider":divider},{"key":"more","action":"ahead","label":action}]
+        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(160., 160.))),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
+        );
+        out.textures_delta.clear();
+        for label in [&divider, &action] {
+            let painted = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.as_str() == label.as_str() => {
+                    Some(text)
+                }
+                _ => None,
+            });
+            assert!(
+                painted.is_some_and(|text| text.galley.elided),
+                "inline label was not drawn elided: {label}"
+            );
+        }
     }
 
     #[test]
@@ -475,22 +531,6 @@ mod focus_ring_tests {
                         && shape.clip_rect.expand(0.5).contains_rect(text.visual_bounding_rect())
                 )), "missing full {label} header with {rows}: {labels:?}");
             }
-        }
-    }
-
-    #[test]
-    fn gold_inline_fields_use_the_cell_byte_limit() {
-        let mut value = json!({
-            "key":"messages","columns":[{"id":"title","label":"Title"}],
-            "rows":[{"key":"now","divider":"Now"},{"key":"more","action":"ahead","label":"More"}]
-        });
-        let props = json!({"style":"gold"});
-        for (row, field) in [(0, "divider"), (1, "action"), (1, "label")] {
-            value["rows"][row][field] = json!("é".repeat(2048));
-            validate_style(&value, &props).unwrap();
-            value["rows"][row][field] = json!("é".repeat(2049));
-            assert!(validate_style(&value, &props).is_err(), "{field}");
-            value["rows"][row][field] = json!("short");
         }
     }
 
@@ -784,43 +824,6 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                 widths,
                 [Some(180.), Some(143.), Some(201.), Some(157.)],
                 "{text_scale}×"
-            );
-        }
-    }
-
-    #[test]
-    fn gold_inline_labels_elide_in_a_narrow_table() {
-        let ctx = egui::Context::default();
-        crate::appearance::install(&ctx);
-        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
-        widget.properties = json!({"style":"gold","pager":false});
-        let divider = "Upcoming events and held email".repeat(8);
-        let action = "Load more upcoming events and held email".repeat(8);
-        let value = json!({
-            "key":"messages",
-            "columns":[{"id":"title","label":"Title","width":120}],
-            "rows":[{"key":"now","divider":divider},{"key":"more","action":"ahead","label":action}]
-        });
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(160., 160.))),
-                ..Default::default()
-            },
-            |ui| {
-                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
-            },
-        );
-        out.textures_delta.clear();
-        for label in [&divider, &action] {
-            let painted = out.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text.as_str() == label.as_str() => {
-                    Some(text)
-                }
-                _ => None,
-            });
-            assert!(
-                painted.is_some_and(|text| text.galley.elided),
-                "inline label was not drawn elided: {label}"
             );
         }
     }
@@ -1598,7 +1601,34 @@ pub fn validate(value: &Value) -> Result<(), String> {
 }
 
 pub fn validate_style(value: &Value, properties: &Value) -> Result<(), String> {
-    validate_table(value, properties["style"] == "gold")
+    let gold = properties["style"] == "gold";
+    validate_table(value, gold)?;
+    if !properties["two_line"].is_null()
+        && (!gold || two_line(properties, value["columns"].as_array().unwrap()).is_none())
+    {
+        return Err("two_line needs three distinct gold column ids [left, right, below]".into());
+    }
+    Ok(())
+}
+
+fn two_line(properties: &Value, columns: &[Value]) -> Option<toolkit::datatable::TwoLine> {
+    let [left, right, below] = properties["two_line"].as_array()?.as_slice() else {
+        return None;
+    };
+    if columns.len() != 3 || left == right || left == below || right == below {
+        return None;
+    }
+    let key = |id: &Value| {
+        columns
+            .iter()
+            .position(|c| c["id"] == *id)
+            .map(|i| COLUMN_KEYS[i])
+    };
+    Some(toolkit::datatable::TwoLine {
+        left: key(left)?,
+        right: key(right)?,
+        below: key(below)?,
+    })
 }
 
 fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
@@ -2724,6 +2754,10 @@ pub(crate) fn gold_rows(
     let text_scale = toolkit::ui_scale::of(ui.ctx()).text_scale as f32;
     let visible = |column: &Value| !state.hidden.iter().any(|key| key == text(column, "id"));
     let visible_count = authored.iter().filter(|column| visible(column)).count();
+    let layout = two_line(&widget.properties, authored);
+    // A stacked table only lays out visible cells. No column samples or
+    // headings are needed until the three columns return.
+    let stacked = layout.is_some() && visible_count == 3 && toolkit::datatable::TwoLine::narrow(ui);
     let preferred = authored
         .iter()
         .enumerate()
@@ -2736,22 +2770,24 @@ pub(crate) fn gold_rows(
             let saved = (flexible || has_samples)
                 .then(|| state.widths.get(text(column, "id")).copied())
                 .flatten();
-            let measured =
-                if saved.is_none() && (has_samples || fraction && column["align"] == "right") {
-                    gold_sample_width(
-                        ui,
-                        &widget.id,
-                        column,
-                        table_rows(value),
-                        index,
-                        state.density,
-                    )
-                } else {
-                    0.0
-                };
+            let measured = if !stacked
+                && saved.is_none()
+                && (has_samples || fraction && column["align"] == "right")
+            {
+                gold_sample_width(
+                    ui,
+                    &widget.id,
+                    column,
+                    table_rows(value),
+                    index,
+                    state.density,
+                )
+            } else {
+                0.0
+            };
             let sampled = (has_samples && saved.is_none()).then_some(measured);
             let minimum = saved.map_or(minimum, |width| minimum.min(width));
-            let header = if (flexible || sampled.is_some()) && saved.is_none() {
+            let header = if !stacked && (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
@@ -2906,6 +2942,9 @@ pub(crate) fn gold_rows(
             .pager(widget.properties["pager"]!=false).empty_text(value["empty"].as_str().unwrap_or("No items"));
         table = table.viewport(text(value, "key"), value["start_key"].as_str(), value["near_end"] == true)
             .scroll_anchor(value["anchor_key"].as_str());
+        if let Some(layout) = layout {
+            table = table.two_line(layout);
+        }
         if let Some(text) = value["after_divider"].as_str() {
             table = table.empty_tail(text);
         }

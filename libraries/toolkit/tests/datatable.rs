@@ -955,6 +955,69 @@ fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
 }
 
 #[test]
+fn narrow_pages_and_ranges_cross_now_without_selecting_it() {
+    struct Messages;
+    impl Rows for Messages {
+        fn len(&self) -> usize {
+            1000
+        }
+        fn key(&self, row: usize) -> String {
+            row.to_string()
+        }
+        fn form(&self, row: usize) -> RowForm<'_> {
+            if row == 1 {
+                RowForm::Divider("Now")
+            } else {
+                RowForm::Item
+            }
+        }
+        fn cell(&self, row: usize, column: &str) -> Cell {
+            Cell::new(format!("{column} {row}"))
+        }
+    }
+    let mut h = Harness::builder()
+        .with_size(vec2(320., 220.))
+        .build_ui_state(
+            |ui, state: &mut TableState| {
+                let columns = columns();
+                ui.set_height(200.);
+                let events = DataTable::new("mixed", &columns, state)
+                    .two_line(toolkit::datatable::TwoLine {
+                        left: "from",
+                        right: "date",
+                        below: "subject",
+                    })
+                    .pager(false)
+                    .selection(SelectionMode::Multi)
+                    .show(ui, &Messages);
+                for event in events {
+                    state.apply(&event, SelectionMode::Multi);
+                }
+            },
+            TableState::default(),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h.get_by_label_contains("subject 0").click();
+    h.run();
+    h.key_press(Key::PageDown);
+    h.run();
+    // Three double rows plus Now fit, a fourth double row does not.
+    assert_eq!(h.state().focus, Some(4));
+    h.key_press(Key::PageUp);
+    h.run();
+    assert_eq!(h.state().focus, Some(0));
+    h.get_by_label_contains("subject 2")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+    assert_eq!(h.state().selection, ["0", "2"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    assert_eq!(h.state().selection.len(), 999);
+    assert!(!h.state().is_selected("1"));
+}
+
+#[test]
 fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
     for kept in [true, false] {
         let mut h = range_table(kept, Some(2));
