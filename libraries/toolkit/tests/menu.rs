@@ -275,6 +275,31 @@ fn foreign_hover_and_click_can_expand_but_cannot_choose_the_first_child() {
 }
 
 #[test]
+fn seat_choice_stays_with_its_level_after_left() {
+    for chose_parent in [true, false] {
+        let mut h = window();
+        open_file(&mut h);
+        if chose_parent {
+            for _ in 0..4 {
+                press(&mut h, Key::ArrowDown);
+            }
+            assert_eq!(path(&h), labels("File", &[Some("Open Recent")]));
+        }
+        other_seat(&h.ctx, true);
+        h.get_by_label("Open Recent").click();
+        h.run();
+        other_seat(&h.ctx, false);
+        assert_eq!(current(&h).unwrap().depth, 1);
+        if !chose_parent {
+            press(&mut h, Key::Home);
+        }
+        press(&mut h, Key::ArrowLeft);
+        press(&mut h, Key::Enter);
+        assert_eq!(current(&h).unwrap().depth, usize::from(chose_parent));
+    }
+}
+
+#[test]
 fn a_single_seat_window_keeps_hover_and_return() {
     let mut h = window();
     h.ctx

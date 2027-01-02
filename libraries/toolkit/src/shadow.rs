@@ -441,6 +441,10 @@ impl Drop for NativeShadow {
 }
 
 #[cfg(test)]
+#[path = "shadow/seat_tests.rs"]
+mod seat_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
