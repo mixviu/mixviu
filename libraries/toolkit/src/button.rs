@@ -1264,10 +1264,12 @@ mod tests {
     #[test]
     fn a_link_holds_its_whole_text_at_every_text_scale() {
         for text_scale in [1.0, 1.5, 3.0] {
-            let ctx = styled(design::DesignContext {
+            let ctx = egui::Context::default();
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
                 text_scale,
                 ..Default::default()
             });
+            crate::install(&ctx, &theme);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let control = Chrome::of(ui.ctx()).style.control as f32;
                 for (pane, least) in [(false, ui.spacing().interact_size.y), (true, control)] {
