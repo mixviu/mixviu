@@ -341,7 +341,7 @@ fn wire_pump()
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
-      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
+      if contains(["message-send","event-save"],$job.purpose) then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},false) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
       if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
@@ -387,7 +387,7 @@ fn wire_pump()
       if $job.command=="email.account.connect" then wire_retry_later($job.account) end
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
-      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"Couldn’t start sending."}}) end
+      if contains(["message-send","event-save"],$job.purpose) then message_sent($job.args,{rc:10,body:{message:"Couldn’t start the job."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},true) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
       if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
@@ -523,7 +523,11 @@ fn wire_apply_completed($d)
     chat_owner_answer($job.args.request,if wire_current($job) and $d.rc==0 then $answer else nil end)
     return
   end
-  if $job.purpose=="message-send" then message_sent($job.args,$answer) end
+  if contains(["message-send","event-save"],$job.purpose) then
+    if $job.purpose=="event-save" and not wire_current($job) then
+      message_sent($job.args,wire_refuse("STALE","The account changed. Try again."))
+    else message_sent($job.args,$answer) end
+  end
   if $job.command=="email.send" and $answer.rc==0 and $wire_chat_owner then contacts_written($job.account,$job.args) end
   if $job.purpose=="contacts-cache" then contacts_received($job,$answer,wire_current($job));return end
   if $job.purpose=="chat-contact" then chat_contacts_saved($job,$answer);return end

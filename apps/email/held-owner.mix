@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active wire_start wire_refuse item_summary item_open_key wire_refresh_list status
--- lint: globals wire_sessions wire_data wire_generations chat_state
+-- lint: globals mode wire_sessions wire_data wire_generations chat_state
 $held_key=require("item-key.mix")
 $held_schedule=require("schedule.mix")
 $held_field=require("when-field.mix")
@@ -90,11 +90,11 @@ fn held_model($m)
   $m.held_edit.send=$held_view.control("held-timed-send","button",$caption,"",
     {style:"secondary",text:$caption,context:$context,enabled:not $edit.busy and $line?.at!=nil and $line.error==nil})
   $note=($wire_data[$active] ?? {}).waiting ?? {}
-  $visible=$note.key!=nil and $note.summary.at>time()*1000 and not $m.chat.form and $note.key!=item_open_key()
+  $visible=$note.key!=nil and ($note.summary.kind=="event" or $note.summary.at>time()*1000) and not $m.chat.form and $note.key!=item_open_key()
   $m.waiting={visible:$visible,
     text:$held_view.control("waiting-text","label","",$note.label ?? "",{wrap:true}),
     show:$held_view.control("waiting-show","button","Show","",{style:"secondary",text:"Show",context:$note.context ?? "closed"})}
-  if $m.chat.form and $chat_state.form.way=="email" and $chat_state.form.when?.accepted!=nil then
+  if $m.chat.form and $chat_state.form.way!="chat" and $chat_state.form.when?.accepted!=nil then
     $m.native_focus={id:"chat-start",serial:$chat_state.form.when.accepted}
   elif $line?.accepted!=nil then $m.native_focus={id:"held-timed-send",serial:$line.accepted} end
   return $m
@@ -111,14 +111,42 @@ fn held_sent($job,$body)
   $summary={kind:"mail",id:$item.id,title:$job.args.subject ?? "",preview:substr($job.args.body ?? "",0,500),
     at:$at*1000,list_now:$now*1000,held:{id:$body.submission,sendAt:$at*1000}}
   $label="Waits until "..$held_when.send_label($at,$now,$held_clock.settings()).label
-  $wire_data[$account].waiting={context:uuid(),key:$body.key,label:$label,summary:$summary}
+  waiting_note($account,$body.key,$label,$summary)
+end
+fn waiting_note($account,$key,$label,$summary)
+  global $wire_data,$status
+  $wire_data[$account].waiting={context:uuid(),key:$key,label:$label,summary:$summary}
   if $account==$active then
     $status=$label
     wire_refresh_list($account)
   end
 end
+fn event_saved($job,$body)
+  global $mode
+  $args=$job.args
+  $now=floor(time())
+  $opts=$held_clock.settings()
+  $patch=require("event-item.mix").patch($args,true)
+  $row=$body.recovered
+  $item=$row?.item ?? $patch
+  $date=$item.start.date
+  if $date!=nil then
+    $wall=date_parse($date.."T00:00:00Z")
+    $at=$held_when.resolve($wall).at
+    $label=$held_when.day_label($wall,$held_when.wall($now)).." · all day"
+  else
+    $at=date_parse($row?.start ?? $args.start)
+    $label=$held_when.send_label($at,$now,$opts).label
+  end
+  $key=$held_key.make($job.account,"event",$body.id)
+  $summary=merge($item,{id:$body.id,key:$key,calendarId:$args.calendar,at:$at*1000,list_now:$now*1000,
+    description:$item.text})
+  if $job.account==$active and $mode=="group" and $chat_state.form==nil then $mode="mail" end
+  waiting_note($job.account,$key,"Saved: "..$label,$summary)
+end
 fn held_finished($job,$answer)
   global $status,$held_edit
+  if $job.purpose=="event-save" and $answer.rc==0 then event_saved($job,$answer.body);return end
   if $job.command=="email.send" and $answer.rc==0 and $answer.body.held==true then
     held_sent($job,$answer.body)
     return
@@ -126,7 +154,7 @@ fn held_finished($job,$answer)
   if $answer.rc==0 and contains(["held.stop","held.change-time"],$job.command) then
     global $wire_data
     $note=($wire_data[$job.account] ?? {}).waiting
-    if $note!=nil and $job.args?.submission==$note.summary.held.id then $wire_data[$job.account].waiting=nil end
+    if $note!=nil and $job.args?.submission==$note.summary.held?.id then $wire_data[$job.account].waiting=nil end
   end
   if ($held_edit!=nil and $job.args?.submission==$held_edit.submission and
       $job.account==$held_key.read($held_edit.key).account) then

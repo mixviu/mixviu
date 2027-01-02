@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+include "action-owner.mix"
+$wire_running={a:true,b:true,c:true,d:true}
+fn edit_event($id,$value,$action="set")
+  $control=email_scene_model().chat[$id]
+  $r=chat_owner_intent({id:$control.id,context:$control.properties.context,action:$action,value:$value})
+  check($r.rc==0,json_encode($r))
+end
+fn edit_time($action,$value={})
+  $control=email_scene_model().chat.when.field
+  $r=chat_owner_intent({id:$control.id,context:$control.properties.context,action:$action,value:$value})
+  check($r.rc==0,json_encode($r))
+end
+connect_mail_fixture()
+$entries[0].user="me@example.org"
+check(message_new({way:"event"}).body.error_code=="DISABLED","no calendar")
+$wire_data.a.calendar="cal"
+$wire_data.a.calendars=[{id:"cal",name:"Calendar"}]
+check(apply_email("calendar.new_event","menu").rc==0,"New Event")
+verify_scene("event form")
+$m=email_scene_model().chat
+check($m.has_way and deep_eq($m.way.properties.choices,["email","event"]),"ways without chat")
+check($m.address.label=="With" and $m.new_topic.label=="Title" and not $m.show_new_email and not $m.has_clock,"event fields")
+check($m.when.visible and $m.when.field.initial.fields[0].hint=="fri 14:30 1h @ place","When")
+check($m.start.label=="Save" and not $m.start.properties.enabled,"empty")
+edit_time("completion_move",{delta:1})
+edit_time("complete",{index:1})
+$m=email_scene_model()
+check($m.native_focus.id=="chat-start" and not $m.chat.start.properties.enabled and len($wire_waiting)==0,"Enter never saves")
+check($m.chat.new_note.initial=="Give it a title.","missing title")
+edit_event("new_topic","Plan")
+check(email_scene_model().chat.start.properties.enabled,"for myself")
+edit_time("completion_close")
+check(email_scene_model().chat.when.visible and not email_scene_model().chat.start.properties.enabled,"Escape")
+check(chat_owner_command("email.message.new",{way:"event",when:"yesterday 14:30 45m @ Room"}).rc==0,"typed When")
+edit_event("new_text","Notes")
+edit_event("address","a@example.org")
+edit_event("way","email")
+check($chat_state.form.when.error!=nil and not email_scene_model().chat.start.properties.enabled,"mail rules")
+edit_event("way","event")
+check($chat_state.form.when.place=="Room" and $chat_state.form.when.duration==2700,"event rules")
+check(email_scene_model().chat.start.label=="Save, nobody is told","caption")
+edit_event("start",nil,"activate")
+$job=$wire_pending[$wire_waiting[-1]]
+check($job.command=="email.event.create" and $job.args.title=="Plan" and $job.args.description=="Notes","save event")
+check(deep_eq($job.args.with,["a@example.org"]) and $job.args.location=="Room","people and place")
+message_sent($job.args,wire_refuse("SERVER","Lost reply"))
+chat_owner_close()
+message_restore("a")
+edit_event("start",nil,"activate")
+$retry=$wire_pending[$wire_waiting[-1]]
+check($retry.args._event_retry and $retry.args._event_uid==$job.args._event_uid,"retain UID")
+$answer={rc:0,body:{id:"saved"}}
+message_sent($retry.args,$answer)
+held_finished($retry,$answer)
+$note=email_scene_model().waiting
+check($chat_state.form==nil and $note.visible and starts_with($note.text.initial,"Saved: "),"saved")
+check(held_input({id:"waiting-show",context:$note.show.properties.context}).rc==0 and item_reader()=="event","Show past event")
+check($wire_data.a.open_item.description=="Notes" and not email_scene_model().waiting.visible,"read saved event")

@@ -11,6 +11,7 @@
 -- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals mail_selection mail_focus mail_everything selection_cancel composer_message status pane
 -- lint: globals composers held_edit chrome chat_owner_visible chat_owner_view
+-- lint: globals event_submit message_way message_calendar
 $message_drafts={}
 $message_when=require("when-field.mix")
 $message_clock=require("one-list-clock.mix")
@@ -45,10 +46,17 @@ fn message_time($a)
   global $chat_state
   $f=$chat_state.form
   $opts=message_options($active)
-  if $f?.key==nil or $f.way!="email" or $f.busy or ($opts.limit==nil and $f.when==nil) then
+  if $f?.key==nil or $f.busy then return wire_refuse("DISABLED","Open a message first.") end
+  if $f.way=="event" then
+    if $a.action=="toggle" then return wire_refuse("DISABLED","Events always have a time.") end
+    $chat_state.form.note=""
+  elif $f.way!="email" or ($opts.limit==nil and $f.when==nil) then
     return wire_refuse("DISABLED","Send later is unavailable.")
   end
   $chat_state.form.when=$message_when.change($f.when,$a,floor(time()),$opts)
+  if $f.way=="event" and $chat_state.form.when==nil then
+    $chat_state.form.when=$message_when.line("",floor(time()),$opts,nil,"event")
+  end
   $chat_state.form.chosen=true
   $chat_state.form.focus=nil
   return {rc:0,body:{}}
@@ -124,7 +132,9 @@ fn message_new($args,$defer=false)
   $to=$args.to ?? ($wire_data[$active] ?? {}).person_to ?? ($wire_data[$active] ?? {}).person ?? ""
   if type($to)=="list" and all($to,fn($item)=type($item)=="string") then $to=join($to,", ") end
   $way=$args.way
-  if $way!=nil and not contains(["chat","email"],$way) then return wire_refuse("INVALID_ARGUMENT","Choose chat or email.") end
+  if $way!=nil and not contains(["chat","email","event"],$way) then return wire_refuse("INVALID_ARGUMENT","Choose chat, email or event.") end
+  if $way=="event" and message_calendar($active)==nil then return wire_refuse("DISABLED","Choose an account with a calendar.") end
+  if type($args.when ?? "")!="string" then return wire_refuse("INVALID_ARGUMENT","When must be text.") end
   if type($to)!="string" or byte_length($to)>4096 or type($args.subject ?? "")!="string" or byte_length($args.subject ?? "")>4096 or type($args.text ?? "")!="string" or byte_length($args.text ?? "")>65536 then
     return wire_refuse("INVALID_ARGUMENT","Check the addresses, subject and text.")
   end
@@ -147,12 +157,12 @@ fn message_new($args,$defer=false)
     message_restore($active,$defer)
   end
   if $reuse then
-    if $way!=nil then message_way($way) end
+    if $way!=nil or $args.when!=nil then message_way($way ?? $chat_state.form.way,$args.when) end
     if not $defer and ($chat_state.form ?? {}).deferred then message_check() end
     return {rc:0,body:{accepted:true}}
   end
   if $draft then
-    if $way!=nil then message_way($way) end
+    if $way!=nil or $args.when!=nil then message_way($way ?? $chat_state.form.way,$args.when) end
     return {rc:0,body:{accepted:true}}
   end
   chat_owner_update({kind:"new",account:$active,to:$to,topic:$args.subject ?? ""})
@@ -160,16 +170,11 @@ fn message_new($args,$defer=false)
   $support=$owned_chat_view.availability($wire_sessions[$active])
   $chat_state.form=merge($chat_state.form,{key:$key,focus:if $to=="" then "chat-address" else "chat-new-text" end,way:if $support.send then $way ?? "email" else "email" end,
     complete:contacts_can_suggest(),chosen:$way!=nil,text:$args.text ?? "",chat:$support.send,attempt:{},busy:false})
+  if $way=="event" or $args.when!=nil then message_way($way ?? "email",$args.when) end
   if $group!=nil then return group_choose($group.key) end
   if $defer then $chat_state.form.deferred=true
   else message_check() end
   return {rc:0,body:{accepted:true}}
-end
-fn message_way($way)
-  global $chat_state
-  if $way=="chat" and not $chat_state.form.chat then return end
-  $chat_state.form.way=$way
-  $chat_state.form.chosen=true
 end
 fn message_route($reply)
   global $chat_state
@@ -204,7 +209,7 @@ fn message_check($typed=false)
   else
     try $emails=map($message_addresses.decode($f.to),fn($a)=$a.email) catch $invalid $emails=[] end
   end
-  if $f.chat and len($emails)>0 then
+  if $f.way!="event" and $f.chat and len($emails)>0 then
     $f.choice=$owned_groups.recipients($emails,$chat_state.groups==true,false,$chat_state.address)
     if $f.choice.note!=nil then
       $f.note=$f.choice.note
@@ -222,6 +227,7 @@ fn message_check($typed=false)
   end
   if $f.group==nil and $f.chat and len($emails)==0 and trim($f.to)!="" then $f.note="Enter a complete address." end
   if $f.way=="chat" and not $f.chat then $f.note="Chat is unavailable. Choose Email." end
+  if $f.way=="event" then $f.note="" end
   $chat_state.form=$f
   $tag={kind:"message-check",instance:$f.instance,to:$f.to}
   if $typed then
@@ -264,7 +270,11 @@ fn message_sent($args,$answer)
   if $f==nil or $f.receipt!=$args.receipt then return end
   if $answer.rc==0 then
     $f=nil
-    if $answer.body.held!=true then $status="Email sent." end
+    if $args._event_uid==nil and $answer.body.held!=true then $status="Email sent." end
+  elif $args._event_uid!=nil then
+    $f.busy=false
+    $f.note=$answer.body.message
+    $f.event_retry=not contains(["INVALID_ARGUMENT","REFUSED"],$answer.body.error_code)
   else
     $f.busy=false
     $f.note=$answer.body.message
@@ -288,6 +298,7 @@ fn message_intent($a)
   if $f.busy then return wire_refuse("BUSY","Sending…") end
   if $a.kind=="when" then return message_time($a.input) end
   if $a.kind=="new_input" then
+    if $f.way=="event" then $chat_state.form.note="" end
     $chat_state.form.topic=$a.topic ?? $f.topic
     $chat_state.form.text=$a.text ?? $f.text
     if ($a.text ?? "")!="" then $chat_state.form.chosen=true end
@@ -313,6 +324,7 @@ fn message_intent($a)
     end
   elif $a.kind=="new_submit" or $a.kind=="write_email" then
     $full=$a.kind=="write_email"
+    if $full and $f.way=="event" then return wire_refuse("DISABLED","Choose Email for the full editor.") end
     if $f.group!=nil then
       $checked=group_display_form($f)
       if not $full and $f.way=="chat" and not $checked.group_ready then return wire_refuse("DISABLED",$f.note) end
@@ -324,6 +336,7 @@ fn message_intent($a)
 end
 fn message_submit($f,$full)
   global $chat_state
+  if $f.way=="event" then return event_submit($f) end
   if not $full and $f.way=="chat" then
     if $f.route==nil or not $owned_chat_view.availability($wire_sessions[$active]).send then return wire_refuse("DISABLED","Check the chat address.") end
     if $f.group!=nil and not deep_eq($f.choice.emails,$f.group_targets) then return wire_refuse("STALE","The group changed. Check its contacts.") end

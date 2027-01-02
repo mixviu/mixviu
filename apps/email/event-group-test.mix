@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "contact-group-fixture.mix"
+$wire_data.one.calendar=$book
+$wire_data.one.calendars=[{id:$book}]
+new_group_message("event")
+equal(group_button().properties.enabled,false)
+equal(message_time({action:"edit",value:{when:"fri 12"}}).rc,0)
+equal(group_button().properties.enabled,true)
+equal(group_press(group_button()).rc,0)
+equal(len(group_jobs("event-save")),0)
+group_check_done()
+$job=last_job()
+equal($job.command,"email.event.create")
+equal($job.args.with,map(slice($cards,0,2),fn($card)=$card.emails.a.address))
+equal(len(group_jobs("message-send")),0)
+equal(len(group_jobs("chat-pane")),0)
+finish_job($job,{id:"lunch"})
+equal($chat_state.form,nil)
+equal($wire_data.one.waiting.summary.kind,"event")

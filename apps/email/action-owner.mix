@@ -58,7 +58,7 @@ fn apply_email($id,$origin,$args={})
     $chrome.search=true;$chrome.search_serial=($chrome.search_serial ?? 0)+1
   elif $id=="mail.compose" or $id=="compose.new" then
     if not $fixture then $opened=composer_open({});publish_email();return $opened else $view="Compose" end
-  elif $id=="calendar.new_event" then $out=form_open("event");publish_email();return $out
+  elif $id=="calendar.new_event" then return message_new({way:"event"})
   elif $id=="contacts.use_home" then return contacts_home_set({account:$active})
   elif $id=="contacts.new_group" then return group_dialog_open("create")
   elif $id=="contacts.new_contact" then $out=form_open("contact");publish_email();return $out

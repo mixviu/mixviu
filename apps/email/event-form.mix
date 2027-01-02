@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals wire_data chat_state active message_when message_options wire_start wire_refuse
+-- lint: globals message_sent message_check
+$event_item=require("event-item.mix")
+
+fn message_calendar($account)
+  $d=$wire_data[$account] ?? {}
+  return $d.calendar ?? ($d.calendars ?? [])[0]?.id
+end
+fn message_way($way,$text=nil)
+  global $chat_state
+  $f=$chat_state.form
+  if $way=="chat" and not $f.chat then return end
+  if $way=="event" and message_calendar($f.account)==nil then return end
+  $mode=if $way=="event" then "event" else "send" end
+  $line=$f.when
+  if $text!=nil or ($way=="event" and $line==nil) or ($way!="chat" and $line!=nil and $line.mode!=$mode) then
+    $base=if $text==nil and $line!=nil then $line.base else floor(time()) end
+    $text=$text ?? $line?.text ?? ""
+    $f.when=$message_when.line($text,$base,message_options($f.account),nil,$mode)
+    if $way=="email" and $text=="" then $f.when=nil end
+  end
+  $prior=$f.way
+  $f.way=$way
+  $f.chosen=true
+  if $way=="event" then
+    $f.event_uid=$f.event_uid ?? uuid()
+    $f.calendar=$f.calendar ?? message_calendar($f.account)
+    $f.ticket=nil;$f.checking=false;$f.deferred=false
+    if $prior!="event" then
+      $f.note=if len($f.files ?? [])>0 then "Files are left out of an event." else "" end
+    end
+  end
+  $chat_state.form=$f
+  if $prior=="event" and $way!="event" then message_check() end
+end
+fn event_refuse($text)
+  global $chat_state
+  $chat_state.form.note=$text
+  return {rc:10,body:{error_code:"INVALID_ARGUMENT",message:$text,hint:$event_item.hint($text)}}
+end
+fn event_submit($f)
+  global $chat_state
+  if message_calendar($f.account)==nil then return wire_refuse("DISABLED","Choose an account with a calendar.") end
+  if trim($f.topic)=="" then return event_refuse("Give it a title.") end
+  if $f.when?.at==nil then return event_refuse($f.when?.error ?? "Give it a time.") end
+  try
+    $people=$event_item.people({with:$f.group_targets ?? $f.to})
+  catch $invalid
+    return event_refuse($invalid)
+  end
+  $args=merge($event_item.arguments($f.when),{account:$f.account,calendar:$f.calendar,
+    title:$f.topic,description:$f.text,with:$people,message_key:$f.key,receipt:uuid(),
+    _event_uid:$f.event_uid,_event_retry:$f.event_retry==true})
+  $chat_state.form=merge($chat_state.form,{busy:true,note:"Saving…",receipt:$args.receipt})
+  $out=wire_start("email.event.create",$args,nil,"event-save")
+  if $out.rc!=0 then message_sent($args,$out) end
+  return $out
+end

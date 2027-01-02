@@ -46,6 +46,7 @@ fn item_open_route($key,$route,$args,$focus)
 end
 fn item_summary($account,$key)
   $data=$wire_data[$account] ?? {}
+  if $key!=nil and $data.waiting?.key==$key and $data.waiting.summary.kind=="event" then return $data.waiting.summary end
   return ($owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key) ??
     (if $data.open_key==$key then $data.open_item elif $data.waiting?.key==$key then $data.waiting.summary else nil end))
 end
@@ -53,7 +54,7 @@ fn item_is_held($account,$key)
   $data=$wire_data[$account] ?? {}
   $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
   if $known!=nil then return $known end
-  if $data.waiting?.key==$key and $key!=nil and $data.waiting.summary.at>time()*1000 then return true end
+  if $data.waiting?.key==$key and $key!=nil and $data.waiting.summary.held!=nil and $data.waiting.summary.at>time()*1000 then return true end
   return $data.open_key==$key and ($data.open_item ?? {}).held!=nil
 end
 fn item_reader()
