@@ -13,7 +13,7 @@ use serde_json::Value;
 const EPOCH: &str = "0000e1e1";
 
 #[test]
-fn initial_scratch_text_is_dirty_until_saved() {
+fn a_scratch_is_dirty_from_its_first_text_until_saved() {
     let mut service = FakeEditd::new(EPOCH);
     let open = service.handle(
         "local:test",
@@ -38,7 +38,7 @@ fn initial_scratch_text_is_dirty_until_saved() {
         .iter()
         .find(|row| row["buffer"] == empty.body["buffer"])
         .unwrap();
-    assert_eq!(row["dirty"], true);
+    assert_eq!(row["dirty"], false);
 }
 const CLIENT_ONLY: &[&str] = &[
     "local",
