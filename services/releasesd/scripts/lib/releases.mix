@@ -111,7 +111,9 @@ fn mozilla_prefix($app, $top)
   mkdir($top .. "/share/applications", {parents: true})
   mkdir($top .. "/share/icons/hicolor/128x128/apps", {parents: true})
   copy($top .. "/" .. $icon, $top .. "/share/icons/hicolor/128x128/apps/" .. $p .. ".png")
-  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nStartupNotify=true\nCategories=Network;\n")
+  -- Only what each is for: a wider list would offer it for pictures and text.
+  $mime = if $p == "firefox" then "text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;" else "message/rfc822;x-scheme-handler/mailto;x-scheme-handler/mid;" end
+  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nStartupNotify=true\nCategories=Network;\nMimeType=" .. $mime .. "\n")
 end
 
 fn _env_or($name, $default)

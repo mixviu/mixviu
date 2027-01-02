@@ -51,6 +51,19 @@ try
     check(contains(split($desktop, "\n"), "StartupNotify=true"), "desktop entry asks for the activation token " .. $v)
   end
   check(read_link($ctx.opt_dir .. "/firefox/current") == "162.0", "N-1 to N activation")
+  -- Each product claims its own links and documents, and nothing wider.
+  for $case in [
+    {product: "firefox", id: "firefox.desktop", icon: "browser/chrome/icons/default", mime: "text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;"},
+    {product: "thunderbird", id: "org.mozilla.Thunderbird.desktop", icon: "chrome/icons/default", mime: "message/rfc822;x-scheme-handler/mailto;x-scheme-handler/mid;"}]
+    $top = $tmp .. "/entry-" .. $case.product
+    mkdir($top .. "/" .. $case.icon, {parents: true})
+    write_file($top .. "/" .. $case.icon .. "/default128.png", "fixture icon")
+    write_file($top .. "/" .. $case.product, "fixture")
+    $r.mozilla_prefix({product: $case.product, desktop_ids: [$case.id]}, $top)
+    $entry = ini_parse(read_file($top .. "/share/applications/" .. $case.id))["Desktop Entry"]
+    check($entry.MimeType == $case.mime, $case.product .. " declares its links and documents")
+    check($entry.StartupNotify == "true", $case.product .. " entry asks for the activation token")
+  end
   -- Real ELF fixture from the host, with one same-length DT_NEEDED name
   -- changed. No compiler, network or installed fixture library required.
   $source = $tmp .. "/elf-source"
