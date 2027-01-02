@@ -196,6 +196,7 @@ fn surface_model($m)
   if len($mail_selection)==0 and $opened_key!=nil and contains($row_keys,$opened_key) then
     $m.native_table.initial.state.selection=[$opened_key];$m.native_table.initial.state.focus=index_of($row_keys,$opened_key)
   end
+  $held=$m.native_table.initial.state.focus;if $held!=nil then $m.native_table.initial.anchor_key=$row_keys[$held] end
   $context=action_context()
   $scope=$context.selection
   $can_read=$context.reading and $mail_form==nil and $chrome.dialog==nil and (not $scope.mixed or selection_allows($scope,"mail.reply"))

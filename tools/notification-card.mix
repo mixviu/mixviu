@@ -132,6 +132,9 @@ fn toast_scene_source()
 end
 
 fn main($argv, $root = ".")
+  if len($argv) > 1 or (len($argv) == 1 and $argv[0] != "--check") then
+    raise("USAGE", "Usage: mix tools/notification-card.mix [--check]")
+  end
   $pairs = [
     {path: path_join($root, "share/scenes/notes/scene.mix"), source: notes_scene_source()},
     {path: path_join($root, "share/scenes/toast/scene.mix"), source: toast_scene_source()}

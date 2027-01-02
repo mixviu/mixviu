@@ -693,18 +693,20 @@ $model=$core.project($s)"#,
 
     #[test]
     fn monitor_keeps_every_scaled_column_of_its_connections() {
-        // The page beside the chooser in the default window.
-        scaled_app_columns(
-            "monitor",
-            700.,
-            r#"$core=require("core.mix")
+        // The page beside the chooser in the default window, and in a narrow one.
+        for width in [700., 500.] {
+            scaled_app_columns(
+                "monitor",
+                width,
+                r#"$core=require("core.mix")
 $page=require("performance.mix")
 $s=$core.initial()
 $s.snapshot={tcp:{}}
 $s.connections={rows:[{local:"192.0.2.1",local_port:50542,remote:"192.0.2.112",remote_port:38112,state:"established",rx_bps:0,tx_bps:0,rtt_us:5300,retransmits:0,user:"user"}]}
 $blocks=filter($page.tcp($s),fn($b)=$b.kind=="table")
 $model={table:{id:"tcp-connections",properties:{style:"grid",vscroll:false,auto_shrink:true,read_only:true,resizable:false,row_padding:4},initial:$blocks[0].table}}"#,
-        );
+            );
+        }
     }
 
     #[test]
@@ -829,8 +831,9 @@ $model=$view.project($core.initial(),[{key:"1",cells:["09:41","RX","example","sh
                     column["id"]
                 );
                 // Room for the padding and a first letter or an ellipsis.
+                let least = if width < 700. { 32. } else { 40. };
                 assert!(
-                    !connections || bounds.width() >= 40.,
+                    !connections || bounds.width() >= least,
                     "{app} {text_scale}× {}: {bounds:?} shows nothing",
                     column["id"]
                 );

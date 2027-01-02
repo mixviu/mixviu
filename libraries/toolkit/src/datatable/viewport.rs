@@ -38,24 +38,28 @@ impl Viewport {
         let visible_anchor = anchor
             .and_then(|anchor| self.keys.iter().position(|key| key == anchor))
             .filter(|row| *row >= first && self.tops[*row] < self.offset + self.height);
-        // On reflow keep the same fraction of the first row above the
-        // viewport. An absolute offset can skip it when the row shrinks.
-        if self.keys == keys
-            && !keys.is_empty()
-            && visible_anchor.is_none_or(|row| self.tops[row] < self.offset)
+        let positions: HashMap<_, _> = keys.iter().zip(0..).collect();
+        // A list at the top stays there, so new rows show, as long as the
+        // anchor's whole row still fits.
+        if self.offset == 0.0
+            && visible_anchor
+                .and_then(|row| positions.get(&self.keys[row]))
+                .is_none_or(|&row: &usize| tops[row + 1] <= self.height)
         {
-            let first = first.min(keys.len() - 1);
-            let fraction =
-                (self.offset - self.tops[first]) / (self.tops[first + 1] - self.tops[first]);
-            return Some(tops[first] + fraction * (tops[first + 1] - tops[first]));
-        }
-        if self.offset == 0.0 && anchor.is_none() {
             return Some(0.0);
         }
-        let positions: HashMap<_, _> = keys.iter().zip(tops).collect();
         let restore = |row: usize| {
-            let top = positions.get(&self.keys[row])?;
-            Some((**top + self.offset - self.tops[row]).max(0.0))
+            let &now = positions.get(&self.keys[row])?;
+            let cut = self.offset - self.tops[row];
+            let height = self.tops[row + 1] - self.tops[row];
+            // A row cut by the top edge keeps the same fraction cut. An
+            // absolute offset can skip it when the row shrinks.
+            let cut = if cut > 0.0 && cut < height {
+                cut / height * (tops[now + 1] - tops[now])
+            } else {
+                cut
+            };
+            Some((tops[now] + cut).max(0.0))
         };
         Some(
             visible_anchor
@@ -150,6 +154,50 @@ mod tests {
         // Without an anchor the first row stays, and "d" is pushed out.
         assert_eq!(at(None), 48.);
         assert!(144. >= at(None) + view.height);
+    }
+
+    #[test]
+    fn a_cut_row_keeps_its_fraction_when_rows_arrive_and_shrink() {
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: ["a", "b", "c"].map(str::to_owned).to_vec(),
+            tops: vec![0., 48., 96., 144.],
+            offset: 36.,
+            height: 80.,
+            end_sent: false,
+        };
+        let keys = ["new", "a", "b", "c"].map(str::to_owned);
+        let tops = [0., 30., 60., 90., 120.];
+        for anchor in [None, Some("a")] {
+            assert_eq!(
+                view.restore("inbox", None, anchor, &keys, &tops),
+                Some(52.5)
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_at_the_top_shows_new_rows_while_its_anchor_fits() {
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: ["a", "b"].map(str::to_owned).to_vec(),
+            tops: vec![0., 30., 60.],
+            offset: 0.,
+            height: 70.,
+            end_sent: false,
+        };
+        let keys = ["new", "a", "b"].map(str::to_owned);
+        let tops = [0., 30., 60., 90.];
+        let at = |anchor| view.restore("inbox", None, Some(anchor), &keys, &tops);
+        assert_eq!(at("a"), Some(0.));
+        // "b" would be cut by the lower edge, so it keeps its place.
+        assert_eq!(at("b"), Some(30.));
+        // Two lines a row push "b" out; it keeps its place as well.
+        let tops = [0., 48., 96.];
+        assert_eq!(
+            view.restore("inbox", None, Some("b"), &view.keys, &tops),
+            Some(18.)
+        );
     }
 
     #[test]
