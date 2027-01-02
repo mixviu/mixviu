@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- lint: globals active wire_data wire_generations mail_selection message mail_settings box
 -- lint: globals wire_start wire_entry wire_refuse
--- lint: globals contacts_home contact_command form_addresses selection_targets held_request
+-- lint: globals contacts_home contact_command form_addresses selection_targets held_model
 -- Gold form policy lives with the Email runtime, including connection fences.
 $forms_layout=require("../../libraries/viu/mix/layout.mix")
 $form_addresses=require("addresses.mix")
@@ -16,10 +16,7 @@ fn form_open($kind,$ids=nil,$account=nil,$contact=nil)
   global $mail_form,$form_serial
   $account=$account ?? (if $kind=="contact" then contacts_home() else $active end) ?? $active;$d=$wire_data[$account] ?? {};$form_serial=$form_serial+1
   $f={kind:$kind,account:$account,generation:$wire_generations[$account] ?? 0,instance:$form_serial,busy:false,error:nil}
-  if $kind=="held-time" then
-    $f.key=$contact.key
-    $f.start=date_format(floor($contact.held.sendAt/1000),"%Y-%m-%dT%H:%M:%S%:z")
-  elif $kind=="event" then
+  if $kind=="event" then
     $f.calendar=$d.calendar ?? ($d.calendars ?? [])[0].id
     if $f.calendar==nil then return wire_refuse("DISABLED","That command cannot run now") end
     $hour=floor(time()/3600)*3600+3600
@@ -64,7 +61,6 @@ fn form_submit($choice)
       $command="email."..$f.kind
     end
     $r=if $f.kind=="contact" then contact_command($command,$a,nil,"form")
-      elif $f.kind=="held-time" then held_request("held.change-time",{key:$f.key,send_at:trim($f.start)},nil,"form")
       else wire_start($command,$a,nil,"form") end
     if $r.rc==0 then
       if contains(["move","delete"],$f.kind) then $mail_form=nil else $mail_form.busy=true end
@@ -85,14 +81,11 @@ fn form_intent($a)
   return form_submit($a.value.choice)
 end
 fn form_model($m)
+  $m=held_model($m)
   $f=$mail_form
   if $f==nil then return $m end
   $v={instance:$f.instance,title:"",body:"",choices:[{id:"save",label:"Save",enabled:not $f.busy,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}],fields:[],error:$f.error}
-  if $f.kind=="held-time" then
-    $v.title="Change time"
-    $v.choices[0].label="Change send time"
-    $v.fields=[{id:"start",label:"Send at",hint:"Date, time and UTC offset",value:$f.start,enabled:not $f.busy}]
-  elif $f.kind=="event" then
+  if $f.kind=="event" then
     $v.title="New Event"
     for $r in [["title","Title",""],["start","Starts","2026-10-17T09:00:00+10:00"],["end","Ends","2026-10-17T09:00:00+10:00"],["location","Location","optional"]] $v.fields=push($v.fields,{id:$r[0],label:$r[1],hint:$r[2],value:$f[$r[0]],enabled:not $f.busy}) end
   elif $f.kind=="contact" then

@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$time_field=require("when-field.mix")
 $layout=require("../../libraries/viu/mix/layout.mix")
 $message_view=require("message-view.mix")
 $chat=require("chat.mix")
@@ -159,7 +160,7 @@ fn form_context($form)
 end
 fn send_context($f)
   if $f.key==nil then return form_context($f) end
-  return hash_blake3(json_encode([$f.instance,$f.way,$f.to,$f.topic,$f.text,$f.busy,$f.group_stamp,$f.private]))
+  return hash_blake3(json_encode([$f.instance,$f.way,$f.to,$f.topic,$f.text,$f.busy,$f.group_stamp,$f.private,$f.when?.text,$f.when?.at]))
 end
 fn editor_text($text)
   if byte_length($text)<=65536 then return $text end
@@ -292,8 +293,10 @@ fn model($state)
     elif $private then "Send email privately to "..to_string($recipient_count)
     else "Send email to "..to_string($recipient_count) end
   elif $chat then "Send chat" else "Send email" end
+  $line=$chat ? nil : $f.when
+  if $line!=nil then $send_label=$time_field.caption($send_label,$line,$f.to) end
   $subject=if $message and not $chat then "Subject" else "Topic (optional)" end
-  $ready=not $f.busy and not $f.unknown and trim($f.to ?? "")!=""
+  $ready=$line?.error==nil and not $f.busy and not $f.unknown and trim($f.to ?? "")!=""
   $suggestions=[]
   for $item in ($f.suggest ?? {}).items ?? []
     $n=len($suggestions)
@@ -348,9 +351,12 @@ fn model($state)
     new_text:control("chat-new-text","editor","Message",$f.text ?? "",{enabled:not $f.busy,plain:true,rows:4,max_rows:10,placeholder:"Message"}),
     group_line:heading("chat-group-line",grapheme_substr($f.group_line ?? "",0,1000)),has_group_line:$group,
     privacy:control("chat-group-privacy","tabs","Email recipients",if $private then "private" else "open" end,{choices:["private","open"],labels:{private:"Private (Bcc)",open:"Open (To)"},enabled:not $f.busy}),has_privacy:$group and not $chat,
+    clock:toolbar_button("chat-clock","Send later","clock",not $f.busy),
+    has_clock:$message and not $chat and $f.can_hold==true,
+    when:$time_field.model("chat",$line,$f.busy,form_context($f)),
     start:$message_view.button($form_send.send),
     new_note:heading("chat-new-note",$f.group_error ?? $f.note ?? ""),show_new_note:($f.group_error ?? $f.note ?? "")!="",
-    new_email:$message_view.button($form_send.alternate),show_new_email:($message and ($f.chat==true or $group)) or $unreachable or contains(lower($f.note ?? ""),"write an email")
+    new_email:$message_view.button($form_send.alternate),show_new_email:($message and ($f.chat==true or $group or $f.can_hold==true)) or $unreachable or contains(lower($f.note ?? ""),"write an email")
   }
   for $item in ["parent","mail_icon","add_contact","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
@@ -359,6 +365,9 @@ fn model($state)
   for $item in ["address","address_headers","suggestions","group_line","privacy","way","new_topic","new_text","start","new_note","new_email"]
     $model[$item].properties.context=$context
   end
+  $model.clock.properties.context=$context
+  $model.clock.properties.selected=$line!=nil
+  if $line?.short!=nil then $model.start=button("chat-start",$send_label,$form_send.send.enabled) end
   $model.start.properties.context=send_context($f)
   $model.start.properties.button_size="toolbar"
   $model.new_email.properties.button_size="toolbar"
@@ -375,6 +384,10 @@ fn intent($state,$input,$line_id=nil)
   $action=$input.action
   $value=$input.value
   if $state.form!=nil then
+    if $input.context==form_context($state.form) then
+      if $id=="chat-clock" and $action=="activate" then return {kind:"when",input:{action:"toggle"}} end
+      if $id=="chat-when" then return {kind:"when",input:$input} end
+    end
     if $id=="chat-start" then
       if $action=="activate" and $input.context==send_context($state.form) then return {kind:"new_submit"} end
       return nil
@@ -472,14 +485,17 @@ fn nodes()
     $layout.tool_row("chat-tools",["chat-mail","chat-save-contact","chat-people","chat-add","chat-send"]),
     $layout.footer("chat-foot",["chat-newer-row","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member-row"],{spacing:"compact"}),
     $layout.field_row("chat-member-row","chat-member","chat-member-add",{hidden:"= !$model.chat.show_add_person"}),
-    $layout.card("chat-new",["chat-new-head","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note"],
+    $layout.card("chat-new",["chat-new-head","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-when","chat-reading","chat-new-actions","chat-new-note"],
       {spacing:"compact",hidden:"= !$model.chat.form"}),
-    $layout.tool_row("chat-new-head",["new-list-toggle","chat-new-recipients","chat-new-actions"],{spacing:"roomy"}),
+    $layout.tool_row("chat-new-head",["new-list-toggle","chat-new-recipients"],{spacing:"roomy"}),
     $layout.card("chat-new-recipients",["chat-address","chat-address-headers"],{expand:true,spacing:"joined"}),
-    $layout.tool_row("chat-new-actions",["chat-new-email","chat-start"]),
+    $layout.tool_row("chat-new-actions",["chat-new-email","chat-clock","chat-start"]),
     $layout.tool_row("chat-actions",["chat-retry","chat-discard","chat-email"],{hidden:"= !$model.chat.show_actions"}),
     $layout.tool_row("chat-newer-row",["chat-newer","chat-newer-count"],{spacing:"joined",cross_align:"center",hidden:"= !$model.chat.has_newer"}),
-    {"chat-parent":node("parent",true,"has_parent"),
+    {"chat-clock":node("clock",true,"has_clock"),
+    "chat-when":node("when.field",true,"when.visible"),
+    "chat-reading":node("when.reading",false,"when.has_reading"),
+    "chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
     "chat-lines":node("lines",true),"chat-newer":node("newer",true),"chat-newer-count":node("newer_count"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),

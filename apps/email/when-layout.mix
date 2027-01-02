@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Compose the inline rows into the generated reader and editor documents.
+$layout=require("../../libraries/viu/mix/layout.mix")
+fn nodes_from($source)
+  return data_parse(before(after($source,"```mix\n"),"\n```"))
+end
+fn controls($prefix,$path,$command)
+  $out={}
+  $out[$prefix.."-when"]={widget:"control",definition:$path..".field",on_intent:$command}
+  $out[$prefix.."-reading"]={widget:"control",definition:$path..".reading",hidden:"= !"..substr($path,2)..".has_reading"}
+  $out[$prefix.."-timed-send"]={widget:"control",definition:$path..".send",on_intent:$command}
+  return $out
+end
+fn workspace($source)
+  $base=nodes_from($source)
+  $children=$base["pim-reader"].children
+  $at=index_of($children,"held-actions")+1
+  $base["pim-reader"].children=concat(slice($children,0,$at),["held-edit"],slice($children,$at))
+  $base["reader-stack"].children=concat(["waiting-note"],$base["reader-stack"].children)
+  return $layout.document("email","email",[$base,
+    $layout.card("held-edit",["held-when","held-reading","held-timed-send"],
+      {hidden:"= !$model.held_edit.visible",spacing:"compact"}),
+    controls("held","= $model.held_edit","email.intent"),
+    $layout.tool_row("waiting-note",["waiting-text","waiting-show"],
+      {hidden:"= !$model.waiting.visible",spacing:"compact"}),
+    {"waiting-text":{widget:"control",definition:"= $model.waiting.text"},
+     "waiting-show":{widget:"control",definition:"= $model.waiting.show",on_intent:"email.intent"}}])
+end
+fn composer($source)
+  $base=nodes_from($source)
+  $at=index_of($base["compose-layout"].children,"compose-headers")
+  $base["compose-layout"].children[$at]="compose-top"
+  $base["compose-layout"].placements["compose-top"]=$base["compose-layout"].placements["compose-headers"]
+  $base["compose-layout"].placements=delete($base["compose-layout"].placements,"compose-headers")
+  return $layout.document("email-compose","email",[$base,
+    $layout.card("compose-top",["compose-headers","compose-time"],{spacing:"compact"}),
+    $layout.card("compose-time",["compose-when","compose-reading","compose-timed-send"],
+      {hidden:"= !$model.when.visible or $model.parked",spacing:"compact"}),
+    controls("compose","= $model.when","email.compose.intent")])
+end

@@ -2,7 +2,8 @@
 -- The app host opens scene.mix before app.mix runs. Ship the exact documents
 -- tested here, including the composer mounted in a native child window.
 $layout=require("email-layout.mix")
-$documents={"scene.mix":$layout.workspace(),"composer-scene.mix":$layout.composer()}
+$lines=require("when-layout.mix")
+$documents={"scene.mix":$lines.workspace($layout.workspace()),"composer-scene.mix":$lines.composer($layout.composer())}
 for $name in keys($documents)
   $path=path_join(dirname(script_path()),$name)
   if deep_eq(args(),["--write"]) then write_file($path,$documents[$name]) end
