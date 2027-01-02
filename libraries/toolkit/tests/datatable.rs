@@ -490,36 +490,208 @@ impl Rows for DividerRows {
     }
 }
 
-/// One gesture after the other, with a divider among the rows that goes and
-/// comes back. `kept`: the app keeps the state's anchor; else it passes the
-/// state in anew each pass, as a scene does.
+type RangeHarness = Harness<'static, (Sample, Option<usize>)>;
+
+/// A scene rebuilds the table from the selection and focus on each pass.
+fn range_table(kept: bool, divider: Option<usize>) -> RangeHarness {
+    let mut h = Harness::builder()
+        .with_size(vec2(720.0, 360.0))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, (sample, divider): &mut (Sample, Option<usize>)| {
+                let rows = DividerRows {
+                    rows: sample.rows(),
+                    divider: *divider,
+                };
+                for event in DataTable::new("messages", &sample.columns, &sample.state)
+                    .selection(SelectionMode::Multi)
+                    .viewport("inbox", None, false)
+                    .draggable(&|n| format!("{n} messages"))
+                    .show(ui, &rows)
+                {
+                    sample.state.apply(&event, SelectionMode::Multi);
+                }
+                if !kept {
+                    sample.state.anchor = None;
+                }
+            },
+            (Sample::new(10), divider),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h
+}
+
+fn shift_click(h: &mut RangeHarness, label: &str) {
+    h.get_by_label_contains(label)
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run();
+}
+
+fn shift_up(h: &mut RangeHarness) {
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+    h.run();
+}
+
+#[test]
+fn dragging_a_new_row_starts_the_next_range() {
+    for kept in [true, false] {
+        let mut h = range_table(kept, Some(2));
+        h.get_by_label_contains("Lunch on Friday").click();
+        h.run();
+        shift_click(&mut h, "Minutes");
+        let from = h.get_by_label_contains("Photos").rect().center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.hover_at(from);
+        h.event(button(from, true));
+        h.step();
+        let to = from + vec2(0.0, 30.0);
+        h.hover_at(to);
+        h.step();
+        assert_eq!(h.state().0.state.selection, ["m5"]);
+        h.event(button(to, false));
+        h.run();
+        shift_click(&mut h, "Quarterly report");
+        assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
+    }
+}
+
+#[test]
+fn right_click_within_a_range_keeps_its_start() {
+    for kept in [true, false] {
+        for divider in [Some(2), None] {
+            let mut h = range_table(kept, divider);
+            h.get_by_label_contains("Lunch on Friday").click();
+            h.run();
+            shift_click(&mut h, "Re: build cluster");
+            h.get_by_label_contains("Minutes").click_secondary();
+            h.run();
+            shift_click(&mut h, "Quarterly report");
+            assert_eq!(h.state().0.state.selection, ["m1", "m2"]);
+        }
+    }
+}
+
+#[test]
+fn right_click_on_a_selected_row_keeps_the_ctrl_click_start() {
+    for kept in [true, false] {
+        for divider in [Some(2), None] {
+            let mut h = range_table(kept, divider);
+            h.get_by_label_contains("Lunch on Friday").click();
+            h.run();
+            h.get_by_label_contains("Minutes")
+                .click_modifiers(egui::Modifiers::COMMAND);
+            h.run();
+            assert_eq!(h.state().0.state.selection, ["m1", "m3"]);
+            h.get_by_label_contains("Lunch on Friday").click_secondary();
+            h.run();
+            shift_click(&mut h, "Quarterly report");
+            assert_eq!(
+                h.state().0.state.selection,
+                ["m2", "m3"],
+                "kept {kept}, divider {divider:?}"
+            );
+
+            // Toggling m3 off also picks it as the start.
+            h.get_by_label_contains("Minutes")
+                .click_modifiers(egui::Modifiers::COMMAND);
+            h.run();
+            assert_eq!(h.state().0.state.selection, ["m2"]);
+            h.get_by_label_contains("Quarterly report")
+                .click_secondary();
+            h.run();
+            shift_click(&mut h, "Lunch on Friday");
+            assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+        }
+    }
+}
+
+fn focus_minutes(h: &mut RangeHarness) {
+    h.state_mut().0.state.focus = Some(if h.state().1.is_some() { 3 } else { 2 });
+    toolkit::datatable::focus(&h.ctx, "messages");
+    h.run();
+}
+
+#[test]
+fn first_shift_up_keeps_the_original_focus() {
+    for kept in [true, false] {
+        for divider in [None, Some(2)] {
+            let mut h = range_table(kept, divider);
+            focus_minutes(&mut h);
+            shift_up(&mut h);
+            assert_eq!(h.state().0.state.selection, ["m2", "m3"]);
+            shift_up(&mut h);
+            assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+        }
+    }
+}
+
+#[test]
+fn removing_the_divider_keeps_the_start_taken_from_focus() {
+    for kept in [true, false] {
+        let mut h = range_table(kept, Some(2));
+        focus_minutes(&mut h);
+        shift_click(&mut h, "Quarterly report");
+        assert_eq!(h.state().0.state.selection, ["m2", "m3"]);
+        h.state_mut().1 = None;
+        h.run();
+        shift_up(&mut h);
+        assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+    }
+}
+
+#[test]
+fn escape_starts_the_next_range_at_the_surviving_row() {
+    for kept in [true, false] {
+        for divider in [None, Some(2)] {
+            for select_all in [false, true] {
+                let mut h = range_table(kept, divider);
+                h.get_by_label_contains("Lunch on Friday").click();
+                h.run();
+                shift_click(&mut h, "Minutes");
+                h.key_press(egui::Key::Escape);
+                h.run();
+                assert_eq!(h.state().0.state.selection, ["m3"]);
+                if select_all {
+                    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+                    h.run();
+                }
+                shift_up(&mut h);
+                assert_eq!(
+                    h.state().0.state.selection,
+                    ["m2", "m3"],
+                    "kept {kept}, divider {divider:?}, select all {select_all}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn select_all_does_not_choose_a_start_before_first_shift_up() {
+    for kept in [true, false] {
+        for divider in [None, Some(2)] {
+            let mut h = range_table(kept, divider);
+            focus_minutes(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run();
+            shift_up(&mut h);
+            assert_eq!(h.state().0.state.selection, ["m2", "m3"]);
+            shift_up(&mut h);
+            assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+        }
+    }
+}
+
 #[test]
 fn a_range_keeps_its_start_as_a_divider_comes_and_goes() {
     for kept in [true, false] {
-        let mut h = Harness::builder()
-            .with_size(vec2(720.0, 360.0))
-            .with_step_dt(0.05)
-            .build_ui_state(
-                move |ui, (sample, divider): &mut (Sample, Option<usize>)| {
-                    let rows = DividerRows {
-                        rows: sample.rows(),
-                        divider: *divider,
-                    };
-                    for event in DataTable::new("messages", &sample.columns, &sample.state)
-                        .selection(SelectionMode::Multi)
-                        .viewport("inbox", None, false)
-                        .show(ui, &rows)
-                    {
-                        sample.state.apply(&event, SelectionMode::Multi);
-                    }
-                    if !kept {
-                        sample.state.anchor = None;
-                    }
-                },
-                (Sample::new(10), Some(2)),
-            );
-        toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
-        h.run();
+        let mut h = range_table(kept, Some(2));
         let selected =
             |h: &Harness<'_, (Sample, Option<usize>)>| h.state().0.state.selection.clone();
         let click = |h: &mut Harness<'_, (Sample, Option<usize>)>, label: &str, modifiers| {
@@ -743,47 +915,24 @@ fn a_right_hand_text_wider_than_its_row_ends_in_an_ellipsis() {
 
 #[test]
 fn shift_click_uses_the_current_anchor_as_a_divider_comes_and_goes() {
-    let mut h = Harness::builder()
-        .with_size(vec2(720.0, 360.0))
-        .with_step_dt(0.05)
-        .build_ui_state(
-            |ui, (sample, divider): &mut (Sample, bool)| {
-                let rows = DividerRows {
-                    rows: sample.rows(),
-                    divider: divider.then_some(7),
-                };
-                for event in DataTable::new("messages", &sample.columns, &sample.state)
-                    .selection(SelectionMode::Multi)
-                    .viewport("inbox", None, false)
-                    .show(ui, &rows)
-                {
-                    sample.state.apply(&event, SelectionMode::Multi);
-                }
-            },
-            (Sample::new(10), true),
-        );
-    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
-    h.run();
+    let mut h = range_table(true, Some(2));
     h.get_by_label_contains("Lunch on Friday").click();
     h.run();
-    h.get_by_label_contains("Minutes")
-        .click_modifiers(egui::Modifiers::SHIFT);
-    h.run();
+    shift_click(&mut h, "Minutes");
     assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
 
-    h.state_mut().1 = false;
+    h.state_mut().1 = None;
+    h.state_mut().0.state.focus = Some(2);
     h.run();
     h.get_by_label_contains("Quarterly report").click();
     h.run();
-    h.get_by_label_contains("Re: build cluster")
-        .click_modifiers(egui::Modifiers::SHIFT);
-    h.run();
+    shift_click(&mut h, "Re: build cluster");
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4"]);
 
-    h.state_mut().1 = true;
+    h.state_mut().1 = Some(2);
+    h.state_mut().0.state.focus = Some(4);
     h.run();
-    h.get_by_label_contains("Photos")
-        .click_modifiers(egui::Modifiers::SHIFT);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
     h.run();
     assert_eq!(h.state().0.state.selection, ["m2", "m3", "m4", "m5"]);
 }

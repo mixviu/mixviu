@@ -3063,7 +3063,7 @@ pub(crate) fn gold_rows(
                 TableEvent::DensityChanged(density)=>json!({"event":"density","density":density}),
                 TableEvent::ContextMenu{key,..}=>json!({"event":"context","key":key}),
                 TableEvent::DragStarted{keys}=>json!({"event":"drag","keys":keys}),
-                TableEvent::SelectionChanged{keys,focus}=>json!({"event":"selection","keys":keys,"focus":focus}),
+                TableEvent::SelectionChanged{keys,focus,..}=>json!({"event":"selection","keys":keys,"focus":focus}),
                 TableEvent::SelectEverything=>json!({"event":"everything"}),
                 TableEvent::Action{id}=>json!({"event":"action","id":id}),
                 TableEvent::NearEnd=>json!({"event":"near-end"}),

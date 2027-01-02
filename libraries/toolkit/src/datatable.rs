@@ -522,7 +522,7 @@ impl<'a> DataTable<'a> {
                 action_focus = None;
                 ui.data_mut(|data| {
                     data.remove::<String>(action_id);
-                    data.remove::<String>(viewport_id.with("range"));
+                    data.remove::<RememberedAnchor>(viewport_id.with("range"));
                 });
             }
             let focused = ui.memory(|m| m.has_focus(focus));
@@ -568,7 +568,7 @@ impl<'a> DataTable<'a> {
                         && press != TableKey::Enter
                         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key))
                     {
-                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state, &keys);
+                        let from = range_start(ui.ctx(), viewport_id.with("range"), self.state);
                         let event = if inline {
                             inline_move(press, self.state.focus, body, &tops, &forms, true)
                                 .and_then(|index| from.range_to(index, &keys))
@@ -653,7 +653,7 @@ impl<'a> DataTable<'a> {
             if inline {
                 let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
                 for event in &mut events {
-                    if let TableEvent::SelectionChanged { keys: selected, focus } = event {
+                    if let TableEvent::SelectionChanged { keys: selected, focus, .. } = event {
                         selected.retain(|key| keys.iter().position(|candidate| candidate == key).is_some_and(item));
                         if focus.is_some_and(|index| !item(index)) {
                             *focus = forms.iter().position(|form| *form == RowForm::Item);
@@ -664,9 +664,12 @@ impl<'a> DataTable<'a> {
             if inline {
                 events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
             }
-            // A row picked by itself starts the next range.
-            if events.iter().any(|event| matches!(event, TableEvent::Selected { .. })) {
-                ui.data_mut(|data| data.remove::<String>(viewport_id.with("range")));
+            // Mirror the same event that TableState::apply uses for callers
+            // that pass back only selection and focus on the next frame.
+            if self.selection == SelectionMode::Multi
+                && let Some(anchor) = events.iter().rev().find_map(|event| RememberedAnchor::new(event, self.state))
+            {
+                ui.data_mut(|data| data.insert_temp(viewport_id.with("range"), anchor));
             }
             if let Some((key, _, near_end)) = self.viewport
                 && !ui.is_sizing_pass()
@@ -942,12 +945,8 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            let from = range_start(
-                                &response.ctx,
-                                viewport_id.with("range"),
-                                self.state,
-                                keys,
-                            );
+                            let from =
+                                range_start(&response.ctx, viewport_id.with("range"), self.state);
                             events.extend(from.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
@@ -1249,23 +1248,48 @@ impl<'a> DataTable<'a> {
     }
 }
 
-/// `state` with the row a Shift range starts from: its own anchor, else the
-/// row remembered under `id` from the last range, else the focus. An app that
-/// passes its state in anew each pass has no anchor, and the focus moves with
-/// the range. The remembered row counts only while it is selected: any other
-/// selection, by the person or the app, ends that range.
-fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String]) -> TableState {
-    let mut state = state.clone();
-    if !state.anchor.as_ref().is_some_and(|key| keys.contains(key)) {
-        state.anchor = ctx
-            .data(|data| data.get_temp::<String>(id))
-            .filter(|key| state.is_selected(key) && keys.contains(key))
-            .or_else(|| state.focus.and_then(|index| keys.get(index).cloned()));
+#[derive(Clone)]
+struct RememberedAnchor {
+    key: String,
+    // A Ctrl-click can leave the anchor outside the selection. In that
+    // case remember what remains so an app replacing it ends the range.
+    remaining: Option<Vec<String>>,
+}
+
+impl RememberedAnchor {
+    fn new(event: &TableEvent, state: &TableState) -> Option<Self> {
+        let key = event.range_anchor()?;
+        let remaining = if let TableEvent::Selected { pick, .. } = event
+            && *pick == Pick::Toggle
+            && state.is_selected(key)
+        {
+            let mut remaining = state.selection.clone();
+            remaining.retain(|k| k != key);
+            Some(remaining)
+        } else {
+            None
+        };
+        Some(Self {
+            key: key.clone(),
+            remaining,
+        })
     }
-    if let Some(anchor) = &state.anchor {
-        ctx.data_mut(|data| data.insert_temp(id, anchor.clone()));
+}
+
+/// Only the anchor and focus take part in a range. A caller supplying
+/// its own anchor takes precedence, even if that row has since gone
+/// (range_to then falls back to the focus).
+fn range_start(ctx: &egui::Context, id: Id, state: &TableState) -> TableState {
+    let anchor = state.anchor.clone().or_else(|| {
+        ctx.data(|data| data.get_temp::<RememberedAnchor>(id))
+            .filter(|a| state.is_selected(&a.key) || a.remaining.as_ref() == Some(&state.selection))
+            .map(|a| a.key)
+    });
+    TableState {
+        focus: state.focus,
+        anchor,
+        ..Default::default()
     }
-    state
 }
 
 fn inline_move(
