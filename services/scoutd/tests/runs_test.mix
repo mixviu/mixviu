@@ -19,7 +19,7 @@ fn runs($ctx)
   $closed = $t.summary("closed")
   $t.check($closed.state == "invalid" and contains($closed.errors[0], "example.props.audit"), "a topic the Bus refuses is named")
   $reads = $t.summary("reads")
-  $t.check($reads.state == "invalid" and contains($reads.errors[0], "reads"), "a Scout that cannot run yet says so")
+  $t.check($reads.state == "invalid" and contains($reads.errors[0], "example.disk"), "an unserved read names the command")
 
   $t.check(unread(3) == "No match" and unread(3) == "No match" and unread(4) == "The rule matched", "changed needs a value to compare with")
   $ctx.scout = $t.restart($ctx)

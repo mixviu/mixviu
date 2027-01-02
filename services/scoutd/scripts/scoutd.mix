@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.3.0
+-- version: 0.4.0
 -- bus-metadata: 2
 $rules = require("lib/scout.mix")
 $node = load_data(env("MIX_NODE_CONFIG", mix_path("etc", "node.conf.mix"))).node
@@ -16,6 +16,18 @@ $heard = {}
 $refused = {}
 -- Paused or deleted by a verb, with the stamp of that write, until settings of that stamp arrive.
 $halted = {}
+$registry = "noded.props.changed"
+$manifests = nil
+$manifest_failure = nil
+-- Exact command to its sole owner and current classification.
+$routes = {}
+$timers = {}
+$reads = {}
+-- One FIFO per Scout. Only the head may send or finish. Answers pass
+-- from the async send to its serial continuation, results to run_now.
+$pending = {}
+$answers = {}
+$results = {}
 -- How often a verb tries again when other settings changed between its read and its write.
 $WRITE_TRIES = 4
 -- Only a read that failed is tried again, less and less often, until one succeeds. A publication
@@ -24,6 +36,9 @@ $RETRY_S = 2
 $RETRY_MAX_S = 300
 $retry = nil
 $retry_s = $RETRY_S
+-- Discovery outages must not change the settings retry schedule.
+$rediscover = nil
+$rediscover_s = $RETRY_S
 -- How much history stays: whichever of the two drops more, oldest first.
 $KEEP_ROWS = 10000
 $KEEP_S = 30 * 86400
@@ -102,9 +117,121 @@ fn save_state($id, $last_trigger, $stored)
     [$id, $last_trigger, json_encode($stored), basis($scouts[$id].definition)])
 end
 
+fn stop_manifest_watch($id)
+  send noded noded.observe.stop body={subscription_id: $id} timeout=3
+end
+
+-- Registration announces a name with an empty manifest. The service
+-- declares its commands later, without a second services.registered.
+-- Observe just that broker operation, after it runs, with no body.
+fn watch_manifests($needed)
+  global $manifests, $manifest_failure
+  if not $needed then
+    $manifest_failure = nil
+    if $manifests == nil then return end
+    stop_manifest_watch($manifests)
+    -- The broker may have stopped it even if the answer never came.
+    $manifests = nil
+  elif $manifests == nil and $manifest_failure == nil then
+    send noded noded.observe.start body={filter: {commands: ["noded.commands.set"], directions: ["local"]}, body: "none"} timeout=3
+    if $rc >= 0 and $rc < 10 then
+      $manifests = $reply.subscription_id
+    else
+      -- Nothing on the Bus says that a full broker has room again.
+      $full = $rc >= 0 and contains(["observe_limit_exceeded", "observe_unavailable"], $reply?.error)
+      $manifest_failure = if $rc < 0 or $full then "retry" else "refused" end
+      eprint("scoutd cannot watch command registrations")
+    end
+  end
+end
+
+-- One backoff timer for unanswered discovery requests and for a broker
+-- with too many observers. A broker event can settle them before the next
+-- attempt. Any other negative answer never polls.
+fn discovery_backoff()
+  global $rediscover, $rediscover_s
+  if $manifest_failure != "retry" and not any(values($routes), fn($route) = $route.retry != nil) then
+    if $rediscover != nil then cancel_timer($rediscover) end
+    $rediscover = nil
+    $rediscover_s = $RETRY_S
+  elif $rediscover == nil then
+    $rediscover = timer_once($rediscover_s, "scouts.discover")
+    $rediscover_s = min($RETRY_MAX_S, $rediscover_s * 2)
+  end
+end
+
+-- The broker owns the command index. Fetch HELP once per target, including
+-- when several Scouts or commands share it. Plain handlers hold off sends
+-- until the new routes and the subscriptions are both installed.
+fn discover($refresh, $replaced)
+  global $routes, $heard
+  $wanted = {}
+  for $id in keys($scouts)
+    $d = $scouts[$id].definition
+    if $d == nil then continue end
+    for $verb in $d.actions.read
+      $wanted[$verb] = true
+    end
+  end
+  watch_manifests(len($wanted) > 0)
+  if len($wanted) == 0 or $manifests == nil then
+    -- Commands can change unseen. Drop even pending HELP retries so
+    -- recovery starts with fresh owners and tokens for every command.
+    $routes = {}
+    discovery_backoff()
+    return
+  end
+  for $verb in keys($routes)
+    if not has_key($wanted, $verb) then $routes = delete($routes, $verb) end
+  end
+  if not has_key($heard, $registry) then
+    subscribe($registry)
+    $heard[$registry] = true
+  end
+  $help = {}
+  for $verb in keys($wanted)
+    if $refresh != nil and not has_key($refresh, $verb) and has_key($routes, $verb) then continue end
+    if $refresh != nil and $refresh[$verb] == "HELP" then
+      $target = $routes[$verb].target
+    else
+      send noded noded.commands.owner body={command: $verb} timeout=3
+      if $rc < 0 then
+        $routes[$verb] = {retry: "owner", why: "No answer about the owner of " .. $verb .. ". Retrying"}
+        continue
+      end
+      if $rc >= 10 or type($reply) != "map" or type($reply.services) != "list" or len($reply.services) != 1 then
+        $routes[$verb] = {why: "Expected one local service for " .. $verb}
+        continue
+      end
+      $target = $reply.services[0]
+    end
+    if not has_key($help, $target) then
+      send $target HELP timeout=3
+      $help[$target] = {missing: $rc < 0, rows: if $rc >= 0 and $rc < 10 then $reply else [] end}
+    end
+    if $help[$target].missing then
+      $routes[$verb] = {target: $target, retry: "HELP", why: "No HELP answer for " .. $verb .. ". Retrying"}
+    elif $rules.classify($verb, $help[$target].rows) != "query" then
+      $routes[$verb] = {target: $target, why: $verb .. " is not a read-only query"}
+    else
+      -- Keep a token across manifest notices if the same registration
+      -- still owns the query. Observed ambiguity removes it above.
+      $token = $routes[$verb]?.token
+      if $token == nil or $routes[$verb].target != $target or $replaced == nil or contains($replaced, $target) then
+        $token = uuid()
+      end
+      $routes[$verb] = {target: $target, token: $token}
+    end
+  end
+  discovery_backoff()
+end
+
 -- Why a Scout cannot run, or nil.
 fn obstacle($d)
-  if has_key($d.check, "read") then return "This version cannot run a check that reads" end
+  if len($d.actions.read) > 0 and $manifests == nil then return "The Bus cannot report command registrations" end
+  for $verb in $d.actions.read
+    if $routes[$verb].why != nil then return $routes[$verb].why end
+  end
   for $name in $d.subscriptions
     if has_key($refused, $name) then return "The Bus refuses a subscription to " .. $name end
   end
@@ -113,6 +240,7 @@ end
 
 fn wakes()
   $out = {}
+  if len($routes) != 0 then $out[$registry] = [] end
   for $id in sort(keys($scouts))
     $d = $scouts[$id].definition
     if $d == nil or not $d.enabled or has_key($halted, $id) or obstacle($d) != nil then continue end
@@ -123,9 +251,45 @@ fn wakes()
   return $out
 end
 
+fn disarm($id)
+  global $timers, $pending
+  if has_key($timers, $id) then
+    cancel_timer($timers[$id].token)
+    $timers = delete($timers, $id)
+  end
+  -- A reply belongs only to the head of this queue, even after A, B, A.
+  $pending = delete($pending, $id)
+end
+
+-- False when the database refused the row: then nobody was told, and the next time says it.
+fn report_error($id, $code)
+  $data = {scout: $id, error_code: $code}
+  if not commit($id, fn($at) add_row($at, "error", $data) end) then return false end
+  tell("scout.error", $data)
+  return true
+end
+
+fn reconcile($id)
+  global $timers, $live
+  $d = $scouts[$id].definition
+  if $d == nil or not $d.enabled or has_key($halted, $id) then return end
+  $every = $d.schedule.every_s
+  if $every > 0 and not has_key($timers, $id) then
+    $timers[$id] = {token: interval($every, $id), due: monotonic() + $every}
+  end
+  $bad = obstacle($d) != nil
+  $told = $live[$id].invalid_told ?? false
+  if $bad and not $told then $told = report_error($id, "INVALID") end
+  $live[$id].invalid_told = $bad and $told
+  $live[$id].invalid = $bad
+end
+
 -- One subscription for each topic, however many Scouts name it.
-fn arm()
+-- A nil refresh asks about all commands. A nil replacement list means
+-- we lost continuity with the broker and must retire every route token.
+fn arm($refresh = {}, $replaced = [])
   global $watch, $heard, $refused
+  discover($refresh, $replaced)
   $refused = {}
   for $name in keys(wakes())
     if has_key($heard, $name) or $name == $topic then continue end
@@ -138,31 +302,48 @@ fn arm()
     end
   end
   $watch = wakes()
+  for $id in keys($scouts)
+    reconcile($id)
+  end
   for $name in keys($heard)
     if has_key($watch, $name) then continue end
-    $heard = delete($heard, $name)
-    try unsubscribe($name) catch $m eprint("scoutd cannot unsubscribe from " .. $name .. ": " .. $m) end
+    try
+      unsubscribe($name)
+      $heard = delete($heard, $name)
+    catch $m
+      eprint("scoutd cannot unsubscribe from " .. $name .. ": " .. $m)
+    end
   end
 end
 
-fn install_prefix($body)
-  global $held, $scouts, $live, $halted
+fn install_prefix($body, $reconnect = false)
+  global $held, $scouts, $live, $halted, $reads
   for $id in keys($halted)
     if $rules.freshness($body, $halted[$id]) != "newer" then $halted = delete($halted, $id) end
   end
   $delta = $rules.difference($held ?? {values: {}}, $body)
   $records = $rules.records($body)
   for $id in $delta.removed
+    disarm($id)
     $scouts = delete($scouts, $id)
     $live = delete($live, $id)
+    $reads = delete($reads, $id)
     clear($id, "DELETE FROM state WHERE scout = ?")
   end
   for $id in concat($delta.added, $delta.changed)
+    disarm($id)
+    $before = $scouts[$id]?.definition?.check?.read
     $scouts[$id] = $rules.definition($id, $records[$id])
-    $live[$id] = load_state($id, if has_key($live, $id) then $live[$id].last_run else nil end)
+    $after = $scouts[$id].definition?.check?.read
+    -- A failure belongs to the command and arguments sent on the Bus.
+    $old = $live[$id] ?? {}
+    if $before?.verb != $after?.verb or json_encode($before?.params ?? {}) != json_encode($after?.params ?? {}) then
+      $old.failed = false
+    end
+    $live[$id] = merge($old, load_state($id, $old.last_run))
   end
   $held = $body
-  arm()
+  if $reconnect then arm(nil, nil) else arm() end
 end
 
 -- A Scout deleted while scoutd was away. Only settingsd itself can say so: the broker may hold an
@@ -187,16 +368,21 @@ fn try_later()
   $retry_s = min($RETRY_MAX_S, $retry_s * 2)
 end
 
-fn read_prefix()
+fn read_prefix($reconnect = false)
   -- The directed values reply carries the binding and stamp, without a
   -- topic schema. Revisions are global to the profile, so skips are normal.
   send settingsd settings.get body={binding: $binding, prefix: "scouts"} timeout=3
   if $rc != 0 or not valid_prefix($reply) then
     eprint("scoutd could not read the scouts prefix from settingsd")
     try_later()
+    if $reconnect then arm(nil, nil) end
     return
   end
-  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) end
+  if $held == nil or $rules.freshness($held, $reply) != "ignore" then
+    install_prefix($reply, $reconnect)
+  elif $reconnect then
+    arm(nil, nil)
+  end
   forget_deleted()
   settled()
 end
@@ -274,21 +460,23 @@ fn wake($id, $cause, $body, $name)
   $now = time()
   $last = $live[$id].last_trigger
   $seen = $rules.evaluate($d.check, $body, $name, $live[$id].stored)
+  $out = {run: uuid(), fired: $seen.matched, escalated: false}
+  $failed_write = problem("DATABASE", "The database could not be written", "Check the Scout database")
   if not $seen.matched or $rules.cooling($last, $d.cooldown_s, $now) then
     $keep = fn($_) save_state($id, $last, $seen.stored) end
-    if $seen.dirty and not commit($id, $keep) then return end
+    if $seen.dirty and not commit($id, $keep) then return $failed_write end
     $live[$id].stored = $seen.stored
     $live[$id].last_run = {at: now_iso(), result: if $seen.matched then "Already reported" else "No match" end}
-    return
+    return $out
   end
-  $run = {scout: $id, run: uuid()}
+  $run = {scout: $id, run: $out.run}
   $open = fn($at)
     close_cut_runs($at)
     sqlexec($db, "INSERT INTO runs(run, scout, status) VALUES(?, ?, ?)", [$run.run, $id, "open"])
     add_row($at, "triggered", merge($run, {cause: $cause}))
     save_state($id, $now, $seen.stored)
   end
-  if not commit($id, $open) then return end
+  if not commit($id, $open) then return $failed_write end
   $live[$id].stored = $seen.stored
   $live[$id].last_trigger = $now
   $live[$id].last_run = {at: now_iso(), result: "The rule matched"}
@@ -297,17 +485,95 @@ fn wake($id, $cause, $body, $name)
     add_row($at, "completed", merge($run, {result: "matched"}))
     sqlexec($db, "UPDATE runs SET status = ? WHERE run = ?", ["completed", $run.run])
   end
-  if commit($id, $close) then tell("scout.completed", merge($run, {result: "matched"})) end
+  if not commit($id, $close) then return $failed_write end
+  tell("scout.completed", merge($run, {result: "matched"}))
+  return $out
+end
+
+fn start_read($id, $cause)
+  global $pending
+  -- Only the head can have started. An unsent read at the tail will see
+  -- this wake too and keeps its cause. Each manual caller needs its own key.
+  $queue = $pending[$id] ?? []
+  if $cause != "run_now" and $queue[-1]?.started == false then return end
+  $job = {scout: $id, cause: $cause, key: uuid(), started: false}
+  $pending[$id] = concat($queue, [$job])
+  if len($pending[$id]) == 1 then task_start("scout.read", json_encode($job)) end
+  return $job.key
+end
+
+fn current_read($job)
+  return has_key($pending, $job.scout) and $pending[$job.scout][0]?.key == $job.key
+end
+
+-- Only the send yields. Settings changes and the other Scouts proceed
+-- meanwhile. The plain handler commits under the same lock as an event.
+on scout.read async
+  if len($event.headers) != 0 then return end
+  $job = $event.args
+  if not current_read($job) then return end
+  $id = $job.scout
+  $pending[$id][0].started = true
+  $d = $scouts[$id].definition
+  if obstacle($d) != nil then return end
+  $verb = $d.check.read.verb
+  $route = $routes[$verb]
+  $target = $route.target
+  $reads[$id] = ($reads[$id] ?? 0) + 1
+  send $target $verb body=($d.check.read.params ?? {}) timeout=3
+  $answers[$job.key] = {token: $route.token, ok: $rc >= 0 and $rc < 10, body: $reply}
+end
+
+fn finish_read($job, $answer)
+  global $live
+  $id = $job.scout
+  if $answer == nil or $live[$id].invalid then
+    return problem("INVALID", "The read is unavailable", "See scout.get for the reason")
+  end
+  $verb = $scouts[$id].definition.check.read.verb
+  if $answer.token != $routes[$verb].token then
+    return problem("CHANGED", "The read's owner or permission changed", "Try the check again")
+  end
+  if not $answer.ok then
+    $live[$id].last_run = {at: now_iso(), result: "Read failed"}
+    if not ($live[$id].failed ?? false) then
+      $told = report_error($id, "READ_FAILED")
+      $live[$id].failed = $told
+    end
+    return problem("READ_FAILED", "The read failed", "Check the service and try again")
+  end
+  $live[$id].failed = false
+  return wake($id, $job.cause, $answer.body, nil)
+end
+
+on scout.read
+  if len($event.headers) != 0 then publication($event); return end
+  $job = $event.args
+  $answer = $answers[$job.key]
+  $answers = delete($answers, $job.key)
+  if not current_read($job) then return end
+  $id = $job.scout
+  $out = finish_read($job, $answer)
+  if $job.cause == "run_now" then $results[$job.key] = $out end
+  $pending[$id] = slice($pending[$id], 1)
+  if len($pending[$id]) > 0 then task_start("scout.read", json_encode($pending[$id][0])) end
 end
 
 -- A publication, whatever command its sender put in it. Only the broker writes these headers.
 fn publication($e)
   $h = $e.headers
   if $h.topic == nil or $h.broker_origin != "local" or $h.broker_peer != nil then return end
+  if $h.topic == $registry and $h.broker_service == "noded" and ($h.gap != nil or $e.args.path == "services.registered") then
+    arm(nil, if $h.gap != nil then nil else $e.args.reregistered ?? [] end)
+  end
   -- An event from before the subscription, a cleared topic and lost records are no news.
   if $h.topic_replay != nil or $h.topic_op != nil or $h.gap != nil then return end
   for $id in $watch[$h.topic] ?? []
-    wake($id, "topic", $e.args, $h.topic)
+    if $scouts[$id].definition.check.read != nil then
+      start_read($id, "topic")
+    else
+      wake($id, "topic", $e.args, $h.topic)
+    end
   end
 end
 
@@ -315,19 +581,49 @@ on "topic.*"
   publication($event)
 end
 
+on noded.observe.event
+  $h = $event.headers
+  if $h.topic != nil then publication($event); return end
+  if $h.type != "event" or $h.from != "noded" or type($h.subscription_id) != "string" or $h.subscription_id == "" then return end
+  -- A lost start reply can leave a live watch. Both start and this handler
+  -- are serial, so an event cannot overtake installation of a new id.
+  if $h.subscription_id != $manifests then
+    stop_manifest_watch($h.subscription_id)
+  elif $event.args.outcome == "broker_handled" or $event.args.dropped_count > 0 then
+    arm(nil, if $event.args.dropped_count > 0 then nil else [] end)
+  end
+end
+
 on bus.connected
   if len($event.headers) != 0 then publication($event); return end
-  read_prefix()
-  if len($refused) != 0 then arm() end
+  $manifests = nil
+  $manifest_failure = nil
+  read_prefix(true)
+end
+
+fn tick($t)
+  global $retry, $timers, $rediscover, $manifest_failure
+  $id = $t.tag
+  if $id == "scouts.read" and $t.id == $retry then
+    $retry = nil
+    read_prefix()
+  elif $id == "scouts.discover" and $t.id == $rediscover then
+    $rediscover = nil
+    if $manifest_failure == "retry" then $manifest_failure = nil end
+    $again = {}
+    for $verb in keys($routes)
+      if $routes[$verb].retry != nil then $again[$verb] = $routes[$verb].retry end
+    end
+    arm($again)
+  elif has_key($timers, $id) and $timers[$id].token == $t.id then
+    $every = $scouts[$id].definition.schedule.every_s
+    $timers[$id].due = $rules.next_timer($t.due_at, $every, $t.now)
+    if not $live[$id].invalid then start_read($id, "timer") end
+  end
 end
 
 on timer.tick
-  global $retry
-  -- A timer of this process has no headers. Anyone on the Bus can send a command of this name.
-  if len($event.headers ?? {}) != 0 then publication($event); return end
-  if $event.args.tag != "scouts.read" or $event.args.id != $retry then return end
-  $retry = nil
-  read_prefix()
+  if len($event.headers ?? {}) == 0 then tick($event.args) else publication($event) end
 end
 
 -- The broker removes `gap` from what a sender publishes.
@@ -374,12 +670,42 @@ fn summary($id)
   $entry = $scouts[$id]
   $d = $entry.definition
   if $d == nil then return {scout: $id, state: "invalid", errors: $entry.errors} end
-  $why = if $d.enabled then obstacle($d) else nil end
-  if $why != nil then return {scout: $id, title: $d.title, state: "invalid", errors: [$why]} end
   $on = $d.enabled and not has_key($halted, $id)
-  return {scout: $id, title: $d.title, state: if $on then "watching" else "paused" end,
-    unconfirmed: $rules.has_grant($d), last_run: $live[$id].last_run, reads: 0,
-    next_check: if $on then "Waiting for an event" else nil end}
+  $why = if $on then obstacle($d) else nil end
+  $row = {scout: $id, title: $d.title, state: if $on then "watching" else "paused" end,
+    unconfirmed: $rules.has_grant($d), last_run: $live[$id].last_run, reads: $reads[$id] ?? 0,
+    next_check: if $on and $why == nil then "Waiting for an event" else nil end}
+  if $why != nil then return merge($row, {state: "invalid", errors: [$why]}) end
+  if $on and has_key($timers, $id) then
+    $row.next_check = stamp(time() + ($timers[$id].due - monotonic()))
+  end
+  return $row
+end
+
+fn manual_problem($id)
+  $s = summary($id)
+  if $s.state == "invalid" then return problem("INVALID", $s.errors[0], "Correct the Scout or its service") end
+  if $s.state == "paused" then return problem("PAUSED", "The Scout is paused", "Resume the Scout first") end
+  if $scouts[$id].definition.check.read == nil then
+    return problem("NO_READ", "This check needs an event", "Wait for its event or set a read")
+  end
+  return nil
+end
+
+fn run_now($id)
+  global $results
+  $why = manual_problem($id)
+  if $why != nil then return $why end
+  $key = start_read($id, "run_now")
+  while not has_key($results, $key)
+    if not any($pending[$id] ?? [], fn($job) = $job.key == $key) then
+      return problem("CHANGED", "The Scout changed during the read", "Check scout.get before trying again")
+    end
+    sleep(0.01)
+  end
+  $out = $results[$key]
+  $results = delete($results, $key)
+  return $out
 end
 
 fn schema_of($properties)
@@ -396,6 +722,7 @@ $actions = [
    schema: schema_of({scout: {type: "string"}, definition: {type: "object"}})},
   {id: "scout.pause", label: "Pause a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
   {id: "scout.resume", label: "Resume a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
+  {id: "scout.run_now", label: "Run a Scout now", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
   {id: "scout.delete", label: "Delete a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
   {id: "scout.dismiss", label: "Dismiss a request", enabled: false, reason: "Nothing is waiting for a decision",
    class: "intent", args: {pending: "Id of the request"}, schema: schema_of({pending: {type: "string"}})}
@@ -409,6 +736,9 @@ end
 fn row_state($row)
   if $row.id == "scout.dismiss" then return {} end
   if $held == nil then return {enabled: false, reason: "The Scout settings can't be read now"} end
+  if $row.id == "scout.run_now" and not any(keys($scouts), fn($id) = manual_problem($id) == nil) then
+    return {enabled: false, reason: "No active Scout has an available read"}
+  end
   if contains(["scout.pause", "scout.resume", "scout.delete"], $row.id) and len($scouts) == 0 then
     return {enabled: false, reason: "There is no Scout yet"}
   end
@@ -472,16 +802,18 @@ end
 
 -- No new wake from here on. What the settings topic brings later decides again.
 fn halt($id, $receipt)
-  global $halted, $watch
+  global $halted
   if $held == nil or $rules.freshness($held, $receipt) != "ignore" then
     $halted[$id] = {incarnation: $receipt.incarnation, revision: $receipt.revision}
+    disarm($id)
   end
-  $watch = wakes()
+  arm()
 end
 
 -- Now, not when the topic comes: the same id could be made again before it.
 fn forget($id)
-  global $live
+  global $live, $reads
+  $reads = delete($reads, $id)
   clear($id, "DELETE FROM state WHERE scout = ?")
   if has_key($live, $id) then $live[$id] = {last_trigger: nil, stored: {}, last_run: nil} end
 end
@@ -545,7 +877,7 @@ fn execute($a)
     return problem("UNKNOWN_ACTION", "Unknown Scout action", if $later then $a.id .. " is not available yet. " else "" end .. "See scout.actions for what there is")
   end
   $p = if has_key($a, "params") then $a.params else {} end
-  if not contains(["scout.list", "scout.get"], $a.id) then return execute_write($a.id, $p) end
+  if not contains(["scout.list", "scout.get", "scout.run_now"], $a.id) then return execute_write($a.id, $p) end
   if $held == nil then return problem("UNAVAILABLE", "Scout definitions are unavailable", "Check settingsd and try again") end
   if $a.id == "scout.list" then
     if not only_fields($p, []) then return problem("ARGUMENT", "List takes no parameters", "Use empty params") end
@@ -555,6 +887,7 @@ fn execute($a)
     return problem("ARGUMENT", "Expected a Scout id", "Set params.scout to an id from scout.list")
   end
   if not has_key($scouts, $p.scout) then return problem("NOT_FOUND", "No such Scout", "Choose an id from scout.list") end
+  if $a.id == "scout.run_now" then return run_now($p.scout) end
   return merge($scouts[$p.scout], summary($p.scout))
 end
 
@@ -598,8 +931,15 @@ end
 on scout.actions kind "query" desc "List available Scout actions"
   answer($event)
 end
+-- Keep the settings verbs serial. Only the caller waiting on a read yields.
+fn manual_request($e)
+  return $e.headers.type == "request" and $e.headers.topic == nil and type($e.args) == "map" and $e.args.id == "scout.run_now"
+end
 on scout.execute kind "intent" desc "Run one of the actions that scout.actions lists"
-  answer($event)
+  if not manual_request($event) then answer($event) end
+end
+on scout.execute kind "intent" async
+  if manual_request($event) then answer($event) end
 end
 on scout.history kind "query" desc "Read Scout history in sequence order"
   answer($event)
