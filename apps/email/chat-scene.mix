@@ -6,6 +6,7 @@ $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $dates=require("dates.mix")
+$clock=require("one-list-clock.mix")
 -- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
 $draft_natural=3
@@ -71,7 +72,7 @@ fn tool($id,$label,$icon,$value)
   return merge(choice($id,$label,$value),{icon:$icon})
 end
 fn full_time($at)
-  return date_format($at,"%A %-d %B %Y, %H:%M:%S")
+  return date_format($at,"%A %-d %B %Y, "..($clock.settings().h24==false ? "%-I:%M:%S %P" : "%H:%M:%S"))
 end
 -- When a line was sent, in this desk’s time zone; nil when it can’t be told.
 fn sent_at($line)
@@ -99,7 +100,7 @@ fn line_rows($lines,$name,$enabled,$match,$transfers,$now,$members=[])
       push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
-    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end,$members,if $at==nil then nil else full_time($at) end))
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,$clock.time_format()) end,$members,if $at==nil then nil else full_time($at) end))
   end
   return $rows
 end

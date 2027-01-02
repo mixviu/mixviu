@@ -3,6 +3,7 @@
 -- lint: globals table_cell reader_shown active wire_views wire_start wire_refuse surface_account wire_pending outline_row contacts_table
 -- lint: globals item_is_held
 $email_dates=require("dates.mix")
+$pim_clock=require("one-list-clock.mix")
 $event_kind=require("kind-event.mix")
 $held_kind=require("kind-mail.mix")
 fn event_title($e)
@@ -12,7 +13,7 @@ fn event_range($e)
   $out=[]
   for $stamp in [$e.start,$e.end]
     try
-      if $stamp!=nil then push($out,$email_dates.display($stamp,"%d %b %H:%M")) end
+      if $stamp!=nil then push($out,$email_dates.display($stamp,"%d %b "..$pim_clock.time_format())) end
     catch $invalid
       if len($out)==0 then return "" end
     end

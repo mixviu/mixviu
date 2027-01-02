@@ -15,6 +15,7 @@ fn verify_clock()
   check($clock.clock_label($meeting,$before),"Tomorrow 9:00")
   check($clock.clock_label($meeting,$after),"Today 9:00")
   check($clock.clock_label($meeting,$after,{h24:false}),"Today 9 am")
+  check([$clock.time_format({h24:false}),$clock.time_format({h24:true}),$clock.time_format({})],["%-I:%M %P","%H:%M","%H:%M"])
   $all_day=$event.row({key:"all-day",title:"Day off",start:{date:"2026-03-08"},at:date_parse("2026-03-07T14:00:00Z")*1000,list_now:$before})
   check([$all_day.cells[2],$all_day.strong],["Sun 8 Mar",false])
   $timed={key:"repeat",title:"Planning",start:{local:"2026-03-09T00:00:00",zone:"Australia/Sydney"},repeats:true,place:"Office",at:$meeting,list_now:$after}
