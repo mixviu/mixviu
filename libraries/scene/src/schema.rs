@@ -239,14 +239,22 @@ fn build(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 13] = [
+    static BUTTON: [Port; 17] = [
         pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
         pn("icon_size", false, Some(0.0)),
         p("icon_with_label", "bool", false, None),
         pe("button_size", "\"md\"", &["sm", "md", "lg"]),
-        pe("button_style", "\"standard\"", &["standard", "panel"]),
+        pe(
+            "button_style",
+            "\"standard\"",
+            &["standard", "panel", "pill"],
+        ),
+        p("selected", "bool", false, None),
+        p("activate_on_press", "bool", false, Some("false")),
+        p("outline", "string", false, None),
+        pn("outline_width", false, Some(0.0)),
         Port {
             name: "tone",
             ty: "string",
@@ -475,6 +483,9 @@ fn build(f: &str) -> Option<Vec<Port>> {
             .unwrap()
             .enum_values = &["auto", "start", "center", "end", "stretch"];
     }
+    if matches!(f, "row" | "column" | "button" | "dock") {
+        ports.push(pn("outline_offset", false, Some(-1024.0)));
+    }
     // A hover tip: {title, subtitle?, lines?}, shown on a card beside the
     // node after a short hover (the host draws it on its own surface). Only
     // an object is accepted, bound or literal.
@@ -560,6 +571,7 @@ pub fn is_length_port(name: &str) -> bool {
             | "row_gap"
             | "min_column_width"
             | "outline_width"
+            | "outline_offset"
             | "basis"
             | "reserve_height"
             | "divider"
@@ -648,6 +660,15 @@ pub(crate) fn valid_background_inset(value: &JsonValue, allow_tokens: bool) -> b
     })
 }
 
+pub(crate) fn port_hint(port: &str) -> &'static str {
+    match port {
+        "selected" | "activate_on_press" => ". Use true or false",
+        "button_style" => ". Use standard, panel or pill",
+        "outline_offset" => ". Use a length between -1024 and 1024, or a design size",
+        _ => "",
+    }
+}
+
 pub(crate) fn check_port_value(
     id: &str,
     line: usize,
@@ -656,6 +677,14 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if k == "outline_offset" && v.as_f64().is_some_and(|n| !(-1024.0..=1024.0).contains(&n)) {
+        out.push(Diagnostic::error(
+            "port-max",
+            line,
+            format!("invalid {k} on {id}{}", port_hint(k)),
+        ));
+        return;
+    }
     if k == "fit" && p.ty == "object" && !valid_text_fit(v, true) {
         out.push(Diagnostic::error(
             "text-fit-range",
@@ -919,14 +948,14 @@ pub(crate) fn check_port_value(
         out.push(Diagnostic::error(
             "port-type",
             line,
-            format!("port {k} on {id} must be {}", p.ty),
+            format!("port {k} on {id} must be {}{}", p.ty, port_hint(k)),
         ));
     }
     if !p.enum_values.is_empty() && v.as_str().is_some_and(|x| !p.enum_values.contains(&x)) {
         out.push(Diagnostic::error(
             "enum-value",
             line,
-            format!("invalid value for {k} on {id}"),
+            format!("invalid value for {k} on {id}{}", port_hint(k)),
         ));
     }
     if let Some(min) = p.min {
@@ -1021,6 +1050,30 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn button_refusals_give_names_and_corrections() {
+        for (key, bad, hint) in [
+            ("selected", serde_json::json!("true"), "true or false"),
+            ("button_style", serde_json::json!("round"), "pill"),
+            ("outline_offset", serde_json::json!(-1025), "-1024"),
+            ("outline_offset", serde_json::json!(1025), "1024"),
+        ] {
+            let port = port_for("button", key).unwrap();
+            let mut errors = Vec::new();
+            check_port_value("save", 1, port, &bad, &mut errors);
+            let message = &errors[0].message;
+            assert!(message.contains("save") && message.contains(key) && message.contains(hint));
+            assert!(crate::bindings::coerce_port(&bad, Some(port)).is_err());
+        }
+        for family in ["row", "column", "button", "dock"] {
+            let port = port_for(family, "outline_offset").unwrap();
+            assert_eq!(port.ty, "length");
+            for value in [serde_json::json!(-3), serde_json::json!("design.space_sm")] {
+                assert!(crate::bindings::coerce_port(&value, Some(port)).is_ok());
+            }
+        }
+    }
 
     #[test]
     fn a_port_list_is_kept_and_is_the_same_as_a_new_one() {

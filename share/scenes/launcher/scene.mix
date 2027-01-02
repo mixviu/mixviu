@@ -3,7 +3,7 @@ scene: 1
 name: launcher
 citizen: scene-launcher
 window: {"autofocus":"search","chrome":false,"edge":"left","kind":"edge","title":"Applications","w":440}
-model: {"count":"","empty":true,"empty_text":"Reading the list of apps…","query":"","rows":[],"status":"","tab":"mixviu","tabs":{"craft":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"mixviu":{"background":"panel.selected","bold":true,"color":"panel.selected-foreground"},"other":{"background":"panel.raised","bold":false,"color":"panel.foreground"}},"update_all":"","variant":"A"}
+model: {"count":"","empty":true,"empty_text":"Reading the list of apps…","query":"","rows":[],"status":"","tab":"mixviu","update_all":"","variant":"A"}
 ---
 ```mix
 root: {"background":"panel.background","children":["top","list_box"],"enter":"menu","exit":"menu","fill":true,"widget":"column"}
@@ -29,12 +29,9 @@ app_remove: {"align":"center","children":["app_remove_i"],"height":"design.contr
 app_remove_i: {"color":"panel.foreground","src":"icon:trash","widget":"image"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other","tabs_fill","update_all"],"gap":"design.space_snug","widget":"row","wrap":false}
-tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
-tab_mixviu_t: {"bold":"= $model.tabs.mixviu.bold","color":"= $model.tabs.mixviu.color","size":"design.text_small","text":"MixViu","widget":"text"}
-tab_craft: {"align":"center","background":"= $model.tabs.craft.background","children":["tab_craft_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
-tab_craft_t: {"bold":"= $model.tabs.craft.bold","color":"= $model.tabs.craft.color","size":"design.text_small","text":"Craft","widget":"text"}
-tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
-tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.color","size":"design.text_small","text":"Other","widget":"text"}
+tab_mixviu: {"button_style":"pill","label":"MixViu","on_click":"tab","selected":"= $model.tab == \"mixviu\"","widget":"button"}
+tab_craft: {"button_style":"pill","label":"Craft","on_click":"tab","selected":"= $model.tab == \"craft\"","widget":"button"}
+tab_other: {"button_style":"pill","label":"Other","on_click":"tab","selected":"= $model.tab == \"other\"","widget":"button"}
 tabs_fill: {"widget":"spacer"}
 update_all: {"align":"center","background":"panel.raised","children":["update_all_i","update_all_t"],"gap":"design.space_md","height":"design.control","hidden":"= $model.update_all == \"\"","hover":"panel.hover","justify":"center","on_click":"update_all","padding_x":"design.space_sm","radius":"design.control_radius","tooltip":{"title":"Update every app in this tab that has a newer release"},"widget":"row"}
 update_all_i: {"color":"panel.accent","h":"design.icon_small","src":"icon:arrow-up","w":"design.icon_small","widget":"image"}

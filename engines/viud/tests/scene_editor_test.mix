@@ -128,7 +128,7 @@ end
 
 -- Port type contract of every evaluated binding.
 fn port_ok($port, $value)
-  if $port == "hidden" then return type($value) == "bool" end
+  if $port == "hidden" or $port == "selected" then return type($value) == "bool" end
   if $port == "rows" then return type($value) == "list" end
   if $port == "background" or $port == "color" then return type($value) == "string" and re_match($value, "^#[0-9a-f]{6}([0-9a-f]{2})?$") end
   if $port == "text" or $port == "label" then return type($value) == "string" end
@@ -217,7 +217,7 @@ check(shown($fr, "gallery") and not shown($fr, "installed") and not shown($fr, "
 check(shown($fr, "welcome_t") and shown($fr, "btn_recommended") and shown($fr, "safe_badge"), "first-run: welcome, Recommended and the safe badge")
 check(not shown($fr, "banner") and not shown($fr, "tpl_detail"), "first-run: no banner, no template detail")
 check(length(rows_of($fr, "templates")) == 5 and row_port($fr, "templates", 0, "tpl_row_title", "text") == "Panel", "first-run: five template rows")
-check(port($fr, "tab_gallery", "background") == "#3daee9" and port($fr, "tab_installed", "background") == "#ffffff0f", "first-run: gallery tab lit")
+check(port($fr, "tab_gallery", "selected") and not port($fr, "tab_installed", "selected"), "first-run: gallery tab lit")
 check(port($fr, "status_t", "text") == "Nothing installed yet", "first-run status")
 
 -- installed with problems and a crash-loop row.
@@ -244,7 +244,7 @@ for each $edge in ["top", "bottom", "left", "right"]
 end
 check(length(rows_of($ar, "pages_right")) == 3 and row_port($ar, "pages_right", 1, "page_right_row_t", "text") == "(empty slot)", "right edge lists its empty declared slot")
 check(row_port($ar, "pages_right", 1, "page_right_row", "background") == "#ffffff08", "empty slot is dimmed")
-check(port($ar, "mode_right_pinned", "background") == "#3daee9" and port($ar, "mode_right_hidden", "background") == "#ffffff0f", "current mode lit")
+check(port($ar, "mode_right_pinned", "selected") and not port($ar, "mode_right_hidden", "selected"), "current mode lit")
 check(port($ar, "size_bottom_value", "text") == "52 px" and port($ar, "size_top_value", "text") == "—", "sizes")
 
 -- empty (the header model) renders.

@@ -157,16 +157,16 @@ fn shell_button_default_geometry() {
             // The toast and Notes cards share the 8 px inset.
             "toast" => "fca87997b9dfcef257948d262e5b6f537a1c1309f52b2a0fcf0365f674e9d0b8",
             "notes" => "0fe45e1ee602029e2fc70dae52aa6fbe9159fdd690a5cb77879c85f324ba77ae",
-            "volume" => "a2282b6e56c203cf4a4f0ae39f79917b43acaf0a189e79731ec893b294c6ffd7",
+            "volume" => "e1683f8d561da4627484cfd270e68ad13c3b28b09752db1fc700689d7512029e",
             "calendar" => "285c2db0fb4a65640e9c07053694a0d424570aaffb1d5686df300df42c1ae778",
             "workspace-rename" => {
                 "cf2ca3ce1407b63399139e95e10999c6cc96da7d158c6a74ca77e7141230a0e7"
             }
             // Network's empty message now uses the wrapped-text layout.
             "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
-            "editor" => "d86e84557bb822568350a78360764939ee56b4479dbe1f8307571f7829ad166c",
-            "installed" => "45e67ce1bb8133369fe40b684124730b3578447b56fd8b61f90079ecb7a13f59",
-            "fork" => "4eabcf10dab2a841e376d8707f890b6d4b79056edea2110db9f045668b9bf70a",
+            "editor" => "b7bc7be55c995225f39f7a96faae49fefbb734891d74c93c4150780d288b2660",
+            "installed" => "b80dbc4c1d4f4823dc5bd77932610ef51719759a0d86aff0d4d9830c5d61d372",
+            "fork" => "3d5771fea269137d83efe31b3375394bb01cee67545bdcf1f1dfe78485e28949",
             _ => unreachable!(),
         };
         let hash = format!("{:x}", hash.finalize());
@@ -194,8 +194,7 @@ fn shell_button_labels_fit() {
             if node.family != "button" {
                 continue;
             }
-            let icon = toolkit::Icon::from_name(port_text(node, "icon"));
-            let label = crate::view::button_label(node, icon);
+            let label = item.button.as_ref().unwrap().label();
             if label.is_empty() {
                 continue;
             }
@@ -227,10 +226,11 @@ fn shell_button_labels_fit() {
         }
         let expected = match name {
             "toast" | "notes" | "network" => 4,
-            "volume" => 6,
+            "volume" => 9,
             "calendar" => 1,
-            "workspace-rename" | "editor" => 2,
-            "installed" | "fork" => 11,
+            "workspace-rename" => 2,
+            "editor" => 5,
+            "installed" | "fork" => 14,
             _ => unreachable!(),
         };
         assert_eq!(seen, expected, "{name} at {scale}");

@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run beside the app resources in the scratch tree. App modules resolve
+-- their action and menu files relative to script_path().
+$a=require(args()[1])
+$models=[]
+for $sample in [["",""],[args()[3],""],["",args()[4]]]
+  $m=$a.app_model(args()[2],$sample[0],$sample[1])
+  push($models,$m)
+end
+print(json_encode($models))
