@@ -153,7 +153,7 @@
     },
     {
       "args": {},
-      "description": "Read this node, peers, bounded per-link and local traffic totals, one and five minute windows, top services and commands, ping results with age, observation state, and history: the message totals and busiest pairs of programs the Mesh page shows; only this broker is observed",
+      "description": "Read this node, peers, bounded per-link and local traffic totals, one and five minute windows, top services and commands, ping results with age and observation state for this broker. History totals and the ten busiest pairs are read only while Mesh, Bus health, a node or a program is open. When history.shown is false, history.next gives the call to open it.",
       "name": "workshop.mesh",
       "read_only": true
     },

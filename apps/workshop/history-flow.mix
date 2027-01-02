@@ -27,7 +27,7 @@ fn start_replay($s,$cursor,$now)
   -- 500 rows take a tenth of a second here; a busier replay runs slower.
   -- Two ticks of this speed stay drawable; the live map keeps fifteen seconds.
   $m.recent_ms=max(15000,2500*$speed)
-  $s.mesh_history.replay={cursor:$cursor,clock_ms:$want.when_ms,from_ms:$want.when_ms,speed:$speed,limit:500,last:nil,ended:false,mesh:$m,totals:$history.empty_totals($want.when_ms)}
+  $s.mesh_history.replay={cursor:$cursor,clock_ms:$want.when_ms,end_ms:$now,from_ms:$want.when_ms,speed:$speed,limit:500,last:nil,ended:false,mesh:$m,totals:$history.empty_totals($want.when_ms)}
   $s.mesh_history.wanted=nil
   return $s
 end
@@ -44,7 +44,7 @@ fn received($s,$task,$d)
     $why=$mesh.text(if type($d.body)=="map" then $d.body.message ?? $d.body.transport_error ?? "unavailable" else "unavailable" end)
     -- Names are an extra: without them the handles show.
     if $task.op=="history.names" then return $s end
-    $s.mesh_history.error=$why;$s.mesh_history.wanted=nil;return $s
+    $s.mesh_history.error=$why;return replay($s,false)
   end
   if $task.op=="history.names" then $s.mesh_history.ids=$d.body.ids
   elif $task.op=="history.seek" then
@@ -77,19 +77,20 @@ fn turn($s,$now)
       $h.cursor.offset=$h.cursor.offset+reduce($got.entries,0,fn($n,$e)=$n+$e.size)
       $rows=map($got.entries,fn($e)=$e.row);$h.totals=$history.tally($h.totals,$rows,$h.broker_ms)
       if $s.subscription==nil then
-        $ids=$h.ids
-        $s.mesh=$mesh.add_events($s.mesh,map(filter($rows,fn($r)=type($r)=="map" and $r.kind=="message"),fn($r)=$history.event($r,$ids)),$now)
+        $ids=$h.ids;$restart=$history.restart($h.broker_ms)
+        $s.mesh=$mesh.add_events($s.mesh,map(filter($rows,fn($r)=type($r)=="map" and $r.kind=="message"),fn($r)=$history.event($r,$ids,$restart)),$now)
       end
     end
     if $h.replay!=nil and not $h.replay.ended then
       $r=$h.replay;$elapsed=if $r.last==nil then 0 else max(0,$now-$r.last) end
       $got=$history.due($h.path,$r,$elapsed);$r=$got.replay;$r.last=$now
       $r.totals=$history.tally($r.totals,$got.rows,$h.broker_ms);$ids=$h.ids
-      $r.mesh=$mesh.add_events($r.mesh,map($got.rows,fn($row)=$history.event($row,$ids)),$r.clock_ms)
+      $restart=$history.restart($h.broker_ms)
+      $r.mesh=$mesh.add_events($r.mesh,map($got.rows,fn($row)=$history.event($row,$ids,$restart)),$r.clock_ms)
       $h.replay=$r
     end
   catch $why
-    $h.error=$mesh.text($why)
+    $h.error=$mesh.text($why);$h.replay=nil;$h.wanted=nil
   end
   $s.mesh_history=$h
   if $s.picture.on and $s.row_key=="nodes:mesh" then $s.picture=$picture.turn($s.picture,if $h.replay!=nil then $h.replay.totals else $h.totals end,$h.ids,$s.mesh.self_name,$s.mesh.observer) end
@@ -109,5 +110,10 @@ end
 -- What workshop.mesh answers: the same figures as the page.
 fn answer($s)
   $h=$s.mesh_history;$t=if $h.replay!=nil then $h.replay.totals else $h.totals end
-  return {error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,failed:$t?.failed,rejected:$t?.rejected,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,20,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
+  $answer={shown:shown($s),error:$h.error,reading:$h.totals==nil and $h.ticket!=nil,since:if $t==nil then nil else $mesh.iso_ms($t.since_ms) end,until:if $t==nil then nil else $mesh.iso_ms($t.until_ms) end,messages:$t?.messages,bytes:$t?.bytes,failed:$t?.failed,rejected:$t?.rejected,unnamed:$t?.unnamed,flows:if $t==nil then [] else $history.busiest($t,$h.ids,nil,10,$s.mesh.self_name) end,replay:if $h.replay==nil then nil else {at:$mesh.iso_ms($h.replay.clock_ms),speed:$h.replay.speed,ended:$h.replay.ended} end}
+  if not $answer.shown then
+    $answer.reason="Traffic history is read only while Mesh, Bus health, a node or a program is open."
+    $answer.next={command:"workshop.select_row",args:{key:"nodes:mesh"}}
+  end
+  return $answer
 end

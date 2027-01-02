@@ -72,9 +72,12 @@ fn read($active,$cursor,$max)
   return {cursor:$cursor,entries:$entries}
 end
 -- svc-N names one program only until noded restarts (BUS-HISTORY.md).
-fn handle($name,$before_restart)
+fn restart($broker_ms) return if $broker_ms==nil then nil else substr($mesh.iso_ms($broker_ms),0,19) end end
+fn handle($name,$ts,$restart)
   if type($name)!="string" or $name=="" then return nil end
-  return if $before_restart and re_match($name,"^svc-[0-9]+$") then "svc-old" else $name end
+  if not re_match($name,"^svc-[0-9]+$") then return $name end
+  if $restart==nil or type($ts)!="string" then return "svc-unknown" end
+  return if $ts<$restart then "svc-old" else $name end
 end
 -- Requests still waiting for their reply, by correlation and both ends.
 fn recent_only($asked,$now)
@@ -86,11 +89,10 @@ fn new_flow($from,$to) return {from:$from,to:$to,messages:0,bytes:0,replies:0,fa
 fn tally($totals,$rows,$broker_ms)
   $minutes=$totals.minutes;$asked=$totals.asked;$failed=$totals.failed;$rejected=$totals.rejected
   $flows=$totals.flows;$messages=$totals.messages;$bytes=$totals.bytes;$unnamed=$totals.unnamed
-  $restart=if $broker_ms==nil then nil else substr($mesh.iso_ms($broker_ms),0,19) end;$last=nil
+  $restart=restart($broker_ms);$last=nil
   for $row in $rows
     if type($row)!="map" or $row.kind!="message" then continue end
     $size=$row.size ?? 0;$messages=$messages+1;$bytes=$bytes+$size;$last=$row.ts_utc
-    $old=$restart!=nil and type($last)=="string" and $last<$restart
     $answer=$row.message_type=="response";$bad=$answer and type($row.rc)=="number" and $row.rc>=10;$refused=$row.outcome=="rejected"
     if $bad then $failed=$failed+1 end
     if $refused then $rejected=$rejected+1 end
@@ -98,7 +100,7 @@ fn tally($totals,$rows,$broker_ms)
       $minute=substr($last,0,16);$m=$minutes[$minute] ?? [0,0]
       $minutes[$minute]=[$m[0]+1,$m[1]+(if $bad or $refused then 1 else 0 end)]
     end
-    $from=handle($row.from,$old);$to=handle($row.to,$old);$flow=nil
+    $from=handle($row.from,$last,$restart);$to=handle($row.to,$last,$restart);$flow=nil
     if $from!=nil and $to!=nil then
       $key=$from.."\n"..$to;$flow=$flows[$key]
       if $flow==nil and len($flows)>=$FLOWS then $from="other programs";$to=$from;$key=$from;$flow=$flows[$key] end
@@ -163,23 +165,30 @@ fn count_since($active,$since_ms,$broker_ms,$scan=nil)
 end
 -- Replay: the rows the moved clock has reached.
 fn due($active,$replay,$elapsed_ms)
-  $clock=$replay.clock_ms+$elapsed_ms*$replay.speed;$cursor=$replay.cursor;$rows=[];$more=true;$ended=false
-  while $more and len($rows)<$replay.limit
-    $got=read($active,$cursor,$READ);$cursor=$got.cursor
-    if len($got.entries)==0 then $ended=true;break end
+  $clock=min($replay.end_ms,$replay.clock_ms+$elapsed_ms*$replay.speed)
+  $cursor=$replay.cursor;$rows=[];$budget=$READ;$last=$replay.clock_ms;$caught_up=false
+  while $budget>0
+    $got=read($active,$cursor,$budget);$cursor=$got.cursor
+    $full=stat($cursor.path).size-$cursor.offset>=$budget
     for $entry in $got.entries
       $t=if type($entry.row)=="map" then $mesh.ts_ms($entry.row.ts_utc) else nil end
-      if $t!=nil and $t>$clock then $more=false;break end
+      if $t!=nil and $t>$clock then $caught_up=true;break end
       -- Too busy for this speed: hold the clock, and lose no row.
-      if len($rows)>=$replay.limit then $clock=min($clock,$t ?? $clock);$more=false;break end
-      $cursor.offset=$cursor.offset+$entry.size
+      if $t!=nil then $last=max($last,$t) end
+      if len($rows)>=$replay.limit then break end
+      $cursor.offset=$cursor.offset+$entry.size;$budget=$budget-$entry.size
       if $t!=nil and $entry.row.kind=="message" then push($rows,$entry.row) end
     end
+    if $caught_up or $full or len($rows)>=$replay.limit then break end
+    if $cursor.path==$active then $caught_up=true;break end
   end
-  $replay.clock_ms=$clock;$replay.cursor=$cursor;$replay.ended=$ended
+  -- A full read can cut a row. Leave it for a fresh budget, even after suspend.
+  $replay.clock_ms=if $caught_up then $clock else $last end
+  $replay.cursor=$cursor;$replay.ended=$caught_up and $clock==$replay.end_ms
   return {replay:$replay,rows:$rows}
 end
 fn program($name,$ids,$self=nil)
+  if $name=="svc-unknown" then return "unidentified program" end
   if $name=="svc-old" then return "program before noded's restart" end
   $name=$ids[$name] ?? $name;$node=$mesh.node_of($name)
   if $node==nil then return $name end
@@ -234,9 +243,10 @@ fn unknown_handles($totals,$ids,$asked)
 end
 -- A history row as the map's own tally takes an observe event. History's
 -- dropped_count is a running total, not this row's loss.
-fn event($row,$ids)
+fn event($row,$ids,$restart)
   $row.ts=$row.ts_utc;$row.dropped_count=0
-  $row.from=if $row.from==nil then nil else $ids[$row.from] ?? $row.from end
-  $row.to=if $row.to==nil then nil else $ids[$row.to] ?? $row.to end
+  $from=handle($row.from,$row.ts,$restart);$to=handle($row.to,$row.ts,$restart)
+  $row.from=if $from==nil then nil else $ids[$from] ?? $from end
+  $row.to=if $to==nil then nil else $ids[$to] ?? $to end
   return $row
 end
