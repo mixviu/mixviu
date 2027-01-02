@@ -96,6 +96,7 @@ pub struct State {
     pub pointer_axes: u64,
     pub keys: u64,
     pub key_codes: Vec<u32>,
+    pub key_press_serial: Option<u32>,
     pub keyboard_enters: u64,
     pub keyboard_mods: u32,
     pub keyboard_focus: Option<WlSurface>,
@@ -1591,7 +1592,15 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { key, .. } => {
+            wl_keyboard::Event::Key {
+                key,
+                serial,
+                state: key_state,
+                ..
+            } => {
+                if key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    state.key_press_serial = Some(serial);
+                }
                 state.keys += 1;
                 state.key_codes.push(key);
             }

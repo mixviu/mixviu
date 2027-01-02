@@ -1468,6 +1468,55 @@ map_test!(placement_focus_40_bar_gives_back, {
     }
 });
 
+map_test!(placement_focus_old_close_cannot_spend_the_next_bar_press, {
+    let mut f = Fixture::new("bar-reopen", true, 30, "titlebar");
+    let (reporter, layer, _) = f.launch_panel(KeyboardInteractivity::OnDemand);
+    f.focus("a", true);
+    f.bottom_press();
+    let close = f.a.state.last_press.as_ref().unwrap().0;
+    f.bottom_press();
+    let next = f.a.state.last_press.as_ref().unwrap().0;
+    assert_ne!(close, next);
+    for (serial, rc) in [(close, 10), (next, 0)] {
+        reporter.call(
+            "comp.panel.focus",
+            "bottom",
+            json!({"acquire":false,"release_serial":serial}),
+            rc,
+        );
+        f.pump_for(50);
+        if serial == close {
+            assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+        }
+    }
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_letter_after_escape_does_not_cancel_return, {
+    let mut f = Fixture::new("bar-escape", true, 30, "titlebar");
+    let (reporter, layer, _) = f.launch_panel(KeyboardInteractivity::OnDemand);
+    f.focus("a", true);
+    f.bottom_press();
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","action":"tap"}),
+    );
+    f.pump_for(30);
+    let escape = f.a.state.key_press_serial.unwrap();
+    f.type_key();
+    assert_ne!(f.a.state.key_press_serial, Some(escape));
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+    reporter.call(
+        "comp.panel.focus",
+        "bottom",
+        json!({"acquire":false,"release_serial":escape}),
+        0,
+    );
+    f.pump_for(50);
+    f.assert_focus("a");
+});
+
 map_test!(placement_focus_36_not_visible, {
     let mut f = Fixture::new("launch-hidden", true, 30, "titlebar");
     let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);

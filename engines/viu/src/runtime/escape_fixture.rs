@@ -114,6 +114,9 @@ impl Bar {
                 Outgoing::SceneInput(service, command, args, "bus", ..) => {
                     calls.push((service, command, args))
                 }
+                Outgoing::PanelKeyboard((_, edge), None) => {
+                    calls.push(("comp".into(), "comp.panel.focus".into(), json!({"edge":edge})))
+                }
                 _ => panic!("unexpected outgoing message"),
             }
         }
@@ -234,6 +237,58 @@ impl Bar {
             .unwrap()
             .panel(output, edge)
             .snapshot()
+    }
+}
+
+#[test]
+fn clock_and_escape_name_their_own_press() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    let pos = bar.program.views["test"].1.layout().nodes["clock"].center();
+    bar.draw(vec![egui::Event::PointerMoved(pos)]);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(37_u32));
+    });
+    let calls = bar.draw(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let click = calls.iter().find(|(_, cmd, _)| cmd == "calendar").unwrap();
+    assert_eq!(click.2["release_serial"], 37);
+    bar.calendar_hold(true);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("toolkit-escape-serial"), Some(42_u32));
+    });
+    assert_eq!(bar.escape()[0].2["release_serial"], 42);
+}
+
+#[test]
+fn empty_press_and_cancelled_button_return_on_release() {
+    for on_button in [false, true] {
+        let mut bar = Bar::new(PanelInput::Pin);
+        toolkit::layer::set_human_keyboard(&bar.ctx, true);
+        let empty = egui::pos2(640.0, 1.0);
+        let start = if on_button {
+            bar.program.views["test"].1.layout().nodes["term_btn"].center()
+        } else {
+            empty
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        bar.draw(vec![egui::Event::PointerMoved(start)]);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(51_u32));
+        });
+        let down = bar.draw(vec![button(start, true)]);
+        assert!(!down.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+        let up = bar.draw(vec![egui::Event::PointerMoved(empty), button(empty, false)]);
+        let release = up.iter().find(|(_, cmd, _)| cmd == "comp.panel.focus");
+        assert_eq!(release.expect("return on button up").2["release_serial"], 51);
     }
 }
 

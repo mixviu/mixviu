@@ -361,12 +361,11 @@ fn another_button_before_drain_cannot_end_the_same_opening_twice() {
     let mut panels = Panels::default();
     let id = SurfaceId(1);
     panels.defer_release(id);
+    let old = panels.released_returns[&id];
     panels.note_click(id, false);
+    assert!(!panels.released_returns.contains_key(&id));
     panels.note_click(id, true);
-    assert_eq!(
-        panels.keyboard_openings[&id],
-        panels.released_returns[&id] + 1
-    );
+    assert_eq!(panels.keyboard_openings[&id], old + 1);
 }
 
 pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
