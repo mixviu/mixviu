@@ -20,6 +20,11 @@ pub mod attachments;
 pub mod auth;
 pub mod blob_lane;
 pub mod bus;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the alarm timer, next change")
+)]
+mod calendar_alarm;
 pub mod calendar_occurrence;
 pub mod config;
 pub mod dav;

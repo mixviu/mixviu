@@ -22,36 +22,42 @@ pub(super) struct Property {
     pub name: String,
     pub head: String,
     pub value: String,
-    span: Range<usize>,
+    pub(super) span: Range<usize>,
 }
 
 impl Property {
+    pub fn uri_link(&self) -> bool {
+        self.parameter("VALUE")
+            .is_none_or(|value| value.eq_ignore_ascii_case("URI"))
+    }
+
     pub fn parameter(&self, name: &str) -> Option<&str> {
         self.parameters()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value)
     }
 
-    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(super) fn head_parts(&self) -> impl Iterator<Item = &str> {
         let mut quoted = false;
-        self.head
-            .split(move |ch| {
-                if ch == '"' {
-                    quoted = !quoted;
-                }
-                ch == ';' && !quoted
-            })
-            .skip(1)
-            .map(|part| {
-                let (key, value) = part.split_once('=').unwrap_or((part, ""));
-                (
-                    key,
-                    value
-                        .strip_prefix('"')
-                        .and_then(|value| value.strip_suffix('"'))
-                        .unwrap_or(value),
-                )
-            })
+        self.head.split(move |ch| {
+            if ch == '"' {
+                quoted = !quoted;
+            }
+            ch == ';' && !quoted
+        })
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.head_parts().skip(1).map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            (
+                key,
+                value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value),
+            )
+        })
     }
 }
 
@@ -59,9 +65,10 @@ pub(super) struct Component {
     pub kind: String,
     pub parent: Option<usize>,
     pub properties: Vec<Property>,
-    start: usize,
-    end: usize,
-    after_end: usize,
+    pub(super) start: usize,
+    pub(super) first_child: Option<usize>,
+    pub(super) end: usize,
+    pub(super) after_end: usize,
 }
 
 impl Component {
@@ -141,11 +148,15 @@ impl<'a> Document<'a> {
                         "expected one VCALENDAR"
                     );
                     let index = components.len();
+                    if let Some(&(parent, _)) = stack.last() {
+                        components[parent].first_child.get_or_insert(span.start);
+                    }
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
                         parent: stack.last().map(|&(index, _)| index),
                         properties: Vec::new(),
                         start: span.start,
+                        first_child: None,
                         end: 0,
                         after_end: 0,
                     });
@@ -250,6 +261,10 @@ impl<'a> Document<'a> {
         spans: &mut Vec<Splice>,
     ) {
         for (name, lines) in edits {
+            if matches!(*name, "CONTACT" | "LINK" | "RELATED-TO") {
+                Self::patch_list(component, name, lines, spans);
+                continue;
+            }
             let mut properties = component.properties.iter().filter(|p| p.name == *name);
             if let Some(first) = properties.next() {
                 spans.push((first.span.clone(), lines.clone()));
@@ -257,6 +272,42 @@ impl<'a> Document<'a> {
             } else if !lines.is_empty() {
                 Self::append_lines(component, lines.clone(), spans);
             }
+        }
+    }
+
+    fn patch_list(component: &Component, name: &str, lines: &[String], spans: &mut Vec<Splice>) {
+        let listed = |value: &str| {
+            if name == "LINK" {
+                value.to_owned()
+            } else {
+                super::unescape_text(value)
+            }
+        };
+        let mut wanted = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (index, line) in lines.iter().enumerate().rev() {
+            if let Some((_, value)) = line.split_once(':') {
+                wanted.entry(listed(value)).or_default().push(index);
+            }
+        }
+        let mut added = vec![true; lines.len()];
+        for property in component.properties.iter().filter(|p| p.name == name) {
+            if name == "LINK" && !property.uri_link() {
+                continue;
+            }
+            if let Some(index) = wanted.get_mut(&listed(&property.value)).and_then(Vec::pop) {
+                added[index] = false;
+            } else {
+                spans.push((property.span.clone(), Vec::new()));
+            }
+        }
+        let lines: Vec<_> = lines
+            .iter()
+            .zip(added)
+            .filter(|(_, added)| *added)
+            .map(|(line, _)| line.clone())
+            .collect();
+        if !lines.is_empty() {
+            Self::append_lines(component, lines, spans);
         }
     }
 
@@ -315,7 +366,7 @@ fn value_separator(line: &str) -> Option<usize> {
     None
 }
 
-fn fold(out: &mut String, line: &str) {
+pub(super) fn fold(out: &mut String, line: &str) {
     let mut bytes = 0;
     for ch in line.chars() {
         if bytes + ch.len_utf8() > 75 {
