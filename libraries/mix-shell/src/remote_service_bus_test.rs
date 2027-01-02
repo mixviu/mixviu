@@ -199,6 +199,7 @@ on remote.fixture
   $body = if $cmd == "receipt" then $state.receipts[$arg]
     elif $cmd == "connection" then $event.headers.broker_connection
     elif $cmd == "run" then $state.run
+    elif $cmd == "queue_handles" then {connections: len($state.queue_connections), workers: len($state.queue_active)}
     elif $cmd == "record_interrupt" then {}
     elif $cmd == "receipt_limit" or $cmd == "age_receipt" then {}
     else remote_fixture($cmd, $arg) end
@@ -277,7 +278,7 @@ end
         if let Some(fault) = self.fault {
             cmd.env("REMOTED_PROOF_FAULT", fault).env(
                 paths::env::REMOTE_CHECKPOINT_BYTES,
-                if self.real_sftp.is_some() {
+                if self.real_sftp.is_some() || fault == "before_rename" {
                     "131072"
                 } else {
                     "4"
@@ -1538,6 +1539,70 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
 }
 
 #[tokio::test]
+async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
+    let mut fixture = Fixture::new();
+    fixture.persistent = true;
+    fixture.fault = Some("before_rename");
+    let fake = fixture.dir.path().join("fake");
+    fs::create_dir(&fake).unwrap();
+    let mut bytes = vec![42u8; 131072];
+    fs::write(
+        fake.join("files.json"),
+        json!([
+            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/source"},bytes]
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let target = fixture.dir.path().join("target");
+    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"move","entries":[{
+        "source":location(&site,json!({"utf8":"/video/source"})), "destination":local_operand(&target)
+    }]})).await;
+    let id = &ticket["item_ids"][0];
+    wait_for_transfer_fault(&fixture.state_home(), "before_rename").await;
+    fs::write(&target, b"keep").unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    let waiting = wait_queue(client, id, "waiting").await;
+    assert_eq!(waiting["bytes"], "131072");
+    for action in ["queue.pause", "queue.resume"] {
+        execute(
+            client,
+            action,
+            json!({"request_id":req(),"item_id":id,"if_attempt":1}),
+        )
+        .await;
+    }
+    let resumed = wait_queue(client, id, "waiting").await;
+    assert_eq!(resumed["attempt"], 2);
+    let approval = question(client, &resumed).await;
+    let part = fs::read_dir(fixture.dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "part"))
+        .unwrap();
+    assert_eq!(fs::read(&part).unwrap(), bytes);
+    // Leave the 64 KiB immediately before the checkpoint untouched.
+    bytes[0] = 7;
+    bytes.push(8);
+    fs::write(&part, &bytes).unwrap();
+    execute(client, "overwrite.answer", accept(&approval)).await;
+    let op = wait_op(client, &resumed, false).await;
+    let row = queue_row(client, id).await;
+    assert_eq!(op["error_code"], "INTEGRITY", "{row}");
+    assert_eq!(row["state"], "failed");
+    assert_eq!(row["source_deleted"], false);
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    assert_eq!(fs::read(&part).unwrap(), bytes);
+    let calls = fs::read_to_string(fake.join("calls")).unwrap();
+    assert_eq!(calls.matches("read ").count(), 1, "{calls}");
+}
+
+#[tokio::test]
 async fn queue_rewritten_part_with_restored_mtime_is_kept_for_review() {
     let mut fixture = Fixture::new();
     fixture.fault = Some("before_rename");
@@ -1739,6 +1804,104 @@ async fn queue_trust_refusal_and_waiting_cancel_drop_the_challenge() {
         assert_eq!(handles["questions"], json!([]));
         assert_eq!(handles["sessions"], json!([]));
     }
+}
+
+#[tokio::test]
+async fn queue_folder_pause_releases_accepted_child() {
+    check_accepted_control(true, "queue.pause", "paused").await;
+}
+
+#[tokio::test]
+async fn queue_folder_cancel_releases_accepted_child() {
+    check_accepted_control(true, "queue.cancel", "cancelled").await;
+}
+
+#[tokio::test]
+async fn queue_direct_control_releases_accepted_item() {
+    check_accepted_control(false, "queue.pause", "paused").await;
+    check_accepted_control(false, "queue.cancel", "cancelled").await;
+}
+
+async fn check_accepted_control(folder: bool, action: &str, expected: &str) {
+    let mut fixture = Fixture::new();
+    fixture.persistent = true;
+    // Hold the tick that would start the next probe after overwrite.answer.
+    let runtime = fixture.dir.path().join("queue_runtime.mix");
+    let script = fs::read_to_string(&runtime).unwrap();
+    let probe = "    $state = probe($state, $row)";
+    assert!(script.contains(probe));
+    fs::write(runtime, script.replace(probe, "    return $state")).unwrap();
+    let fake = fixture.dir.path().join("fake");
+    fs::create_dir(&fake).unwrap();
+    fs::write(
+        fake.join("files.json"),
+        json!([
+            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/target"},[1]]
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let dir = fixture.dir.path().join("folder");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("target");
+    fs::write(&file, b"replacement").unwrap();
+    let (source, path) = if folder {
+        (&dir, "/video")
+    } else {
+        (&file, "/video/target")
+    };
+    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"copy","entries":[{
+        "source":local_operand(source),"destination":location(&site,json!({"utf8":path}))
+    }]})).await;
+    let id = &ticket["item_ids"][0];
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let waiting = loop {
+        let page = execute(client, "queue.list", json!({"cursor":null,"limit":10})).await;
+        if let Some(row) = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["state"] == "waiting")
+        {
+            break row.clone();
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    if folder {
+        assert_eq!(waiting["parent_id"], *id);
+    }
+    let approval = question(client, &waiting).await;
+    execute(client, "overwrite.answer", accept(&approval)).await;
+    let item = &waiting["item_id"];
+    assert_eq!(queue_row(client, item).await["state"], "running");
+    assert_eq!(
+        control(client, "queue_handles", Value::Null).await,
+        json!({"connections":1,"workers":0})
+    );
+    wait_handles(client, 2).await;
+    execute(
+        client,
+        action,
+        json!({"request_id":req(),"item_id":id,"if_attempt":1}),
+    )
+    .await;
+    assert_eq!(queue_row(client, item).await["state"], expected);
+    assert_eq!(
+        control(client, "queue_handles", Value::Null).await,
+        json!({"connections":0,"workers":0})
+    );
+    wait_handles(client, 1).await;
+    assert_eq!(
+        wait_op(client, &waiting, false).await["error_code"],
+        "CANCELLED"
+    );
+    assert_eq!(server_file(&fake).1, [1]);
 }
 
 #[tokio::test]
@@ -2100,10 +2263,35 @@ async fn offline_replacement(decision: &str) {
         )
         .await;
         assert_eq!(removed["removed"], true);
+        let stale = call(client, "queue.delete-partial", params()).await;
+        assert_eq!(stale.1["error_code"], "STALE");
+        assert_eq!(queue_row(client, &id).await["partial"], true);
         assert_eq!(server_file(&fake), (part, bytes));
         assert_eq!(calls, fs::read(fake.join("calls")).unwrap());
     }
     assert!(fixture.dir.path().join("source").is_file());
+}
+
+#[tokio::test]
+async fn queue_kept_remote_part_is_stale_after_endpoint_edit() {
+    let (fixture, desktop, site, id) = start_replacement("replacement_deleted").await;
+    let client = desktop.client();
+    let fake = fixture.dir.path().join("fake");
+    let part = server_file(&fake);
+    defer_replacement(&fixture, client, &id).await;
+    let calls = fs::read(fake.join("calls")).unwrap();
+    let params = || json!({"request_id":req(),"item_id":id,"if_attempt":1});
+    execute(client, "queue.cancel", params()).await;
+    let edit = || json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,
+        "changes":{"host":"other.example.org"}});
+    assert_eq!(call(client, "sites.edit", edit()).await.1["error_code"], "BUSY");
+    let kept = resolve_replacement(client, &id, "keep").await;
+    assert_eq!(kept["state"], "done");
+    assert_eq!(execute(client, "sites.edit", edit()).await["rev"], 2);
+    let stale = call(client, "queue.delete-partial", params()).await;
+    assert_eq!(stale.1["error_code"], "STALE");
+    assert_eq!(server_file(&fake), part);
+    assert_eq!(fs::read(fake.join("calls")).unwrap(), calls);
 }
 
 #[tokio::test]
