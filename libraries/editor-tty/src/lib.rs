@@ -18,10 +18,12 @@
 mod editor;
 mod view;
 
+use std::ffi::OsStr;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use edit_disk::{SaveError, SpareCopy};
 use editor_model::document::Document;
 use tty::{Input, Screen};
 
@@ -94,8 +96,8 @@ pub fn run(target: &Target) -> Result<Option<String>, String> {
     if !editor.is_dirty() {
         return Err(why);
     }
-    Err(match keep_copy(editor.path(), &editor.bytes()) {
-        Ok(copy) => format!("{why}; your unsaved text is in {}", shown(&copy)),
+    Err(match keep_copy(editor.target(), &editor.bytes()) {
+        Ok(copy) => format!("{why}; your unsaved text is in {}", shown(&copy.path)),
         Err(e) => format!("{why}; your unsaved text could not be kept: {e}"),
     })
 }
@@ -118,6 +120,8 @@ fn session(editor: &mut Editor, screen: &mut Screen) -> io::Result<bool> {
                     screen.repaint();
                 }
                 if editor.asks() {
+                    let (columns, rows) = screen.size();
+                    screen.draw(&editor.frame(columns, rows))?;
                     screen.forget_input();
                 }
             }
@@ -128,18 +132,23 @@ fn session(editor: &mut Editor, screen: &mut Screen) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Beside the file; where that fails, under the home directory.
-pub(crate) fn keep_copy(path: Option<&Path>, bytes: &[u8]) -> io::Result<PathBuf> {
-    let beside = path.map_or_else(|| PathBuf::from("mix-edit"), Path::to_path_buf);
-    let first = match edit_disk::save_copy(&beside, bytes) {
-        Ok(copy) => return Ok(copy),
-        Err(e) => e,
+/// Beside the file itself (`target` is resolved); where that fails, under the
+/// home directory.
+pub(crate) fn keep_copy(target: Option<&Path>, bytes: &[u8]) -> Result<SpareCopy, SaveError> {
+    let name = target
+        .and_then(Path::file_name)
+        .unwrap_or(OsStr::new("mix-edit"));
+    let within = |folder: &Path| -> Result<SpareCopy, SaveError> {
+        edit_disk::save_copy(&std::fs::canonicalize(folder)?.join(name), bytes)
     };
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        return Err(first);
+    let beside = match target {
+        Some(target) => edit_disk::save_copy(target, bytes),
+        None => within(Path::new(".")),
     };
-    let name = beside.file_name().unwrap_or(beside.as_os_str());
-    edit_disk::save_copy(&Path::new(&home).join(name), bytes).map_err(|_| first)
+    beside.or_else(|first| match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => within(Path::new(&home)).map_err(|_| first),
+        _ => Err(first),
+    })
 }
 
 #[cfg(test)]
