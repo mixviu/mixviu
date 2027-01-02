@@ -54,6 +54,27 @@ fn record($id)
   return $m
 end
 
+fn disk($verb = "example.disk")
+  return {"scouts.disk.title": "Disk", "scouts.disk.schedule.every_s": 60, "scouts.disk.actions.read": [$verb],
+    "scouts.disk.check": {kind: "match", read: {verb: $verb, params: {path: "/"}}, when: [{path: "used", op: "gt", value: 90}]}}
+end
+
+fn manual()
+  return request("scout", "scout.execute", {id: "scout.run_now", params: {scout: "disk"}})
+end
+
+fn with_meter($ctx, $test)
+  $pid = serve($ctx, "meter", "fixtures/meter.mix")
+  try
+    until(fn() = contains(call("observer", "fixture.registered").services, "meter"), "broker reported the meter")
+    until(fn() = deep_eq(call("noded", "noded.commands.owner", {command: "example.disk"}).services, ["meter"]),
+      "meter declared its commands")
+    $test($ctx)
+  finally
+    if process_alive($pid) then kill($pid, 9) end
+  end
+end
+
 -- One without a cooldown, for its own topics and check.
 fn scout($id, $topics, $check = nil)
   $m = record($id)
@@ -172,6 +193,17 @@ fn start_scout($ctx)
   $pid = serve($ctx, "scout", "../scripts/scoutd.mix")
   until(fn() = request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "scoutd is back")
   return $pid
+end
+
+fn scout_source()
+  $src = read_file($tests .. "/../scripts/scoutd.mix")
+  return replace_must($src, '"lib/scout.mix"', json_encode(realpath($tests .. "/../scripts/lib/scout.mix")))
+end
+
+fn serve_copy($ctx, $src)
+  $file = $ctx.dir .. "/scout.mix"
+  write_file($file, $src)
+  return start_child($ctx, "scout", [$mix, "--serve", $file, "--name", "scout"], $ctx.vars)
 end
 
 fn restart($ctx)
