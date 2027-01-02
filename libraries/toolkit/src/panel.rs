@@ -517,9 +517,10 @@ mod tests {
             });
             crate::install(&ctx, &theme);
             let mut height = 0.0;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
                 height = section_label(ui, "Scheme").rect.height();
-            });
+            })
+            .drop_without_applying_deltas();
             height
         };
         let (plain, large) = (height(1.0), height(2.0));
