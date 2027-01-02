@@ -151,14 +151,14 @@ impl SceneStyle {
         let record =
             design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
         let scale = theme.interface_size_scale() * theme.ui().text_scale as f32;
+        let line_height = record
+            .line_height
+            .map_or_else(|| body_font(&sizes).size * 1.2, |h| h as f32 * scale);
         Self {
             sizes,
             table: theme.design().tables().button.clone(),
             roles: crate::style::roles(theme),
-            line_height: record
-                .line_height
-                .map_or(record.font_size as f32 * 1.2, |h| h as f32)
-                * scale,
+            line_height,
             scale,
         }
     }
@@ -896,8 +896,9 @@ impl PushButton {
         self
     }
 
-    pub(crate) fn max_width(mut self, width: f32) -> Self {
-        self.max_width = width;
+    /// At most `width` wide, eliding the label when it needs more room.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = width.max(0.0);
         self
     }
 
@@ -930,7 +931,7 @@ impl PushButton {
             );
         }
 
-        let galley = (!self.label.is_empty()).then(|| {
+        let mut galley = (!self.label.is_empty()).then(|| {
             ui.painter().layout_no_wrap(
                 self.label.clone(),
                 label_font(ui.ctx()),
@@ -953,6 +954,15 @@ impl PushButton {
                 .min(self.max_width),
             design::geometry::even_min(height.max(text.y)),
         );
+        let text_room = (size.x - icon_width - padding).max(0.0);
+        if text.x > text_room && text.x + icon_width + padding > self.max_width {
+            let mut job = egui::text::LayoutJob::single_section(
+                self.label.clone(),
+                egui::TextFormat::simple(label_font(ui.ctx()), Color32::PLACEHOLDER),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_room);
+            galley = Some(ui.painter().layout_job(job));
+        }
         (galley, size)
     }
 }
@@ -980,6 +990,7 @@ impl Widget for PushButton {
         if !ui.is_rect_visible(rect) {
             return response;
         }
+        let elided = galley.as_ref().is_some_and(|galley| galley.elided);
         let pressed = response.is_pointer_button_down_on();
         let hovered = response.hovered();
         // The fill marks the button; high contrast adds the outline.
@@ -1063,7 +1074,11 @@ impl Widget for PushButton {
                 )
             }),
         );
-        response
+        if elided {
+            response.with_tooltip(&self.label)
+        } else {
+            response
+        }
     }
 }
 
@@ -1212,7 +1227,7 @@ pub fn icon_button_of(ctx: &egui::Context) -> f32 {
 
 /// The installed value of the former `PUSH_SIZE` constant.
 pub fn push_size_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.text_label as f32
+    body_font(&Chrome::of(ctx).style).size
 }
 
 /// The installed value of the former `FOCUS_RING` constant.
@@ -1430,14 +1445,17 @@ mod tests {
 
     #[test]
     fn look_walk_button_labels_use_the_form_body_and_fit_at_large_text_scale() {
-        for text_scale in [1.0, 1.5] {
+        let base = crate::Theme::embedded().style().body_size as f32;
+        for (text_scale, density) in [(1.0, 1.0), (1.5, 1.0), (3.0, 0.85)] {
             let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
                 text_scale,
+                density,
                 ..Default::default()
             });
             let ctx = egui::Context::default();
             crate::install(&ctx, &theme);
             let mut bounds = Vec::new();
+            let width = if text_scale <= 1.5 { 240. } else { 440. };
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let ports = serde_json::json!({"label":"Apply changes"});
                 let scene = SceneButton::parse(|key| ports.get(key));
@@ -1449,14 +1467,14 @@ mod tests {
                         "choice",
                         &mut 0,
                         &["Automatic mode"],
-                        Some(240.),
+                        Some(width),
                     )
                     .rect,
                 );
             });
             let shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
-            let expected = theme.style().body_size as f32;
+            let expected = base * text_scale as f32;
             for (label, rect) in ["Apply changes", "Save changes", "Automatic mode"]
                 .into_iter()
                 .zip(bounds)
@@ -1468,8 +1486,8 @@ mod tests {
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("missing complete label {label}"));
-                assert_eq!(
-                    text.galley.job.sections[0].format.font_id.size, expected,
+                assert!(
+                    (text.galley.job.sections[0].format.font_id.size - expected).abs() < 0.01,
                     "{label}"
                 );
                 assert!(!text.galley.elided, "{label}");
@@ -1479,6 +1497,31 @@ mod tests {
                     "{label}: {ink:?} outside {rect:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn narrow_panel_button_holds_a_wrapped_translation() {
+        for text_scale in [1.5, 3.0] {
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            crate::install(&ctx, &theme);
+            ctx.run_ui(Default::default(), |ui| {
+                let ports = serde_json::json!({
+                    "label":"Erweiterte Einstellungen übernehmen",
+                    "button_style":"panel"
+                });
+                let button = SceneButton::parse(|key| ports.get(key));
+                let layout = button.inline_layout(ui, 165.0);
+                let galley = layout.label.as_ref().unwrap();
+                assert!(galley.rows.len() > 1);
+                assert!(galley.size().y <= layout.size.y);
+                assert!(galley.size().x <= layout.size.x && layout.size.x <= 165.0);
+            })
+            .drop_without_applying_deltas();
         }
     }
 

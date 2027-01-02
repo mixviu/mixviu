@@ -111,6 +111,7 @@ struct SurfaceLayout {
     /// The font size painted in each text's box, and where its glyphs are.
     fonts: BTreeMap<&'static str, f32>,
     ink: BTreeMap<&'static str, Rect>,
+    line_ink: BTreeMap<&'static str, Vec<(Rect, Rect)>>,
 }
 
 impl SurfaceLayout {
@@ -155,6 +156,7 @@ impl SurfaceLayout {
             .collect();
         let mut fonts = BTreeMap::new();
         let mut ink = BTreeMap::new();
+        let mut line_ink = BTreeMap::<_, Vec<_>>::new();
         for role in ["app line", "summary", "body", "action 1"] {
             let Some(rect) = local.get(role) else {
                 continue;
@@ -165,7 +167,12 @@ impl SurfaceLayout {
                 {
                     fonts.insert(role, text.galley.job.sections[0].format.font_id.size);
                     let glyphs = text.galley.mesh_bounds;
-                    ink.insert(role, glyphs.translate(text.pos.to_vec2() + origin));
+                    let glyphs = glyphs.translate(text.pos.to_vec2() + origin);
+                    ink.insert(role, glyphs);
+                    line_ink
+                        .entry(role)
+                        .or_default()
+                        .push((glyphs, clipped.clip_rect.translate(origin)));
                 }
             }
         }
@@ -184,6 +191,7 @@ impl SurfaceLayout {
             lines,
             fonts,
             ink,
+            line_ink,
         }
     }
 }
@@ -221,7 +229,10 @@ const TOAST: &str = include_str!("../../../../../share/scenes/toast/scene.mix");
 
 impl PairFixture {
     fn new(text_scale: f64) -> Self {
-        let look = crate::appearance::fixture("dark", text_scale);
+        Self::with_look(crate::appearance::fixture("dark", text_scale))
+    }
+
+    fn with_look(look: Arc<crate::appearance::Look>) -> Self {
         let program = program(OUTPUT_SIZE.y as u32);
         let mut notes = {
             let mut state = program.state.lock().unwrap();
@@ -449,13 +460,25 @@ fn toast_and_notes_layout_match_at_2_5x() {
 fn toast_and_notes_layout_match_with_large_text() {
     check_pairs(2.5, 1.5);
     check_pairs(2.5, 2.0);
+
+    let mut fixture = PairFixture::new(3.0);
+    fixture.show_notification(&SUMMARY_ONLY);
+    for width in [380, 512] {
+        let (toast, notes) = fixture.paired_layout(width, 2.5);
+        let case = format!("summary only, panel width {width}, scale 2.5, text 3");
+        check_geometry(&SUMMARY_ONLY, &case, &toast, &notes);
+    }
 }
 
 const TEXTS: [&str; 3] = ["app line", "summary", "body"];
 
 /// The notification and its card in Notes at a text size, at output scale 1.
 fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
-    let mut fixture = PairFixture::new(text_scale);
+    painted_text_for(crate::appearance::fixture("dark", text_scale))
+}
+
+fn painted_text_for(look: Arc<crate::appearance::Look>) -> [SurfaceLayout; 2] {
+    let mut fixture = PairFixture::with_look(look);
     fixture.show_notification(&SHORT);
     // The first pass registers the fonts, and the second is measured with them.
     fixture.paired_layout(380, 1.0);
@@ -510,12 +533,20 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
 
 #[test]
 fn notification_text_follows_the_text_size_setting() {
-    let authored = painted_text(1.0);
+    let base = crate::appearance::body_size_fixture(1.0);
+    let body = base.length_style.body_size as f32;
+    let authored = painted_text_for(base);
     for text_scale in [0.5, 1.25, 1.5, 2.0, 3.0] {
-        for (surface, authored) in painted_text(text_scale).iter().zip(&authored) {
+        let look = crate::appearance::body_size_fixture(text_scale);
+        for (surface, authored) in painted_text_for(look).iter().zip(&authored) {
             for role in TEXTS {
                 let grown = surface.fonts[role];
-                let wanted = authored.fonts[role] * text_scale as f32;
+                let base = if role == "app line" {
+                    authored.fonts[role]
+                } else {
+                    body
+                };
+                let wanted = base * text_scale as f32;
                 assert!(
                     (grown - wanted).abs() < 0.01,
                     "{role} at text {text_scale}: {grown} px, expected {wanted}"
@@ -544,6 +575,40 @@ fn large_notification_text_stays_on_the_card_and_apart() {
                     pair[0].bottom() < pair[1].top(),
                     "text {text_scale}: {ink:?} overlap"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn body_sized_notification_lines_fit_and_match_the_first_card() {
+    for scale in [1.5, 2.0] {
+        let mut fixture = PairFixture::with_look(crate::appearance::body_size_fixture(scale));
+        let note = &NOTIFICATIONS[2];
+        fixture.show_notification(note);
+        fixture.paired_layout(380, 1.0);
+        let (toast, notes) = fixture.paired_layout(380, 1.0);
+        let case = format!("{scale}×");
+        check_geometry(note, &case, &toast, &notes);
+        check_lines(note, &case, &toast, &notes);
+        for surface in [&toast, &notes] {
+            let mut previous = surface.ink["app line"].bottom();
+            for (role, count) in [("summary", 1), ("body", 3)] {
+                let mut lines = surface.line_ink[role].clone();
+                lines.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+                assert_eq!(lines.len(), count, "{case}: {role}");
+                for (ink, clip) in lines {
+                    assert!(
+                        surface.rects[role].expand(0.5).contains_rect(ink),
+                        "{case}: {role} {ink:?}"
+                    );
+                    assert!(
+                        clip.expand(0.5).contains_rect(ink),
+                        "{case}: {role} {ink:?} clipped by {clip:?}"
+                    );
+                    assert!(ink.top() >= previous, "{case}: {role} lines overlap");
+                    previous = ink.bottom();
+                }
             }
         }
     }

@@ -7,11 +7,7 @@ use crate::registry::{KeyDef, keys};
 #[test]
 fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
     use serde_json::json;
-    for (density, pixels, gap) in [
-        ("compact", 0, false),
-        ("comfortable", 0, false),
-        ("spacious", 8, true),
-    ] {
+    for (density, pixels) in [("compact", 0), ("comfortable", 0), ("spacious", 8)] {
         let values = registry::apply(
             &Values::new(),
             &Values::from([("appearance.density".into(), json!(density))]),
@@ -19,9 +15,9 @@ fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
         )
         .unwrap();
         assert_eq!(Window::of(&values).gaps, pixels);
-        for id in ["bottom", "left", "right"] {
+        for id in ["top", "bottom", "left", "right"] {
             let p = Panels::of(&values);
-            assert_eq!(p.get(id).unwrap().gap, gap);
+            assert_eq!(p.get(id).unwrap().gap_px, 0, "{density} {id}");
         }
         assert!(!Panels::of(&values).top.gap);
         for (window, panel) in [(0, false), (4, true), (16, false)] {
@@ -50,7 +46,7 @@ fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
             .unwrap();
             assert_eq!(reset, values);
             assert_eq!(Window::of(&reset).gaps, pixels);
-            assert_eq!(Panels::of(&reset).bottom.gap, gap);
+            assert!(!Panels::of(&reset).bottom.gap);
         }
     }
     for bad in [json!(-1), json!(501), json!(1.5), json!(true)] {
@@ -187,7 +183,7 @@ fn every_key_is_read_by_exactly_one_view() {
             continue;
         }
         if path == "appearance.density" {
-            assert_eq!(readers, ["Appearance", "Window", "Panels"]);
+            assert_eq!(readers, ["Appearance", "Window"]);
         } else {
             assert_eq!(readers.len(), 1, "{path}: read by {readers:?}");
         }

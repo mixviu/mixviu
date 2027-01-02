@@ -3,6 +3,26 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn layout_sizes_report_the_tuned_caption_at_the_current_text_scale() {
+    let values = registry::apply(
+        &Values::new(),
+        &Values::from([
+            ("accessibility.text_scale".into(), json!(2.0)),
+            ("tune.style.text_caption".into(), json!(12.0)),
+        ]),
+        &[],
+    )
+    .unwrap();
+    let resolved = sizes(
+        &values,
+        design::EMBEDDED_DEFAULT_SOURCE,
+        &["text_caption".to_owned()],
+    )
+    .unwrap();
+    assert_eq!(resolved["text_caption"], 24.0);
+}
+
+#[test]
 fn current_six_colours_resolve_with_the_house_form_and_their_own_accent() {
     for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
         for mode in ["dark", "light"] {
