@@ -40,6 +40,11 @@ impl Lengths {
             .collect();
         // Retain the old scene vocabulary where it names a composite metric
         // or an existing token by another name. No second spacing scale.
+        let bar_line = (style.body_size * 1.2).ceil();
+        let topbar_button = style.control.max(bar_line + 2.0 * style.space_snug);
+        let panel_button = style.row_tall.max(bar_line + 2.0 * style.space_md);
+        let notes_heading = style.body_size * 1.5 + 2.0 * style.space_xs;
+        let notes_header = design::geometry::even_min(style.row.round().max(notes_heading) as f32);
         for (name, value) in [
             ("mark_slot", style.mark + style.mark_gap + style.space_mid),
             ("collapsed_dock", style.control + 2.0 * style.space_md),
@@ -47,10 +52,17 @@ impl Lengths {
             ("options_height", style.pane_header),
             ("tools_width", toolkit::bars::scrolling_tools_width(style)),
             ("bar_inset", style.space_md),
-            // The toast starts at a whole logical surface coordinate. Use
-            // that same rounding for the header above the Notes card so its
-            // fractional height cannot shift the card's descendant rounding.
-            ("notes_header_height", style.row.round()),
+            ("workspace_label_width", 2.0 * style.row_double),
+            ("topbar_button", topbar_button),
+            (
+                "topbar_height",
+                (topbar_button + 2.0 * style.space_xs).ceil(),
+            ),
+            ("panel_button", panel_button),
+            ("panel_height", (panel_button + 2.0 * style.space_md).ceil()),
+            // Fit the heading and match the shared button's even height so
+            // the Notes card starts at the same coordinate as its toast.
+            ("notes_header_height", f64::from(notes_header)),
         ] {
             values.insert(name.into(), value);
         }
@@ -207,17 +219,26 @@ impl Lengths {
 
     pub fn node(&self, id: &str, node: &mut Node) -> Result<(), Diagnostic> {
         if node.family == "text"
-            && node
+            && let Some(name) = node
                 .ports
                 .get("size")
                 .and_then(Value::as_str)
-                // Scene text steps and the pager label scale like typed sizes.
                 .and_then(|s| s.strip_prefix("design."))
-                .is_some_and(|name| {
-                    !AUTHORED_TEXT_STEPS.contains(&design::size_names::canonical(name))
-                })
         {
-            node.ports.insert("__design_size".into(), json!(true));
+            let name = design::size_names::canonical(name);
+            let caption = name == "text_caption";
+            let body = name == "body_size";
+            // Scene text steps scale like typed sizes.
+            let resolved = !AUTHORED_TEXT_STEPS.contains(&name);
+            if caption {
+                node.ports.insert("__design_caption".into(), json!(true));
+            }
+            if body {
+                node.ports.insert("__design_body_size".into(), json!(true));
+            }
+            if resolved {
+                node.ports.insert("__design_size".into(), json!(true));
+            }
         }
         for (port, value) in &mut node.ports {
             if scene::is_length_port(port) {

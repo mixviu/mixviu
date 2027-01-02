@@ -1328,11 +1328,16 @@ mod retained_tests {
     fn missing_scene_handle_reports_failure_without_loading_a_path() {
         let mut images = Images::scene();
         let ctx = egui::Context::default();
-        let value =
-            serde_json::json!({"phase":"ready","handle":"raster:missing","scene_size":[32,24]});
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raster:missing");
+        image::RgbaImage::new(2, 3)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let value = serde_json::json!({"phase":"ready","handle":"raster:missing","path":path,"scene_size":[32,24]});
         let output = ctx.run_ui(Default::default(), |ui| {
             images.draw(ui, "missing", &value);
         });
+        assert_eq!(images.decoder.requests(), 0);
         assert!(images.slots.is_empty());
         assert!(output.shapes.iter().any(|s| matches!(&s.shape,
             egui::Shape::Text(t) if t.galley.job.text.starts_with("Image unavailable"))));

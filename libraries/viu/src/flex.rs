@@ -42,6 +42,7 @@
 //!   size). The panel supplies its recovered glyphs.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use egui::{FontFamily, FontId, Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
@@ -95,13 +96,7 @@ pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
         + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
 }
 
-/// Lists scroll by default; an explicit false expands them into their parent.
-fn list_scrolls(node: &Node) -> bool {
-    node.ports
-        .get("scroll")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
+use crate::list_cells::{Cells, Flow, Viewport, scrolls as list_scrolls};
 
 /// Where a node's ports are read from: the document, or one list row's
 /// instantiated template.
@@ -470,6 +465,123 @@ fn len(v: f32) -> Dimension {
 
 fn lpa(v: f32) -> LengthPercentageAuto {
     LengthPercentageAuto::length(v)
+}
+
+/// Only explicit growth on a horizontal template participates. The outer
+/// cell owns its basis and bounds, so flex redistributes space at each cap.
+fn horizontal_cell(root: &Node, nodes: Nodes<'_>, wrap: bool) -> Style {
+    let floor = width_floor(root);
+    let mut style = Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::STRETCH,
+        flex_shrink: 0.,
+        ..Default::default()
+    };
+    style.min_size.width = lpa(floor);
+    if !wrap && let Some(grow) = number(root, "grow").filter(|g| *g > 0.) {
+        style.flex_grow = grow;
+        style.flex_basis = len(number(root, "basis").unwrap_or(floor));
+        if let Some(max) = number(root, "max_width") {
+            style.max_size.width = lpa(max);
+        }
+    }
+    // Fixed content keeps its width. A task with an eliding or wrapping
+    // label can give up space down to its minimum even without grow.
+    if !wrap && (style.flex_grow > 0. || bounded_text(nodes, root, 0)) {
+        style.flex_shrink = 1.;
+    }
+    style
+}
+
+#[derive(Clone)]
+struct InlineWidths {
+    revision: Weak<PreparedLists>,
+    constraints: egui::Id,
+    widths: Option<Arc<[f32]>>,
+}
+
+/// Inline children keep their native heights. Solve only the horizontal
+/// cells, using the same styles and rounding as a full flex scene.
+pub(crate) fn inline_widths(
+    ui: &egui::Ui,
+    plan: &Cells<'_>,
+    lists: &Arc<PreparedLists>,
+    mut natural: impl FnMut(&Node, &BTreeMap<String, Node>) -> f32,
+) -> Option<Arc<[f32]>> {
+    if plan.flow != Flow::Horizontal {
+        return None;
+    }
+    // Drawing publishes a new immutable list set on model or style changes.
+    // A weak reference distinguishes revisions even if an address is recycled.
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let constraints = egui::Id::unique((
+        width.to_bits(),
+        gap.to_bits(),
+        ui.ctx().pixels_per_point().to_bits(),
+        crate::view::font_state_key(ui),
+    ));
+    let slot = ui.make_persistent_id("cell-widths");
+    let revision = Arc::downgrade(lists);
+    if let Some(saved) = ui.ctx().data(|d| d.get_temp::<InlineWidths>(slot))
+        && saved.constraints == constraints
+        && saved.revision.ptr_eq(&revision)
+    {
+        return saved.widths;
+    }
+    let save = |widths: Option<Arc<[f32]>>| {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                slot,
+                InlineWidths {
+                    revision,
+                    constraints,
+                    widths: widths.clone(),
+                },
+            )
+        });
+        widths
+    };
+    if !plan
+        .iter()
+        .any(|(_, _, nodes)| number(&nodes[plan.template], "grow").is_some_and(|g| g > 0.))
+    {
+        return save(None);
+    }
+    let mut styles = Vec::new();
+    for (_, _, nodes) in plan.iter() {
+        let root = &nodes[plan.template];
+        let mut style = horizontal_cell(root, Nodes::Row(nodes), false);
+        if style.flex_grow == 0. {
+            style.size.width = len(natural(root, nodes));
+        }
+        styles.push(style);
+    }
+    let mut tree = TaffyTree::<()>::new();
+    let cells = styles
+        .into_iter()
+        .map(|style| tree.new_leaf(style))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut row = Style::default();
+    row.size.width = len(width);
+    row.gap.width = length(gap);
+    let parent = tree.new_with_children(row, &cells).ok()?;
+    tree.compute_layout(
+        parent,
+        Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        },
+    )
+    .ok()?;
+    let widths = cells
+        .into_iter()
+        .map(|id| tree.layout(id).map(|r| r.size.width))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    save(Some(widths.into()))
 }
 
 fn bounded_text(nodes: Nodes<'_>, node: &Node, depth: usize) -> bool {
@@ -900,7 +1012,7 @@ impl<'a> Builder<'a> {
                 self.tree.set_node_context(created, Some(context)).ok()?;
                 created
             }
-            "list" => return self.list(id, node, style, &key, depth),
+            "list" => return self.list(id, node, style, Origin { source, key: &key }, depth),
             "text" => {
                 let mono = flag(node, "mono");
                 let bold = flag(node, "bold");
@@ -1003,36 +1115,40 @@ impl<'a> Builder<'a> {
         id: &str,
         node: &Node,
         mut style: Style,
-        key: &str,
+        origin: Origin<'_>,
         depth: usize,
     ) -> Option<NodeId> {
         let items = rows(node);
         if items.is_empty() && flag(node, "hidden_if_empty") {
             return None;
         }
-        let data = self.lists.get(id)?;
-        let wrap = port_text(node, "flow") == "wrap";
-        let horizontal = wrap || port_text(node, "flow") == "horizontal";
-        let row_fit = flag(node, "row_fit") && !horizontal && !list_scrolls(node);
-        let template = port_text(node, "row").to_owned();
+        let Origin { source, key } = origin;
+        let nested = match source {
+            Source::Tree => None,
+            Source::Row { list, item } => Some(crate::templates::nested_key(list, item, id)),
+        };
+        let list_id = nested.as_deref().unwrap_or(id);
+        let data = self.lists.get(list_id)?;
+        let plan = Cells::new(node, data, Viewport::Panel);
+        let wrap = plan.flow == Flow::Wrap;
+        let horizontal = plan.flow != Flow::Vertical;
+        let scrolling = matches!(plan.viewport, Viewport::Panel);
+        let row_fit = flag(node, "row_fit") && !horizontal && !scrolling;
+        let template = plan.template;
         let row_height = number(node, "row_height");
         let fixed_height = row_height.unwrap_or_else(|| {
             toolkit::chrome::Chrome::of(self.measure.0)
                 .style
                 .control_small as f32
         });
-        let gap = number(node, "gap").unwrap_or(0.0);
+        let gap = plan.gap;
         let mut cells = Vec::with_capacity(items.len());
         // The sum of the cells' floors (see below): the list's own minimum.
         let mut floors = 0.0;
-        for item in items {
-            let item_id = item["id"].as_str().unwrap_or_default().to_owned();
-            let Some(instance) = data.instances.get(&item_id) else {
-                continue;
-            };
+        for (item_id, _, instance) in plan.iter() {
             let source = Source::Row {
-                list: id.to_owned(),
-                item: item_id.clone(),
+                list: list_id.to_owned(),
+                item: item_id.to_owned(),
             };
             let inner = Parent {
                 main: if horizontal {
@@ -1041,10 +1157,16 @@ impl<'a> Builder<'a> {
                     Axis::Vertical
                 },
             };
-            let row_key = format!("{key}#{item_id}");
+            let row_key = format!(
+                "{key}#{}",
+                item_id
+                    .replace('%', "%25")
+                    .replace('/', "%2F")
+                    .replace('#', "%23")
+            );
             let Some(content) = self.element(
                 Nodes::Row(instance),
-                &template,
+                template,
                 inner,
                 Origin {
                     source: &source,
@@ -1073,12 +1195,16 @@ impl<'a> Builder<'a> {
                 // instance's floor (an explicit minimum or a fixed width):
                 // an `elide` text inside gives up its width, a fixed cell
                 // keeps it.
-                let floor = instance.get(&template).map_or(0.0, width_floor);
+                let root = &instance[template];
+                let floor = width_floor(root);
                 floors += floor;
-                cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
-                cell_style.min_size.width = lpa(floor);
+                cell_style = horizontal_cell(root, Nodes::Row(instance), wrap);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
+                if cell_style.flex_grow > 0. {
+                    inner_style.flex_grow = 1.;
+                    inner_style.flex_basis = len(0.);
+                }
                 self.tree.set_style(content, inner_style).ok()?;
             } else if row_fit {
                 if let Some(row_height) = row_height {
@@ -1146,7 +1272,7 @@ impl<'a> Builder<'a> {
                 height: length(gap),
             };
             style.align_items = AlignItems::STRETCH;
-            if list_scrolls(node) {
+            if scrolling {
                 style.overflow.y = Overflow::Scroll;
                 style.scrollbar_width = self.scroll_gutter;
             } else {
@@ -1174,7 +1300,7 @@ impl<'a> Builder<'a> {
                 Some(Meta {
                     key: format!("{key}/{id}"),
                     id: id.to_owned(),
-                    source: Source::Tree,
+                    source: source.clone(),
                     cell: false,
                     leaf: None,
                     gap,

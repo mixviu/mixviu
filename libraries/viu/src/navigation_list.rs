@@ -99,7 +99,7 @@ pub fn draw(
                             ui,
                             content,
                             label,
-                            collection::row_font(ui, metrics.body, selected),
+                            collection::row_font(ui, selected),
                             collection::row_ink(ui, selected, false),
                             false,
                         );

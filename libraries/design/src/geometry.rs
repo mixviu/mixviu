@@ -22,9 +22,6 @@
 pub use crate::cosmic_tables::{Density, Roundness};
 use crate::family::style::ResolvedStyle;
 
-/// Menu text relative to the standard 14.667 pt UI face.
-pub const MENU_TEXT_SCALE: f32 = 12.0 / 14.667;
-
 // Adapted from craft-libs crates/ui-widgets/src/controls/disclosure.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 /// Submenu triangle width and height as shares of the menu text size.
