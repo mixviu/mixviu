@@ -343,7 +343,10 @@ impl<'a> Calendar<'a> {
             && !std::ptr::eq(self, source)
             && source.zones.zone_known(&id)
         {
-            let instant = source.zones.instant(&id, false).context("unknown date zone")?;
+            let instant = source
+                .zones
+                .instant(&id, false)
+                .context("unknown date zone")?;
             super::utc_time(instant)?
         } else {
             id

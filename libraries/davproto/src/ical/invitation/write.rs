@@ -19,8 +19,7 @@ impl Edits {
     }
 
     fn property(&mut self, event: &Component, text: String) {
-        // VEVENT has at least UID. Its properties precede any VALARMs.
-        let at = event.properties.last().map_or(event.end, |p| p.span.end);
+        let at = event.first_child.unwrap_or(event.end);
         self.replace(at..at, text);
     }
 
@@ -97,13 +96,20 @@ fn line(p: &Property) -> String {
 fn answered(p: &Property, answer: Answer, reply: bool) -> String {
     let mut head = p
         .head_parts()
-        .filter(|part| {
-            let key = part.split('=').next().unwrap_or_default().to_ascii_uppercase();
+        .enumerate()
+        .filter(|(index, part)| {
+            if *index == 0 {
+                return true;
+            }
+            let key = part
+                .split('=')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
             if reply {
                 matches!(
                     key.as_str(),
-                    "ATTENDEE"
-                        | "CN"
+                    "CN"
                         | "CUTYPE"
                         | "ROLE"
                         | "MEMBER"
@@ -117,6 +123,7 @@ fn answered(p: &Property, answer: Answer, reply: bool) -> String {
                 !matches!(key.as_str(), "PARTSTAT" | "RSVP")
             }
         })
+        .map(|(_, part)| part)
         .collect::<Vec<_>>()
         .join(";");
     head.push_str(";PARTSTAT=");

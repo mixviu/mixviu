@@ -89,6 +89,11 @@ fn apple_all_day_and_directory_address() {
     let inv = read(&raw, Some("UTC")).unwrap();
     assert_eq!(inv.last_end, End::At(instant("20260103T000000Z").unwrap()));
     assert!(inv.event.guest(&[ME]).is_some());
+    let mail = raw.replace("BEGIN:VEVENT\r\n", &format!("BEGIN:VEVENT\r\n{HOST}"));
+    let saved = prepare(&mail, Some((ME, Answer::Yes))).unwrap();
+    let out = reply(&saved, ME, None, Some("UTC"), 0).unwrap();
+    assert!(!out.contains("EMAIL="));
+    assert_eq!(read_reply(&out).unwrap().guest, ME);
 }
 
 #[test]
@@ -563,11 +568,16 @@ const LATER: &str = "DTSTAMP:20251203T000000Z\r\n";
 const MOVED: &str = "DTSTART:20260102T150000Z\r\n";
 
 fn with_date(stored: &str, body: &str) -> String {
-    stored.replace("END:VCALENDAR", &format!("{}END:VCALENDAR", component(body)))
+    stored.replace(
+        "END:VCALENDAR",
+        &format!("{}END:VCALENDAR", component(body)),
+    )
 }
 
 fn full(sequence: u32) -> String {
-    request(&format!("SEQUENCE:{sequence}\r\n{FIRST}{RULE}{HOST}{GUEST}"))
+    request(&format!(
+        "SEQUENCE:{sequence}\r\n{FIRST}{RULE}{HOST}{GUEST}"
+    ))
 }
 
 #[test]
@@ -602,6 +612,8 @@ fn equal_master_still_delivers_newer_date() {
     let saved = apply(&stored, &mail, None, None).unwrap();
     assert_eq!(saved, with_date(&series(), &date));
     assert_eq!(apply(&saved, &mail, None, None).unwrap(), saved);
+    let lf = saved.replace("\r\n", "\n");
+    assert_eq!(apply(&lf, &mail, Some(ME), None).unwrap(), lf);
 }
 
 #[test]
@@ -648,7 +660,9 @@ fn removed_and_unproven_dates_do_not_return() {
         assert_eq!(saved.matches(ALARM).count(), 1);
     }
     let far = stored.replace("20260102", "60000102");
-    let mail = request(&format!("{LATER}{FIRST}{GUEST}RRULE:FREQ=DAILY;COUNT=2000000\r\n"));
+    let mail = request(&format!(
+        "{LATER}{FIRST}{GUEST}RRULE:FREQ=DAILY;COUNT=2000000\r\n"
+    ));
     let saved = apply(&far, &mail, Some(ME), None).unwrap();
     assert!(!saved.contains("RECURRENCE-ID"));
 }
@@ -662,6 +676,8 @@ fn unstamped_series_cancel_cannot_win_a_date_tie() {
     assert_eq!(saved.matches("STATUS:CANCELLED").count(), 1);
     assert!(saved.contains(&component(&date)));
     assert_eq!(apply(&saved, &cancel, None, None).unwrap(), saved);
+    let late = request(&format!("{FIRST}{RULE}{LATER}SEQUENCE:2\r\n"));
+    assert_eq!(apply(&saved, &late, None, None).unwrap(), saved);
 }
 
 #[test]
@@ -672,7 +688,10 @@ fn combined_cancel_keeps_known_stamp_on_existing_and_new_dates() {
         let late = request(&format!(
             "{SECOND}{MOVED}SEQUENCE:2\r\nDTSTAMP:20251202T000000Z\r\n"
         ));
-        for stored in [series(), with_date(&series(), &format!("{SECOND}{FIRST}{STAMP}"))] {
+        for stored in [
+            series(),
+            with_date(&series(), &format!("{SECOND}{FIRST}{STAMP}")),
+        ] {
             let saved = apply(&stored, &mail, None, None).unwrap();
             assert_eq!(saved.matches("STATUS:CANCELLED").count(), 2);
             assert_eq!(apply(&saved, &late, None, None).unwrap(), saved);
@@ -708,7 +727,9 @@ fn full_mail_after_two_detached_dates() {
 
 #[test]
 fn cancelled_request_date_inherits_no_alarm() {
-    let mail = request(&format!("{SECOND}{MOVED}SEQUENCE:1\r\nSTATUS:CANCELLED\r\n"));
+    let mail = request(&format!(
+        "{SECOND}{MOVED}SEQUENCE:1\r\nSTATUS:CANCELLED\r\n"
+    ));
     let saved = apply(&series(), &mail, None, None).unwrap();
     assert!(saved.contains("STATUS:CANCELLED"));
     assert_eq!(saved.matches(ALARM).count(), 1);
@@ -745,8 +766,12 @@ fn reply_only_sends_allowed_guest_parameters() {
     );
     let raw = request(&format!("{FIRST}{HOST}{guest}{TEXT}"));
     let saved = prepare(&raw, Some((ME, Answer::Yes))).unwrap();
-    let out = reply(&saved, ME, None, None, 0).unwrap().replace("\r\n ", "");
-    assert!(out.contains(&format!("ATTENDEE;{allowed};PARTSTAT=ACCEPTED:mailto:{ME}\r\n")));
+    let out = reply(&saved, ME, None, None, 0)
+        .unwrap()
+        .replace("\r\n ", "");
+    assert!(out.contains(&format!(
+        "ATTENDEE;{allowed};PARTSTAT=ACCEPTED:mailto:{ME}\r\n"
+    )));
     assert!(out.contains("SUMMARY:Meeting\r\n"));
 }
 

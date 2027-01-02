@@ -14,16 +14,25 @@ fn same_uid(old: &Calendar<'_>, new: &Calendar<'_>) -> Result<()> {
     Ok(())
 }
 
+fn date_order(
+    date: &Component,
+    matched: Option<&Component>,
+    master: Option<&Component>,
+) -> Result<Ordering> {
+    let Some(previous) = matched.or(master) else {
+        return Ok(Ordering::Greater);
+    };
+    Ok(Version::read(date)?.compare(Version::read(previous)?))
+}
+
 fn order(old: &Calendar<'_>, new: &Calendar<'_>) -> Result<Ordering> {
     let key = old.key_from(new.main(), new)?;
-    let version = Version::read(new.main())?;
-    if let Some(prior) = old.find(key.as_deref()).or_else(|| old.find(None)) {
-        return Ok(version.compare(Version::read(prior)?));
-    }
-    if key.is_some() {
-        return Ok(Ordering::Greater);
+    let master = old.find(None);
+    if key.is_some() || master.is_some() {
+        return date_order(new.main(), old.find(key.as_deref()), master);
     }
     // No stored master. A full update can supersede any of the detached dates.
+    let version = Version::read(new.main())?;
     let mut best = Ordering::Less;
     for date in old.doc.items() {
         best = best.max(version.compare(Version::read(date)?));
@@ -185,9 +194,7 @@ fn replace(
     for c in new.doc.items() {
         let Some(key) = new.key(c)? else { continue };
         let matched = prior.remove(&key);
-        if let Some(previous) = matched.or(master)
-            && !Version::read(c)?.compare(Version::read(previous)?).is_gt()
-        {
+        if !date_order(c, matched, master)?.is_gt() {
             let text = matched.map_or("", |p| &old.doc.raw[p.start..p.after_end]);
             kept |= matched.is_some();
             edits.replace(c.start..c.after_end, text.to_owned());
@@ -244,11 +251,11 @@ fn cancel(c: &Component, version: Version, edits: &mut Edits) -> Result<()> {
     if version.sequence != prior.sequence {
         edits.set(c, "SEQUENCE", &format!("SEQUENCE:{}", version.sequence));
     }
-    if let Some(stamp) = version.stamp
-        && prior.stamp != Some(stamp)
-    {
-        let time = super::super::utc_time(stamp)?;
-        edits.set(c, "DTSTAMP", &time.line("DTSTAMP"));
+    if version.stamp != prior.stamp {
+        // A stamp from a lower sequence cannot break a later tie.
+        let stamp = version.stamp.map(super::super::utc_time).transpose()?;
+        let line = stamp.map_or_else(String::new, |t| t.line("DTSTAMP"));
+        edits.set(c, "DTSTAMP", &line);
     }
     Ok(())
 }
@@ -292,7 +299,8 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
             "duplicate stored recurrence date"
         );
         if old.find(Some(&key)).is_none()
-            && version.compare(Version::read(old.doc.master()?)?).is_gt()
+            && let Some(master) = old.find(None)
+            && version.compare(Version::read(master)?).is_gt()
         {
             added.push((key, version));
         }
@@ -332,9 +340,7 @@ fn merge_dates(
         };
         let prior = old.find(Some(&key));
         ensure!(seen.insert(key), "duplicate stored recurrence date");
-        if let Some(previous) = prior.or(master)
-            && !Version::read(c)?.compare(Version::read(previous)?).is_gt()
-        {
+        if !date_order(c, prior, master)?.is_gt() {
             continue;
         }
         let mut date = Edits::default();
