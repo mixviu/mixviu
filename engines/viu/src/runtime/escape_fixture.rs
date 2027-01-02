@@ -83,6 +83,20 @@ impl Bar {
         bar
     }
 
+    fn pointer_pass(&self, down: Option<u32>, up: Option<u32>, other_action: bool) {
+        self.ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("toolkit-activation"),
+                toolkit::layer::Activation {
+                    down,
+                    up,
+                    other_action,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+
     fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, String, Value)> {
         self.ctx
             .run_ui(
@@ -97,6 +111,7 @@ impl Bar {
                 |ui| self.program.show(ui, &self.info),
             )
             .drop_without_applying_deltas();
+        self.pointer_pass(None, None, false);
         let _ = toolkit::drive::logic(&self.ctx);
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
@@ -252,6 +267,7 @@ fn clock_and_escape_name_their_own_press() {
         data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
         data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(37_u32));
     });
+    bar.pointer_pass(Some(37), None, false);
     let calls = bar.draw(vec![egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -260,6 +276,7 @@ fn clock_and_escape_name_their_own_press() {
     }]);
     let click = calls.iter().find(|(_, cmd, _)| cmd == "calendar").unwrap();
     assert_eq!(click.2["release_serial"], 37);
+    bar.pointer_pass(None, Some(37), false);
     let up = bar.draw(vec![egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -289,15 +306,39 @@ fn mixed_seat_bar_return_follows_only_the_human_release() {
         data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
         data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(51_u32));
     });
+    bar.pointer_pass(Some(51), None, false);
     bar.draw(vec![egui::Event::PointerMoved(pos), button(true)]);
     toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.pointer_pass(None, Some(51), false);
     let calls = bar.draw(vec![egui::Event::PointerMoved(pos), button(false)]);
     assert!(calls.iter().any(|(_, cmd, args)| {
         cmd == "comp.panel.focus" && args["release_serial"] == 51
     }));
 
+    bar.pointer_pass(None, None, true);
     let agent = bar.draw(vec![button(true), button(false)]);
     assert!(!agent.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+}
+
+#[test]
+fn a_mixed_action_rechecks_the_human_release_once_on_a_clean_pass() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+    });
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.pointer_pass(None, Some(53), true);
+    let key = ("test".into(), "top".into());
+    bar.program.finish_bar_press(&bar.ctx, &key, true);
+    bar.pointer_pass(None, None, false);
+    assert!(bar.draw(vec![]).is_empty());
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    let calls = bar.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "comp.panel.focus");
+    assert_eq!(calls[0].2["release_serial"], 53);
+    assert!(bar.draw(vec![]).is_empty());
 }
 
 #[test]
@@ -326,10 +367,12 @@ fn empty_press_and_cancelled_button_return_on_release() {
             data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
             data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(51_u32));
         });
+        bar.pointer_pass(Some(51), None, false);
         let down = bar.draw(vec![button(start, true)]);
         assert!(!down.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
         bar.draw(vec![egui::Event::PointerMoved(empty)]);
         assert!(toolkit::layer::pointer_keyboard(&bar.ctx));
+        bar.pointer_pass(None, Some(51), false);
         let up = bar.draw(vec![button(empty, false)]);
         let release = up.iter().find(|(_, cmd, _)| cmd == "comp.panel.focus");
         let release = release.unwrap_or_else(|| panic!("{start:?} to {empty:?}: {down:?} {up:?}"));
@@ -339,7 +382,9 @@ fn empty_press_and_cancelled_button_return_on_release() {
         bar.ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(52_u32));
         });
+        bar.pointer_pass(Some(52), None, false);
         bar.draw(vec![button(empty, true)]);
+        bar.pointer_pass(None, Some(52), false);
         let up = bar.draw(vec![button(empty, false)]);
         assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
     }
