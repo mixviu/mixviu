@@ -18,6 +18,9 @@ fn summary($rows)
   $named=filter($rows,fn($c)=type($c)=="map")
   return {commands:len($rows),undescribed:len($rows)-len(filter($named,fn($c)=type($c.description)=="string" and trim($c.description)!="")),unmarked:len($rows)-len(filter($named,fn($c)=type($c.read_only)=="bool"))}
 end
+-- One wait for a program that says nothing at all, and none for one that says
+-- it has no commands. A list that can't be read is no empty list.
+fn ask_more($help) return not $help.silent and not ($help.ok and $help.summary?.commands==0) end
 -- $answers: {help, describe, actions}, each {ok, silent, error, ms} or nil.
 fn judge($name,$identity,$answers)
   $declared=if type($identity)=="map" and type($identity.meta)=="map" then $identity.meta["noded.commands"] else nil end
@@ -32,8 +35,8 @@ fn judge($name,$identity,$answers)
   -- A mesh link says so itself; for the others noded knows.
   if not $help.ok and ($declared==0 or contains($help.error ?? "","mesh links do not serve commands")) then return merge($out,{state:"connection",ms:nil,findings:["Connected to the Bus, but offers no commands"]}) end
   if $help.ok and $help.summary?.commands==0 then
-    if ($declared ?? 0)==0 then return merge($out,{state:"connection",findings:["Connected to the Bus, but offers no commands"]}) end
-    return merge($out,{state:"incomplete",commands:0,findings:["HELP lists no commands, but "..to_string($declared).." are declared to noded"]})
+    if ($declared ?? 0)==0 then return merge($out,{state:"connection",commands:0,findings:["Connected to the Bus, but offers no commands"]}) end
+    return merge($out,{state:"incomplete",commands:0,findings:["HELP lists no commands, but "..plural($declared,"is","are").." declared to noded"]})
   end
   if $help.silent then return merge($out,{state:"silent",ms:nil,findings:["No answer to HELP within 2 seconds"]}) end
   $found=[];$describe=$answers.describe
