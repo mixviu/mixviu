@@ -24,10 +24,30 @@ pub(super) struct Origin {
     pending: bool,
     held: bool,
     press: Option<u32>,
+    escape: Option<u32>,
+    button: Option<u32>,
+    human_enter: Option<u32>,
+    pointer_keyboard: bool,
+    activation: Activation,
     released: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Activation {
+    down: Option<u32>,
+    up: Option<u32>,
+    key: Option<u32>,
+}
+
 impl Origin {
+    // viud uses the button's serial for the keyboard enter it causes.
+    // Keep the origin for this whole focus stay, including a second click
+    // that overtakes a return. A keyboard grant has a different serial.
+    pub(super) fn human_entered(&mut self, serial: u32) {
+        self.human_enter = Some(serial);
+        self.pointer_keyboard = self.button == Some(serial);
+    }
+
     /// An event was queued for the next pass, from the seat of this name.
     pub(super) fn queued(&mut self, seat: Option<&str>) {
         self.pending |= seat != Some(HUMAN_SEAT);
@@ -37,16 +57,34 @@ impl Origin {
     /// the same pass, that pass can't tell which press a click came from.
     pub(super) fn pressed(&mut self, serial: u32) {
         self.press = (!self.released).then_some(serial);
+        self.button = Some(serial);
+        self.pointer_keyboard |= self.human_enter == Some(serial);
+        self.activation.down.get_or_insert(serial);
     }
 
     pub(super) fn released(&mut self) {
         self.released = true;
+        self.activation.up = self.activation.up.or(self.button.take());
+    }
+
+    pub(super) fn key_pressed(&mut self, key: Option<egui::Key>, serial: u32) {
+        match key {
+            Some(egui::Key::Escape) => {
+                self.escape.get_or_insert(serial);
+            }
+            Some(egui::Key::Enter | egui::Key::Space) => {
+                self.activation.key.get_or_insert(serial);
+            }
+            _ => {}
+        }
     }
 
     /// The queued events were thrown away, as a hidden surface does. A press
     /// egui has already seen stays marked.
     pub(super) fn dropped(&mut self) {
         self.pending = false;
+        self.escape = None;
+        self.activation = Activation::default();
     }
 
     /// Just before a pass.
@@ -55,7 +93,12 @@ impl Origin {
         set_other_seat_input(ctx, self.held);
         self.released = false;
         let press = self.press;
-        ctx.data_mut(|data| data.insert_temp(press_key(), press));
+        ctx.data_mut(|data| {
+            data.insert_temp(press_key(), press);
+            data.insert_temp(escape_key(), self.escape.take());
+            data.insert_temp(activation_key(), std::mem::take(&mut self.activation));
+            data.insert_temp(pointer_keyboard_key(), self.pointer_keyboard);
+        });
     }
 
     /// Just after it. Another seat's press marks every pass until no button
@@ -66,17 +109,53 @@ impl Origin {
 }
 
 fn key() -> egui::Id {
-    egui::Id::new("toolkit-other-seat-input")
+    egui::Id::unique("toolkit-other-seat-input")
 }
 
 fn press_key() -> egui::Id {
-    egui::Id::new("toolkit-press-serial")
+    egui::Id::unique("toolkit-press-serial")
 }
 
 /// The Wayland serial of this surface's last button press, if this pass can
 /// only be about that one.
 pub fn press_serial(ctx: &egui::Context) -> Option<u32> {
     ctx.data(|data| data.get_temp(press_key())).flatten()
+}
+
+fn escape_key() -> egui::Id {
+    egui::Id::unique("toolkit-escape-serial")
+}
+
+/// The Escape press in this pass, even if another key followed it.
+pub fn escape_serial(ctx: &egui::Context) -> Option<u32> {
+    ctx.data(|data| data.get_temp(escape_key())).flatten()
+}
+
+fn activation_key() -> egui::Id {
+    egui::Id::unique("toolkit-activation")
+}
+
+fn pointer_keyboard_key() -> egui::Id {
+    egui::Id::unique("toolkit-pointer-keyboard")
+}
+
+/// Whether a button brought the person's keyboard to this surface.
+pub fn pointer_keyboard(ctx: &egui::Context) -> bool {
+    has_human_keyboard(ctx)
+        && ctx.data(|data| data.get_temp(pointer_keyboard_key()).unwrap_or(false))
+}
+
+/// A release and the next press can share a frame. A control that fires
+/// on press uses the down event, a normal click uses the completed pair.
+pub fn activation_serial(ctx: &egui::Context, on_press: bool) -> Option<u32> {
+    let event = ctx
+        .data(|data| data.get_temp::<Activation>(activation_key()))
+        .unwrap_or_default();
+    if on_press {
+        event.down.or_else(|| press_serial(ctx))
+    } else {
+        event.up.or(event.key)
+    }
 }
 
 /// Mark the passes that follow. The layer host does this; a program needs it
@@ -164,6 +243,53 @@ mod tests {
         origin.dropped();
         let release = vec![(Some(HUMAN_SEAT), button(false))];
         assert!(pass(&ctx, &mut origin, release));
+    }
+
+    #[test]
+    fn a_press_on_a_keyboard_grant_does_not_turn_it_into_a_pointer_loan() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        set_human_keyboard(&ctx, true);
+        origin.human_entered(7);
+        origin.pressed(8);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(!pointer_keyboard(&ctx));
+        origin.human_entered(9);
+        origin.pressed(9);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(pointer_keyboard(&ctx));
+        origin.pressed(10);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(pointer_keyboard(&ctx));
+        set_human_keyboard(&ctx, false);
+        assert!(!pointer_keyboard(&ctx));
+    }
+
+    #[test]
+    fn a_release_and_the_next_press_in_one_pass_keep_both_serials() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        origin.pressed(11);
+        pass(&ctx, &mut origin, vec![]);
+        origin.released();
+        origin.pressed(12);
+        pass(&ctx, &mut origin, vec![]);
+        assert_eq!(activation_serial(&ctx, false), Some(11));
+        assert_eq!(activation_serial(&ctx, true), Some(12));
+    }
+
+    #[test]
+    fn a_letter_does_not_replace_escape_or_the_pointer_press() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        origin.pressed(7);
+        origin.key_pressed(Some(egui::Key::Escape), 8);
+        origin.key_pressed(Some(egui::Key::A), 9);
+        pass(&ctx, &mut origin, vec![]);
+        assert_eq!(escape_serial(&ctx), Some(8));
+        assert_eq!(press_serial(&ctx), Some(7));
+        pass(&ctx, &mut origin, vec![]);
+        assert_eq!(escape_serial(&ctx), None);
     }
 
     #[test]

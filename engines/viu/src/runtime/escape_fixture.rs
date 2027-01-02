@@ -114,6 +114,11 @@ impl Bar {
                 Outgoing::SceneInput(service, command, args, "bus", ..) => {
                     calls.push((service, command, args))
                 }
+                Outgoing::PanelRelease((_, edge), serial) => calls.push((
+                    "comp".into(),
+                    "comp.panel.focus".into(),
+                    json!({"edge":edge,"release_serial":serial}),
+                )),
                 _ => panic!("unexpected outgoing message"),
             }
         }
@@ -237,6 +242,83 @@ impl Bar {
     }
 }
 
+#[test]
+fn clock_and_escape_name_their_own_press() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    let pos = bar.program.views["test"].1.layout().nodes["clock"].center();
+    bar.draw(vec![egui::Event::PointerMoved(pos)]);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+        data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(37_u32));
+    });
+    let calls = bar.draw(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let click = calls.iter().find(|(_, cmd, _)| cmd == "calendar").unwrap();
+    assert_eq!(click.2["release_serial"], 37);
+    let up = bar.draw(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+    bar.calendar_hold(true);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(42_u32));
+    });
+    assert_eq!(bar.escape()[0].2["release_serial"], 42);
+}
+
+#[test]
+fn empty_press_and_cancelled_button_return_on_release() {
+    for on_button in [false, true] {
+        let mut bar = Bar::new(PanelInput::Pin);
+        toolkit::layer::set_human_keyboard(&bar.ctx, true);
+        let layout = bar.program.views["test"].1.layout();
+        let empty = egui::pos2(
+            (layout.nodes["settings_btn"].right() + layout.nodes["clock"].left()) / 2.0,
+            18.0,
+        );
+        let start = if on_button {
+            layout.nodes["term_btn"].center()
+        } else {
+            empty
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        bar.draw(vec![egui::Event::PointerMoved(start)]);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+            data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(51_u32));
+        });
+        let down = bar.draw(vec![button(start, true)]);
+        assert!(!down.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+        bar.draw(vec![egui::Event::PointerMoved(empty)]);
+        assert!(toolkit::layer::pointer_keyboard(&bar.ctx));
+        let up = bar.draw(vec![button(empty, false)]);
+        let release = up.iter().find(|(_, cmd, _)| cmd == "comp.panel.focus");
+        let release = release.unwrap_or_else(|| panic!("{start:?} to {empty:?}: {down:?} {up:?}"));
+        assert_eq!(release.2["release_serial"], 51);
+
+        bar.calendar_hold(true);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(52_u32));
+        });
+        bar.draw(vec![button(empty, true)]);
+        let up = bar.draw(vec![button(empty, false)]);
+        assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
+    }
+}
+
 fn launcher() -> Bar {
     let mut bar = Bar::with_calendar(PanelInput::Hide, "left", "test", "left");
     bar.info.width = 440;
@@ -339,7 +421,7 @@ fn launcher_autofocus_waits_for_reveal_and_grant() {
         bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
         bar.program.presentation(&bar.ctx, &bar.info);
         if activation != "hover" {
-            let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+            let Ok(Outgoing::PanelAcquire(key, ticket)) = bar.receive.try_recv() else {
                 panic!("{activation} did not request focus after settling");
             };
             assert_eq!(key, ("test".into(), "left".into()));
@@ -386,7 +468,7 @@ fn launcher_autofocus_waits_for_reveal_and_grant() {
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(matches!(
             bar.receive.try_recv(),
-            Ok(Outgoing::PanelKeyboard(_, None))
+            Ok(Outgoing::PanelRelease(_, None))
         ));
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(bar.receive.try_recv().is_err());
@@ -456,10 +538,7 @@ fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
     hold_launcher(&mut bar, "scene-topbar");
     present_launcher(&mut bar);
     assert!(
-        matches!(
-            bar.receive.try_recv(),
-            Ok(Outgoing::PanelKeyboard(_, Some(_)))
-        ),
+        matches!(bar.receive.try_recv(), Ok(Outgoing::PanelAcquire(_, _))),
         "hover cleared the click"
     );
 }
@@ -484,7 +563,7 @@ fn grant_launcher_keyboard(bar: &mut Bar) -> (Key, u64) {
     activate_apps(bar, "press");
     hold_launcher(bar, "scene-topbar");
     present_launcher(bar);
-    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+    let Ok(Outgoing::PanelAcquire(key, ticket)) = bar.receive.try_recv() else {
         panic!("launcher did not ask for keyboard");
     };
     finish_panel_autofocus(
@@ -510,7 +589,7 @@ fn page_change_releases_launcher_keyboard() {
         assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(
-            matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+            matches!(bar.receive.try_recv(), Ok(Outgoing::PanelRelease(released, None)) if released == key),
             "page change did not release the keyboard (sibling press: {press})"
         );
         bar.hold("o_test", "left", "scene-calendar", false);
@@ -547,8 +626,10 @@ fn mount_replacement(bar: &Bar) {
 fn keyboard_messages(bar: &mut Bar) -> Vec<(Key, bool)> {
     let mut sent = Vec::new();
     while let Ok(message) = bar.receive.try_recv() {
-        if let Outgoing::PanelKeyboard(key, ticket) = message {
-            sent.push((key, ticket.is_some()));
+        match message {
+            Outgoing::PanelAcquire(key, _) => sent.push((key, true)),
+            Outgoing::PanelRelease(key, _) => sent.push((key, false)),
+            _ => {}
         }
     }
     sent
@@ -620,7 +701,7 @@ fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
         }
         bar.program.presentation(&bar.ctx, &bar.info);
         if outcome != "expire" {
-            let Ok(Outgoing::PanelKeyboard(next, Some(ticket))) = bar.receive.try_recv() else {
+            let Ok(Outgoing::PanelAcquire(next, ticket)) = bar.receive.try_recv() else {
                 panic!("replacement did not acquire before releasing");
             };
             assert_eq!(next, key);
@@ -642,7 +723,7 @@ fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
         } else {
             bar.program.presentation(&bar.ctx, &bar.info);
             assert!(
-                matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+                matches!(bar.receive.try_recv(), Ok(Outgoing::PanelRelease(released, None)) if released == key),
                 "{outcome} did not release the keyboard"
             );
         }
@@ -685,7 +766,7 @@ fn press_inside_the_panel_keeps_the_keyboard_across_a_page_change() {
     bar.hold("o_test", "left", "scene-calendar", false);
     bar.program.presentation(&bar.ctx, &bar.info);
     assert!(
-        matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key)
+        matches!(bar.receive.try_recv(), Ok(Outgoing::PanelRelease(released, None)) if released == key)
     );
     bar.program.presentation(&bar.ctx, &bar.info);
     assert!(bar.receive.try_recv().is_err());
@@ -721,7 +802,7 @@ fn launcher_autofocus_waits_for_the_field_to_be_available() {
     bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
     bar.program.presentation(&bar.ctx, &bar.info);
     assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
-    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+    let Ok(Outgoing::PanelAcquire(key, ticket)) = bar.receive.try_recv() else {
         panic!("launcher did not ask for keyboard");
     };
     finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key, ticket, true);

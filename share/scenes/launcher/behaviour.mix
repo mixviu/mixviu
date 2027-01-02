@@ -296,7 +296,7 @@ end
 
 -- Long releasesd calls (install, update) answer when done; progress arrives
 -- as releases.progress meanwhile.
-fn releases_op($op, $app, $launch = nil, $in_batch = false)
+fn releases_op($op, $app, $launch = nil, $in_batch = false, $serial = nil)
   if $state.batch != nil and not $in_batch then return $r.failure("busy", "Already updating apps") end
   if $state.busy != "" then return $r.failure("busy", "Already working on " .. $state.busy) end
   $state.busy = $app
@@ -335,7 +335,7 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
       return $out
     end
     -- As primary() does for an installed app: a started app closes the panel.
-    $closed = $r.popup($ctx, "close")
+    $closed = $r.popup($ctx, "close", $serial)
     if not $closed.ok then return $closed end
     return $out
   end
@@ -364,7 +364,7 @@ fn update_all($tab)
   return {ok: len($failed) == 0, rc: len($failed) == 0 ? 0 : 21, value: {updated: $done, failed: $failed}}
 end
 
-fn primary($e)
+fn primary($e, $serial = nil)
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
     $out = $r.launch($ctx, $APPS, $e.launch_id)
@@ -373,11 +373,11 @@ fn primary($e)
       publish_view()
       return $out
     end
-    $closed = $r.popup($ctx, "close")
+    $closed = $r.popup($ctx, "close", $serial)
     if not $closed.ok then return $closed end
     return {ok: true, rc: 0, value: {launched: $e.launch_id}}
   end
-  return releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil)
+  return releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil, false, $serial)
 end
 
 on refresh async
@@ -420,10 +420,10 @@ on row_action async
   if $e == nil then $r.respond($r.failure("no_selection", "No current application result")); return end
   if $e.installed and $e.update == nil then
     $state.selected = $id
-    $r.respond(primary($e))
+    $r.respond(primary($e, $event.args.release_serial))
     return
   end
-  if not $e.installed then $r.respond(releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil))
+  if not $e.installed then $r.respond(releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil, false, $event.args.release_serial))
   elif $e.update != nil then $r.respond(releases_op("update", $e.app))
   else $r.respond(publish_view()) end
 end
@@ -437,19 +437,19 @@ on launch_first async
   if len($rows) == 0 then $r.respond($r.failure("no_match", "No current application result")); return end
   $state.selected = $rows[0].id
   $e = selected_entry()
-  if $e.installed then $r.respond(primary($e)) else $r.respond(publish_view()) end
+  if $e.installed then $r.respond(primary($e, $event.args.release_serial)) else $r.respond(publish_view()) end
 end
 on launcher.launch async
   $id = $r.event_args($event).id
   if type($id) != "string" or $id == "" then $r.respond($r.failure("invalid_args", "id is required")); return end
   for $e in $state.entries
     if not $e.installed and $e.kind == "other" and ($e.app == $id or $e.launch_id == $id) then
-      $r.respond(releases_op("install", $e.app, $e.launch_id))
+      $r.respond(releases_op("install", $e.app, $e.launch_id, false, $event.args.release_serial))
       return
     end
   end
   $out = $r.launch($ctx, $APPS, $id)
-  if $out.ok then $out = $r.popup($ctx, "close") end
+  if $out.ok then $out = $r.popup($ctx, "close", $event.args.release_serial) end
   $r.respond($out)
 end
 on launcher.search async
@@ -498,12 +498,12 @@ on pick async
   $state.selected = $id
   $e = selected_entry()
   if $e == nil then $r.respond($r.failure("no_match", "No current application result")); return end
-  if $e.installed then $r.respond(primary($e)); return end
+  if $e.installed then $r.respond(primary($e, $event.args.release_serial)); return end
   publish_view()
   reply(0, "{}")
 end
 on primary async
-  $r.respond(primary(matching_entry($r.item_id($event) ?? $state.selected)))
+  $r.respond(primary(matching_entry($r.item_id($event) ?? $state.selected), $event.args.release_serial))
 end
 on update async
   $e = selected_entry()

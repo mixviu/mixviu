@@ -71,6 +71,7 @@ end
 fn press_popup($key,$args,$call,$autofocus = false)
   $target=$POPUPS[$key]
   $open={name:$target}
+  if $args.release_serial != nil then $open.release_serial = $args.release_serial end
   if $autofocus then $open.autofocus=true end
   if $args.activation!="pointer" then
     $answer=$call($ctx.loader,"scenes.toggle",$open)

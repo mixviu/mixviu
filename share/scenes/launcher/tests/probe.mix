@@ -75,8 +75,8 @@ fn record_sleep($seconds)
     $meanwhile()
   end
 end
-fn closed($ctx,$op)
-  return rpc("scenes","scenes." .. $op,{name:$ctx.name})
+fn closed($ctx,$op,$serial)
+  return rpc("scenes","scenes." .. $op,{name:$ctx.name,release_serial:$serial})
 end
 fn release_call($target,$command,$payload)
   $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$payload}])
@@ -95,7 +95,7 @@ $r = {reconnect_refresh:$runtime.reconnect_refresh, arrived:fn($a,$n)=$runtime.a
   ready:fn($c)={ok:false},popup_snapshot:fn($c)=nil,call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
   launch:fn($c,$t,$id)=rpc($t,"apps.launch",{id:$id}),
   failure:fn($c,$m)={ok:false,rc:10,value:{error_code:$c,message:$m}},
-  refresh_ready:fn($c)=$runtime.refresh_ready($c,fn($ctx)=$r.ready($ctx)),popup:fn($c,$op)=closed($c,$op),respond:fn($out)=response($out),
+  refresh_ready:fn($c)=$runtime.refresh_ready($c,fn($ctx)=$r.ready($ctx)),popup:fn($c,$op,$serial=nil)=closed($c,$op,$serial),respond:fn($out)=response($out),
   event_args:fn($event)=$event.args ?? {},item_id:fn($event)=$event.args.item.id}
 ' .. $body
 end

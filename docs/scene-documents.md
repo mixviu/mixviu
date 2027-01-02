@@ -815,7 +815,7 @@ press, the mint gives the keyboard back, as `comp.panel.focus` does. The host
 leaves it out while a page is open on the edge: a page gives the keyboard back
 when it closes.
 
-The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
+The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire, release_serial?}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
 not change the panel mode, reserved area or OnDemand interactivity. Only the
 edge's registered reporter may request it, with the matching report generation
@@ -823,6 +823,16 @@ and reported namespace on that output. The namespace must resolve to the edge's
 live mapped layer, owned by the same Wayland client. Unknown identities, dead
 or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
+
+On release, `release_serial` names the Wayland press that closed a page.
+The scene passes it to the loader, which includes it in the closing
+`shell.panel.hold`. Escape supplies its own key serial. A newer button press
+on the returning layer supersedes the release, including one deferred by a
+grab. Typing after Escape leaves the return intact.
+
+If a button brought the keyboard to a bar and its release triggers no action
+or page, the bar returns the keyboard with that button's press serial. A
+keyboard grant stays with the bar.
 
 The compositor keeps ownership and recency rules. The current layer incarnation
 can receive authority from pointer enter, button, key, touch down/up or operator
