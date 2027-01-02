@@ -159,28 +159,34 @@ fn what_with_extra_args_keeps_exact_name_unless_phrase_matches() {
 
 #[test]
 fn what_knows_the_names_of_other_languages() {
-    for (other, names) in [
-        ("list_dir", vec!["  ls  (io)", "  glob  (io)"]),
-        ("trim_end", vec!["  rtrim  (string)"]),
-        ("os.listdir", vec!["  ls  (io)"]),
-        ("startsWith", vec!["  starts_with  (string)"]),
-        ("switch", vec!["  select  (keyword)"]),
+    for (other, line) in [
+        ("list_dir", "  ls  (io)"),
+        ("readdir", "  ls  (io)"),
+        ("readdir()", "  ls  (io)"),
+        ("os.listdir", "  ls  (io)"),
+        ("os.rename", "  rename  (io)"),
+        ("os.path.join", "  path_join  (io)"),
+        ("trim_end", "  rtrim  (string)"),
+        ("JSON.parse", "  json_parse  (json)"),
+        ("startsWith", "  starts_with  (string)"),
     ] {
-        for command in ["what", "apropos"] {
-            let out = stdout(&[command, other]);
-            // `apropos` searches first, and only an empty search ends here.
-            if command == "apropos" && out.contains("match(es)") {
-                continue;
-            }
-            assert!(
-                out.starts_with(&format!("'{other}' has another name in Mix:")),
-                "mix {command} {other}:\n{out}"
-            );
-            for name in &names {
-                assert!(out.contains(name), "mix {command} {other}:\n{out}");
-            }
-        }
+        let out = stdout(&["what", other]);
+        assert!(
+            out.starts_with(&format!("'{other}' is not a name in Mix: did you mean"))
+                && out.contains(line)
+                && !out.contains("no builtins"),
+            "mix what {other}:\n{out}"
+        );
     }
+    // An answer doesn't hide what the search finds.
+    let find = stdout(&["what", "find"]);
+    assert!(
+        find.contains("Mix has no find()") && find.contains("match(es)"),
+        "{find}"
+    );
+    // `apropos` gives the answer when its own search has none.
+    let apropos = stdout(&["apropos", "trim_end"]);
+    assert!(apropos.contains("  rtrim  (string)"), "{apropos}");
 }
 
 #[test]

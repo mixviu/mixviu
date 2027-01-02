@@ -203,18 +203,18 @@ builtin or keyword, so a near-miss surfaces the candidates instead of printing
 `unknown` (v0.80.0). It leaves out matches inside a longer word, such as `pty`
 in "empty", and says how many; `mix apropos` lists those too, last.
 
-A name from another language gets what Mix calls it. So does a Mix name spelled
-another way, such as `startsWith`:
+For the name of a function in another language it says what Mix calls it, as an
+error in a script does. So it does for a Mix name spelled another way, such as
+`startsWith`:
 
 ```mix
 mix what os.listdir
 ```
 
 ```text
-'os.listdir' has another name in Mix:
+'os.listdir' is not a name in Mix: did you mean 'ls'? (names, without the directory)
 
   ls  (io)  — List directory entries
-  glob  (io)  — …
 ```
 
 `mix keywords` is the canonical reserved-word list — the names you cannot use

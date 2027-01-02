@@ -3241,39 +3241,53 @@ fn cmd_what(name: &str) {
         }
     }
 
-    // Not a name here, but one that another language has for the same thing.
-    if print_other_names(name) {
-        return;
-    }
-
     // Not an exact name — fall through to a substring search rather than the
     // old bare "unknown" (the apropos-when-not-exact behaviour the discovery
     // backlog asked for: `mix what pad` now finds lpad/rpad/…). An
     // empty/whitespace name skips the preamble and lets apropos emit its own
     // one-line error, so a `mix what ""` typo yields one message, not two.
-    if !name.trim().is_empty() {
+    // What another language calls it is answered first; the search then only
+    // speaks if it finds something.
+    let answered = print_name_in_mix(name);
+    if answered {
+        println!();
+    } else if !name.trim().is_empty() {
         println!("'{name}' is not an exact builtin/keyword name — searching…\n");
     }
-    search(name, false);
+    search(name, false, answered);
 }
 
-/// Says what Mix calls `name`, when another language's name was asked for.
-fn print_other_names(name: &str) -> bool {
-    let names: Vec<&'static str> = all_builtin_entries()
-        .map(|(n, _, _)| n)
-        .chain(KEYWORD_DESCRIPTIONS.iter().map(|(n, _)| *n))
-        .collect();
-    let found = crate::other_names::in_mix(name, &names);
-    if found.is_empty() {
+/// Says what Mix calls `name`, if it is what another language calls something
+/// that Mix has. A dotted name is looked up whole first and then without its
+/// first part, and so on: `os.path.join` is `path_join`, not `join`.
+fn print_name_in_mix(name: &str) -> bool {
+    let name = name.trim();
+    if name.contains(char::is_whitespace) {
         return false;
     }
-    println!("'{name}' has another name in Mix:\n");
-    for &known in &found {
-        if let Some((_, cat, desc)) = all_builtin_entries().find(|(n, _, _)| *n == known) {
-            println!("  {known}  ({cat})  — {}", first_line(desc));
-        } else if let Some((_, desc)) = KEYWORD_DESCRIPTIONS.iter().find(|(n, _)| *n == known) {
-            println!("  {known}  (keyword)  — {}", first_line(desc));
-        }
+    let bare = name.trim_end_matches("()");
+    let parts: Vec<&str> = bare.split(['.', ':']).filter(|p| !p.is_empty()).collect();
+    let Some(found) = (0..parts.len())
+        .flat_map(|at| [parts[at..].join("_"), parts[at..].concat()])
+        .find_map(|spelling| {
+            mix::analyzer::name_in_mix(&spelling).or_else(|| {
+                // The last part can be a Mix name as it stands: `os.rename`.
+                all_builtin_entries()
+                    .find(|(n, _, _)| spelling != bare && *n == spelling)
+                    .map(|(n, _, _)| mix::analyzer::NameInMix {
+                        answer: format!("did you mean '{n}'?"),
+                        builtin: Some(n),
+                    })
+            })
+        })
+    else {
+        return false;
+    };
+    println!("'{name}' is not a name in Mix: {}", found.answer);
+    if let Some((n, cat, desc)) =
+        all_builtin_entries().find(|(n, _, _)| Some(*n) == found.builtin)
+    {
+        println!("\n  {n}  ({cat})  — {}", first_line(desc));
     }
     true
 }
@@ -3505,12 +3519,13 @@ fn apropos_phrase_has_hits(term: &str) -> bool {
 /// `"in place"`), and splits into significant words only when the whole
 /// phrase finds nothing.
 fn cmd_apropos(term: &str) {
-    search(term, true);
+    search(term, true, false);
 }
 
 /// The search behind `mix apropos`, which shows every match (`all`), and
-/// behind `mix what`, which leaves out those inside a longer word.
-fn search(term: &str, all: bool) {
+/// behind `mix what`, which leaves out those inside a longer word. After an
+/// answer (`answered`) it says nothing when it finds nothing.
+fn search(term: &str, all: bool, answered: bool) {
     let needle = term.trim().to_lowercase();
     if needle.is_empty() {
         eprintln!("mix apropos: empty search term");
@@ -3555,7 +3570,7 @@ fn search(term: &str, all: bool) {
     }
 
     if hits == 0 {
-        if !print_other_names(term) {
+        if !answered && !print_name_in_mix(term) {
             println!("no builtins, keywords, or manual sections match '{term}'");
         }
     } else {
@@ -4044,19 +4059,6 @@ mod man_resolver_tests {
 #[cfg(test)]
 mod builtins_introspection_tests {
     use super::*;
-
-    #[test]
-    fn every_other_name_leads_to_a_mix_name_and_hides_none() {
-        let mut seen = std::collections::HashSet::new();
-        for (other, found) in crate::other_names::entries() {
-            assert!(seen.insert(other), "{other} stands twice");
-            assert!(!is_exact_what_name(other), "{other} is a Mix name");
-            assert!(!found.is_empty(), "{other} leads nowhere");
-            for name in *found {
-                assert!(is_exact_what_name(name), "{other}: Mix has no {name}");
-            }
-        }
-    }
 
     #[test]
     fn json_is_valid_and_complete() {

@@ -12,10 +12,12 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Runtime behaviour
 
-- `mix what` knows what other languages call a builtin or keyword: `list_dir`
-  leads to `ls`, `trimEnd` to `rtrim`, `switch` to `select`. It leaves out
-  matches inside a longer word, so `mix what pty` no longer lists every builtin
-  with "empty" in its text. `mix apropos` still lists all of them.
+- `mix what` gives the answer that an unknown function gets in a script:
+  `list_dir` leads to `ls`, `trim_end` to `rtrim`. Both know 46 more names from
+  other languages, and take a name in another spelling, such as `readDir` or
+  `sortBy`. `mix what` leaves out matches inside a longer word, so `mix what
+  pty` no longer lists every builtin with "empty" in its text; `mix apropos`
+  still lists all of them, last.
 
 - A Bus message named like an event of the process itself (`timer.tick`,
   `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
