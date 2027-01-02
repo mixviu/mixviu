@@ -48,7 +48,11 @@ fn document($name,$citizen,$parts)
     for $child in $node.children ?? []
       if $all[$child]==nil then raise("LAYOUT",$id.." missing child "..$child) end
     end
-    push($rows,json_encode($id)..":"..json_encode($node))
+    -- The scene parser reads bare null as text. Use Mix data for nullable
+    -- nodes, retaining the compact JSON spelling for the common subset.
+    $wire=json_encode($node)
+    if contains($wire,"null") then $wire=data_encode($node) end
+    push($rows,json_encode($id)..":"..$wire)
   end
   return "---\nscene: 1\nname: "..$name.."\ncitizen: "..$citizen.."\n---\n```mix\n{\n"..join($rows,",\n").."\n}\n```\n"
 end
@@ -63,11 +67,12 @@ end
 
 fn side_list($id,$title,$list,$opts={})
   options("side_list",$opts,["focused","hidden"])
-  return pane($id,[$title],[$list],merge($opts,{frame:"sidebar"}))
+  $children=if type($list)=="list" then $list else [$list] end
+  return pane($id,[$title],$children,merge($opts,{frame:"sidebar"}))
 end
 
 fn tool_row($id,$children,$opts={})
-  options("tool_row",$opts,["spacing","hidden","wrap","cross_align"])
+  options("tool_row",$opts,["spacing","hidden","wrap","cross_align","header"])
   if $opts.cross_align!=nil then variant("tool_row","cross_align",$opts.cross_align,["center"]) end
   $style=$opts.spacing ?? "inline"
   $gaps={inline:"design.space_md",compact:"design.space_snug",roomy:"design.spacing_xs",joined:"design.spacing_none"}
@@ -75,7 +80,13 @@ fn tool_row($id,$children,$opts={})
   $row={widget:"row",children:$children}
   if $style=="native" then $row.native_spacing=true
   elif $style!="default" then $row.gap=$gaps[$style] end
-  return part($id,$row,delete($opts,"spacing"))
+  if $opts.header then
+    $row.cross_align="center"
+    $row.height="design.pane_header"
+    $row.max_height=$row.height
+    $row.padding_x="design.space_sm"
+  end
+  return part($id,$row,delete(delete($opts,"spacing"),"header"))
 end
 
 -- A borderless group. The surface around it supplies the background.
@@ -104,8 +115,19 @@ fn label_node($id,$text,$properties,$opts)
 end
 
 fn empty_state($id,$text,$opts={})
-  options("empty_state",$opts,["hidden","wrap"])
-  return label_node($id,$text,if $opts.wrap then {wrap:true} else {weak:true} end,delete($opts,"wrap"))
+  options("empty_state",$opts,["hidden","wrap","frame"])
+  $props={weak:true,wrap:true,align:"center",centered_justified:true}
+  if $opts.frame!=nil then $props.frame=$opts.frame end
+  return label_node($id,$text,$props,delete(delete($opts,"wrap"),"frame"))
+end
+
+-- A centred hint consumes its viewport. Measure any action first so it
+-- stays reachable even at large text sizes.
+fn empty_panel($id,$hint,$action)
+  $placements={}
+  $placements[$action]={edge:"bottom",size:"content",measure:true,separator:false}
+  $placements[$hint]={edge:"fill"}
+  return part($id,{widget:"dock",children:[$action,$hint],placements:$placements})
 end
 
 fn notice($id,$text,$opts={})
@@ -131,16 +153,19 @@ fn badge($id,$text)
 end
 
 fn pane_toggle($id,$command,$label,$opts={})
-  options("pane_toggle",$opts,["in_section","enabled","selected"])
+  options("pane_toggle",$opts,["in_section","toolbar","enabled","selected","icon","shortcut"])
+  $icon=$opts.icon ?? "panel-left"
+  variant("pane_toggle","icon",$icon,["panel-left","panel-right","panel-bottom","panel-top"])
   $enabled=$opts.enabled ?? true
   $selected=$opts.selected ?? true
   -- A command bar takes all available height outside a section header.
-  if $opts.in_section then
-    return {id:$id,kind:"command-bar",label:$label,initial:[
-      {id:$command,label:$label,icon:"panel-left",icon_only:true,enabled:$enabled,checked:$selected}
-    ],properties:{style:"gold",hostable:false,button_size:"toolbar"}}
+  if $opts.in_section or $opts.toolbar then
+    $item={id:$command,label:$label,icon:$icon,icon_only:true,enabled:$enabled,checked:$selected}
+    if $opts.shortcut!=nil then $item.shortcut=$opts.shortcut end
+    if $opts.toolbar then return $item end
+    return {id:$id,kind:"command-bar",label:$label,initial:[$item],properties:{style:"gold",hostable:false,button_size:"toolbar"}}
   end
-  return {id:$id,kind:"button",label:$label,initial:"",properties:{style:"icon",icon:"panel-left",
+  return {id:$id,kind:"button",label:$label,initial:"",properties:{style:"icon",icon:$icon,
     button_size:"toolbar",enabled:$enabled,selected:$selected}}
 end
 

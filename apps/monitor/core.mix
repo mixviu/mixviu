@@ -1,3 +1,4 @@
+$layout=require("../../libraries/viu/mix/layout.mix")
 $commands=require("actions.mix")
 $performance=require("performance.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
@@ -45,6 +46,7 @@ fn project($s,$registry=nil)
   -- The striped renderer uses legacy reverse=true for its up arrow; ascending is
   -- used by the other table renderer. Both describe the actual order here.
   $model={performance_view:$performance.project($s),readings_hidden:if $s.tab=="Processes" then $s.processes_loaded else $s.snapshot!=nil end,processes_hidden:$s.tab!="Processes" or not $s.processes_loaded,performance_hidden:$s.tab!="Performance" or $s.snapshot==nil,node_choice:{id:"node",kind:"combo",label:"Node",initial:if $s.node=="" then "This node" else $s.node end,properties:{choices:$nodes,width:150}},end_button:{id:"end-task",kind:"button",label:"",initial:"End task",properties:{text:"End task",style:"secondary",enabled:$end.enabled}},status:if $s.error!=nil then "Unavailable: "..$s.error else (if $s.paused then "Paused · " else "Live · " end)..(if $s.node=="" then "local" else $s.node end).." · "..to_string(len($rows)).." processes" end,summary:$summary,chart:{id:"history",kind:"canvas",label:"CPU · last 60 samples · 0–100%",initial:"CPU",properties:{shapes:$shapes}},table:{id:"processes",kind:"tree-table",label:"Processes",initial:{key:"processes",rows:$rows,columns:$columns,sort:$s.sort,reverse:not $s.reverse,ascending:not $s.reverse},properties:{style:"grid",frame:"dock"}},options:{tabs:{preferred:220,minimum:200,align:"left",order:0},server:{preferred:26,minimum:26,align:"left",order:1},node:{preferred:150,minimum:100,align:"left",order:2},"filter-gap":{preferred:15,minimum:15,align:"right",order:5},filter:{preferred:220,minimum:120,align:"right",order:4},tree:{preferred:112,minimum:94,align:"right",order:3},"end-task":{preferred:90,minimum:80,align:"right",order:2},paused:{preferred:80,minimum:0,align:"left",order:3}},performance:$s.tab=="Performance",values:{paused:if $s.paused then "Paused" else "" end,tabs:$s.tab,tree:$s.tree,pause:$s.paused,filter:$s.filter,node:if $s.node=="" then "This node" else $s.node end},serial:$s.serial}
+  $model.waiting=$layout.empty_state("no-readings","Waiting for the first reading…",{frame:"dock"})["no-readings"].definition
   $model.end_button.properties.tooltip=$end.reason ?? $end.label
   if $s.selected!=nil and $end.reason!=nil then $model.status=$model.status.." · "..$end.reason end
   $model.end_button.properties.shortcut=if $s.node=="" then $end.shortcut else nil end
@@ -89,5 +91,5 @@ fn status_line($s,$registry=nil)
   $reason=if $s.selected==nil then nil else filter($registry,fn($a)=$a.id=="process.end")[0].reason end
   if $s.snapshot!=nil and $s.snapshot.uptime_s!=nil then push($right,"Up time "..$fmt.uptime($s.snapshot.uptime_s)) end
   if $s.processes_loaded then push($right,to_string(len($s.processes)).." of "..to_string($s.total).." processes") end
-  return {left:$s.status,icon:if $s.connected and $s.error==nil then "plug" else "unplug" end,error:not $s.connected or $s.error!=nil,message:$s.error ?? $reason,right:$right}
+  return {left:$s.status,connected:$s.connected and $s.error==nil,error:not $s.connected or $s.error!=nil,message:$s.error ?? $reason,right:$right}
 end
