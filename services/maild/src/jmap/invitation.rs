@@ -385,7 +385,9 @@ fn held(rows: Vec<Row>) -> Events {
             *duplicate = None;
             continue;
         }
-        let data = row.data.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let data = row
+            .data
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
         let event = data
             .as_ref()
             .and_then(|v| ical::raw_ical(v).ok().flatten())

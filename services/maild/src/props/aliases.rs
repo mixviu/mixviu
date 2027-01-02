@@ -585,9 +585,9 @@ async fn may_send_as(store: &dyn PropertyStore, from: &str, authed: &str) -> Res
         return Ok(false);
     }
     Ok(exact_targets(store, &from_c).await?.is_some_and(|targets| {
-        targets.iter().any(|target| {
-            crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c)
-        })
+        targets
+            .iter()
+            .any(|target| crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c))
     }))
 }
 
@@ -1117,11 +1117,15 @@ mod tests {
         // foreign / unrelated address may not.
         let store = rt.store();
         assert_eq!(
-            sender_addresses(store.as_ref(), "Admin@example.com").await.unwrap(),
+            sender_addresses(store.as_ref(), "Admin@example.com")
+                .await
+                .unwrap(),
             ["admin@example.com", "mc@example.com"]
         );
         assert_eq!(
-            sender_addresses(store.as_ref(), "other@example.com").await.unwrap(),
+            sender_addresses(store.as_ref(), "other@example.com")
+                .await
+                .unwrap(),
             ["other@example.com"]
         );
         assert!(sender_authorized(&rt, "admin@example.com", "admin@example.com").await);

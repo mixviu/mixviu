@@ -109,7 +109,10 @@ fn old_versions() {
 #[test]
 fn an_answer_on_a_phone_never_makes_its_mail_old() {
     // The phone wrote the event with a stamp of its own.
-    let held = calendar(HOST, &format!("SEQUENCE:1\r\nDTSTAMP:20260109T000000Z\r\n{YES}"));
+    let held = calendar(
+        HOST,
+        &format!("SEQUENCE:1\r\nDTSTAMP:20260109T000000Z\r\n{YES}"),
+    );
     let sent = "SEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n";
     check(&mail(sent), &held, "yes");
     // One date changed before the phone answered: not in the calendar yet.
@@ -130,7 +133,10 @@ fn another_time_at_the_same_version_is_not_what_was_answered() {
 #[test]
 fn sender_text_is_bounded() {
     let long = "x".repeat(300);
-    assert_eq!(mail(&format!("SUMMARY:{long}\r\n")).title.unwrap().len(), 200);
+    assert_eq!(
+        mail(&format!("SUMMARY:{long}\r\n")).title.unwrap().len(),
+        200
+    );
     let raw = format!(
         "Content-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n\
          BEGIN:VEVENT\r\nUID:{long}\r\n{START}{HOST}END:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -228,7 +234,8 @@ fn a_newer_mail_never_shows_the_answer_to_the_older_one() {
 
 #[test]
 fn first_change_of_a_date_goes_by_its_stamp() {
-    let series = format!("RRULE:FREQ=DAILY;COUNT=3\r\nSEQUENCE:4\r\nDTSTAMP:20260102T000000Z\r\n{YES}");
+    let series =
+        format!("RRULE:FREQ=DAILY;COUNT=3\r\nSEQUENCE:4\r\nDTSTAMP:20260102T000000Z\r\n{YES}");
     let held = calendar(HOST, &series);
     for (stamp, expected) in [("20260103", "changed"), ("20260101", "old")] {
         let date = format!("{DATE}SEQUENCE:1\r\nDTSTAMP:{stamp}T000000Z\r\n");
