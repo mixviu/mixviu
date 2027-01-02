@@ -175,7 +175,11 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
             "alias sayit = 'echo \"'\nsayit # hi \\\nyou\" --x\n",
             " # hi you --x\n",
         ),
-        ("alias e = \"echo a\\\\\"\ne\nb --x\n", "ab --x\n"),
+        // Without its first line this file is valid Mix.
+        (
+            "echo 'C:\\'\nalias e = \"echo a\\\\\"\ne\nb --x\n",
+            "C:\\\nab --x\n",
+        ),
         // In a substitution the single quotes keep their `\`, as in sh.
         ("echo \"$(echo --a 'x\\\ny')\"\n", "--a x\\\ny\n"),
         // A last line end is enough of a next line.
