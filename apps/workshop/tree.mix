@@ -32,12 +32,12 @@ fn service_rows($s,$node)
   return $rows
 end
 fn tree($s)
-  $nodes=[row("nodes:mesh","mesh_map","Mesh",[],$s)]
+  $nodes=[row("nodes:mesh","mesh_map","Mesh",[],$s),row("nodes:health","bus_health","Bus health",[],$s)]
   for $node in $s.snapshot.nodes
     $children=service_rows($s,$node)
     if $node.error!=nil then $r=row("node:"..$node.name..":error","error","Unavailable descriptions",[],$s);$r.error=$node.error;push($children,$r) end
     if $node.warning!=nil then $r=row("node:"..$node.name..":limit","error",$node.warning,[],$s);$r.error=$node.warning;push($children,$r) end
-    $label=$node.name..(if $node.error!=nil then " — unreachable: "..$node.error else "" end)
+    $label=$node.name..(if $node.error!=nil then (if $node.refused==true then " — refuses to list its programs" else " — unreachable: "..$node.error end) else "" end)
     $r=row("node:"..$node.name,"node",$label,$children,$s);$r.error=$node.error
     push($nodes,$r)
   end

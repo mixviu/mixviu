@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $macros=require("macro.mix")
-$model=require("model.mix")
+$model=require("model.mix");$health_flow=require("health-flow.mix")
 fn defaults() return $base end
 fn registry($s)
   global $workshop_actions_projection
-  $input={bindings:$s.bindings,busy:$s.busy,connected:$s.connected,dialog:$s.dialog,quitting:$s.quitting,command:$s.command,macro_selected:$s.macro_selected,macros_open:$s.macros_open,theme_choice:$s.theme_choice,dock_side:$s.dock_side,observe_ticket:$s.mesh.observe_ticket,replay:[$s.mesh_history.replay!=nil or $s.mesh_history.wanted!=nil,$s.mesh_history.error!=nil],ping_ticket:$s.mesh.ping_ticket,has_peer:any($s.mesh.nodes,fn($n)=not $n.self),can_call:$model.command($s,$s.selection)!=nil,can_new:$macros.can_new($s)}
+  $input={bindings:$s.bindings,busy:$s.busy,connected:$s.connected,dialog:$s.dialog,quitting:$s.quitting,command:$s.command,macro_selected:$s.macro_selected,macros_open:$s.macros_open,theme_choice:$s.theme_choice,dock_side:$s.dock_side,observe_ticket:$s.mesh.observe_ticket,replay:[$s.mesh_history.replay!=nil or $s.mesh_history.wanted!=nil,$s.mesh_history.error!=nil],ping_ticket:$s.mesh.ping_ticket,picture:$s.picture.on,checking:$health_flow.running($s),has_peer:any($s.mesh.nodes,fn($n)=not $n.self),can_call:$model.command($s,$s.selection)!=nil,can_new:$macros.can_new($s)}
   try $last=$workshop_actions_projection catch $uninitialised $last=nil end
   if $last!=nil and deep_eq($last.input,$input) then return $last.value end
   $value=build_registry($s)
@@ -25,6 +25,8 @@ fn build_registry($s)
     if $a.id=="bus.call" and $s.macro_selected==nil then $a.enabled=$idle and $model.command($s,$s.selection)!=nil end
     if $a.id=="bus.observe" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh.observe_ticket==nil
     elif $a.id=="mesh.ping" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh.ping_ticket==nil and any($s.mesh.nodes,fn($n)=not $n.self) end
+    if $a.id=="bus.health" then $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and not $health_flow.running($s) end
+    if $a.id=="mesh.programs" then $a.checked=$s.picture.on;$a.enabled=not $s.quitting and $s.dialog==nil end
     if $a.id=="mesh.replay" then
       $a.checked=$s.mesh_history.replay!=nil or $s.mesh_history.wanted!=nil
       $a.enabled=$s.connected and not $s.quitting and $s.dialog==nil and $s.mesh_history.error==nil
