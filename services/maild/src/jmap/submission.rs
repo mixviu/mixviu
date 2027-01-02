@@ -320,7 +320,22 @@ impl Prepared {
         crate::from_line::check(db, aliases, &owner, "jmap", &bytes).await?;
         let routes = routes(db, aliases, &to_addrs).await?;
         let ms = store.clone();
-        let blob_hash = tokio::task::spawn_blocking(move || ms.put_blob(&bytes)).await??;
+        let conn = db.conn.clone();
+        let recipients = to_addrs.clone();
+        let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
+            // `enqueue` decides. Asking first keeps refused replies, which
+            // can be repeated without end, from leaving their bodies behind.
+            {
+                let conn = conn
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("submission DB lock poisoned"))?;
+                let now = datetime::Utc::now().timestamp();
+                crate::submission_guard::refuse_locked(&conn, account_id)?;
+                crate::submission_guard::check_on(&conn, account_id, &recipients, now, 1)?;
+            }
+            ms.put_blob(&bytes)
+        })
+        .await??;
         Ok(Self {
             submission_id: Uuid::new_v4(),
             account_id,

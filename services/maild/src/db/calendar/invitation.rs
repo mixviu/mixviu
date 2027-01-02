@@ -45,6 +45,18 @@ impl History {
             .map_or(Value::Null, |t| json!({"answer":t.answer,"at":t.at}))
     }
 
+    /// Only an answer for the event as a whole ends a quiet add: one to a
+    /// single date leaves the organiser without word on the others.
+    pub fn end_quiet_add(&mut self, main: &itip::Event) {
+        let open = |me: &str| {
+            main.guest(&[me])
+                .is_some_and(|g| matches!(g.answer, None | Some(itip::Answer::Unanswered)))
+        };
+        if self.me.as_deref().is_some_and(|me| !open(me)) {
+            self.added = false;
+        }
+    }
+
     fn save(&self, tx: &Connection, id: &str) -> Result<()> {
         tx.execute(
             "INSERT INTO calendar_invitations(event_id,data) VALUES(?1,?2)
@@ -95,9 +107,7 @@ pub(super) fn reconcile(tx: &Connection, id: &str, raw: &str, zone: Option<&str>
         history
             .told
             .retain(|k, _| response(old, k) == response(new, k));
-        if history.me.is_some() && response(new, "") != Some(itip::Answer::Unanswered) {
-            history.added = false;
-        }
+        history.end_quiet_add(&new.main);
     } else {
         history.sender = None;
         history.mail = None;

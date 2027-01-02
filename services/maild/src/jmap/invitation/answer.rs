@@ -707,7 +707,10 @@ impl Target<'_> {
                     key: format!("invitation:{id}:{}", history.n),
                 });
             }
-            history.added = false;
+            if history.added {
+                let stored = itip::stored(raw, zone).map_err(|_| UNREADABLE)?;
+                history.end_quiet_add(&stored.main);
+            }
         }
         Ok((reply, changed))
     }
@@ -820,8 +823,18 @@ async fn attempt(
     let store = mail.store.clone();
     let reader = db.clone();
     let req = request.clone();
-    let snapshot =
-        tokio::task::spawn_blocking(move || snapshot(&reader, &store, account, &req)).await??;
+    let state = expected.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        {
+            let conn = reader
+                .conn
+                .lock()
+                .map_err(|_| anyhow::anyhow!("calendar unavailable"))?;
+            calendar::check_event_state(&conn, account, state)?;
+        }
+        snapshot(&reader, &store, account, &req)
+    })
+    .await??;
     let addresses = addresses(db, &snapshot.page.email).await?;
     let (snapshot, change, reply) = tokio::task::spawn_blocking(move || -> Result<_> {
         let (change, reply) = plan(&snapshot, &request, &addresses)?;
