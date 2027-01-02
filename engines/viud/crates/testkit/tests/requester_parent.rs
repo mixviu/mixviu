@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Exercise the chooser's native surface hook on two Wayland clients.
+#[path = "requester_parent/launch_dialog.rs"]
+mod launch_dialog;
+
 use std::{
     ptr::NonNull,
     sync::Arc,
