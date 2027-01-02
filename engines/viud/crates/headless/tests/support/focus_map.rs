@@ -269,6 +269,16 @@ map_test!(placement_focus_41_unlock_after_the_window_went, {
             f.a.destroy_window();
         }
         f.pump_for(60);
+        let counts = |f: &Fixture| {
+            [&f.a, &f.b].map(|client| (client.state.keyboard_enters, client.state.keys))
+        };
+        let before = counts(&f);
+        let reply = f
+            .bus
+            .request(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
+        assert!(reply.to_string().contains("locked"), "{reply}");
+        f.pump_for(40);
+        assert_eq!(counts(&f), before);
         lock.unlock_and_destroy();
         f.b.roundtrip();
         f.pump_for(100);
@@ -407,18 +417,33 @@ map_test!(placement_focus_52_layer_relinquishes_keyboard, {
 });
 
 map_test!(placement_focus_53_popup_outlasts_latch, {
-    popup_outlasts_latch(KeyboardInteractivity::None, false);
+    popup_outlasts_latch(KeyboardInteractivity::None, Latches::Single);
 });
 
 map_test!(placement_focus_58_popup_delays_on_demand_downgrade, {
-    popup_outlasts_latch(KeyboardInteractivity::OnDemand, false);
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, Latches::Single);
 });
 
 map_test!(placement_focus_62_two_releases_under_one_popup, {
-    popup_outlasts_latch(KeyboardInteractivity::OnDemand, true);
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, Latches::Sequential);
 });
 
-fn popup_outlasts_latch(mode: KeyboardInteractivity, second: bool) {
+map_test!(placement_focus_65_overlapping_latches_under_one_popup, {
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, Latches::Overlap);
+});
+
+map_test!(placement_focus_66_new_layer_role_under_popup, {
+    popup_outlasts_latch(KeyboardInteractivity::OnDemand, Latches::Retake);
+});
+
+enum Latches {
+    Single,
+    Sequential,
+    Overlap,
+    Retake,
+}
+
+fn popup_outlasts_latch(mode: KeyboardInteractivity, latches: Latches) {
     let mut f = Fixture::new("close-latch-popup", false, 0, "titlebar");
     f.assert_focus("a");
     let order = f.survivors("a");
@@ -428,22 +453,50 @@ fn popup_outlasts_latch(mode: KeyboardInteractivity, second: bool) {
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
     assert!(!f.b.state.activated);
     f.a.destroy_window();
-    role.set_keyboard_interactivity(mode);
-    layer.commit();
-    f.a.roundtrip();
-    f.pump_for(70);
-    if second {
-        let latch = |f: &Fixture| {
-            let focus = f.bus.call(COMP, "comp.props.get", json!({"path":"focus"}));
-            focus["exclusive_latch"].clone()
-        };
+    let latch = |f: &Fixture| {
+        let focus = f.bus.call(COMP, "comp.props.get", json!({"path":"focus"}));
+        focus["exclusive_latch"].clone()
+    };
+    let first = latch(&f);
+    assert!(first.is_number());
+    let release = |f: &mut Fixture| {
+        role.set_keyboard_interactivity(mode);
+        layer.commit();
+        f.a.roundtrip();
+        f.pump_for(70);
+    };
+    if !matches!(latches, Latches::Overlap) {
+        release(&mut f);
         assert!(latch(&f).is_null());
+    }
+    if matches!(latches, Latches::Retake) {
+        layer.attach(None, 0, 0);
+        layer.commit();
+        role.destroy();
+        let (_, replacement) = f.a.layer_on(
+            Some(layer.clone()),
+            "viu-panel-bottom",
+            Layer::Overlay,
+            0xff222222,
+        );
+        replacement.set_keyboard_interactivity(mode);
+        layer.commit();
+        f.a.roundtrip();
+        f.pump_for(70);
+    }
+    if matches!(latches, Latches::Sequential | Latches::Overlap) {
         let (other, role) = f.b.layer("prompt", Layer::Overlay, 0xff333333);
         role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         other.commit();
         f.b.roundtrip();
         f.pump_for(70);
-        assert!(latch(&f).is_number());
+        let second = latch(&f);
+        assert!(second.is_number());
+        assert_ne!(second, first);
+        if matches!(latches, Latches::Overlap) {
+            release(&mut f);
+            assert_eq!(latch(&f), second);
+        }
         assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
         role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         other.commit();
@@ -464,6 +517,14 @@ fn popup_outlasts_latch(mode: KeyboardInteractivity, second: bool) {
 }
 
 map_test!(placement_focus_63_unlock_after_popup_destroyed, {
+    unlock_after_popup_destroyed(false);
+});
+
+map_test!(placement_focus_67_popup_destroyed_with_lock_request, {
+    unlock_after_popup_destroyed(true);
+});
+
+fn unlock_after_popup_destroyed(same_batch: bool) {
     let mut f = Fixture::new("unlock-popup", false, 0, "titlebar");
     f.motion("human", "a", 50, 80);
     f.button("human", "press");
@@ -475,13 +536,39 @@ map_test!(placement_focus_63_unlock_after_popup_destroyed, {
     let order = f.without(&Value::Null);
     assert_eq!(order.stacks[0][0], f.row("b")["id"]);
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
-    let lock = f.b.lock_session();
+    // Use one connection so the lock and teardown are flushed in order.
+    let lock = if same_batch {
+        f.a.request_lock()
+    } else {
+        f.b.lock_session()
+    };
     popup.destroy();
     surface.destroy();
+    if same_batch {
+        f.a.wait_locked(Instant::now() + Duration::from_secs(5));
+    }
     f.a.roundtrip();
     lock.unlock_and_destroy();
-    f.b.roundtrip();
+    f.pump_for(70);
     f.check_receiver("a", order);
+}
+
+map_test!(placement_focus_68_unlock_after_new_window_role, {
+    let mut f = Fixture::new("unlock-retake", true, 0, "titlebar");
+    f.motion("human", "b", 50, 80);
+    f.pump_for(60);
+    f.focus("a", true);
+    f.pump_for(60);
+    f.assert_focus("a");
+    assert_eq!(f.human_pointer()["pointer_focus"]["id"], f.row("b")["id"]);
+    let lock = f.b.lock_session();
+    f.a.retake_role_batched("example.replacement");
+    f.pump_for(70);
+    assert!(f.app_row("example.replacement").is_some());
+    let order = f.without(&Value::Null);
+    lock.unlock_and_destroy();
+    f.b.roundtrip();
+    f.check_receiver("b", order);
 });
 
 map_test!(placement_focus_64_latch_keeps_draw_order_rule, {
