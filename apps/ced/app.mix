@@ -43,6 +43,7 @@ on ced.draft
   $state=$ced_core.pump($state);$ced_core.publish_ced($state);reply(0,"{}")
 end
 on ced.intent
+  $state.intent_pumped=false
   $a=$event.args
   if $a.id=="editor" then
     if $a.action=="context" and contains(["edit.cut","edit.copy","edit.paste","edit.select_all"],$a.value.command) then
@@ -68,7 +69,9 @@ on ced.intent
       end
     end
   else $state=$ced_core.operation($state,$a.id,$a) end
-  $state=$ced_session.session_changed($state);$ced_core.publish_ced($state);reply(0,"{}")
+  if not $state.intent_pumped then $state=$ced_session.session_changed($state) end
+  $state.intent_pumped=nil
+  $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.frame.intent
   $op=$event.args.value.command
@@ -80,6 +83,7 @@ on viu.frame.intent
 end
 on viu.frame.close
   $state=$ced_core.refresh_tabs($state)
+  if $ced_dialogs.dialog_busy($state) and not $state.exit_dialog then reply(0,"{}");return end
   if any($state.tabs,fn($t)=$state.mail[$t.document]!=nil and ($t.dirty or $state.mail[$t.document].saving or $state.mail[$t.document].sending)) then raise("DRAFT","Save or confirm discard of mail changes before quitting") end
   $state=$ced_core.pump($ced_core.begin_exit($state))
   $ced_core.publish_ced($state);reply(0,"{}")
