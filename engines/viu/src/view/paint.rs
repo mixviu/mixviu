@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
-use egui::{
-    Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use scene::Node;
 use serde_json::{Value, json};
 
+pub(crate) use super::flex::font;
 use super::flex::{Placed, Source};
 use super::{
     Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear, number,
@@ -107,19 +106,6 @@ mod reference;
 #[cfg(test)]
 #[path = "panel_roles_tests.rs"]
 mod panel_mode_tests;
-
-/// The font a scene text draws in: the session's body or display face,
-/// or the independent mono face.
-pub(crate) fn font(size: f32, mono: bool, bold: bool) -> FontId {
-    let family = if mono {
-        FontFamily::Monospace
-    } else if bold {
-        FontFamily::Name(toolkit::fonts::HEADING.into())
-    } else {
-        FontFamily::Proportional
-    };
-    FontId::new(size, family)
-}
 
 /// The node a placement draws, from the document or its row instance.
 fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
@@ -298,7 +284,8 @@ pub(crate) fn paint(
             *offset = offset.clamp(0.0, most);
         }
     }
-    let placed = scene.layout.placed.clone();
+    let layout = scene.layout.clone();
+    let placed = &layout.placed;
     if wheel != 0.0 {
         // Children follow parents in paint order. Only the innermost
         // overflowing area under the pointer takes this wheel delta.
@@ -327,7 +314,7 @@ pub(crate) fn paint(
     let mut disabled = std::collections::BTreeSet::new();
     let mut inactive = std::collections::BTreeSet::new();
     let mut hover_surfaces = std::collections::BTreeSet::new();
-    for item in &placed {
+    for item in placed {
         let Some(node) = node_of(scene, item) else {
             continue;
         };
@@ -883,19 +870,18 @@ pub(crate) fn paint(
                 readback.opacity = (opacity != 1.0).then_some(opacity);
             }
         }
+        // Keep the solved rectangles untouched for the next pass.
         if item.source == Source::Tree
+            && let Some(transform) = ui.ctx().layer_transform_to_global(ui.layer_id())
+            && transform != egui::emath::TSTransform::IDENTITY
             && let Some(r) = scene.layout.nodes.get_mut(&item.id)
         {
-            *r = ui
-                .ctx()
-                .layer_transform_to_global(ui.layer_id())
-                .unwrap_or_default()
-                .mul_rect(*r);
+            *r = transform.mul_rect(*r);
         }
     }
     // Register bars after content so they own presses in the gutter.
     let scroll_style = scene.panel.scroll;
-    for item in &placed {
+    for item in placed {
         let id = item.scroll_id();
         let Some(area) = scene
             .layout
