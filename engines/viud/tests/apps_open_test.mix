@@ -90,6 +90,14 @@ try
   check($a.resolve_handler($with_gone, $mime, $paths) == "one", "with no other default, an app that declares the type")
   check($a.resolve_handler($with_gone, $mime, $paths, true) == nil, "no explicit default is left")
   check($a.resolve_handler([$gone], $mime, $paths) == nil, "nothing that can run is no handler")
+  -- Expanding these raises or leaves no program. The next entry still wins.
+  for $broken in ["mix:unknown/app --url=%U", "mix:unknown/app %U", "%U"]
+    $bad = merge($gone, {exec: $broken})
+    fixture("config/mixos-mimeapps.list", "[Default Applications]\n" .. $mime .. "=gone.desktop;two.desktop;\n")
+    check($a.resolve_handler(concat([$bad], $entries), $mime, $paths) == "two", "a broken default gives way: " .. $broken)
+    check($a.resolve_handler([$bad], $mime, $paths) == nil, "a broken entry alone is no handler: " .. $broken)
+  end
+  fixture("config/mixos-mimeapps.list", "[Default Applications]\n" .. $mime .. "=gone.desktop;\n")
   check($a.resolve_handler([merge($gone, {exec: "no-such-program-" .. uuid() .. " %U"})], $mime, $paths) == nil, "a bare name that is not on PATH")
   fixture("bin/gone", "text")
   check($a.resolve_handler($with_gone, $mime, $paths) == "one", "a file that is not executable is no program")
