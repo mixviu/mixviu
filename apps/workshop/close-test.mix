@@ -41,6 +41,13 @@ $s.quitting=true;$s.connected=true;$s.discovery=nil
 check(not $m.unfinished($controller.follow_up($s)),"a health check without a node to ask keeps no window open")
 $s.snapshot.nodes=[{name:"here","local":true,services:["comp"]}];$s=$controller.follow_up($s)
 check(len($s.health.waiting)==1 and $m.unfinished($s),"a closing Workshop still asks for the program that waits")
+-- The discovery that it waits for ends in the same tick.
+$discovery=require("discovery.mix")
+$s=$m.initial();$s.connected=true;$s.generation="now";$s=$discovery.begin($s,nil)
+$s.discovery.nodes={here:{node:{name:"here","local":true,services:["comp"],error:nil},list_done:true,info_done:true,descriptions:0}}
+$s.health.wanted=true;$s.health.reply=7;$s.quitting=true;$s.discovery.deadline=0
+$s=$controller.follow_up($s)
+check($s.discovery==nil and len($s.health.waiting)==1 and $m.unfinished($s),"a discovery that ends as the window closes still leads to the check")
 $s=$m.initial();$s.jobs={h:{owner:"history",op:"history.count"}}
 check(not $m.unfinished($s),"reading the history file keeps no window open")
 $s=$m.initial();$s.discovery={deadline:4}
