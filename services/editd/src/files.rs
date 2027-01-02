@@ -106,20 +106,48 @@ fn resolve_unbounded(path: &str) -> Result<PathBuf, Refusal> {
     if let Ok(canonical) = std::fs::canonicalize(&expanded) {
         return Ok(canonical);
     }
-    // Missing (or dangling): resolve the nearest folder there is, keep the
-    // rest. With `..` in the rest there is nothing to resolve it against yet.
-    for folder in expanded.ancestors().skip(1) {
-        let Ok(found) = std::fs::canonicalize(folder) else {
+    // Missing (or dangling): resolve the folder, keep the final name.
+    match (expanded.parent(), expanded.file_name()) {
+        (Some(folder), Some(name)) => Ok(real_folder(folder, MAX_LINKS).join(name)),
+        _ => Ok(expanded),
+    }
+}
+
+/// Links followed by hand below a folder that exists; the kernel's own limit.
+const MAX_LINKS: u32 = 40;
+
+/// Where `folder` is, or will be once what is missing of it has been made:
+/// the links that are there are followed, those to nothing too.
+fn real_folder(folder: &Path, links: u32) -> PathBuf {
+    for known in folder.ancestors() {
+        let Ok(mut at) = std::fs::canonicalize(known) else {
             continue;
         };
-        return match expanded.strip_prefix(folder) {
-            Ok(rest) if rest.components().all(|c| matches!(c, Component::Normal(_))) => {
-                Ok(found.join(rest))
+        let mut rest = folder
+            .strip_prefix(known)
+            .unwrap_or(Path::new(""))
+            .components();
+        while let Some(part) = rest.next() {
+            match part {
+                // `at` holds no links, so its parent is the real one.
+                Component::ParentDir => {
+                    at.pop();
+                }
+                Component::Normal(name) => {
+                    at.push(name);
+                    if links > 0
+                        && let Ok(to) = std::fs::read_link(&at)
+                    {
+                        at.pop();
+                        return real_folder(&at.join(to).join(rest.as_path()), links - 1);
+                    }
+                }
+                _ => {}
             }
-            _ => Ok(expanded),
-        };
+        }
+        return at;
     }
-    Ok(expanded)
+    folder.to_path_buf()
 }
 
 /// The current `stat` of `path` (following symlinks), `None` when absent.
@@ -267,16 +295,18 @@ pub fn save(dest: &Path, bytes: &[u8], expect: Expect) -> Result<Saved, Refusal>
 /// place nobody chose, and `force` only answers for the file. Saving as the
 /// same name binds the new place.
 fn where_to(dest: &Path) -> Result<PathBuf, SaveError> {
-    if let Some(folder) = dest.parent()
-        && std::fs::canonicalize(folder)? != folder
-    {
-        return Err(SaveError::Moved);
+    let target = if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_symlink()) {
+        edit_disk::resolve(dest)
+    } else {
+        // Not followed: `edit-disk` refuses a folder swapped after the check.
+        Ok(dest.to_path_buf())
+    };
+    // After following the link: a swap before that shows here, and a later one
+    // no longer changes the answer.
+    match dest.parent() {
+        Some(folder) if real_folder(folder, MAX_LINKS) != folder => Err(SaveError::Moved),
+        _ => target,
     }
-    if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_symlink()) {
-        return edit_disk::resolve(dest);
-    }
-    // Not followed: `edit-disk` refuses a folder swapped from here on.
-    Ok(dest.to_path_buf())
 }
 
 fn save_error(shown: &str, e: SaveError) -> Refusal {
@@ -364,8 +394,23 @@ mod tests {
         std::fs::create_dir_all(linked.join("a/b")).unwrap();
         save(&later, b"new", Expect::Absent).unwrap();
         assert_eq!(std::fs::read(&later).unwrap(), b"new");
+        // `..` after a folder that is not there, and a link to nothing yet.
         let odd = linked.join("none/../n.txt");
-        assert_eq!(resolve_path(odd.to_str().unwrap()).unwrap(), odd);
+        assert_eq!(
+            resolve_path(odd.to_str().unwrap()).unwrap(),
+            canonical_dir.join("real/n.txt")
+        );
+        let unplugged = dir.path().join("unplugged");
+        std::os::unix::fs::symlink("real/disk", &unplugged).unwrap();
+        let later = resolve_path(unplugged.join("a/n.txt").to_str().unwrap()).unwrap();
+        assert_eq!(later, canonical_dir.join("real/disk/a/n.txt"));
+        std::fs::create_dir_all(dir.path().join("real/disk/a")).unwrap();
+        save(&later, b"new", Expect::Absent).unwrap();
+        assert_eq!(std::fs::read(&later).unwrap(), b"new");
+        // A link to itself ends the search.
+        let round = dir.path().join("round");
+        std::os::unix::fs::symlink(&round, &round).unwrap();
+        resolve_path(round.join("n.txt").to_str().unwrap()).unwrap();
     }
 
     #[test]
@@ -400,6 +445,18 @@ mod tests {
             std::fs::remove_file(&folder).unwrap();
             std::fs::rename(&was, &folder).unwrap();
         }
+        // A link to nothing or to itself is a swap; no folder at all is not.
+        let (folder, was) = (root.join("up/box"), root.join("was"));
+        std::fs::rename(&folder, &was).unwrap();
+        for leads in [root.join("nowhere"), folder.clone()] {
+            std::os::unix::fs::symlink(&leads, &folder).unwrap();
+            let err = save(&dest, b"mine", Expect::Anything).unwrap_err();
+            assert!(err.message.contains("another place"), "{}", err.message);
+            std::fs::remove_file(&folder).unwrap();
+        }
+        let err = save(&dest, b"mine", Expect::Anything).unwrap_err();
+        assert_eq!(err.error_code, ErrorCode::IoError, "{}", err.message);
+        std::fs::rename(&was, &folder).unwrap();
         // The folder is back: so is the save.
         save(&dest, b"mine", Expect::Base(identity(&dest))).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
