@@ -7,8 +7,14 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
+    time::Duration,
 };
 use toolkit::chrome::Chrome;
+
+/// The map asks for its next frame after this long while something moves. Dots
+/// drift slowly; every display frame cost most of a core in a replay.
+const MOVING_FRAME: Duration = Duration::from_millis(33);
+
 #[derive(Clone)]
 struct Curve {
     peer: String,
@@ -580,14 +586,14 @@ pub fn draw(
     });
     painter.extend(shapes);
     if moving && ui.is_visible() {
-        // Dots drift slowly. Every display frame cost most of a core in a replay.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
+        // An event that is due sooner waits for this frame: in a replay one
+        // nearly always is, and the map would be back at every display frame.
+        ui.ctx().request_repaint_after(MOVING_FRAME);
     } else if ui.is_visible()
         && let Some(next) = next
     {
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64((next - frame).max(0.)));
+            .request_repaint_after(Duration::from_secs_f64((next - frame).max(0.)));
     }
     for (i, node) in nodes.iter().enumerate() {
         let Placement {
@@ -656,4 +662,71 @@ pub fn draw(
         }
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws the map at `time` seconds and says how long egui may then sleep.
+    fn sleep_after(ctx: &egui::Context, value: &Value, time: f64) -> Duration {
+        let widget = Widget {
+            id: "map".into(),
+            kind: "network-map".into(),
+            label: "Map".into(),
+            initial: Value::Null,
+            properties: json!({}),
+        };
+        let input = egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw(ui, &widget, value, &mut BTreeMap::new(), &mut Vec::new());
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn a_moving_dot_does_not_redraw_every_display_frame_and_a_still_map_sleeps() {
+        let ctx = egui::Context::default();
+        let map = |events: Value| {
+            json!({
+                "nodes": [
+                    {"id": "desk", "label": "desk", "primary": true},
+                    {"id": "hub", "label": "hub", "out_label": "to hub", "in_label": "from hub"},
+                ],
+                "links": {}, "events": events, "now_ms": 10_000, "epoch_ms": 1,
+            })
+        };
+        let still = map(json!([]));
+        for frame in 0..5 {
+            sleep_after(&ctx, &still, f64::from(frame) * 0.1);
+        }
+        assert_eq!(sleep_after(&ctx, &still, 0.5), Duration::MAX);
+
+        // One dot for a second, and a second one that starts four seconds later.
+        let busy = map(json!([
+            {"seq": 1, "t": 10_000, "peer": "hub", "out": true, "size": 100, "duration_s": 1.0},
+            {"seq": 2, "t": 10_000, "peer": "hub", "out": false, "size": 100,
+             "duration_s": 1.0, "delay_s": 5.0},
+        ]));
+        for time in [0.6, 0.8, 1.5] {
+            let sleep = sleep_after(&ctx, &busy, time);
+            // egui takes one display frame off the time it was asked for.
+            assert!(
+                (Duration::from_millis(10)..=MOVING_FRAME).contains(&sleep),
+                "at {time} s: {sleep:?}"
+            );
+        }
+        let sleep = sleep_after(&ctx, &busy, 1.7);
+        assert!(
+            sleep > Duration::from_secs(3) && sleep < Duration::from_secs(4),
+            "until the second dot: {sleep:?}"
+        );
+        assert!(sleep_after(&ctx, &busy, 5.7) <= MOVING_FRAME);
+        assert_eq!(sleep_after(&ctx, &busy, 6.7), Duration::MAX);
+    }
 }
