@@ -3272,6 +3272,36 @@ mod refusal_tests {
     }
 
     #[test]
+    fn a_last_backslash_waits_for_a_line_where_a_shell_joins_it() {
+        for source in [
+            r"echo a \",
+            r"echo --all \",
+            r"echo a#b \",
+            r"echo 'C:\' \",
+            r"echo 'C:\' &\",
+            r#"echo "a\"#,
+            r"echo a\\\",
+            r"echo $(echo a \",
+            "echo 'a\nb' \\",
+            "echo é\\",
+        ] {
+            assert!(ends_in_join(source), "{source:?}");
+        }
+        for source in [
+            "",
+            "echo a",
+            r"echo a \\",
+            r"echo 'C:\'",
+            r"echo 'C:\' 'x\",
+            r"echo a # note \",
+            r"echo 'C:\' # it's \",
+            "echo a \\\nb",
+        ] {
+            assert!(!ends_in_join(source), "{source:?}");
+        }
+    }
+
+    #[test]
     fn only_an_unquoted_heredoc_opener_is_refused() {
         for source in [
             "cat <<EOF",

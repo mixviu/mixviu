@@ -81,8 +81,8 @@ pub fn classify_input(line: &str, aliases: &HashMap<String, String>) -> InputKin
 }
 
 /// Classify a line (see `classify_line`), and never pass on a shell command
-/// whose quote is still open or that ends in a `\`. Asked here, of the finished answer, so that every
-/// route to the shell is covered.
+/// whose quote is still open or that ends in a `\`. Asked here, of the finished
+/// answer, so that every route to the shell is covered.
 pub fn classify_input_fns(
     line: &str,
     aliases: &HashMap<String, String>,
@@ -271,6 +271,9 @@ fn classify_line(
     if functions.contains(first_word)
         && let Some(args) = split_function_args(shell_work, first_word)
     {
+        if let Err(refusal) = exec::refuse_open_join(&command) {
+            return InputKind::OpenCommand(refusal);
+        }
         return InputKind::FunctionCommand {
             name: first_word.to_string(),
             args,

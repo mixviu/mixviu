@@ -126,6 +126,12 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   are joined before the command is split, so `&&`, `||` or `$(` may go over two
   lines after a word such as `'C:\'` as well: the `&&` there was printed as
   text. Single quotes and Mix strings keep the backslash and the line end.
+- Which lines a backslash joins in a shell command is now read as the shell
+  reads it. After `'C:\'` or `it\'s`, single quotes lost a backslash and its
+  line end. At the prompt and in a sourced file, `ls --all \` didn't go on in
+  the next line, which then ran by itself. In a sourced file a word such as
+  `'C:\'` upset the joins of all later lines. An error there names the line in
+  the file, also behind joined lines.
 
 - An `on` handler typed at the prompt is read up to its `end` and refused,
   with the way to run it: the prompt never waits for messages, so it could not

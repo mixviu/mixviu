@@ -201,6 +201,13 @@ fn differential_fixed_cases() {
         "'C:\\' # note \\\nprintf ok",
         "\"$\\\n(echo \"a;b\")\"",
         "-- a \\\nb",
+        "'C:\\' 'x\\\ny'",
+        "'C:\\' 'x\\\ny' \"p\\\nq\" \\\n'C:\\' 'x\\\ny'",
+        "'C:\\' 'x\\\ny' &&\\\n printf ok",
+        "'C:\\'\nprintf '%s' 'x\\\ny'",
+        "it\\'s 'x\\\ny' \\\nz",
+        "--all 'x\\\ny' \\\nz",
+        "$(printf a\\\nb) 'C:\\' \"$(printf '%s' 'C:\\' 'x\\\ny')\"",
     ];
     for w in cases {
         let (b, m, line) = diff(w);

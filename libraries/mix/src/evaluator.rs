@@ -19669,15 +19669,15 @@ impl Evaluator {
     ///
     /// **Phase 1 — unambiguous-shell probe with evolving aliases.**
     /// Walk every non-blank logical line ([`logical_line`]) carrying a
-    /// working copy of the caller's aliases. A line is treated as unambiguous shell
-    /// **only when** `classify` returns `Shell` AND the same line
+    /// working copy of the caller's aliases. A line is treated as
+    /// unambiguous shell **only when** `classify` returns `Shell` AND the same line
     /// does not also parse standalone as Mix. (A bareword that
     /// exists on `PATH` but is also a valid Mix identifier — e.g.
     /// `ls` — is ambiguous; treating it as proof of shell content
     /// would let a syntax-invalid pure-Mix file partial-execute
     /// the bareword before failing on a later line.) A line joined by a `\`
-    /// is the exception: the complete logical command must reach the shell classifier even when it
-    /// is also valid Mix arithmetic. Along the way
+    /// is the exception: the complete logical command must reach the shell
+    /// classifier even when it is also valid Mix arithmetic. Along the way
     /// we extract literal `alias name "value"` Mix statements into
     /// the working alias map so a line of the form `gg world`
     /// classifies correctly after an earlier `alias gg "ls"` set

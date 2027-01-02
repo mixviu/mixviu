@@ -257,7 +257,12 @@ two"'
 one two
 ```
 
-In a sourced file a quote of a shell command can't go over a line end.
+In a sourced file a quote of a shell command can't go over a line end, except
+with such a `\` in double quotes.
+
+A shell command follows the shell's reading of quotes and comments here, not
+Mix's: `'C:\'` is a closed quote, and `--all \` is no comment but goes on in the
+next line.
 
 ### Concat continuation: trailing `..`
 

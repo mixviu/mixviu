@@ -128,6 +128,75 @@ fn a_backslash_joins_lines_in_double_quotes_of_a_shell_command() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("`$?`"));
 }
 
+/// Mix takes `'C:\'` for an open string and `--all \` for a comment, and that
+/// reading decided the joins of every later line of the file.
+#[test]
+fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
+    let dir = TempDir::new();
+    for (source, expected) in [
+        ("echo 'C:\\' a \\\nb\n", "C:\\ a b\n"),
+        ("echo 'C:\\'\necho a \\\nb\necho end\n", "C:\\\na b\nend\n"),
+        ("echo it\\'s\necho a \\\nb\n", "it's\na b\n"),
+        (
+            "echo --all \\\r\n  b \\\r\n  c\r\necho end\r\n",
+            "--all b c\nend\n",
+        ),
+        ("echo \"a\\\nb\" --x\n", "ab --x\n"),
+        ("echo 'C:\\' # note \\\necho end\n", "C:\\\nend\n"),
+        // Mix lines of such a file keep Mix's reading.
+        (
+            "echo 'C:\\'\n$x = 'it\\'s' .. \\\n  \"!\" -- note \\\nprint($x)\n",
+            "C:\\\nit's!\n",
+        ),
+        ("alias sayit = \"echo --said\"\nsayit \\\nb\n", "--said b\n"),
+    ] {
+        let file = dir.write("lines.mix", source);
+        let output = mix(&["-c", &format!("source {file:?}")]);
+        assert_success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{source:?}"
+        );
+        assert!(output.stderr.is_empty(), "{source:?}: {output:?}");
+    }
+
+    // Nothing of a refused line runs, and an error names the line in the file.
+    for (source, stdout, message) in [
+        ("echo 'C:\\' 'x\\\ny'\n", "", "line 1: the quote `'`"),
+        ("echo --a \\\nb\necho 'x\n", "--a b\n", "line 3: the quote"),
+        ("echo 'C:\\' \\", "", "line 1: the last line ends in a `\\`"),
+    ] {
+        let file = dir.write("lines.mix", source);
+        let output = mix(&["-c", &format!("source {file:?}")]);
+        assert!(!output.status.success(), "{source:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{source:?}: {stderr}");
+    }
+}
+
+/// The prompt ran `echo --all \` at once: to Mix, `--all \` is a comment.
+#[test]
+fn a_shell_command_that_ends_in_a_backslash_waits_for_its_next_line() {
+    let dir = TempDir::new();
+    let output = repl(
+        dir.path(),
+        "echo --all \\\nb\necho 'C:\\' &\\\n& echo ok\nprint(1) -- note \\\nexit\n",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for wanted in ["--all b\n", "C:\\\nok\n", "1\n"] {
+        assert!(stdout.contains(wanted), "missing {wanted:?}: {output:?}");
+    }
+
+    for source in ["echo --all \\", "echo 'C:\\' \\"] {
+        let output = mix(&["-c", source]);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("the last line ends in a `\\`"), "{stderr}");
+    }
+}
+
 /// Mix output piped into nothing was lost, with exit 0: the parser kept an
 /// empty command, and `sh -c ''` read nothing.
 #[test]
