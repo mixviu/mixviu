@@ -35,6 +35,9 @@ bus = { workspace = true, features = ["native"] }
 remote = { path = "../remote", optional = true }
 history = { path = "../history", optional = true }
 config.workspace = true
+# `mix edit`: the terminal editor and the file half every editor shares.
+edit-disk.workspace = true
+editor-tty.workspace = true
 buildinfo.workspace = true
 # SPEC 07 §2 read surface so a Mix citizen's
 # `<svc>.props.{get,list,describe}` is byte-consistent with cos-side

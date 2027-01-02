@@ -24,6 +24,8 @@ fake = []
 
 [dependencies]
 edit.workspace = true
+edit-disk.workspace = true
+regex.workspace = true
 syntax.workspace = true
 mix = { workspace = true, optional = true }
 serde.workspace = true
