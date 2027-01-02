@@ -10,9 +10,13 @@ const YES: &str = "ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.org\r\n";
 const DATE: &str = "RECURRENCE-ID:20300102T100000Z\r\n";
 
 fn mail(extra: &str) -> Summary {
+    mail_with_start(&format!("{START}{extra}"))
+}
+
+fn mail_with_start(fields: &str) -> Summary {
     let raw = format!(
         "Content-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n\
-         BEGIN:VEVENT\r\nUID:one\r\n{START}{HOST}ATTENDEE:mailto:{ME}\r\n{extra}\
+         BEGIN:VEVENT\r\nUID:one\r\n{HOST}ATTENDEE:mailto:{ME}\r\n{fields}\
          END:VEVENT\r\nEND:VCALENDAR\r\n"
     );
     let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
@@ -169,6 +173,22 @@ fn cancelled_series_or_one_date() {
     );
     check(&mail(DATE), &dates, "cancelled");
     check(&mail(""), &dates, "added");
+}
+
+#[test]
+fn a_cancelled_date_without_a_series_leaves_the_others() {
+    let dates = calendar(
+        HOST,
+        &format!(
+            "{DATE}STATUS:CANCELLED\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:one\r\n\
+             DTSTART:20300103T100000Z\r\nRECURRENCE-ID:20300103T100000Z\r\n{HOST}{OPEN}"
+        ),
+    );
+    check(&mail(DATE), &dates, "cancelled");
+    let raw = "RECURRENCE-ID:20300103T100000Z\r\nDTSTART:20300103T100000Z\r\n";
+    let other = mail_with_start(raw);
+    check(&other, &dates, "ask");
+    assert!(answer::offer(&other, &dates, &[ME.into()], 1).would_send());
 }
 
 #[test]

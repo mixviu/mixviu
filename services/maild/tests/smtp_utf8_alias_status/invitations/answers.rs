@@ -533,6 +533,68 @@ async fn one_date_stays_independent_even_when_series_agrees() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_date_answered_like_its_series_keeps_that_answer() -> Result<()> {
+    for own_line in ["", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:GUEST\r\n"] {
+        let series = document(PRIMARY).replace("SUMMARY:", &format!("{RULE}SUMMARY:"));
+        let g = Guest::new(series.clone()).await?;
+        let id = g.answer("yes").await?;
+        let accepted = davproto::ical::invitation::prepare(&series, Some((PRIMARY, Answer::Yes)))?;
+        let moved = format!(
+            "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:lunch\r\nSEQUENCE:3\r\n\
+             DTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20990102T100000Z\r\n\
+             DTSTART:20990102T110000Z\r\n{}SUMMARY:Later lunch\r\nEND:VEVENT\r\nEND:VCALENDAR",
+            own_line.replace("GUEST", PRIMARY)
+        );
+        g.upload(&accepted.replace("END:VEVENT\r\nEND:VCALENDAR", &moved))
+            .await?;
+        let one = json!({"update":{(id.as_str()):{"answer":"yes","occurrence":SECOND}}});
+        assert_eq!(g.call(one.clone()).await?["updated"][&id]["sent"], true);
+        let counts = g.counts()?;
+        g.call(one).await?;
+        assert_eq!(g.counts()?, counts, "told once");
+        g.call(json!({"update":{(id.as_str()):{"answer":"no"}}}))
+            .await?;
+        let event = g.event(&id).await?;
+        assert_eq!(event["answer"], "no");
+        let raw = event["data"]["mix:rawICalendar"].as_str().unwrap();
+        let (main, date) = raw.split_once("RECURRENCE-ID").unwrap();
+        assert!(main.contains("PARTSTAT=DECLINED"), "{raw}");
+        assert!(date.contains("PARTSTAT=ACCEPTED"), "{raw}");
+        assert!(!date.contains("PARTSTAT=DECLINED"), "{raw}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_date_says_so() -> Result<()> {
+    let series = document(PRIMARY).replace("SUMMARY:", &format!("{RULE}SUMMARY:"));
+    let g = Guest::new(series.clone()).await?;
+    let id = g.answer("yes").await?;
+    let accepted = davproto::ical::invitation::prepare(&series, Some((PRIMARY, Answer::Yes)))?;
+    g.upload(&accepted.replace(
+        "END:VEVENT\r\nEND:VCALENDAR",
+        "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:lunch\r\nDTSTAMP:20260101T000000Z\r\n\
+         RECURRENCE-ID:20990102T100000Z\r\nDTSTART:20990102T100000Z\r\n\
+         STATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    ))
+    .await?;
+    let counts = g.counts()?;
+    let result = g
+        .call(json!({"update":{(id.as_str()):{"answer":"no","occurrence":SECOND}}}))
+        .await?;
+    let refused = &result["notUpdated"][&id];
+    assert_eq!(refused["properties"], json!(["answer"]), "{result}");
+    assert!(
+        refused["description"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled")
+    );
+    assert_eq!(g.counts()?, counts);
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_answer_to_one_date_keeps_the_quiet_add_of_the_series() -> Result<()> {
     let g = Guest::new(document(PRIMARY).replace("SUMMARY:", &format!("{RULE}SUMMARY:"))).await?;
     let id = g.answer("add").await?;

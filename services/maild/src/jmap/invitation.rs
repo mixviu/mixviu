@@ -323,7 +323,7 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     } else {
         version.compare(prior)
     };
-    let cancelled = main.cancelled || event.cancelled;
+    let cancelled = held.event.cancelled(event);
     let state = if order.is_lt() && (known.is_some() || mail.sequence < prior.sequence) {
         "old"
     } else if order.is_gt() || cancel && !cancelled {
