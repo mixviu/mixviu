@@ -189,7 +189,10 @@ async fn three_changes_have_strictly_increasing_stamps() -> Result<()> {
         assert!(next > stamp);
         stamp = next;
     }
-    assert_eq!(g.card().await?["event"]["told"]["answer"], "yes");
+    let card = g.card().await?;
+    assert_eq!(card["event"]["told"]["answer"], "yes");
+    // 1 January 2099, 10:00 UTC.
+    assert_eq!(card["at"], 4_070_944_800_000_i64, "{card}");
     assert_eq!(g.event(&id).await?["told"]["answer"], "yes");
     Ok(())
 }
@@ -441,7 +444,9 @@ async fn over_or_forwarded_only_allows_add() -> Result<()> {
         ),
     ] {
         let g = Guest::new(doc).await?;
-        assert_eq!(g.card().await?["can"], json!(["add"]));
+        let card = g.card().await?;
+        assert_eq!(card["can"], json!(["add"]));
+        assert_eq!(card["over"], kind == "eventOver", "{card}");
         assert_eq!(
             g.call(g.create("yes")).await?["notCreated"]["a"]["type"],
             kind

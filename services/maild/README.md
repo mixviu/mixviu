@@ -266,6 +266,8 @@ The PIM account capability advertises `mailInvitation.property`. Ask for
 is null when there is no invitation or the mail is in Junk or Trash.
 Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
 `occurrence`, `organiser`, `sentBy`, `me`, `start`, `title` and `state`.
+`at` is the start in Unix milliseconds, as in `Item/query`, or null if its
+time zone is unknown. `over` says that the last date has ended.
 `me` is the invited mailbox or sender alias, or null. Treat every string
 in the sender's `item` as plain text. Links and alarms are omitted.
 `event` identifies a matching saved event by `id`, `calendarId` and

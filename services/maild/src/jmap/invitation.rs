@@ -486,6 +486,7 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
 #[derive(Clone)]
 pub(super) struct Card {
     offer: answer::Offer,
+    over: bool,
     mail: Summary,
     state: &'static str,
     event: Value,
@@ -535,6 +536,7 @@ pub(super) async fn cards(
             id,
             Card {
                 offer,
+                over: mail.end.is_some_and(|end| end <= now),
                 mail,
                 state,
                 event,
@@ -643,6 +645,8 @@ impl Card {
         card["state"] = json!(self.state);
         card["event"] = self.event;
         card["can"] = can;
+        card["at"] = json!(invitation.event.start_at.map(|at| at * 1000));
+        card["over"] = json!(self.over);
         if matches!(card["method"].as_str(), Some("REQUEST" | "CANCEL")) {
             card["conflict"] = json!(self.offer.conflict);
         }
