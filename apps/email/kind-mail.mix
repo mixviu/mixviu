@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $view=require("message-view.mix")
 $clock=require("one-list-clock.mix")
+$when=require("when.mix")
 
 fn row($summary)
   $markers=concat(if $summary.attachment then ["paperclip"] else [] end,if $summary.flagged then ["flag"] else [] end)
@@ -16,8 +17,14 @@ fn held_row($row,$summary)
   $row.cells[2]=held_when($summary)
   return $row
 end
+fn held_line($summary)
+  if $summary.held.stopped==true then return "Stopped. It is in Drafts." end
+  if $summary.held.unknown==true then return "The server didn’t answer. Open this email from the list again." end
+  if $summary.held.sendAt<=$summary.list_now then return held_when($summary) end
+  return "Waits until "..$when.send_label(floor($summary.held.sendAt/1000),floor($summary.list_now/1000),$clock.settings()).label
+end
 fn held_detail($summary)
-  return {title:$summary.title ?? "",lines:[held_when($summary)],body:$summary.preview ?? ""}
+  return {title:$summary.title ?? "",lines:[held_line($summary)],body:$summary.preview ?? ""}
 end
 fn open($item)
   return {reader:"mail",command:"email.open",args:{account:$item.account,id:$item.id}}

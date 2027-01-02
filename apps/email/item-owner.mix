@@ -52,10 +52,15 @@ fn item_summary($account,$key)
 end
 fn item_is_held($account,$key)
   $data=$wire_data[$account] ?? {}
+  if $data.open_key==$key and $data.open_item?.held?.stopped==true then return false end
   $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
   if $known!=nil then return $known end
   if $data.waiting?.key==$key and $key!=nil and $data.waiting.summary.held!=nil and $data.waiting.summary.at>time()*1000 then return true end
   return $data.open_key==$key and ($data.open_item ?? {}).held!=nil
+end
+-- After an unanswered request the mail stays protected, but offers no button for a hold that may be gone.
+fn item_held_controls($account,$key)
+  return item_is_held($account,$key) and ($wire_data[$account] ?? {}).open_item?.held?.unknown!=true
 end
 fn item_reader()
   $key=item_open_key()

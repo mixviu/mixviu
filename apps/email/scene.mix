@@ -161,7 +161,7 @@ citizen: email
 "to":{"definition":{"id":"to","initial":"","kind":"field","label":"To","properties":{}},"on_intent":"email.intent","widget":"control"},
 "to-label":{"text":"To","widget":"text"},
 "view":{"definition":{"id":"view","initial":"Mail","kind":"tabs","label":"View","properties":{"choices":["Mail","Compose"]}},"on_intent":"email.intent","widget":"control"},
-"waiting-note":{"children":["waiting-text","waiting-show"],"gap":"design.space_snug","hidden":"= !$model.waiting.visible","widget":"row"},
+"waiting-note":{"children":["waiting-text","waiting-show"],"cross_align":"center","gap":"design.space_snug","hidden":"= !$model.waiting.visible","widget":"row"},
 "waiting-show":{"definition":"= $model.waiting.show","on_intent":"email.intent","widget":"control"},
 "waiting-text":{"definition":"= $model.waiting.text","widget":"control"},
 "workspace":{"center_visible":"= $model.panes.compact or !$model.ready or $model.panes.open.list","children":["places-pane","list-pane","reader-host"],"clip":false,"compact_below":640,"focus":"= $model.pane_focus","focus_targets":"= {left:'account-tree',center:($model.mail_mode ? 'table:emails' : 'table:pim-list'),right:'reader-focus'}","hidden":"= $model.no_accounts or $model.fixture","keyboard":"= $model.panes_keyboard","left_fraction":"= $model.places_ratio","left_visible":"= $model.panes.compact or $model.panes.open.places","narrow_below":820,"narrow_left_range":[0.12,0.35],"narrow_right_range":[0.2,0.7],"on_change":"email.intent","pane_labels":{"center":"List","left":"Places","right":"Reader"},"report_compact":true,"right_fraction":"= $model.reader_fraction","right_visible":"= $model.ready","widget":"panes"}

@@ -182,6 +182,19 @@ fn event_moved($job,$answer)
     wire_refresh_list($account)
   end
 end
+-- The open mail can lie beyond the loaded rows, where no refresh reaches it.
+fn held_reader($job,$answer)
+  global $wire_data
+  $open=($wire_data[$job.account] ?? {}).open_item
+  if $open?.held?.id==nil or $open.held.id!=$job.args?.submission then return end
+  if $answer.rc!=0 then $wire_data[$job.account].open_item.held.unknown=true
+  elif $job.command=="held.stop" then $wire_data[$job.account].open_item.held.stopped=true
+  else
+    $at=date_parse($answer.body.sendAt)*1000
+    $wire_data[$job.account].open_item.at=$at
+    $wire_data[$job.account].open_item.held={id:$answer.body.submission,sendAt:$at}
+  end
+end
 fn held_finished($job,$answer)
   global $status,$held_edit
   if $job.purpose=="event-save" and $answer.rc==0 then event_saved($job,$answer.body);return end
@@ -189,8 +202,11 @@ fn held_finished($job,$answer)
     held_sent($job,$answer.body)
     return
   end
-  if $answer.rc==0 and contains(["held.stop","held.change-time"],$job.command) then
+  -- With no answer the server may have done it: claim neither the old time nor the new.
+  $unknown=$answer.rc!=0 and ($answer.body ?? {}).error_code=="OUTCOME_UNKNOWN"
+  if ($answer.rc==0 or $unknown) and contains(["held.stop","held.change-time"],$job.command) then
     global $wire_data
+    held_reader($job,$answer)
     $note=($wire_data[$job.account] ?? {}).waiting
     if $note!=nil and $job.args?.submission==$note.summary.held?.id then $wire_data[$job.account].waiting=nil end
   end
@@ -200,14 +216,18 @@ fn held_finished($job,$answer)
   end
   if ($held_edit!=nil and $held_edit.submission!=nil and $job.args?.submission==$held_edit.submission and
       $job.account==$held_key.read($held_edit.key).account) then
-    if $answer.rc==0 then $held_edit=nil
+    if $answer.rc==0 or $unknown then $held_edit=nil
     elif $job.purpose=="held-edit" then
       $held_edit.busy=false
       $held_edit.when.error=$answer.body.message
     end
   end
   if $job.account!=$active or not contains(["held.stop","held.change-time"],$job.command) then return end
-  if $answer.rc!=0 then $status=$answer.body.message;return end
+  if $answer.rc!=0 then
+    $status=$answer.body.message
+    if $unknown then wire_refresh_list($active) end
+    return
+  end
   $status=if $job.command=="held.stop" then "Held send stopped." else "Send time changed." end
   wire_refresh_list($active)
 end

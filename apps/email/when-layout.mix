@@ -24,7 +24,7 @@ fn workspace($source)
       {hidden:"= !$model.held_edit.visible",spacing:"compact"}),
     controls("held","= $model.held_edit","email.intent"),
     $layout.tool_row("waiting-note",["waiting-text","waiting-show"],
-      {hidden:"= !$model.waiting.visible",spacing:"compact"}),
+      {hidden:"= !$model.waiting.visible",spacing:"compact",cross_align:"center"}),
     {"waiting-text":{widget:"control",definition:"= $model.waiting.text"},
      "waiting-show":{widget:"control",definition:"= $model.waiting.show",on_intent:"email.intent"}}])
 end
