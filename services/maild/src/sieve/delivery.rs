@@ -288,7 +288,9 @@ async fn prepare_filings(
         None => None,
     };
     let metadata = DeliveryMetadata {
-        verified_from: verified_from.map(|v| serde_json::to_string(&v)).transpose()?,
+        verified_from: verified_from
+            .map(|v| serde_json::to_string(&v))
+            .transpose()?,
         invitation,
     };
     Ok((message, metadata))

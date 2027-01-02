@@ -361,6 +361,7 @@ fn session_document_at(
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
             "itemQuery": true,
+            "mailInvitation": {"property": invitation::PROPERTY, "can": []},
             "maxItemQueryLimit": item::MAX_ROWS,
             "maxItemQueryPeople": item::MAX_PEOPLE,
         }),

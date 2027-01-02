@@ -498,8 +498,9 @@ async fn query_with_past_reader(
 ) -> Result<Value> {
     let query = Query::parse(account, args, datetime::Utc::now().timestamp_millis())?;
     let conn = db.conn.clone();
+    let reader = mailstore.clone();
     let mailstore = mailstore.clone();
-    let (reply, pending) = tokio::task::spawn_blocking(move || {
+    let (mut reply, pending) = tokio::task::spawn_blocking(move || {
         let include_mail = query.past && query.filter.shows(Kind::Mail);
         let include_chat = query.past && query.filter.shows(Kind::Chat);
         let chat_state_before_scope = (include_chat && !query.filter.person.is_empty())
@@ -587,6 +588,7 @@ async fn query_with_past_reader(
     if pending {
         calendar::refresh(db.conn.clone(), account);
     }
+    super::invitation::decorate(db, &reader, account, &mut reply).await?;
     Ok(reply)
 }
 

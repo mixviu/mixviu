@@ -295,6 +295,7 @@ pub async fn event_get(
         events.iter().map(|event| event.id.clone()).collect(),
     )
     .await?;
+    let addresses = super::invitation::account_addresses(db, account_id).await?;
     let list: Vec<_> = events
         .iter()
         .filter_map(|event| {
@@ -302,6 +303,7 @@ pub async fn event_get(
                 event,
                 zones.get(event.calendar_id.as_str()).copied().flatten(),
                 statuses.get(&event.id).map(String::as_str),
+                &addresses,
             )
             .ok()
         })
@@ -334,30 +336,50 @@ fn event_response(
     event: &db::calendar::CalendarEvent,
     zone: Option<&str>,
     status: Option<&str>,
+    addresses: &[String],
 ) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(event)?;
     if let Some(data) = value["data"].as_object_mut() {
         data.remove("@type");
     }
     let raw = event.document()?;
-    let mut item = ical::item_model_in(&raw, zone).unwrap_or_else(
-        |_| serde_json::json!({"kind": ical::read_kind(&raw).unwrap_or("event"), "more": true}),
+    let mut item = event_item(&raw, zone, status, false)?;
+    if item["uid"].is_null() {
+        item["uid"] = serde_json::json!(event.uid);
+    }
+    if item["kind"] == "event" {
+        super::invitation::annotate(&mut item, &raw, zone, addresses);
+        value["answer"] = item["answer"].clone();
+    }
+    value["kind"] = item["kind"].clone();
+    value["item"] = item;
+    Ok(value)
+}
+
+pub(super) fn event_item(
+    raw: &str,
+    zone: Option<&str>,
+    status: Option<&str>,
+    invitation: bool,
+) -> Result<serde_json::Value> {
+    let model = if invitation {
+        ical::invitation::item(raw, zone)
+    } else {
+        ical::item_model_in(raw, zone)
+    };
+    let mut item = model.unwrap_or_else(
+        |_| serde_json::json!({"kind": ical::read_kind(raw).unwrap_or("event"), "more": true}),
     );
     if let Some(status) = status {
         item["recurrenceStatus"] = serde_json::json!(status);
     } else {
         use crate::calendar_occurrence::{ExpansionStatus, status};
-        let expansion = ical::Schedule::read(&raw, zone)
+        let expansion = ical::Schedule::read(raw, zone)
             .as_ref()
             .map_or(ExpansionStatus::UnsupportedRule, status);
         item["recurrenceStatus"] = serde_json::to_value(expansion)?;
     }
-    if item["uid"].is_null() {
-        item["uid"] = serde_json::json!(event.uid);
-    }
-    value["kind"] = item["kind"].clone();
-    value["item"] = item;
-    Ok(value)
+    Ok(item)
 }
 
 /// CalendarEvent/query

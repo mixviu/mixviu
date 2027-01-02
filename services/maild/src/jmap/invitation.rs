@@ -3,15 +3,20 @@
 //! Read-only iTIP mail. Delivery owns the summary, calendars own the answer.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
 
+use anyhow::Result;
 use davproto::ical::{self, WrittenTime, invitation as itip};
 use mail_parser::{Message, MessagePart, MimeHeaders, PartType};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::{calendar_occurrence, db::Db};
+use crate::{calendar_occurrence, db::Db, mailstore::SqliteMailStore};
 
-#[derive(Serialize, Deserialize)]
+pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/mail:invitation";
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
     method: String,
@@ -94,7 +99,10 @@ pub(crate) fn read(
 ) -> Option<Incoming> {
     // Embedded messages have their own parts vector. The outer multipart
     // container is the envelope of the parts, not the first attachment.
-    let skip = usize::from(matches!(message.parts.first()?.body, PartType::Multipart(_)));
+    let skip = usize::from(matches!(
+        message.parts.first()?.body,
+        PartType::Multipart(_)
+    ));
     let zone = std::cell::LazyCell::new(zone);
     for (part, body) in message.parts.iter().enumerate().skip(skip).take(20) {
         if !candidate(body) {
@@ -149,6 +157,296 @@ impl Incoming {
         serde_json::to_string(&self.summary).ok()
     }
 }
+
+struct Held {
+    id: String,
+    calendar: String,
+    event: itip::Stored,
+}
+
+type Events = HashMap<String, Option<Held>>;
+
+fn answer(guest: Option<&itip::Person>) -> Option<&'static str> {
+    match guest?.answer? {
+        itip::Answer::Yes => Some("yes"),
+        itip::Answer::Maybe => Some("maybe"),
+        itip::Answer::No => Some("no"),
+        itip::Answer::Unanswered => None,
+    }
+}
+
+fn own(event: &itip::Event, addresses: &[String]) -> bool {
+    event.organiser.as_ref().is_none_or(|host| {
+        addresses
+            .iter()
+            .any(|address| address.to_lowercase() == host.address)
+    })
+}
+
+fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<&'a itip::Event> {
+    let main = &event.main;
+    let Some(original) = &mail.original else {
+        return main.original.is_none().then_some(main);
+    };
+    let original = WrittenTime::from_json(original)?;
+    let key = if main.original.is_some() {
+        original.key()
+    } else {
+        event.zones.original_key(&original, main.start.as_ref()?)?
+    };
+    event.dates.get(&key).or_else(|| main.original.is_none().then_some(main))
+}
+
+/// First matching row wins. Junk and Trash are removed by the mail query.
+///
+/// | Calendar / mail                                      | State            |
+/// | Absent, REQUEST for me, no established expiry yet    | ask              |
+/// | Absent otherwise                                     | view             |
+/// | Ambiguous, unreadable, ours or different organiser   | view             |
+/// | Older sequence or older stamp on the same sequence  | old              |
+/// | Cancelled series or matching date                    | cancelled        |
+/// | ACCEPTED / TENTATIVE / DECLINED on our guest line    | yes / maybe / no |
+/// | Held without an answer                               | added            |
+fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
+    let view = ("view", Value::Null);
+    let Some(held) = events.get(&mail.uid) else {
+        return if mail.method == "REQUEST" && mail.me.is_some() && mail.end.is_none_or(|t| t > now) {
+            ("ask", Value::Null)
+        } else {
+            view
+        };
+    };
+    let Some(held) = held else { return view };
+    let main = &held.event.main;
+    let Some(date) = matching(&held.event, mail) else {
+        return view;
+    };
+    let host = main.organiser.as_ref().map(|p| &p.address);
+    if addresses.is_empty()
+        || own(main, addresses)
+        || host != mail.organiser.as_ref()
+        || date.organiser.as_ref().is_some_and(|p| Some(&p.address) != host)
+    {
+        return view;
+    }
+    let guest = if date.guests.is_empty() { main } else { date }.guest(addresses);
+    let answer = answer(guest);
+    let version = itip::Version {
+        sequence: mail.sequence,
+        stamp: mail.stamp,
+    };
+    let state = if version.compare(date.version).is_lt() {
+        "old"
+    } else if main.cancelled || date.cancelled {
+        "cancelled"
+    } else {
+        answer.unwrap_or("added")
+    };
+    (state, json!({"id":held.id,"calendarId":held.calendar,"answer":answer}))
+}
+
+fn summaries(
+    store: &SqliteMailStore,
+    account: i32,
+    ids: &[String],
+) -> Result<HashMap<String, Summary>> {
+    let set = crate::mailstore::account_id_to_setid(account);
+    let ids = serde_json::to_string(ids)?;
+    Ok(store.mds().with_set_read(&set, |conn| {
+        let read = || -> rusqlite::Result<_> {
+            let mut stmt = conn.prepare_cached(
+                "SELECT item_id,invitation FROM mail_envelopes e
+                 WHERE item_id IN (SELECT value FROM json_each(?1)) AND invitation IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                     WHERE m.item_id=e.item_id AND json_extract(c.attrs,'$.special_use')
+                     IN ('\\Junk','\\Trash'))",
+            )?;
+            let mut result = HashMap::new();
+            let mut rows = stmt.query([ids])?;
+            while let Some(row) = rows.next()? {
+                if let Ok(raw) = row.get_ref(1)?.as_str()
+                    && let Ok(mail) = serde_json::from_str(raw)
+                {
+                    result.insert(row.get(0)?, mail);
+                }
+            }
+            Ok(result)
+        };
+        read().map_err(|e| mds::Error::Other(e.to_string()))
+    })?)
+}
+
+struct CalendarPage {
+    email: String,
+    zone: Option<String>,
+    events: Events,
+}
+
+fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<CalendarPage> {
+    // A UID is unique only within a calendar. Never select an arbitrary
+    // winner, or treat an unreadable document as an empty calendar.
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.email,a.zone,e.uid,e.id,e.calendar_id,e.data,coalesce(c.timezone,a.zone)
+         FROM accounts a LEFT JOIN calendar_events e ON e.account_id=a.id
+             AND e.uid IN (SELECT value FROM json_each(?2))
+         LEFT JOIN calendars c ON c.id=e.calendar_id AND c.account_id=a.id
+         WHERE a.id=?1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![account, uids])?;
+    let mut page = CalendarPage {
+        email: String::new(),
+        zone: None,
+        events: HashMap::new(),
+    };
+    while let Some(row) = rows.next()? {
+        page.email = row.get(0)?;
+        page.zone = row.get(1)?;
+        let Some(uid) = row.get::<_, Option<String>>(2)? else {
+            continue;
+        };
+        if let Some(duplicate) = page.events.get_mut(&uid) {
+            *duplicate = None;
+            continue;
+        }
+        let data = row.get_ref(5)?.as_str().ok().and_then(|s| serde_json::from_str(s).ok());
+        let zone = row.get::<_, Option<String>>(6)?;
+        let event = data.as_ref()
+            .and_then(|v| ical::raw_ical(v).ok().flatten())
+            .and_then(|raw| itip::stored(raw, zone.as_deref()).ok());
+        let id = row.get(3)?;
+        let calendar = row.get(4)?;
+        page.events.insert(uid, event.map(|event| Held { id, calendar, event }));
+    }
+    Ok(page)
+}
+
+#[derive(Clone)]
+pub(super) struct Card {
+    mail: Summary,
+    state: &'static str,
+    event: Value,
+    zone: Option<String>,
+}
+
+pub(super) async fn cards(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    account: i32,
+    ids: Vec<String>,
+    now: i64,
+) -> Result<HashMap<String, Card>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let store = store.clone();
+    let conn = db.conn.clone();
+    let (mail, page) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mail = summaries(&store, account, &ids)?;
+        if mail.is_empty() {
+            return Ok((mail, None));
+        }
+        let uids = serde_json::to_string(&mail.values().map(|m| &m.uid).collect::<Vec<_>>())?;
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok((mail, Some(calendars(&conn, account, &uids)?)))
+    })
+    .await??;
+    let Some(page) = page else {
+        return Ok(HashMap::new());
+    };
+    let addresses = addresses(db, &page.email).await.unwrap_or_default();
+    let mut cards = HashMap::new();
+    for (id, mail) in mail {
+        let (state, event) = state(&mail, &page.events, &addresses, now);
+        cards.insert(id, Card { mail, state, event, zone: page.zone.clone() });
+    }
+    Ok(cards)
+}
+
+pub(super) async fn decorate(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    account: i32,
+    reply: &mut Value,
+) -> Result<()> {
+    let now = reply["now"].as_i64().unwrap_or_default();
+    let Some(rows) = reply.pointer_mut("/past/rows").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let ids = rows.iter()
+        .filter(|row| row["kind"] == "mail")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
+    let cards = cards(db, store, account, ids, now.div_euclid(1000)).await?;
+    for row in rows {
+        if row["kind"] == "mail"
+            && let Some(card) = row["id"].as_str().and_then(|id| cards.get(id))
+        {
+            row["invitation"] = json!({
+                "method":card.mail.method, "state":card.state,
+                "start":card.mail.start, "title":card.mail.title
+            });
+            if card.state == "ask" {
+                row["unread"] = json!(true);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn account_addresses(db: &Db, account: i32) -> Result<Vec<String>> {
+    let Some(owner) = crate::db::account::get_by_id(&db.conn, account).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(addresses(db, &owner.email).await.unwrap_or_default())
+}
+
+pub(super) fn annotate(item: &mut Value, raw: &str, zone: Option<&str>, addresses: &[String]) {
+    item["answer"] = Value::Null;
+    if !addresses.is_empty() && let Ok(stored) = itip::stored(raw, zone) {
+        if item["organiser"].is_object() {
+            item["organiser"]["me"] = json!(own(&stored.main, addresses));
+        }
+        item["answer"] = json!(answer(stored.main.guest(addresses)));
+    }
+}
+
+fn text_only(value: &mut Value) {
+    if let Some(fields) = value.as_object_mut() {
+        for key in ["links", "relatedTo", "alarms"] {
+            fields.remove(key);
+        }
+    }
+}
+
+impl Card {
+    pub(super) fn project(self, message: &Message<'_>) -> Option<Value> {
+        let raw = decoded(message.parts.get(self.mail.part)?)?;
+        let mut item = super::calendar::event_item(&raw, self.zone.as_deref(), None, true).ok()?;
+        if item["uid"] != self.mail.uid {
+            return None;
+        }
+        text_only(&mut item);
+        if let Some(changes) = item["changes"].as_object_mut() {
+            for change in changes.values_mut() {
+                if let Some(patch) = change.get_mut("patch") {
+                    text_only(patch);
+                }
+            }
+        }
+        let mut card = serde_json::to_value(self.mail).ok()?;
+        for key in ["part", "end", "original"] {
+            card.as_object_mut()?.remove(key);
+        }
+        card["item"] = item;
+        card["state"] = json!(self.state);
+        card["event"] = self.event;
+        card["can"] = json!([]);
+        Some(card)
+    }
+}
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod cost {
