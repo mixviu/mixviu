@@ -168,6 +168,25 @@ pub(crate) fn fallback_image(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Only visible document nodes participate in panel fallback substitution.
+pub(crate) fn picture(
+    tree: &scene::ResolvedScene,
+    images: &Prepared,
+    id: &str,
+) -> viu::flex::Picture {
+    use viu::flex::Picture;
+    if tree.name == "panel"
+        && let Some(target) = fallback_image(id)
+        && images.contains_key(&key(target, None))
+    {
+        if fallback_reference(tree, id).is_some() {
+            return Picture::Replace(target);
+        }
+        return Picture::Omit;
+    }
+    Picture::Draw
+}
+
 /// Legacy panel fallbacks are image references as well as child edges.
 /// Return only references not already placed by the ordinary children path.
 pub(crate) fn fallback_reference(tree: &scene::ResolvedScene, id: &str) -> Option<&'static str> {
