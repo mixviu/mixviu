@@ -300,6 +300,39 @@ fn seat_choice_stays_with_its_level_after_left() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn seat_choice_x11_hover_then_return() {
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
+    type Hook = std::sync::Arc<
+        dyn Fn(
+                &egui::Context,
+                egui::ViewportId,
+                RawWindowHandle,
+                RawDisplayHandle,
+            ) -> Option<Box<dyn Send + Sync>>
+            + Send
+            + Sync,
+    >;
+    let mut h = window();
+    toolkit::decorations::initialise_frame(&h.ctx);
+    let hook = h.ctx.data(|d| {
+        d.get_temp::<Hook>(egui::Id::unique("toolkit.native-corner-owner"))
+            .unwrap()
+    });
+    let _owner = hook(
+        &h.ctx,
+        egui::ViewportId::ROOT,
+        XlibWindowHandle::new(1).into(),
+        XlibDisplayHandle::new(None, 0).into(),
+    );
+    open_file(&mut h);
+    h.hover_at(h.get_by_label("Open…").rect().center());
+    h.run();
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ran, ["file.open"]);
+}
+
+#[test]
 fn foreign_hover_without_seat_information_cannot_authorise_return() {
     let mut h = window();
     open_file(&mut h);

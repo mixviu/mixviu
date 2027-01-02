@@ -138,23 +138,59 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Host {
                 surface_x as f32,
                 surface_y as f32,
             )));
+        } else if matches!(event, wl_pointer::Event::Leave { .. }) {
+            host.0.push(egui::Event::PointerGone);
         }
     }
 }
 
 #[test]
 fn seat_choice_follows_activity_on_the_shared_display() {
-    exercise(&["seat0", "agent"]);
+    exercise(Step::Draw);
 }
 
 #[test]
 fn seat_choice_on_a_single_seat_without_viud_names() {
-    exercise(&["default"]);
+    exercise(Step::Single);
 }
 
-fn exercise(names: &[&'static str]) {
+#[test]
+fn seat_choice_person_last() {
+    exercise(Step::PersonLast);
+}
+
+#[test]
+fn seat_choice_guest_ahead() {
+    exercise(Step::Ahead);
+}
+
+#[test]
+fn seat_choice_coalesced() {
+    exercise(Step::Coalesce);
+}
+
+#[test]
+fn seat_choice_agent_leaves() {
+    exercise(Step::Leave);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Draw,
+    Open,
+    Return,
+    Single,
+    PersonLast,
+    Ahead,
+    Coalesce,
+    Leave,
+}
+
+fn exercise(case: Step) {
+    use Step::*;
     use wayland_server::Resource;
 
+    let names: &[_] = if case == Single { &["default"] } else { &["seat0", "agent"] };
     let mut server = Server::default();
     let mut display = Display::new().unwrap();
     let mut dh = display.handle();
@@ -179,7 +215,7 @@ fn exercise(names: &[&'static str]) {
     let ctx = egui::Context::default();
     let owner = egui::Id::unique("test menu");
     let entries = ["First", "Last"].map(|id| Entry::Row(Row::command(id, id, None, true)));
-    let mut pass = |moves: &[(&str, egui::Pos2, bool)], opening: bool, enter: bool| {
+    let mut pass = |moves: &[(&str, egui::Pos2, bool)], step: Step| {
         for &(seat, pos, entering) in moves {
             for (_, pointer) in server.pointers.iter().filter(|(name, _)| *name == seat) {
                 if entering {
@@ -192,6 +228,16 @@ fn exercise(names: &[&'static str]) {
                 } else {
                     pointer.motion(2, pos.x.into(), pos.y.into());
                 }
+                if step != Coalesce {
+                    pointer.frame();
+                }
+            }
+        }
+        for (name, pointer) in &server.pointers {
+            if step == Leave && *name == "agent" {
+                pointer.leave(3, server.surface.as_ref().unwrap());
+                pointer.frame();
+            } else if step == Coalesce && *name == "seat0" {
                 pointer.frame();
             }
         }
@@ -202,7 +248,10 @@ fn exercise(names: &[&'static str]) {
         display.flush_clients().unwrap();
         window.prepare_read().unwrap().read().unwrap();
         events.dispatch_pending(&mut host).unwrap();
-        if enter {
+        if step == Coalesce {
+            host.0.remove(0);
+        }
+        if step == Return {
             host.0.push(egui::Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
@@ -216,10 +265,13 @@ fn exercise(names: &[&'static str]) {
             ..Default::default()
         };
         let surface = server.surface.as_ref().map_or(0, |s| s.id().protocol_id());
+        if step == Ahead {
+            globals.begin_input(&mut queue, &ctx, &egui::RawInput::default(), surface);
+        }
         globals.begin_input(&mut queue, &ctx, &raw, surface);
         let mut pick = None;
         ctx.run_ui(raw, |ui| {
-            let anchor = opening.then_some(egui::Pos2::ZERO);
+            let anchor = (step == Open).then_some(egui::Pos2::ZERO);
             pick = pick
                 .take()
                 .or_else(|| menu::context_over(ui, owner, anchor, &entries));
@@ -228,29 +280,35 @@ fn exercise(names: &[&'static str]) {
         pick
     };
     for _ in 0..4 {
-        pass(&[], false, false);
+        pass(&[], Draw);
     }
-    pass(&[], true, false);
+    pass(&[], Open);
     let rows = menu::context_rows(&ctx, owner);
     let first = rows[0].1.center();
     let last = rows[1].1.center();
-    pass(&[(names[0], first, true)], false, false);
-    assert_eq!(pass(&[], false, true).as_deref(), Some("First"));
+    pass(&[(names[0], first, true)], Draw);
+    assert_eq!(pass(&[], Return).as_deref(), Some("First"));
     if names.len() == 1 {
         return;
     }
-    pass(&[], true, false);
-    pass(&[("agent", first, true)], false, false);
-    pass(&[("seat0", last, false)], false, false);
-    pass(&[("agent", first + egui::Vec2::X, false)], false, false);
-    assert_eq!(pass(&[], false, true).as_deref(), Some("Last"));
-    pass(&[], true, false);
-    pass(
-        &[("seat0", first, false), ("agent", last, false)],
-        false,
-        false,
-    );
-    assert!(pass(&[], false, true).is_none());
-    pass(&[("seat0", first, false)], false, false);
-    assert_eq!(pass(&[], false, true).as_deref(), Some("First"));
+    pass(&[], Open);
+    pass(&[("agent", first, true)], Draw);
+    let person = ("seat0", last, false);
+    let agent = ("agent", first + egui::Vec2::X, false);
+    match case {
+        PersonLast => pass(&[agent, person], case),
+        Coalesce => pass(&[("seat0", first, false), person], case),
+        _ => pass(&[person], case),
+    };
+    if case == Draw {
+        pass(&[agent], Draw);
+    }
+    assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
+    if case == Draw {
+        pass(&[], Open);
+        pass(&[person, agent], Draw);
+        assert!(pass(&[], Return).is_none());
+        pass(&[person], Draw);
+        assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
+    }
 }
