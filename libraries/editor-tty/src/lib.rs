@@ -111,7 +111,7 @@ fn session(editor: &mut Editor, screen: &mut Screen) -> io::Result<bool> {
             None => {
                 let (columns, rows) = screen.size();
                 screen.draw(&editor.frame(columns, rows))?;
-                screen.next()?
+                screen.wait_input()?
             }
         };
         match input {

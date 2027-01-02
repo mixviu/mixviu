@@ -202,7 +202,7 @@ impl Screen {
     }
 
     /// The next key or event, waiting for it.
-    pub fn next(&mut self) -> io::Result<Input> {
+    pub fn wait_input(&mut self) -> io::Result<Input> {
         loop {
             if self.hangup.load(Ordering::SeqCst) {
                 return Ok(Input::Hangup);
