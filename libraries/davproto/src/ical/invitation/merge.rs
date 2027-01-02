@@ -19,17 +19,21 @@ fn date_order(
     matched: Option<&Component>,
     master: Option<&Component>,
 ) -> Result<Ordering> {
-    let Some(previous) = matched.or(master) else {
-        return Ok(Ordering::Greater);
-    };
-    Ok(Version::read(date)?.compare(Version::read(previous)?))
+    let version = Version::read(date)?;
+    Ok(match (matched, master) {
+        (Some(previous), _) => version.compare(Version::read(previous)?),
+        (None, Some(series)) => version.compare_to_series(Version::read(series)?),
+        (None, None) => Ordering::Greater,
+    })
 }
 
 fn order(old: &Calendar<'_>, new: &Calendar<'_>) -> Result<Ordering> {
     let key = old.key_from(new.main(), new)?;
     let master = old.find(None);
     if key.is_some() || master.is_some() {
-        return date_order(new.main(), old.find(key.as_deref()), master);
+        // A series is compared with the series itself, never as a date of it.
+        let stored = old.find(key.as_deref());
+        return date_order(new.main(), stored, master);
     }
     // No stored master. A full update can supersede any of the detached dates.
     let version = Version::read(new.main())?;
@@ -77,25 +81,30 @@ fn restore(
     me: Option<&str>,
     edits: &mut Edits,
 ) -> Result<usize> {
-    let prior = matched.or_else(|| old.find(None)).unwrap_or(old.main());
+    // Without a stored series there may be nothing to compare with: another
+    // date's answer is not the answer to this one.
+    let series = old.find(None);
+    let prior = matched.or(series);
     if let Some(me) = me
         && let Some(p) = guest(event, me)?.or(guest(master.unwrap_or(event), me)?)
     {
-        let answer = if Version::read(event)?.sequence > Version::read(prior)?.sequence {
-            Answer::Unanswered
-        } else {
-            guest(prior, me)?
-                .or(guest(old.main(), me)?)
-                .and_then(|p| person(p).answer)
-                .unwrap_or(Answer::Unanswered)
-        };
+        let mut answer = Answer::Unanswered;
+        if let Some(prior) = prior
+            && Version::read(event)?.sequence <= Version::read(prior)?.sequence
+        {
+            let held = match (guest(prior, me)?, series) {
+                (None, Some(series)) => guest(series, me)?,
+                (held, _) => held,
+            };
+            answer = held.and_then(|p| person(p).answer).unwrap_or(answer);
+        }
         mark(edits, event, p, answer);
     }
     let mut alarms = matched.map_or_else(String::new, |c| reminders(old, c, false));
     if alarms.is_empty()
         && !cancelled(event)
-        && let Some(series) = old.find(None)
-        && (matched.is_none() || cancelled(prior))
+        && let Some(series) = series
+        && matched.is_none_or(cancelled)
     {
         alarms = reminders(old, series, true);
     }
@@ -221,9 +230,10 @@ fn replace(
         }
         if series {
             let keep_answer = if let Some(me) = me {
+                let usual = master.map(|m| guest(m, me)).transpose()?.flatten();
+                let own = guest(c, me)?;
                 version.sequence == previous.sequence
-                    && guest(c, me)?.and_then(|p| person(p).answer)
-                        != guest(old.main(), me)?.and_then(|p| person(p).answer)
+                    && own.and_then(|p| person(p).answer) != usual.and_then(|p| person(p).answer)
             } else {
                 false
             };
@@ -256,11 +266,12 @@ fn cancel(c: &Component, version: Version, edits: &mut Edits) -> Result<()> {
     if version.sequence != prior.sequence {
         edits.set(c, "SEQUENCE", &format!("SEQUENCE:{}", version.sequence));
     }
-    if version.stamp != prior.stamp {
-        // A stamp from a lower sequence cannot break a later tie.
-        let stamp = version.stamp.map(super::super::utc_time).transpose()?;
-        let line = stamp.map_or_else(String::new, |t| t.line("DTSTAMP"));
-        edits.set(c, "DTSTAMP", &line);
+    // An event must have a stamp: without a new one the old one stays.
+    if let Some(stamp) = version.stamp
+        && prior.stamp != Some(stamp)
+    {
+        let time = super::super::utc_time(stamp)?;
+        edits.set(c, "DTSTAMP", &time.line("DTSTAMP"));
     }
     Ok(())
 }
@@ -305,7 +316,9 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
         );
         if old.find(Some(&key)).is_none()
             && let Some(master) = old.find(None)
-            && version.compare(Version::read(master)?).is_gt()
+            && version
+                .compare_to_series(Version::read(master)?)
+                .is_gt()
         {
             added.push((key, version));
         }
