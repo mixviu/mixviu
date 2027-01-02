@@ -517,16 +517,19 @@ impl SqliteCasMds {
         Err(Error::SetNotFound(set.0.to_string()))
     }
 
-    /// Move `last_seen` of a blob that waits for collection, so that pass 2
-    /// skips it. Says whether there was such a blob.
-    fn mark_wanted(&self, hash: &BlobHash) -> Result<bool> {
-        let unused = |row: Option<crate::blob_index::BlobRow>| row.is_some_and(|r| r.refcount == 0);
-        if !unused(crate::blob_index::blob_row(&self.blobs.lock(), hash)?) {
-            return Ok(false);
+    /// The second half of a put. Moves `last_seen` of a blob that waits for
+    /// collection, so that pass 2 skips it. A pass 2 that came first has taken
+    /// the file and the row, and no longer knows the blob: write it again.
+    pub(crate) fn keep_from_sweep(&self, hash: &BlobHash, bytes: &[u8]) -> Result<()> {
+        let row = crate::blob_index::blob_row(&self.blobs.lock(), hash)?;
+        if row.is_some_and(|r| r.refcount == 0) {
+            let _write_guard = self.lock_write_gate()?;
+            crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
         }
-        let _write_guard = self.lock_write_gate()?;
-        crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
-        Ok(true)
+        if !self.blob_exists(hash)? {
+            blob::put(&self.blobs_root(), bytes)?;
+        }
+        Ok(())
     }
 
     /// Join the fair in-process writer queue, bounded by the same
@@ -1541,10 +1544,7 @@ impl Mds for SqliteCasMds {
     // ---- Blob CAS (Phase 1b) ----
     fn put_blob(&self, bytes: &[u8]) -> Result<BlobHash> {
         let hash = blob::put(&self.blobs_root(), bytes)?;
-        // A sweep that came before the mark has taken the file and its row.
-        if self.mark_wanted(&hash)? && !self.blob_exists(&hash)? {
-            return blob::put(&self.blobs_root(), bytes);
-        }
+        self.keep_from_sweep(&hash, bytes)?;
         Ok(hash)
     }
     fn get_blob(&self, hash: &BlobHash) -> Result<Vec<u8>> {

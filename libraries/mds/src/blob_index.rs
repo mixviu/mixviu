@@ -528,6 +528,17 @@ mod tests {
     }
 
     #[test]
+    fn a_body_swept_between_the_put_and_the_mark_is_written_again() {
+        let (d, mds, _, _) = store_with_two_blobs();
+        let hash = mds.put_blob(b"swept").unwrap();
+        // Pass 2 has just taken the file and its row.
+        std::fs::remove_file(blob::blob_path(&d.path().join("blobs"), &hash)).unwrap();
+        assert!(!mds.blob_exists(&hash).unwrap());
+        mds.keep_from_sweep(&hash, b"swept").unwrap();
+        assert_eq!(mds.get_blob(&hash).unwrap(), b"swept");
+    }
+
+    #[test]
     fn blob_row_reads_one_referenced_blob() {
         let (d, _mds, h1, _h2) = store_with_two_blobs();
         let conn = index_conn(d.path());
