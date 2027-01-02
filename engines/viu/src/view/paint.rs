@@ -504,18 +504,19 @@ pub(crate) fn paint(
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
-                        let border = if selected {
-                            panel_colour(
-                                &scene.panel,
-                                if hovered {
-                                    "panel.selected-hover-border"
-                                } else {
-                                    "panel.selected-border"
-                                },
-                            )
-                        } else {
-                            panel_colour(&scene.panel, port_text(&node, "outline"))
-                        };
+                        let border =
+                            if selected && scene.panel.theme.contrast() == design::Contrast::High {
+                                panel_colour(
+                                    &scene.panel,
+                                    if hovered {
+                                        "panel.selected-hover-border"
+                                    } else {
+                                        "panel.selected-border"
+                                    },
+                                )
+                            } else {
+                                panel_colour(&scene.panel, port_text(&node, "outline"))
+                            };
                         if let Some(border) = border {
                             viu::view::row::outline(
                                 &painter,
@@ -1063,10 +1064,25 @@ fn paint_image(
         crate::images::Asset::Svg(svg) => {
             let (pw, ph, logical_size) =
                 viu::picture::svg_size(rect.size(), ppp, svg.catalogue.is_some());
-            let cache = (svg.id, pw, ph, logical_size.to_bits());
+            let dark_brand = svg.is_brand()
+                && port_text(node, "color") == "panel.selected-foreground"
+                && ink == Color32::BLACK;
+            let variant = if dark_brand {
+                0
+            } else {
+                logical_size.to_bits()
+            };
+            let cache = (svg.id, pw, ph, variant);
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
                 None => {
+                    let dark;
+                    let svg = if dark_brand {
+                        dark = svg.dark_brand();
+                        &dark
+                    } else {
+                        svg
+                    };
                     let image = crate::images::rasterise_at(svg, pw, ph, logical_size)?;
                     let handle = ui.ctx().load_texture(
                         format!("scene-svg-{}-{pw}x{ph}", svg.id),
