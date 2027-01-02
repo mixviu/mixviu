@@ -19,7 +19,8 @@
 //! writable) the save refuses with [`SaveError::NeedsInPlace`] and writes
 //! nothing. [`save_in_place`] then does it the other way, only when the person
 //! has agreed: a crash or full disk during that write can damage the file, so
-//! the caller keeps its own copy of the text first.
+//! the caller keeps its own copy of the text first. Where there is nobody to
+//! ask, [`save_or_write_over`] does both.
 //!
 //! Replacing needs the directory's permission, not the file's: a caller that
 //! should respect a read-only file asks [`can_write`] first.
@@ -204,10 +205,18 @@ fn not_regular(meta: &Metadata) -> Option<&'static str> {
 /// writer, so the path is held first (`O_PATH`) and only then opened, through
 /// the held descriptor: whatever is put at the path meanwhile is not opened.
 pub fn read(path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
-    let held = OpenOptions::new()
+    read_held(&hold(path)?, path, max)
+}
+
+/// Hold what `path` names now without opening it.
+fn hold(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH)
-        .open(path)?;
+        .open(path)
+}
+
+fn read_held(held: &File, path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
     if let Some(what) = not_regular(&held.metadata()?) {
         return Err(SaveError::NotRegular(what));
     }
@@ -231,21 +240,39 @@ pub fn read(path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
 }
 
 fn read_open(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
-    let mut bytes = Vec::new();
+    // A file that grew or shrank meanwhile is read again: the version of its
+    // bytes is their size too. What lives in /proc never gets there.
+    for _ in 0..3 {
+        let (base, bytes) = read_once(file, max)?;
+        if base.stat.size == bytes.len() as u64 {
+            return Ok((base, bytes));
+        }
+    }
+    read_once(file, max)
+}
+
+fn read_once(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
+    // Taken before the bytes: after a write during the read, the file no
+    // longer has this version, so whoever compares the two reads it again.
+    let stat = Stat::of(&file.metadata()?);
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file is larger than {} MB", max / (1024 * 1024)),
+        )
+    };
+    if stat.size > max {
+        return Err(too_large().into());
+    }
+    let mut bytes = Vec::with_capacity(stat.size as usize);
     // Positioned reads leave the descriptor's offset alone.
     let mut from = At { file, offset: 0 };
     (&mut from)
         .take(max.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            format!("the file is larger than {} MB", max / (1024 * 1024)),
-        )
-        .into());
+        return Err(too_large().into());
     }
-    // Taken after the bytes, so a write during the read shows as a change.
-    let stat = Stat::of(&file.metadata()?);
     Ok((Base::new(stat, &bytes), bytes))
 }
 
@@ -306,6 +333,9 @@ impl Dir {
             dev: st.st_dev,
             ino: st.st_ino,
             size: st.st_size as u64,
+            mode: st.st_mode,
+            owner: (st.st_uid, st.st_gid),
+            links: st.st_nlink,
             changed: (st.st_ctime, st.st_ctime_nsec),
         })
     }
@@ -382,6 +412,10 @@ struct Now {
     dev: u64,
     ino: u64,
     size: u64,
+    /// These show in `changed` too, but its clock moves in steps.
+    mode: u32,
+    owner: (u32, u32),
+    links: u64,
     changed: (i64, i64),
 }
 
@@ -391,6 +425,9 @@ impl Now {
             dev: meta.dev(),
             ino: meta.ino(),
             size: meta.size(),
+            mode: meta.mode(),
+            owner: (meta.uid(), meta.gid()),
+            links: meta.nlink(),
             changed: (meta.ctime(), meta.ctime_nsec()),
         }
     }
@@ -400,18 +437,36 @@ impl Now {
 struct Temp<'a> {
     dir: &'a Dir,
     name: OsString,
+    file: File,
     armed: bool,
+}
+
+impl Temp<'_> {
+    /// Whether its name still leads to the file made for this save.
+    fn is_ours(&self) -> io::Result<bool> {
+        let (made, now) = (self.file.metadata()?, self.dir.stat(&self.name)?);
+        Ok((made.dev(), made.ino()) == (now.dev, now.ino))
+    }
 }
 
 impl Drop for Temp<'_> {
     fn drop(&mut self) {
-        if self.armed {
+        if self.armed && self.is_ours().unwrap_or(false) {
             self.dir.remove(&self.name);
         }
     }
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A file checked against what the caller expected.
+struct Found {
+    file: File,
+    /// Its bytes; empty when anything was expected.
+    bytes: Vec<u8>,
+    /// From before they were read: a write during the read shows against it.
+    at: Now,
+}
 
 /// Open what is at `name` now and check it against `expect`. `None`: nothing
 /// is there, as expected.
@@ -420,7 +475,7 @@ fn current(
     name: &OsStr,
     flags: libc::c_int,
     expect: &Expect,
-) -> Result<Option<(File, Vec<u8>)>, SaveError> {
+) -> Result<Option<Found>, SaveError> {
     let file = match dir.open(name, flags, 0) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -433,17 +488,20 @@ fn current(
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(SaveError::Changed),
         Err(e) => return Err(e.into()),
     };
-    if let Some(what) = not_regular(&file.metadata()?) {
+    let meta = file.metadata()?;
+    if let Some(what) = not_regular(&meta) {
         return Err(SaveError::NotRegular(what));
     }
+    let at = Now::of(&meta);
+    let found = |file, bytes| Ok(Some(Found { file, bytes, at }));
     match expect {
         Expect::Absent => Err(SaveError::Appeared),
-        Expect::Anything => Ok(Some((file, Vec::new()))),
+        Expect::Anything => found(file, Vec::new()),
         Expect::Base(base) => {
             let size = base.stat.size;
             // One byte more is already a difference.
             match read_open(&file, size) {
-                Ok((now, bytes)) if base.same(&now) => Ok(Some((file, bytes))),
+                Ok((now, bytes)) if base.same(&now) => found(file, bytes),
                 Ok(_) => Err(SaveError::Changed),
                 Err(SaveError::Io(e)) if e.kind() == io::ErrorKind::FileTooLarge => {
                     Err(SaveError::Changed)
@@ -471,7 +529,12 @@ pub fn can_write(path: &Path) -> bool {
 pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let name = path.file_name().unwrap_or(OsStr::new("mix-edit"));
     // Most file systems allow 255 bytes: leave room for the ending.
-    let name = OsStr::from_bytes(&name.as_bytes()[..name.len().min(240)]);
+    // Whole characters, or nobody could type the name this reports.
+    let mut keep = name.len().min(240);
+    while keep < name.len() && keep > 0 && name.as_bytes()[keep] & 0xc0 == 0x80 {
+        keep -= 1;
+    }
+    let name = OsStr::from_bytes(&name.as_bytes()[..keep]);
     for n in 0..1000 {
         let mut copy = name.to_os_string();
         copy.push(".save");
@@ -506,21 +569,58 @@ pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// Replace `path` (from [`resolve`]) with `bytes`, or create it. See the crate
 /// documentation for what is kept and when this refuses.
 pub fn save(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
-    save_with(path, bytes, expect, || {})
+    save_with(path, bytes, expect, |_| {})
 }
 
-/// [`save`] with a hook run just before the last check (tests race it).
+/// [`save`] for a caller with nobody to ask. Where replacing the file would
+/// change its owner, links or attributes, this writes over the file itself and
+/// says which; the text is kept beside it meanwhile, and stays there if the
+/// write fails. A file this user may not write keeps its refusal.
+pub fn save_or_write_over(
+    path: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+) -> Result<(Saved, Option<InPlace>), SaveError> {
+    match save(path, bytes, expect) {
+        Err(SaveError::NeedsInPlace(
+            why @ (InPlace::Owner | InPlace::HardLinks | InPlace::Attributes),
+        )) if can_write(path) => {
+            // Before the copy, which a refusal would leave behind.
+            small_enough(std::fs::metadata(path)?.len())?;
+            let copy = save_copy(path, bytes)?;
+            let written = save_in_place(path, bytes, expect);
+            if !matches!(written, Err(SaveError::Io(_))) {
+                let _ = std::fs::remove_file(copy);
+            }
+            written.map(|saved| (saved, Some(why)))
+        }
+        saved => saved.map(|saved| (saved, None)),
+    }
+}
+
+/// Where a test can get between the steps of a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Just before the last check.
+    Check,
+    /// Just after the rename.
+    Renamed,
+    /// Just after writing over the file itself.
+    WrittenOver,
+}
+
+/// [`save`] with a hook run at each [`Step`] (tests race it).
 fn save_with(
     path: &Path,
     bytes: &[u8],
     expect: &Expect,
-    before_check: impl FnOnce(),
+    hook: impl Fn(Step),
 ) -> Result<Saved, SaveError> {
     let (dir, name) = Dir::of(path)?;
     let original = current(&dir, &name, libc::O_RDONLY, expect)?;
     let meta = match &original {
-        Some((file, _)) => {
-            let meta = file.metadata()?;
+        Some(found) => {
+            let meta = found.file.metadata()?;
             if meta.nlink() > 1 {
                 return Err(SaveError::NeedsInPlace(InPlace::HardLinks));
             }
@@ -532,7 +632,7 @@ fn save_with(
     // Private until the original's own mode is put back; a new file gets the
     // usual mode for this user from the kernel.
     let mode = if original.is_some() { 0o600 } else { 0o666 };
-    let (mut file, mut temp) = loop {
+    let mut temp = loop {
         let candidate = OsString::from(format!(
             ".mix-edit-{}-{}.tmp",
             std::process::id(),
@@ -544,14 +644,12 @@ fn save_with(
             mode,
         ) {
             Ok(file) => {
-                break (
+                break Temp {
+                    dir: &dir,
+                    name: candidate,
                     file,
-                    Temp {
-                        dir: &dir,
-                        name: candidate,
-                        armed: true,
-                    },
-                );
+                    armed: true,
+                };
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e)
@@ -566,16 +664,16 @@ fn save_with(
             Err(e) => return Err(e.into()),
         }
     };
-    file.write_all(bytes)?;
-    if let (Some((from, _)), Some(meta)) = (&original, &meta) {
-        keep_identity(from, meta, &file)?;
+    temp.file.write_all(bytes)?;
+    if let (Some(original), Some(meta)) = (&original, &meta) {
+        keep_identity(&original.file, meta, &temp.file)?;
     }
-    file.sync_all()?;
+    temp.file.sync_all()?;
     // This inode's own metadata: a later look at the path could see another
     // writer's file and take its version for ours.
-    let base = Base::new(Stat::of(&file.metadata()?), bytes);
+    let base = Base::new(Stat::of(&temp.file.metadata()?), bytes);
 
-    before_check();
+    hook(Step::Check);
     // The bytes again, then one last look that also sees what reading them
     // cannot: another save meanwhile, a new link, a new mode.
     current(&dir, &name, libc::O_RDONLY, expect)?;
@@ -588,9 +686,7 @@ fn save_with(
         (_, Err(e)) => return Err(e.into()),
     }
     // And the name to be renamed must still be our own file.
-    let ours = dir.stat(&temp.name)?;
-    if (ours.dev, ours.ino) != (base.stat.dev, base.stat.ino) {
-        temp.armed = false;
+    if !temp.is_ours()? {
         return Err(io::Error::other("another program replaced the temporary file").into());
     }
     dir.rename(&temp.name, &name, original.is_none())
@@ -604,6 +700,7 @@ fn save_with(
             _ => e.into(),
         })?;
     temp.armed = false;
+    hook(Step::Renamed);
     Ok(Saved {
         base,
         durable: dir.0.sync_all().is_ok(),
@@ -643,14 +740,43 @@ fn keep_identity(from: &File, meta: &Metadata, to: &File) -> Result<(), SaveErro
 /// links and attributes. Not atomic: only after [`SaveError::NeedsInPlace`],
 /// with the person's agreement and a copy of the text kept elsewhere. Space is
 /// reserved first, and a failed write puts the old bytes back if it can.
+/// [`SaveError::Changed`] may also come after the write: another program wrote
+/// or replaced the file meanwhile, so the caller must not take it for saved.
 pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
-    let (dir, name) = Dir::of(path)?;
-    let (file, mut old) = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
-    let checked = Now::of(&file.metadata()?);
-    if matches!(expect, Expect::Anything) {
-        old = read_open(&file, u64::MAX)?.1;
+    save_in_place_with(path, bytes, expect, |_| {})
+}
+
+/// The old bytes are held in memory meanwhile, to be put back.
+const MAX_WRITTEN_OVER: u64 = 256 * 1024 * 1024;
+
+fn small_enough(size: u64) -> io::Result<()> {
+    if size > MAX_WRITTEN_OVER {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "the file there is too large to be written over safely",
+        ));
     }
-    if dir.stat(&name)? != checked {
+    Ok(())
+}
+
+fn save_in_place_with(
+    path: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+    hook: impl Fn(Step),
+) -> Result<Saved, SaveError> {
+    let (dir, name) = Dir::of(path)?;
+    let Found {
+        file,
+        bytes: mut old,
+        at,
+    } = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
+    if matches!(expect, Expect::Anything) {
+        small_enough(at.size)?;
+        old = read_open(&file, MAX_WRITTEN_OVER)?.1;
+    }
+    hook(Step::Check);
+    if dir.stat(&name)? != at {
         return Err(SaveError::Changed);
     }
     if bytes.len() > old.len() {
@@ -676,8 +802,20 @@ pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved
             .into(),
         });
     }
+    hook(Step::WrittenOver);
+    // Our bytes, still at that name: a writer meanwhile must not be taken for
+    // us, and text in a file nobody can reach is not saved.
+    let base = match read_open(&file, bytes.len() as u64) {
+        Ok((base, now)) if now == bytes => base,
+        Err(SaveError::Io(e)) if e.kind() != io::ErrorKind::FileTooLarge => return Err(e.into()),
+        _ => return Err(SaveError::Changed),
+    };
+    let there = dir.stat(&name).map_err(|_| SaveError::Changed)?;
+    if (there.dev, there.ino) != (at.dev, at.ino) {
+        return Err(SaveError::Changed);
+    }
     Ok(Saved {
-        base: Base::new(Stat::of(&file.metadata()?), bytes),
+        base,
         durable: true,
     })
 }

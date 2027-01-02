@@ -97,7 +97,8 @@ use edit::wire::{DiskState, RecoveredFrom, RecoveryFlushReply, RecoveryInfo};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot};
 
-use crate::files::DiskIdentity;
+use crate::files::{DiskIdentity, Stat};
+use edit_disk::SaveError;
 
 /// Debounce between the first unsynced Append and the fdatasync.
 pub const SYNC_MS: u64 = 1000;
@@ -333,10 +334,10 @@ impl RecoveryConfig {
 impl From<DiskIdentity> for BaseIdentity {
     fn from(d: DiskIdentity) -> Self {
         Self {
-            dev: d.dev,
-            ino: d.ino,
-            size: d.size,
-            mtime_ns: d.mtime_ns,
+            dev: d.stat.dev,
+            ino: d.stat.ino,
+            size: d.stat.size,
+            mtime_ns: d.stat.mtime_ns,
             blake3: blake3::Hash::from_bytes(d.blake3).to_hex().to_string(),
         }
     }
@@ -347,10 +348,12 @@ impl BaseIdentity {
     pub fn to_disk(&self) -> Option<DiskIdentity> {
         let hash = blake3::Hash::from_hex(&self.blake3).ok()?;
         Some(DiskIdentity {
-            dev: self.dev,
-            ino: self.ino,
-            size: self.size,
-            mtime_ns: self.mtime_ns,
+            stat: Stat {
+                dev: self.dev,
+                ino: self.ino,
+                size: self.size,
+                mtime_ns: self.mtime_ns,
+            },
             blake3: *hash.as_bytes(),
         })
     }
@@ -1478,9 +1481,8 @@ fn compare_disk(
     meta_base: Option<&BaseIdentity>,
 ) -> (Option<DiskIdentity>, DiskState, bool) {
     let recorded = meta_base.and_then(BaseIdentity::to_disk);
-    match crate::files::read_bounded(path) {
-        Ok((stat, bytes)) => {
-            let id = DiskIdentity::from_parts(stat, &bytes);
+    match crate::files::read(path) {
+        Ok((id, bytes)) => {
             let body = bytes.strip_prefix(BOM).unwrap_or(&bytes);
             if body == text.as_bytes() {
                 (Some(id), DiskState::Clean, true)
@@ -1490,7 +1492,7 @@ fn compare_disk(
                 (recorded, DiskState::Modified, false)
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+        Err(SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => (
             recorded,
             if recorded.is_some() {
                 DiskState::Deleted
