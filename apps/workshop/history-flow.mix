@@ -110,7 +110,8 @@ fn turn($s,$now)
 end
 -- What workshop.mesh answers: the same figures as the page.
 fn answer($s)
-  $h=if shown($s) then $s.mesh_history else initial() end
+  -- turn() forgets the figures on the next tick; until then they are not shown.
+  $h=if shown($s) and $s.connected then $s.mesh_history else initial() end
   $finding=$h.wanted!=nil
   $t=$history.displayed_totals($h)
   $answer={shown:shown($s),error:$h.error,finding:$finding,reading:$finding or ($h.totals==nil and $h.ticket!=nil),
@@ -120,6 +121,8 @@ fn answer($s)
   if not $answer.shown then
     $answer.reason="Traffic history is read only while Mesh, Bus health, a node or a program is open."
     $answer.next={command:"workshop.select_row",args:{key:"nodes:mesh"}}
+  elif not $s.connected then
+    $answer.reason="No traffic history while the Bus is disconnected. It is read again once Workshop has reconnected."
   end
   return $answer
 end

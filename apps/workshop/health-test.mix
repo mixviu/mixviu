@@ -109,6 +109,9 @@ for $connected in [true,false]
   check(not any($answer.problems,fn($problem)=$problem.state=="observed"),"no stale observations in problems")
   check(not $subject.subject_has_traffic and not $subject.subject_has_peers,"no stale program traffic or peers")
   check($hv.node_page($stale,{key:"node:alpha"}).traffic==nil,"no stale node traffic")
+  $mesh_answer=require("history-flow.mix").answer($stale)
+  check($mesh_answer.messages==nil and len($mesh_answer.flows)==0,"no stale figures in workshop.mesh")
+  check($connected or contains($mesh_answer.reason ?? "","disconnected"),"workshop.mesh says why it has none")
 end
 $s=$c.check_selected($s);check(len(asked($s))==1 and asked($s)[0].service=="webd" and $s.row_key=="service:alpha:webd","one program is asked from its own page")
 $s=$c.select_row($s,"node:beta").state;$p=$view.project($s);check($p.show_subject and contains($p.subject_findings.initial[0].text,"Doesn't allow") and not $p.subject_can_check,"a node that refuses says why")
