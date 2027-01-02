@@ -532,6 +532,35 @@ pub async fn resolve_recipient(runtime: &Arc<Runtime>, addr: &str) -> Result<Str
         .unwrap_or_else(|| addr.to_string()))
 }
 
+/// List sender identities from one snapshot, primary first. Catch-alls
+/// receive mail but cannot appear in From or identify an invited guest.
+pub(crate) async fn sender_addresses(
+    store: &dyn PropertyStore,
+    account: &str,
+) -> Result<Vec<String>> {
+    let account = canon(account);
+    let mut addresses = std::collections::BTreeSet::new();
+    for record in store.list(&namespace_name()).await?.value {
+        let address = canon(&record.key.key);
+        if address == account || address.starts_with('@') {
+            continue;
+        }
+        let Some(obj) = record.value.as_object() else {
+            continue;
+        };
+        if matches!(obj.get("enabled"), None | Some(PropValue::Bool(true)))
+            && targets_from_value(&record.value).is_ok_and(|targets| {
+                targets.iter().any(|target| {
+                    crate::smtp::envelope::mailbox_addresses(&canon(target)).contains(&account)
+                })
+            })
+        {
+            addresses.insert(address);
+        }
+    }
+    Ok(std::iter::once(account).chain(addresses).collect())
+}
+
 /// True if `from` is an authorized sender for the authenticated account
 /// `authed` — its own address, or an enabled alias whose target is that
 /// account. Both compared in canonical form. **Fails closed**: a

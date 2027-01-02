@@ -127,6 +127,7 @@ pub struct Db {
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
     pub sieve_hostname: Arc<String>,
+    pub(crate) aliases: Arc<std::sync::OnceLock<Arc<dyn ::props::store::PropertyStore>>>,
     pub inbound_filter: Option<String>,
 }
 
@@ -157,6 +158,7 @@ impl Db {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
         })
     }

@@ -4603,6 +4603,7 @@ mod tests {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
             blob_dir: tmp_blob.path().to_path_buf(),
         };

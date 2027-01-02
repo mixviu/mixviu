@@ -4,6 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 mod account_settings;
+pub(crate) mod invitation;
 mod item;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use item::benchmark::page_plan as item_query_page_plan;
