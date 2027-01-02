@@ -423,6 +423,8 @@ fn follow_window(
     };
     let surface = surface.ok()?;
     let surface = surface.protocol_id();
+    let key = crate::window_id(viewport, "toolkit.wayland-surface");
+    ctx.data_mut(|d| d.insert_temp(key, surface));
     let RawDisplayHandle::Wayland(display) = display else {
         return None;
     };

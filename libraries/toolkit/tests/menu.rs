@@ -300,18 +300,6 @@ fn seat_choice_stays_with_its_level_after_left() {
 }
 
 #[test]
-fn a_single_seat_window_keeps_hover_and_return() {
-    let mut h = window();
-    h.ctx
-        .data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.single-seat"), true));
-    open_file(&mut h);
-    h.hover_at(h.get_by_label("Open…").rect().center());
-    h.run();
-    press(&mut h, Key::Enter);
-    assert_eq!(h.state().ran, ["file.open"]);
-}
-
-#[test]
 fn foreign_hover_without_seat_information_cannot_authorise_return() {
     let mut h = window();
     open_file(&mut h);

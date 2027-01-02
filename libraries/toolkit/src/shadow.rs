@@ -26,9 +26,11 @@ mod protocol {
 use protocol::org_kde_kwin_shadow::OrgKdeKwinShadow;
 use protocol::org_kde_kwin_shadow_manager::OrgKdeKwinShadowManager;
 
+mod seats;
+
 #[derive(Default)]
 struct Globals {
-    seats: usize,
+    seats: seats::Seats,
     compositor: Option<wl_compositor::WlCompositor>,
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
@@ -40,13 +42,7 @@ impl Globals {
     // Winit reads the socket, but only a pass dispatches our guest queue.
     // Back off during a slow startup without stranding the final sync.
     fn ready(&mut self, ctx: &egui::Context) -> bool {
-        if self.done {
-            // Winit merges pointers. On viud the first seat is always
-            // seat0. Once a second is advertised, keep treating input as
-            // ambiguous even if that seat subsequently goes away.
-            let single = egui::Id::unique("toolkit.single-seat");
-            ctx.data_mut(|d| d.insert_temp(single, self.seats == 1));
-        } else {
+        if !self.done {
             self.retry =
                 (self.retry * 2).clamp(Duration::from_millis(16), Duration::from_millis(250));
             ctx.request_repaint_after(self.retry);
@@ -76,9 +72,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
                     state.manager = Some(registry.bind(name, version.min(2), qh, ()))
                 }
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
-                "wl_seat" => state.seats += 1,
+                "wl_seat" => state.seats.bind(registry, name, version, qh),
                 _ => {}
             }
+        } else if let wl_registry::Event::GlobalRemove { name } = event {
+            state.seats.remove(name);
         }
     }
 }
@@ -229,6 +227,16 @@ impl egui::Plugin for ShadowOwner {
     fn debug_name(&self) -> &'static str {
         "Native shadow owner"
     }
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(shadow) = &mut self.0 {
+            shadow.globals.begin_input(
+                &mut shadow.queue,
+                ctx,
+                input,
+                shadow.surface.id().protocol_id(),
+            );
+        }
+    }
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         if let Some(shadow) = &mut self.0 {
             egui::Plugin::on_end_pass(shadow, ui);
@@ -356,9 +364,6 @@ impl egui::Plugin for NativeShadow {
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
             return;
         }
-        if self.queue.dispatch_pending(&mut self.globals).is_err() {
-            return;
-        }
         if !self.globals.ready(ui.ctx()) {
             return;
         }
@@ -459,25 +464,6 @@ mod tests {
         ctx.data_mut(|d| d.insert_temp(resized, true));
         assert!(needs_region(&ctx, cached, key));
         assert!(!needs_region(&ctx, cached, key));
-    }
-
-    #[test]
-    fn only_a_complete_single_seat_registry_identifies_the_pointer() {
-        let ctx = egui::Context::default();
-        let key = egui::Id::unique("toolkit.single-seat");
-        let single = || ctx.data(|d| d.get_temp::<bool>(key));
-        let mut globals = Globals {
-            seats: 1,
-            ..Default::default()
-        };
-        assert!(!globals.ready(&ctx));
-        assert_eq!(single(), None);
-        globals.done = true;
-        assert!(globals.ready(&ctx));
-        assert_eq!(single(), Some(true));
-        globals.seats += 1;
-        assert!(globals.ready(&ctx));
-        assert_eq!(single(), Some(false));
     }
 
     #[test]

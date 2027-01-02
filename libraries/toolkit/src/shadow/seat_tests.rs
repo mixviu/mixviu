@@ -57,16 +57,24 @@ macro_rules! requests {
         }
     };
 }
-requests!(s::wl_seat::WlSeat, &'static str, |server, req, name, init| {
-    if let s::wl_seat::Request::GetPointer { id } = req {
-        server.pointers.push((*name, init.init(id, ())));
+requests!(
+    s::wl_seat::WlSeat,
+    &'static str,
+    |server, req, name, init| {
+        if let s::wl_seat::Request::GetPointer { id } = req {
+            server.pointers.push((*name, init.init(id, ())));
+        }
     }
-});
-requests!(s::wl_compositor::WlCompositor, (), |server, req, _data, init| {
-    if let s::wl_compositor::Request::CreateSurface { id } = req {
-        server.surface = Some(init.init(id, ()));
+);
+requests!(
+    s::wl_compositor::WlCompositor,
+    (),
+    |server, req, _data, init| {
+        if let s::wl_compositor::Request::CreateSurface { id } = req {
+            server.surface = Some(init.init(id, ()));
+        }
     }
-});
+);
 requests!(s::wl_pointer::WlPointer, (), |_s, _r, _d, _i| {});
 requests!(s::wl_surface::WlSurface, (), |_s, _r, _d, _i| {});
 
@@ -87,7 +95,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Host {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, .. } = event {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
             match interface.as_str() {
                 "wl_compositor" => {
                     let comp: wl_compositor::WlCompositor = registry.bind(name, 1, qh, ());
@@ -112,8 +123,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Host {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Motion { surface_x, surface_y, .. }
-        | wl_pointer::Event::Enter { surface_x, surface_y, .. } = event
+        if let wl_pointer::Event::Motion {
+            surface_x,
+            surface_y,
+            ..
+        }
+        | wl_pointer::Event::Enter {
+            surface_x,
+            surface_y,
+            ..
+        } = event
         {
             host.0.push(egui::Event::PointerMoved(egui::pos2(
                 surface_x as f32,
@@ -125,11 +144,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Host {
 
 #[test]
 fn seat_choice_follows_activity_on_the_shared_display() {
+    exercise(&["seat0", "agent"]);
+}
+
+#[test]
+fn seat_choice_on_a_single_seat_without_viud_names() {
+    exercise(&["default"]);
+}
+
+fn exercise(names: &[&'static str]) {
+    use wayland_server::Resource;
+
     let mut server = Server::default();
     let mut display = Display::new().unwrap();
     let mut dh = display.handle();
     dh.create_global::<Server, s::wl_compositor::WlCompositor, _>(1, ());
-    for name in ["seat0", "agent"] {
+    for &name in names {
         dh.create_global::<Server, s::wl_seat::WlSeat, _>(5, name);
     }
     let (socket, client) = UnixStream::pair().unwrap();
@@ -153,7 +183,12 @@ fn seat_choice_follows_activity_on_the_shared_display() {
         for &(seat, pos, entering) in moves {
             for (_, pointer) in server.pointers.iter().filter(|(name, _)| *name == seat) {
                 if entering {
-                    pointer.enter(1, server.surface.as_ref().unwrap(), pos.x.into(), pos.y.into());
+                    pointer.enter(
+                        1,
+                        server.surface.as_ref().unwrap(),
+                        pos.x.into(),
+                        pos.y.into(),
+                    );
                 } else {
                     pointer.motion(2, pos.x.into(), pos.y.into());
                 }
@@ -167,8 +202,6 @@ fn seat_choice_follows_activity_on_the_shared_display() {
         display.flush_clients().unwrap();
         window.prepare_read().unwrap().read().unwrap();
         events.dispatch_pending(&mut host).unwrap();
-        queue.dispatch_pending(&mut globals).unwrap();
-        globals.ready(&ctx);
         if enter {
             host.0.push(egui::Event::Key {
                 key: egui::Key::Enter,
@@ -182,10 +215,14 @@ fn seat_choice_follows_activity_on_the_shared_display() {
             events: std::mem::take(&mut host.0),
             ..Default::default()
         };
+        let surface = server.surface.as_ref().map_or(0, |s| s.id().protocol_id());
+        globals.begin_input(&mut queue, &ctx, &raw, surface);
         let mut pick = None;
         ctx.run_ui(raw, |ui| {
             let anchor = opening.then_some(egui::Pos2::ZERO);
-            pick = pick.take().or_else(|| menu::context_over(ui, owner, anchor, &entries));
+            pick = pick
+                .take()
+                .or_else(|| menu::context_over(ui, owner, anchor, &entries));
         })
         .drop_without_applying_deltas();
         pick
@@ -197,11 +234,23 @@ fn seat_choice_follows_activity_on_the_shared_display() {
     let rows = menu::context_rows(&ctx, owner);
     let first = rows[0].1.center();
     let last = rows[1].1.center();
-    pass(&[("seat0", first, true)], false, false);
+    pass(&[(names[0], first, true)], false, false);
     assert_eq!(pass(&[], false, true).as_deref(), Some("First"));
+    if names.len() == 1 {
+        return;
+    }
     pass(&[], true, false);
     pass(&[("agent", first, true)], false, false);
     pass(&[("seat0", last, false)], false, false);
     pass(&[("agent", first + egui::Vec2::X, false)], false, false);
     assert_eq!(pass(&[], false, true).as_deref(), Some("Last"));
+    pass(&[], true, false);
+    pass(
+        &[("seat0", first, false), ("agent", last, false)],
+        false,
+        false,
+    );
+    assert!(pass(&[], false, true).is_none());
+    pass(&[("seat0", first, false)], false, false);
+    assert_eq!(pass(&[], false, true).as_deref(), Some("First"));
 }
