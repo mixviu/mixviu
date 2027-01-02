@@ -99,6 +99,12 @@ fn matches_outcome($s,$outcome)
   return $pending!=nil and type($outcome)=="map" and type($outcome.request)=="string" and $outcome.correlation==$pending.body.correlation and ($pending.id==nil or $pending.id==$outcome.request)
 end
 
+-- viu runs this handler for any message of that name, also one that a program
+-- sends straight to this app. The broker says who sent it, and lets only Files
+-- publish the topic.
+fn from_files($headers) return $headers?.broker_origin=="local" and $headers?.from=="files" end
+fn answers($s,$event) return from_files($event.headers) and matches_outcome($s,$event.args) end
+
 fn chosen($s,$outcome)
   if not matches_outcome($s,$outcome) then return $s end
   $pending=$s.chooser

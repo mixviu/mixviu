@@ -179,7 +179,7 @@ on viu.job.completed
   end
 end
 on files.chosen
-  if $chooser.matches_outcome($state,$event.args) then
+  if $chooser.answers($state,$event) then
     $state=$chooser.chosen($state,$event.args)
     $ced_core.publish_ced($state)
   end

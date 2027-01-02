@@ -335,6 +335,12 @@ end
   $command=json_parse(read_file($command_file))
   verify($command.name=="duplicate-line" and $command.caller=="local:agent","A program's menu pick edits under that program's name")
   verify($bus.caller($driven.headers)=="local:agent" and $bus.caller(merge($driven.headers,{from:"example"}))=="local:example","Only the compositor may name another caller")
+  -- Only Files answers for its requester, whatever a message is called.
+  $choice={headers:{broker_origin:"local",from:"files",topic:"files.chosen"},args:{request:"driven",correlation:$asked.chooser.body.correlation,response:0,uris:["file:///tmp/picked.txt"]}}
+  verify($chooser.answers($asked,$choice) and not $chooser.answers($picked,$choice),"Files answers a requester that is open")
+  for $headers in [nil,{},{topic:"files.chosen"},{broker_origin:"local"},{broker_origin:"local",from:"example",topic:"files.chosen"},{from:"files"},{broker_origin:"mesh",from:"files"}]
+    verify(not $chooser.answers($asked,merge($choice,{headers:$headers})),"A choice is taken only from Files, not with headers "..json_encode($headers))
+  end
   -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
   $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
   for $action in ["next","prev","replace","replace-all"]
