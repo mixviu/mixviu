@@ -755,6 +755,10 @@ fn plan(
     };
     let prior = history.clone();
     let doc = itip::stored(&raw, zone).map_err(|_| UNREADABLE)?;
+    // First, since a cancelled series has no dates left to choose from.
+    if doc.main.original.is_none() && doc.main.cancelled {
+        return Err(CANCELLED.into());
+    }
     let key = key_for(snapshot, req, &doc, &raw)?;
     let date = key.as_ref().and_then(|k| doc.dates.get(k));
     let event = date.unwrap_or(&doc.main);
