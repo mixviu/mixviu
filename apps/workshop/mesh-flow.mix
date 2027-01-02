@@ -26,6 +26,14 @@ fn ensure($s)
   if $s.connected and not $s.quitting and $s.subscription==nil and $s.mesh.observe_ticket==nil then return queue($s,"observe",{on:true},nil) end
   return $s
 end
+-- Opening Traffic starts observation and closing it stops even a manual
+-- subscription. "Observe traffic" can switch it either way between changes.
+fn watch($s)
+  if not $s.connected or $s.quitting or $s.mesh.observe_ticket!=nil or $s.mesh.watched==$s.dock_open then return $s end
+  $s.mesh.watched=$s.dock_open
+  if $s.dock_open then return ensure($s) end
+  return if $s.subscription!=nil then queue($s,"observe",{on:false},nil) else $s end
+end
 fn next_ping($s)
   if len($s.mesh.ping_queue)==0 then return $s end
   $node=$s.mesh.ping_queue[0];$s.mesh.ping_queue=slice($s.mesh.ping_queue,1)
@@ -76,7 +84,7 @@ fn received($s,$task,$d)
   return $work.launch($s)
 end
 fn disconnect($s)
-  $s.subscription=nil;$s.mesh.observe_ticket=nil;$s.mesh.nodes_ticket=nil;$s.mesh.ping_ticket=nil;$s.mesh.ping_queue=[]
+  $s.subscription=nil;$s.mesh.watched=nil;$s.mesh.observe_ticket=nil;$s.mesh.nodes_ticket=nil;$s.mesh.ping_ticket=nil;$s.mesh.ping_queue=[]
   $s.mesh=$mesh.set_observing($s.mesh,false,"Disconnected — requests are never replayed")
   return $s
 end

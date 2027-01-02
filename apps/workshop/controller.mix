@@ -3,7 +3,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("theme.mix")
 $macros=require("macro.mix")
-$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$history_flow=require("history-flow.mix");$counter=require("counter.mix")
+$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$history_flow=require("history-flow.mix");$health_flow=require("health-flow.mix");$picture=require("picture.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
 $projection=require("presentation.mix")
 fn result($s,$body) return {state:$s,rc:0,body:$body,deferred:false} end
@@ -48,11 +48,13 @@ fn select_row($s,$key)
   if $r.kind!="macro" then $s.macro_selected=nil end
   if $r.kind=="macro" then $s=$macros.enqueue($s,"macros.open",{app:$r.app,id:$r.macro_id},nil) end
   if $r.kind=="agent_session" then $s=$agents.select_session($s,$r.node,$r.session)
-  elif $r.kind=="mesh_map" then $s.mesh_history.error=nil;$s=$history_flow.turn($mesh_flow.ensure($mesh_flow.refresh($s)),$mesh.now_ms())
+  elif $r.kind=="mesh_map" then $s.mesh_history.error=nil;$s=$mesh_flow.refresh($s)
+  elif $r.kind=="bus_health" and $s.health.checked_ms==nil and not $health_flow.running($s) then $s=$health_flow.begin($s,nil,nil)
   elif $r.kind=="stream" then $s=$streams.pick($s,$r.stream)
   elif $r.kind=="streams" then $s=$streams.refresh($s)
   elif $r.kind=="agents" then $s=$agents.refresh($s)
   elif $r.kind=="agents_node" then $s=$agents.refresh_node($s,$r.node) end
+  $s=$history_flow.turn($s,$mesh.now_ms())
   return result($s,{row_key:$s.row_key,selection:$s.selection})
 end
 -- Replay belongs to the Mesh page, so asking for one shows that page.
@@ -60,11 +62,33 @@ fn show_replay($s,$on,$minutes,$speed)
   if $on and $s.row_key!="nodes:mesh" then $s=select_row($s,"nodes:mesh").state end
   return $history_flow.replay($s,$on,$minutes,$speed)
 end
+-- From a table: open the page, and show the row in the list.
+fn open_row($s,$key)
+  $node=$health_flow.local_node($s)
+  if starts_with($key,"service:") and $node!=nil and not contains($s.expanded,"node:"..$node.name) then $s.expanded=push($s.expanded,"node:"..$node.name) end
+  $out=select_row($s,$key)
+  if $out.rc==0 then $out.state.reveal_key=$key;$out.state.reveal_serial=$s.reveal_serial+1 end
+  return $out.state
+end
+fn check_selected($s)
+  $r=$tree.find_row($s,$s.row_key)
+  return if $r!=nil and $r.kind=="service" then start_check($s,$r.route,nil) else $s end
+end
+-- Refresh on the Bus health page also asks every program again.
+fn recheck($s)
+  if $s.row_key=="nodes:health" and not $health_flow.running($s) then $s.health.wanted=true end
+  return $s
+end
+-- So does a check of the whole Bus; a check of one program stays on its page.
+fn start_check($s,$program,$reply)
+  if $program==nil and $s.row_key!="nodes:health" then $s.health.wanted=true;$s=select_row($s,"nodes:health").state end
+  return $health_flow.begin($s,$program,$reply)
+end
 fn execute($s,$id,$origin)
   $s.busy=$m.busy($s);$matches=filter($actions.registry($s),fn($a)=$a.id==$id)
   if len($matches)==0 then return refused($s,"UNKNOWN_ACTION","Unknown Workshop command") end
   if not $matches[0].enabled then return refused($s,"DISABLED","That command is not available right now") end
-  if $id=="file.refresh" then $s=$discovery.begin($s,nil)
+  if $id=="file.refresh" then $s=$discovery.begin(recheck($s),nil)
   elif $id=="file.quit" then $s.quitting=true;$s.window_close=not $m.unfinished($s) and $origin!="bus"
   elif $id=="edit.format" then $o=$text.format_body($s.body);$s.body=$o.body;if not $o.ok then $s.status=$o.status end
   elif $id=="edit.clear" then $s.body=""
@@ -79,7 +103,12 @@ fn execute($s,$id,$origin)
   elif $id=="help.shortcuts" then $s.dialog="shortcuts"
   elif $id=="view.traffic" then $s.dock_open=not $s.dock_open
   elif $id=="mesh.ping" then return $mesh_flow.ping($s)
+  elif $id=="bus.health" then $s=start_check($s,nil,nil)
   elif $id=="mesh.replay" then $s=show_replay($s,not $history_flow.replaying($s),nil,nil)
+  elif $id=="mesh.programs" then
+    $on=not $s.picture.on;$s.picture=merge($picture.initial(),{on:$on})
+    if $on and $s.row_key!="nodes:mesh" then $s=select_row($s,"nodes:mesh").state end
+    $s=$history_flow.turn($s,$mesh.now_ms())
   elif $id=="bus.observe" then $s=$mesh_flow.queue($s,"observe",{on:$s.subscription==nil},nil)
   elif starts_with($id,"view.traffic.") then $s.dock_side=strip_prefix($id,"view.traffic.")
   else
@@ -108,6 +137,15 @@ fn request($s,$event)
     if not $s.connected then return refused($s,"DISCONNECTED","Workshop is not connected to noded, which names the history file") end
     $s=show_replay($s,$a.on ?? true,$a.minutes,$a.speed)
     return result($s,{replaying:$history_flow.replaying($s)})
+  elif $cmd=="workshop.health" then
+    if len($a)!=0 then return refused($s,"ARGUMENT","expected an empty object; workshop.health.check runs a new check") end
+    return result($s,$health_flow.answer($s))
+  elif $cmd=="workshop.health.check" then
+    $why=$health_flow.refuse($s,$a)
+    if $why!=nil then return {state:$s,rc:10,body:$why,deferred:false} end
+    if $s.quitting then return refused($s,"BUSY","Workshop is closing") end
+    $id=$work.defer($event)
+    return {state:start_check($s,$a.program,$id),rc:0,body:nil,deferred:true}
   elif $cmd=="workshop.traffic" then
     if any(keys($a),fn($k)=not contains(["limit","filter"],$k)) or (has_key($a,"limit") and (type($a.limit)!="number" or $a.limit<0 or $a.limit>1024 or floor($a.limit)!=$a.limit)) or (has_key($a,"filter") and type($a.filter)!="string") then return refused($s,"INVALID_ARGUMENT","invalid traffic arguments") end
     return result($s,{rows:$traffic.rows($s,$a.limit ?? 100,$a.filter ?? ""),dropped:$s.dropped,ignored_observations:$s.ignored_observations,observe:$s.observe})
@@ -151,7 +189,7 @@ fn request($s,$event)
   elif $cmd=="workshop.refresh" then
     if not $s.connected then return refused($s,"DISCONNECTED","Disconnected — requests are never replayed") end
     if $s.dialog!=nil or $m.busy($s) or $s.quitting then return refused($s,"BUSY","An operation is already running") end
-    $id=$work.defer($event);$s=$discovery.begin($s,$id);return {state:$s,rc:0,body:nil,deferred:true}
+    $id=$work.defer($event);$s=$discovery.begin(recheck($s),$id);return {state:$s,rc:0,body:nil,deferred:true}
   elif $cmd=="workshop.show" then
     if $s.quitting then return refused($s,"BUSY","An operation is already running") end
     $id=$work.defer($event);$s.activation_next=$s.activation_next+1;$ticket=$s.activation_next;$s.activations=push($s.activations,$ticket)
@@ -223,6 +261,7 @@ fn received($s,$d)
   end
   if $task.owner=="macros" then return $work.launch($macros.received($s,$task,$d)) end
   if $task.owner=="mesh" then return $mesh_flow.received($s,$task,$d) end
+  if $task.owner=="health" then return $work.launch($health_flow.received($s,$task,$d)) end
   if $task.owner=="history" then return $work.launch($history_flow.received($s,$task,$d)) end
   if $task.owner=="agents" and $task.departed!=true then return $work.launch($agents.received($s,$task,$d)) end
   if $task.owner=="streams" then return $work.launch($streams.received($s,$task,$d)) end
@@ -260,13 +299,13 @@ fn notice($s,$event)
       $s=$work.enqueue($s,{owner:"subscription",op:"subscribe",topic:$topic,lane:"subscription"})
     end
     $s=$discovery.begin($s,nil);$s=$agents.refresh($s);$s=$streams.refresh($s);$s=$macros.enqueue($s,"catalogues",{},nil);$s=$mesh_flow.refresh($s)
-    if $s.mesh.resume_observe or not $s.mesh.ever_connected then $s=$mesh_flow.ensure($s) end
-    $s.mesh.ever_connected=true
+    if $s.dock_open and ($s.mesh.resume_observe or not $s.mesh.ever_connected) then $s=$mesh_flow.ensure($s) end
+    $s.mesh.ever_connected=true;$s.mesh.watched=$s.dock_open
     -- noded may have restarted: its names and its file are read afresh.
     $s.mesh_history=merge($history_flow.initial(),{next:$s.mesh_history.next})
     if $s.startup_macro!=nil then $s=$macros.enqueue($s,"macros.open",$s.startup_macro,nil);$s.startup_macro=nil end
   elif $cmd=="bus.disconnected" then
-    $s.connected=false;$s.status="Disconnected — requests are never replayed";$s=$mesh_flow.disconnect($s)
+    $s.connected=false;$s.status="Disconnected — requests are never replayed";$s=$health_flow.disconnect($mesh_flow.disconnect($s))
   elif contains(["agent.session.updated","agent.session.ended","agent.permission.requested"],$cmd) then
     $a=$counter.decode($event.body).args;$s=$agents.topic($s,$cmd,$a)
   elif $cmd=="stream.updated" then
@@ -295,10 +334,13 @@ fn follow_up($s)
   $active=if $s.traffic_redaction==nil then nil else $s.traffic_redaction.active end;$s=$traffic.expire($s)
   if $active!=nil and $s.traffic_redaction.active==nil then $s=$projection.changed($s,["traffic"]) end
   $s=$traffic.launch($s)
+  $s=$mesh_flow.watch($s)
   $before=$s.discovery_revision
   $s=$discovery.expire($s)
   $s=$discovery.advance($s)
-  if $s.refetch and monotonic()>=$s.refresh_after and not $m.busy($s) and $s.connected and not $s.quitting then $s.refetch=false;$s=$discovery.begin($s,nil) end
+  -- After discovery, so that a check which waits for it starts before a closing window goes.
+  $s=$health_flow.turn($s)
+  if $s.refetch and monotonic()>=$s.refresh_after and not $m.busy($s) and $s.connected and not $s.quitting then $s.refetch=false;$s=$discovery.begin($s,nil,true) end
   if $before!=$s.discovery_revision then $s=$projection.changed($s,["snapshot","discovery"]) end
   return $work.launch($s)
 end

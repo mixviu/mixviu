@@ -4,7 +4,7 @@ $c=require("counter.mix")
 fn now_ms() return floor(time()*1000) end
 fn text($v) return if type($v)=="string" then substr($v,0,256) else "" end end
 fn initial($name,$observer,$now)
-  return {self_name:text($name),observer:text($observer),started_ms:$now,last_observe_ms:nil,observing:false,observe_error:nil,nodes_error:nil,nodes:[],links:{},local:{msgs:0,bytes:0,rejected:0,dropped:0,last_ms:nil,services:{},commands:{}},recent:[],pings:{},probe_at_ms:nil,seen:0,ring_dropped:0,recent_capped:0,seq:0,buckets:{},pending:{},reads:{},ping_queue:[],ping_ticket:nil,nodes_ticket:nil,observe_ticket:nil,resume_observe:false,topology_needed:false,revision:0}
+  return {watched:nil,self_name:text($name),observer:text($observer),started_ms:$now,last_observe_ms:nil,observing:false,observe_error:nil,nodes_error:nil,nodes:[],links:{},local:{msgs:0,bytes:0,rejected:0,dropped:0,last_ms:nil,services:{},commands:{}},recent:[],pings:{},probe_at_ms:nil,seen:0,ring_dropped:0,recent_capped:0,seq:0,buckets:{},pending:{},reads:{},ping_queue:[],ping_ticket:nil,nodes_ticket:nil,observe_ticket:nil,resume_observe:false,topology_needed:false,revision:0}
 end
 fn iso_ms($ms)
   if $ms==nil then return nil end

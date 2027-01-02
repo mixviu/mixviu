@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The Bus health page, and the page of one node or one program.
+$health=require("health.mix");$flow=require("health-flow.mix");$history=require("history.mix");$mesh=require("mesh.mix");$tree=require("tree.mix")
+fn figure($v) return {text:if $v==nil then "–" else to_string($v) end,mono:true} end
+fn size_text($n) return if $n<1024 then to_string($n).." B" elif $n<1048576 then to_string(round($n/1024)).." KB" else to_string(round($n/104857.6)/10).." MB" end end
+fn ms_text($ms) return if $ms==nil then "–" elif $ms<1000 then to_string($ms).." ms" else to_string(round($ms/100)/10).." s" end end
+fn age_text($s)
+  if $s<90 then return to_string(floor($s)).." seconds" end
+  if $s<5400 then return to_string(round($s/60)).." minutes" end
+  return if $s<172800 then to_string(round($s/3600)).." hours" else to_string(round($s/86400)).." days" end
+end
+fn grid($id,$label,$rows) return {id:$id,kind:"cell-grid",label:$label,initial:$rows,properties:{striped:true}} end
+fn runs($id,$label,$rows) return {id:$id,kind:"label-run",label:$label,initial:$rows} end
+fn press($id,$label,$enabled) return {id:$id,kind:"button",label:$label,initial:"",properties:{text:$label,style:"secondary",enabled:$enabled}} end
+fn hue($state) return if $state=="answers" then "accent" elif $state=="silent" or $state=="refused" then "danger" elif $state=="incomplete" then "warning" else "dim" end end
+fn cells($key,$cells,$tone=nil) return {key:$key,cells:$cells,depth:0,branch:false,selected:false,focused:false,expanded:false,tone:$tone} end
+fn table($id,$label,$columns,$rows) return {id:$id,kind:"tree-table",label:$label,initial:{key:$id,rows:$rows,columns:$columns},properties:{style:"grid",vscroll:false,auto_shrink:true}} end
+fn number_column($id,$label,$width) return {id:$id,label:$label,width:$width,min_width:$width,align:"right",sortable:false} end
+fn said($rows,$state,$text)
+  $n=len(filter($rows,fn($r)=$r.state==$state))
+  return if $n==0 then [] else [{text:to_string($n).." "..$text,hue:hue($state)}] end
+end
+fn totals_text($s,$t)
+  if not $s.connected then return [{text:"No history while disconnected",hue:"dim"}] end
+  if $s.mesh_history.error!=nil then return [] end
+  if $t==nil then return [{text:"Counting the last hour…",hue:"dim"}] end
+  $bad=$t.failed+$t.rejected
+  return [{text:"Since "..date_format(floor($t.since_ms/1000),"%H:%M")},{text:$health.plural($t.messages,"message","messages").." · "..size_text($t.bytes)},{text:to_string($bad).." failed or rejected",hue:if $bad>0 then "warning" else "dim" end}]
+end
+fn graph($t,$now)
+  $per=if $t==nil then [] else $history.minutes($t,60,$now ?? $mesh.now_ms()) end
+  if len($per)==0 then $per=map(range(1,60),fn($i)={messages:0,failed:0}) end
+  return {id:"health-graph",kind:"history-lines",label:"Messages a minute, last hour",initial:{samples:60,interval_s:60,height_lines:4,max:max(1,reduce($per,0,fn($n,$m)=max($n,$m.messages))),readout:"{series}: {value} in a minute · {age} s ago",series:[{name:"Messages",hue:"accent",values:map($per,fn($m)=$m.messages)},{name:"Failed",hue:"warning",values:map($per,fn($m)=$m.failed)}]}}
+end
+fn project_health($s,$shown,$now=nil)
+  $programs=if $shown then $flow.programs($s) else [] end;$nodes=if $shown then $flow.nodes($s) else [] end
+  $t=if $shown then $flow.totals($s) else nil end;$h=$s.health;$busy=$flow.running($s)
+  $problems=$health.grouped($flow.problems($programs,$nodes))
+  $when=if $h.wanted then "Waiting for the list of programs…" elif len($h.waiting)>0 then "Checking, "..to_string(len($h.waiting)).." to go…" elif $h.checked_ms==nil then "Not checked yet" else "Checked at "..date_format(floor($h.checked_ms/1000),"%H:%M:%S") end
+  $counts=concat([{text:$health.plural(len($programs),"program","programs").." here:"}],said($programs,"answers","answer fully"),said($programs,"incomplete","incomplete"),said($programs,"refused","refuse"),said($programs,"silent","silent"),said($programs,"connection","connection only"),said($programs,"unchecked","not checked"))
+  $mesh_counts=concat([{text:$health.plural(len($nodes),"node","nodes")..":"}],said($nodes,"answers","answer"),said($nodes,"refused","refuse to list programs"),said($nodes,"silent","not reached"))
+  $wrong=[];$n=0
+  for $p in take($problems,60)
+    $line=cells($p.key.."#"..to_string($n),[$p.who,$p.what],if $p.state=="silent" or $p.state=="refused" then "danger" else nil end)
+    $line.tooltips=[nil,$p.what];push($wrong,$line);$n=$n+1
+  end
+  $all=[]
+  for $p in $programs
+    $f=$p.traffic ?? {}
+    $counts_row=if $t==nil then ["–","–","–"] else [to_string($f.sent ?? 0),to_string($f.received ?? 0),to_string(($f.failed ?? 0)+($f.rejected ?? 0))] end
+    push($all,cells($p.key,concat([$p.name,$health.state_text($p.state),to_string($p.commands ?? "–"),ms_text($p.ms)],$counts_row),if $p.state=="silent" or $p.state=="refused" then "danger" else nil end))
+  end
+  return {
+    health_counts:runs("health-counts","Programs",$counts),health_nodes:runs("health-nodes","Nodes",$mesh_counts),
+    health_check:press("health-check",if $busy then "Checking…" else "Check again" end,$s.connected and not $busy and not $s.quitting),
+    health_totals:runs("health-totals","Traffic in the last hour",totals_text($s,$t)),health_has_traffic:$t!=nil,health_graph:graph($t,$now),
+    health_when:$when,health_history_error:if $s.mesh_history.error!=nil then "noded's history can't be read: "..$s.mesh_history.error else "" end,
+    health_problems_title:if len($problems)==0 then (if $busy or $h.checked_ms==nil then "" else "Nothing needs attention" end) else "Needs attention · "..to_string(len($problems))..(if len($problems)>60 then ", the first 60 shown" else "" end) end,
+    health_has_problems:len($problems)>0,
+    health_problems:table("health-problems","Needs attention",[{id:"who",label:"Program or node",fraction:0.24,sortable:false},{id:"what",label:"What is wrong",remainder:true,sortable:false}],$wrong),
+    health_programs:table("health-programs","Programs on this node",[{id:"name",label:"Program",remainder:true,sortable:false},{id:"state",label:"State",fraction:0.16,sortable:false},number_column("commands","Commands",80),number_column("ms","Reply",64),number_column("sent","Sent",64),number_column("received","Received",72),number_column("bad","Failed",60)],$all)
+  }
+end
+fn identity_rows($i,$uptime)
+  $out=[];$i=$i ?? {}
+  if $i.version!=nil then push($out,["Version",$i.version..(if $i.git_sha!=nil then " · "..substr($i.git_sha,0,8) else "" end)]) end
+  if $i.binary!=nil then push($out,["Runs as",$i.binary..(if $i.pid!=nil then " · process "..to_string($i.pid) else "" end)]) end
+  $started=$mesh.ts_ms($i.started_at)
+  if $uptime!=nil then push($out,["Running for",age_text($uptime)])
+  elif $started!=nil then push($out,["Running for",age_text(max(0,($mesh.now_ms()-$started)/1000))]) end
+  return $out
+end
+fn answer_text($a) return if $a==nil then "Not asked" elif $a.ok then "Yes · "..ms_text($a.ms) elif $a.silent then "No answer" else "No · "..($a.error ?? "") end end
+fn traffic_rows($t)
+  if $t==nil then return [] end
+  return [["Last hour","Messages","Size"],["Sent",figure($t.sent),figure(size_text($t.sent_bytes))],["Received",figure($t.received),figure(size_text($t.received_bytes))],["Failed replies",figure($t.failed),figure("of "..to_string($t.replies))],["Rejected",figure($t.rejected),figure("")],["Time to reply",figure(ms_text($t.reply_ms)),figure("slowest "..ms_text(if $t.timed>0 then $t.slowest_ms else nil end))]]
+end
+fn peer_rows($t)
+  $out=[]
+  if $t==nil then return $out end
+  for $name in take(sort_by(keys($t.peers),fn($k)=-($t.peers[$k].sent+$t.peers[$k].received)),12)
+    $p=$t.peers[$name];push($out,[$name,figure($p.sent),figure($p.received),figure($p.failed)])
+  end
+  return if len($out)==0 then $out else concat([["Talks to","Sent","Received","Failed"]],$out) end
+end
+fn program_page($s,$r)
+  $name=$r.route
+  $local=any($s.snapshot.nodes,fn($n)=$n.local and contains($n.services,$name))
+  $found=filter(if $local then $flow.programs($s) else [] end,fn($p)=$p.name==$name)
+  $described=$s.snapshot.services[$name] ?? {};$facts=identity_rows($s.snapshot.identities[$name],nil)
+  if len($found)==0 then
+    -- Another node's program: what discovery got from it is all we ask.
+    push($facts,["Commands",if $described.Ok!=nil then to_string(len($described.Ok)) else "–" end])
+    $state=if $described.Ok!=nil then "answers" else "silent" end
+    return {title:$name,state:$state,findings:if $described.Err!=nil then [$described.Err] else [] end,facts:$facts,traffic:nil,check:false,commands:len($described.Ok ?? [])}
+  end
+  $p=$found[0];$a=$s.health.answers[$name] ?? {}
+  push($facts,["Commands",to_string($p.commands ?? len($described.Ok ?? []))])
+  push($facts,["Answers HELP",answer_text($a.help)]);push($facts,["Answers app.describe",answer_text($a.describe)])
+  push($facts,["Actions",if $a.actions==nil then "None listed" elif $a.actions.ok then to_string($a.actions.count) else answer_text($a.actions) end])
+  return {title:$name,state:$p.state,findings:concat($p.findings,$p.observed),facts:$facts,traffic:$p.traffic,check:true,commands:len($described.Ok ?? [])}
+end
+-- A bare program name is local. A bucket or an unresolved handle gives no node.
+fn traffic_node($name,$ids,$self)
+  $name=$ids[$name] ?? $name
+  if contains(["svc-old","svc-unknown","other programs"],$name) or re_match($name,"^svc-[0-9]+$") then return nil end
+  return $mesh.node_of($name) ?? $self
+end
+fn node_page($s,$r)
+  $node=filter($s.snapshot.nodes,fn($n)="node:"..$n.name==$r.key)[0]
+  $info=if type($node.info)=="map" then $node.info else {} end;$identity=$s.snapshot.identities[if $node.local then "noded" else "noded."..$node.name..".bus" end]
+  $facts=identity_rows($identity,$info.uptime_s);push($facts,["Programs",if $node.error==nil then to_string(len($node.services)) else "–" end])
+  $t=nil
+  $totals=$flow.totals($s)
+  if $totals!=nil then
+    $t={sent:0,received:0,sent_bytes:0,received_bytes:0,replies:0,failed:0,rejected:0,reply_ms:nil,timed:0,slowest_ms:0,total_ms:0,peers:{}}
+    for $f in values($totals.flows)
+      $ids=$s.mesh_history.ids;$from=traffic_node($f.from,$ids,$s.mesh.self_name);$to=traffic_node($f.to,$ids,$s.mesh.self_name)
+      if $from!=$node.name and $to!=$node.name then continue end
+      if $from==$node.name then
+        $t.sent=$t.sent+$f.messages;$t.sent_bytes=$t.sent_bytes+$f.bytes;$t.replies=$t.replies+$f.replies;$t.failed=$t.failed+$f.failed
+        $t.timed=$t.timed+$f.timed;$t.total_ms=$t.total_ms+$f.total_ms;$t.slowest_ms=max($t.slowest_ms,$f.slowest_ms)
+      end
+      if $to==$node.name then $t.received=$t.received+$f.messages;$t.received_bytes=$t.received_bytes+$f.bytes;$t.rejected=$t.rejected+$f.rejected end
+    end
+    $t.reply_ms=if $t.timed>0 then round($t.total_ms/$t.timed) else nil end
+  end
+  $why=$health.node_why($node)
+  return {title:$node.name..(if $node.local then " · this node" else "" end),state:$health.node_state($node),findings:if $why=="" then [] else [$why] end,facts:$facts,traffic:$t,check:false,commands:0}
+end
+fn project_subject($s,$r)
+  $blank={title:"",state:"unchecked",findings:[],facts:[],traffic:nil,check:false,commands:0}
+  $page=if $r==nil then $blank elif $r.kind=="node" then node_page($s,$r) else program_page($s,$r) end
+  $findings=[];for $i,$f in $page.findings push($findings,{id:"finding-"..to_string($i),kind:"text",text:$f}) end
+  $peers=peer_rows($page.traffic)
+  return {
+    subject_title:$page.title,subject_state:runs("subject-state","State",[{text:$health.state_text($page.state),hue:hue($page.state)}]),
+    subject_has_findings:len($findings)>0,subject_findings:{id:"subject-findings",kind:"block-list",label:"What is wrong",initial:$findings,properties:{scroll:false}},
+    subject_facts:grid("subject-facts","Facts",$page.facts),
+    subject_has_traffic:$page.traffic!=nil,subject_traffic:grid("subject-traffic","Traffic",traffic_rows($page.traffic)),
+    subject_has_peers:len($peers)>0,subject_peers:grid("subject-peers","Talks to",$peers),
+    subject_can_check:$page.check,subject_check:press("subject-check",if $flow.running($s) then "Checking…" else "Check again" end,$s.connected and not $flow.running($s) and not $s.quitting),
+    subject_hint:if $page.commands>0 then "Open it in the list to see and call its commands." else "" end
+  }
+end
+fn project($s,$now=nil)
+  $r=if $s.macro_selected==nil and $s.row_key!=nil then $tree.find_row($s,$s.row_key) else nil end
+  $subject=if $r!=nil and contains(["service","node"],$r.kind) then $r else nil end;$shown=$s.macro_selected==nil and $s.row_key=="nodes:health"
+  return merge(merge(project_health($s,$shown,$now),project_subject($s,$subject)),{show_health:$shown,show_subject:$subject!=nil})
+end
