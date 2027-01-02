@@ -1,0 +1,261 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+fn live($state)
+  return not contains(["done", "failed", "cancelled", "removed"], $state)
+end
+
+fn quiescent($state, $has_intent)
+  return not live($state) or ($state == "paused" and not $has_intent)
+end
+
+-- Folder controls apply these same transitions to eligible children.
+-- Publication, review and maintenance require a direct request.
+fn transfer_control($state, $action, $active)
+  $pending = contains(["queued", "retry_wait", "running", "waiting"], $state)
+  if $action == "pause" and $pending then
+    return if $active then "pausing" else "paused" end
+  end
+  if $action == "cancel" and ($pending or $state == "paused") then
+    return if $active then "cancelling" else "cancelled" end
+  end
+  if $action == "resume" and $state == "paused" then return "queued" end
+  if $action == "retry" and contains(["failed", "cancelled"], $state) then return "queued" end
+  return nil
+end
+
+-- §3 and §12.4. The caller fences updates by item id and attempt in storage.
+fn control($row, $action, $active)
+  $state = $row.state
+  $next = transfer_control($state, $action, $active)
+  if $next != nil then return $next end
+  if $action == "cancel" and not $active and $row.error_code != nil and contains(["publishing", "deleting_source"], $state) then
+    if $state == "publishing" and ($row.intent ?? {}).replacement_deleted then return "needs_review" end
+    return "cancelled"
+  end
+  if $action == "remove" and $state != "removed" and quiescent($state, $row.intent != nil) then return "removed" end
+  if $action == "delete-partial" and quiescent($state, $row.intent != nil) then return $state end
+  if $action == "keep" and $state == "needs_review" then return "removed" end
+  if $action == "recheck" and $state == "needs_review" then return "needs_review" end
+  raise("BUSY", "The queue state blocks this action.")
+end
+
+fn startup($row)
+  if $row.state == "waiting" then
+    return {next: "paused", code: $row.question_code}
+  end
+  if $row.state == "deleting_source" then
+    return {next: "check_source", code: nil}
+  end
+  if $row.state == "publishing" or ($row.intent != nil and contains(["pausing", "cancelling"], $row.state)) then
+    return {next: "check_publication", code: nil}
+  end
+  if contains(["running", "pausing", "cancelling"], $row.state) then
+    return {next: "paused", code: "RESTART_UNCLEAN"}
+  end
+  return {next: $row.state, code: $row.error_code}
+end
+
+fn advance($row, $event, $facts)
+  $state = $row.state
+  if $event == "admit" and $state == nil then return "queued" end
+  if $event == "claim" and ($state == "queued" or ($state == "retry_wait" and $facts.due)) then
+    if not $facts.history_ok then raise("HISTORY_DEGRADED", "Claim requires recorded history.") end
+    return "running"
+  end
+  if $event == "question" and contains(["running", "publishing"], $state) then return "waiting" end
+  if $state == "waiting" then
+    if $event == "accept" then
+      if not $facts.history_ok then raise("HISTORY_DEGRADED", "Acceptance requires recorded history.") end
+      return if $row.intent != nil then "publishing" else "running" end
+    end
+    if $event == "refuse" then return "failed" end
+    if $event == "expire" then return "paused" end
+  end
+  if $event == "drained" then
+    if $state == "pausing" then return "paused" end
+    if $state == "cancelling" then return "cancelled" end
+  end
+  if $event == "failed" and contains(["running", "waiting", "pausing", "cancelling"], $state) then return "failed" end
+  if $event == "trust_changed" and contains(["queued", "retry_wait", "running", "waiting", "paused"], $state) then
+    return "paused"
+  end
+  if $state == "running" then
+    if $event == "retryable_failure" and $row.intent == nil then
+      return if $facts.history_ok and $facts.budget_left then "retry_wait" else "failed" end
+    end
+    if $event == "secret_unavailable" then return "paused" end
+    if $event == "verified_data" then return "publishing" end
+  end
+  if $event == "verified_publication" and $state == "publishing" then
+    return if move_can_delete($facts) then "deleting_source" else "done" end
+  end
+  if $event == "checked_source" and $state == "deleting_source" then return "done" end
+  raise("BUSY", "The queue state blocks this transition.")
+end
+
+fn stop_terminal($row, $verified_publication)
+  if $verified_publication then return "done" end
+  if $row.intent != nil then return $row.state end
+  if contains(["cancelling", "pausing"], $row.state) then return advance($row, "drained", {}) end
+  return "queued"
+end
+
+fn move_can_delete($facts)
+  return ($facts.kind == "move" and $facts.publication_verified and $facts.created_temporary == true
+    and not $facts.settled and not $facts.resumed_after_begin and not $facts.stopping
+    and not $facts.cancelled and $facts.history_ok)
+end
+
+-- §12.8 orders simultaneous signals. A stop still honours controls already
+-- recorded on the row when the worker drains (stop_terminal).
+fn interrupt_priority($facts)
+  for $decision in ["finished_cancel_or_refusal", "request_sent", "stop", "cancel", "trust_changed", "pause", "question"]
+    if $facts[$decision] then return $decision end
+  end
+  return nil
+end
+
+-- An observation has present=true, false, or nil. Only a typed NOT_FOUND
+-- maps to false. Sizes are decimal strings, including in recorded evidence.
+fn same_identity($seen, $record)
+  return (($record.type == nil or $seen.type == $record.type)
+    and ($record.device == nil or $seen.device == $record.device)
+    and ($record.inode == nil or $seen.inode == $record.inode))
+end
+
+-- A rename can change ctime on the same inode. Only the final name
+-- may use this check without the extra temporary-file check below.
+fn matches_published($seen, $record)
+  return ($seen.present == true and $record != nil and $record.size != nil
+    and ($seen.type == nil or $seen.type == "file") and same_identity($seen, $record)
+    and $seen.size == $record.size
+    and ($record.mtime_utc == nil or $seen.mtime_utc == $record.mtime_utc))
+end
+
+fn matches_evidence($seen, $record)
+  return matches_published($seen, $record) and ($record.changed == nil or $seen.changed == $record.changed)
+end
+
+fn agreed_target($seen, $agreed, $replacement_deleted)
+  return (not $replacement_deleted and $seen.present == true and $agreed != nil and $agreed.present == true
+    and same_identity($seen, $agreed)
+    and ($agreed.changed == nil or $seen.changed == $agreed.changed)
+    and $seen.size == $agreed.size and $seen.mtime_utc == $agreed.mtime_utc)
+end
+
+-- §12.2. passes and renames count durably recorded earlier checks and sends.
+-- A recheck after exhausting the rename budget can grant one more send.
+fn settle_remote($intent, $temporary, $target, $check)
+  $wrong_size = $temporary.present == true and $temporary.size != nil and $temporary.size != $intent.temporary.size
+  if $wrong_size and $intent.replacement_deleted then
+    return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+  end
+  if not $check.reachable then
+    return {next: "publishing", code: "UNAVAILABLE", pass: false}
+  end
+  $verified = $intent.temporary
+  if $temporary.present == true and $temporary.type != nil and $temporary.type != "file" then
+    return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+  end
+  if $wrong_size then
+    return {next: "discard_temporary", code: nil, pass: false}
+  end
+  if ($temporary.present == nil or $target.present == nil
+    or ($temporary.present == true and $temporary.size == nil)) then
+    return {next: if $check.passes >= 2 then "needs_review" else "publishing" end,
+      code: "PUBLICATION_UNCERTAIN", pass: true}
+  end
+  if $temporary.present then
+    if $target.present and not agreed_target($target, $intent.agreed, $intent.replacement_deleted) then
+      return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+    end
+    if $check.renames >= 2 and not $check.recheck_grant then
+      return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+    end
+    return {next: "continue_publication", code: nil, pass: false}
+  end
+  if matches_published($target, $verified) then return {next: "done", code: nil, pass: false} end
+  if $target.present or $intent.replacement_deleted then
+    return {next: "needs_review", code: "PUBLICATION_UNCERTAIN", pass: false}
+  end
+  return {next: "failed", code: "INTEGRITY", pass: false}
+end
+
+-- §12.3. A recorded pause or cancel can observe a completed publication,
+-- but authorises neither a further rename nor cleanup during settlement.
+fn interrupted_publication($state, $decision, $replacement_deleted = false)
+  if contains(["continue_publication", "discard_temporary"], $decision.next) then
+    if $replacement_deleted and contains(["pausing", "cancelling"], $state) then
+      return merge($decision, {next: "needs_review", code: "PUBLICATION_UNCERTAIN"})
+    end
+    if $state == "pausing" then return merge($decision, {next: "paused"}) end
+    if $state == "cancelling" then return merge($decision, {next: "cancelled"}) end
+  end
+  return $decision
+end
+
+fn local_publication($seen, $record)
+  return $record.device != nil and $record.inode != nil and matches_published($seen, $record)
+end
+
+fn same_local_partial($seen, $record)
+  return $record.device != nil and $record.inode != nil and matches_evidence($seen, $record)
+end
+
+-- §4. A successful result still requires syncing the held directory handle.
+fn settle_local($intent, $temporary, $target)
+  if $temporary.present == false and local_publication($target, $intent.temporary) then
+    return {next: "sync_and_finish", code: nil}
+  end
+  if (same_local_partial($temporary, $intent.temporary)
+    and ($target.present == false or agreed_target($target, $intent.agreed, $intent.replacement_deleted))) then
+    return {next: "continue_publication", code: nil}
+  end
+  return {next: "needs_review", code: "PUBLICATION_UNCERTAIN"}
+end
+
+fn settle_source($seen, $reachable, $passes)
+  if not $reachable then
+    return {next: "deleting_source", source_deleted: nil, code: "UNAVAILABLE", pass: false}
+  end
+  if $seen.present != nil then
+    return {next: "done", source_deleted: not $seen.present, code: nil, pass: false}
+  end
+  return {next: if $passes >= 2 then "done" else "deleting_source" end,
+    source_deleted: nil, code: "SOURCE_DELETE_UNCERTAIN", pass: true}
+end
+
+fn rename_mode($caps, $replacement)
+  if $replacement and $caps.atomic_rename then return "AtomicReplace" end
+  if $caps.no_clobber_rename then return "NoClobber" end
+  return "Plain"
+end
+
+fn rename_failure($intent, $code)
+  return {next: if $intent.replacement_deleted then "needs_review" else "failed" end, code: $code}
+end
+
+-- §12.7. Call with fresh observations of both names for a definite refusal.
+fn rename_reply($outcome, $intent, $temporary, $target)
+  if $outcome == "Renamed" then return {next: "confirm_publication", code: nil} end
+  if contains(["Unknown", "NotFound"], $outcome) then return {next: "check_publication", code: nil} end
+  if $outcome == "PermissionDenied" then return rename_failure($intent, "PERMISSION") end
+  if $outcome == "Unsupported" or $intent.replacement_deleted then return rename_failure($intent, "UNSUPPORTED") end
+  if $outcome == "TargetExists" or $outcome == "Refused" then
+    if $target.present == true and $target.type != nil and $target.type != "file" then
+      return rename_failure($intent, "EXISTS")
+    end
+    if agreed_target($target, $intent.agreed, false) then
+      if matches_evidence($temporary, $intent.temporary) then
+        return {next: "delete_agreed_target", code: nil}
+      end
+      return {next: "check_publication", code: nil}
+    end
+    if $target.present == true then return {next: "ask_overwrite", code: nil} end
+    if $target.present == nil then return {next: "check_publication", code: nil} end
+    if $outcome == "TargetExists" then return {next: "failed", code: "EXISTS"} end
+    return rename_failure($intent, "UNSUPPORTED")
+  end
+  raise("ARGUMENT", "Unknown rename result.")
+end

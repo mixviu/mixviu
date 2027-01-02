@@ -1,0 +1,987 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+$s = require("state.mix")
+$store = require("queue_store.mix")
+$q = require("queue.mix")
+$policy = require("queue_policy.mix")
+
+fn transfer_site($site)
+  return {id: $site.site_id, scheme: $site.scheme, host: $site.host, port: $site.port,
+    user: $site.user, kind: $site.auth.kind, profile_ref: $site.auth.profile_ref, pin: $site.pin, review: false}
+end
+
+fn paths($row)
+  return {source: $row.source, destination: $row.destination}
+end
+
+fn submit($state, $row, $stage, $request)
+  try
+    $worker = remote_queue_submit($request)
+    $job = {item_id: $row.item_id, attempt: $row.attempt, stage: $stage, worker: $worker}
+    $state.queue_active[$row.item_id] = $job
+    $state.queue_jobs[$worker] = $job
+    return $state
+  catch $message, $error
+    $saved = $store.get($state.db, $row.item_id)
+    if $row.intent != nil then return settle_later($state, $saved, "WORKER_DIED") end
+    if $state.queue_work[$row.item_id] != nil then return finish_work($q.release($state, $row), $row, "WORKER_DIED") end
+    return failed($state, $saved, "WORKER_DIED")
+  end
+end
+
+fn connect($state, $row, $stage)
+  $site = $state.sites[$row.site_id]
+  $session = $state.run .. "." .. uuid()
+  $state.queue_connections[$row.item_id] = {id: $session, site_id: $row.site_id}
+  return submit($state, $row, $stage, {op: "connect", site: transfer_site($site), session: $session, challenge: uuid()})
+end
+
+fn session_id($state, $row)
+  return ($state.queue_connections[$row.item_id] ?? {}).id
+end
+
+fn probe($state, $row)
+  $unbound = if $row.partial != nil and $row.partial.inode == nil then $row.partial.path else nil end
+  return submit($state, $row, "probe", {op: "probe", session: session_id($state, $row),
+    item: $row.item_id, paths: paths($row), nonce: substr(uuid(), 0, 8), unbound_partial: $unbound})
+end
+
+fn move_patch($row)
+  return {settled: false, source_deleted: false, agreed: nil,
+    restart: false, expected_source: nil, error_code: nil, question_code: nil}
+end
+
+fn claim($state, $saved)
+  $row = $saved.row
+  $site = $state.sites[$row.site_id]
+  if $site == nil or not deep_eq($q.endpoint($site), $row.endpoint) then
+    $store.save($state.db, $saved, {state: "paused", error_code: "STALE"}, [])
+    return $state
+  end
+  if $site.trust_changed then
+    $store.save($state.db, $saved, {state: "paused", error_code: "TRUST_CHANGED"}, [])
+    return $state
+  end
+  $reserved = $s.reserve_op($state, "transfer", $row.site_id, nil, nil)
+  $op = merge($reserved.op, {item_id: $row.item_id, attempt: $row.attempt + 1, bytes: $row.bytes, total: $row.total})
+  if not $s.record($state, $op, "accepted") then return $state end
+  $op.state = "running"
+  if not $s.record($state, $op, "start") then return $state end
+  $patch = merge(move_patch($row), {state: $policy.advance($row, "claim", {history_ok: true, due: true}),
+    attempt: $op.attempt, op_id: $op.op_id, created_temporary: false})
+  $row = $store.save($state.db, $saved, $patch, []).row
+  $state = $s.phase($reserved.state, merge($op, {state: "accepted"}), "accepted", false, true)
+  $state = $s.phase($state, $op, "started", false, true)
+  if $row.folder == "children" then return $state end
+  return connect($state, $row, "connect")
+end
+
+fn terminal_op($state, $row, $code)
+  $op = $state.ops[$row.op_id]
+  if $op == nil or not contains(["accepted", "running", "waiting"], $op.state) then return $state end
+  $op.bytes = $row.bytes
+  $op.total = $row.total
+  if $row.state == "paused" then $state = $s.phase($state, $op, "paused") end
+  $result = if $code == nil then {item_id: $row.item_id, state: $row.state, bytes: $row.bytes,
+    source_deleted: $row.source_deleted} else nil end
+  return $s.finish($state, $op, $result, $code)
+end
+
+fn retry_schedule($state, $row, $code)
+  if $row.budget <= 0 then return nil end
+  -- A recovered intent can outlive the in-memory transfer ticket.
+  $op = {op_id: $row.op_id, action: "transfer", site_id: $row.site_id, bytes: $row.bytes, error_code: $code}
+  if not $s.record($state, $op, "retry_wait") then return nil end
+  $delay = [1, 2, 4][3 - $row.budget] + (floor(monotonic() * 1000) % 100) / 1000
+  return {budget: $row.budget - 1, due: time() + $delay}
+end
+
+fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_timeout = false)
+  $row = $saved.row
+  $patch = merge($extra, {state: "failed", error_code: $code})
+  if $stopping then
+    $patch.state = $policy.stop_terminal($row, false)
+    if $row.intent == nil then $patch.error_code = nil end
+  elif $row.state == "cancelling" then
+    $patch.state = "cancelled"
+  elif $row.state == "pausing" then
+    $patch = merge($patch, {state: "paused", error_code: nil})
+  elif $code == "TRUST_CHANGED" then
+    $patch.state = "paused"
+    $site = $state.sites[$row.site_id]
+    if $site.pin != nil then
+      $state = $s.save_site($state, merge($site, {trust_changed: true}))
+      $state = $q.pin_changed($state, $site)
+    end
+  elif contains(["SECRET_UNAVAILABLE", "SECRET_LOCKED", "SECRET_MISSING", "TRUST_REQUIRED"], $code) then
+    $patch.state = "paused"
+  elif $checkpoint_timeout and $row.budget == 0 then
+    $patch.state = "paused"
+  elif $row.intent == nil and contains(["UNAVAILABLE", "TIMEOUT", "DISCONNECTED"], $code) then
+    $retry = retry_schedule($state, $row, $code)
+    if $retry != nil then
+      $patch = merge($patch, $retry)
+      $patch.state = "retry_wait"
+    end
+  end
+  if $patch.state == "cancelled" then $patch = $q.cancel_intent($row, $patch) end
+  if $patch.state == "failed" then $patch.agreed = nil end
+  $row = $store.save($state.db, $saved, $patch, []).row
+  $state = $q.release($state, $row)
+  return terminal_op($state, $row, if $row.state == "cancelled" then "CANCELLED" else $code end)
+end
+
+fn question($state, $saved, $body, $expected = nil)
+  $row = $saved.row
+  $code = if $body.kind == "overwrite" then "OVERWRITE_REQUIRED" else "TRUST_REQUIRED" end
+  $next = $policy.advance($row, "question", {})
+  $row = $store.save($state.db, $saved, {state: $next, question_code: $code, error_code: $code}, []).row
+  $op = $state.ops[$row.op_id]
+  $op.challenge_id = $body.challenge_id
+  $op.state = "waiting"
+  $state.questions[$op.challenge_id] = merge($body, {
+    item_id: $row.item_id, attempt: $row.attempt, op_id: $op.op_id, site_id: $row.site_id,
+    rev: $state.sites[$row.site_id].rev, until: monotonic() + 120, observation: $expected,
+    expires_utc: date_format(time() + 120, "%Y-%m-%dT%H:%M:%SZ", {utc: true}),
+    acceptable: $body.details.acceptable == true, consuming: false
+  })
+  return $s.phase($state, $op, "waiting")
+end
+
+fn overwrite($state, $saved, $seen)
+  $row = $saved.row
+  return question($state, $saved, {kind: "overwrite", challenge_id: uuid(), details: {
+    destination: $row.destination, size: $seen.size, mtime_utc: $seen.mtime_utc}}, $seen)
+end
+
+fn answer_trust($state, $p, $connection)
+  $question = $state.questions[$p.challenge_id]
+  if $connection == nil or $question.connection != $connection then raise("FORBIDDEN", "This question belongs to another dialog.") end
+  $saved = $store.get($state.db, $question.item_id)
+  $row = $saved.row
+  if $row.state != "waiting" or $row.op_id != $question.op_id or $row.attempt != $question.attempt then
+    raise("STALE", "The trust question was superseded.")
+  end
+  $site = $s.site_record($state, $question.site_id, $question.rev)
+  $accepted = $p.decision == "accept"
+  if $accepted and not $question.acceptable then raise("TRUST_INVALID", "This peer identity cannot be accepted.") end
+  $decision = if $accepted then "accepted" else "refused" end
+  $new = $s.reserve_op($state, "trust.answer", $row.site_id, nil, nil)
+  $state = $new.state
+  $op = $new.op
+  $logged = $s.checked_record($state, $op, $decision, $accepted)
+  if $accepted then
+    if $question.pin != nil then $state = $s.save_site($state, merge($site, {pin: $question.pin, trust_ref: uuid()})) end
+    $row = $store.save($state.db, $saved, {state: "running", question_code: nil, error_code: nil}, []).row
+    $transfer = $state.ops[$row.op_id]
+    $transfer.state = "running"
+    $state = $s.phase($state, $transfer, "started")
+    $state.questions[$p.challenge_id].consuming = true
+    $state = submit($state, $row, "answer", {op: "answer", challenge: $p.challenge_id, accept: true})
+    $state.questions = delete($state.questions, $p.challenge_id)
+  else
+    $state = $s.drop_question($state, $p.challenge_id)
+    $state = failed($state, $saved, "TRUST_REFUSED")
+  end
+  $state = $s.phase($state, $op, "accepted", false, $logged)
+  $op.state = "running"
+  $state = $s.phase($state, $op, "started")
+  return {state: $s.finish($state, $op, {challenge_id: $p.challenge_id, decision: $decision}), body: $s.ticket($op), op_id: $op.op_id}
+end
+
+fn copy_bytes($state, $saved, $fresh)
+  $row = $saved.row
+  $old = $row.partial
+  $upload = $row.source.scheme == "file"
+  $left = $row.leftovers
+  $part = {path: $fresh.temporary, binding: $fresh.source, offset: "0"}
+  $resume = nil
+  if not $upload and $old != nil and $old.inode != nil then
+    $offset = if ($fresh.caps.download_resume and $fresh.source.size != nil and $fresh.source.mtime_utc != nil
+      and deep_eq($old.binding, $fresh.source)) then $old.offset else "0" end
+    $resume = {offset: $offset, device: $old.device, inode: $old.inode}
+    $part = merge($old, {offset: $offset, binding: $fresh.source})
+  elif $old != nil then
+    if $fresh.unbound_partial.present == nil then
+      return failed($state, $saved, $fresh.unbound_partial.code ?? "IO")
+    end
+    if $fresh.unbound_partial.present then push($left, {path: $old.path}) end
+  end
+  if $resume == nil and any($left, fn($item) = deep_eq($item.path, $part.path)) then
+    return failed($state, $saved, "CONFLICT")
+  end
+  $row = $store.save($state.db, $saved, {partial: $part, leftovers: $left, total: $fresh.source.size,
+    expected_source: $fresh.source, caps: $fresh.caps, entry_type: "file", started_bytes: true,
+    created_temporary: false, resumed_after_begin: $row.resumed_after_begin or $resume != nil}, []).row
+  return submit($state, $row, "copy", {op: "copy", session: session_id($state, $row), item: $row.item_id,
+    paths: paths($row), temporary: $part.path, source: $fresh.source, resume: $resume})
+end
+
+fn probed($state, $saved, $body)
+  $row = $saved.row
+  if $body.source.present != true then return failed($state, $saved, $body.source.code ?? "IO") end
+  if not contains(["file", "directory"], $body.source.type) then return failed($state, $saved, "UNSUPPORTED") end
+  -- Checkpoints record an offset, never a size. Only a completed copy
+  -- records its verified size. Always recheck that evidence before reuse.
+  $verified = $row.partial != nil and $row.partial.size != nil
+  if $verified and not deep_eq($row.partial.binding, $body.source) then
+    return failed($state, $saved, "SOURCE_CHANGED")
+  end
+  if $body.target.present == nil then return failed($state, $saved, $body.target.code ?? "REMOTE_REFUSED") end
+  if $body.source.type == "directory" then
+    if $body.target.present and $body.target.type != "directory" then return failed($state, $saved, "EXISTS") end
+    $saved = $store.save($state.db, $saved, {entry_type: "directory", expected_source: $body.source}, [])
+    if $row.parent_id == nil and $row.folder == nil then
+      return submit($state, $saved.row, "scan", {op: "scan", session: session_id($state, $row), paths: paths($row)})
+    end
+    return submit($state, $saved.row, "mkdir", {op: "mkdir", session: session_id($state, $row), location: $row.destination})
+  end
+  if $body.target.present and $body.target.type != "file" then return failed($state, $saved, "EXISTS") end
+  if $body.target.present and not $policy.agreed_target($body.target, $row.agreed, false) then
+    return overwrite($state, $saved, $body.target)
+  end
+  if $verified then
+    $saved = $store.save($state.db, $saved, {expected_source: $body.source, caps: $body.caps,
+      entry_type: "file", created_temporary: false}, [])
+    return names($state, $saved.row, "reuse_verified")
+  end
+  return copy_bytes($state, $saved, $body)
+end
+
+fn scan_ready($state, $saved, $entries)
+  $row = $saved.row
+  $children = []
+  for $entry in $entries
+    $entry_paths = {source: merge($row.source, {path: $entry.from}), destination: merge($row.destination, {path: $entry.to})}
+    $child = $q.new_row($row, $entry_paths, $state.sites[$row.site_id])
+    $child.parent_id = $row.item_id
+    $child.relative_key = json_encode($entry.key)
+    $child.depth = len($entry.key)
+    $child.entry_type = if $entry.directory then "directory" else nil end
+    push($children, $child)
+  end
+  $saved = $store.save($state.db, $saved, {folder: "creating", started_bytes: true}, $children)
+  return submit($state, $saved.row, "mkdir", {op: "mkdir", session: session_id($state, $row), location: $row.destination})
+end
+
+fn folder_created($state, $saved)
+  $row = $saved.row
+  if $row.parent_id == nil then
+    $store.save($state.db, $saved, {folder: "children"}, [])
+    return $q.release($state, $row)
+  end
+  $row = $store.save($state.db, $saved, {state: "done", error_code: nil}, []).row
+  return terminal_op($q.release($state, $row), $row, nil)
+end
+
+fn names($state, $row, $stage)
+  return submit($state, $row, $stage, {op: "names", session: session_id($state, $row),
+    item: $row.item_id, destination: $row.destination, temporary: $row.partial.path})
+end
+
+fn verified_partial($row, $evidence)
+  $part = merge($row.partial, $evidence)
+  if $row.destination.scheme == "file" then $part.offset = $evidence.size end
+  return $part
+end
+
+fn start_publication($state, $saved, $evidence, $bytes, $created_temporary = false)
+  $row = $saved.row
+  $part = verified_partial($row, $evidence)
+  $intent = {temporary: $evidence, agreed: $row.agreed, replacement_deleted: false, passes: 0,
+    renames: 0, delete_sent: false, rename_sent: false}
+  $next = $policy.advance($row, "verified_data", {})
+  $row = $store.save($state.db, $saved, {state: $next, partial: $part, intent: $intent, bytes: $bytes,
+    created_temporary: $created_temporary, error_code: nil}, []).row
+  return names($state, $row, "publish_look")
+end
+
+fn guard_publication($state, $saved, $seen)
+  $row = $saved.row
+  if $seen.present == nil then
+    return settle_later($state, $saved, if transport_unreachable($seen) then "UNAVAILABLE" else "PUBLICATION_UNCERTAIN" end)
+  end
+  if $seen.present and not $policy.agreed_target($seen, $row.intent.agreed, $row.intent.replacement_deleted) then
+    if $row.settled or $row.intent.replacement_deleted then
+      return review($state, $saved, $row.intent.temporary, $seen)
+    end
+    if $seen.type != "file" then return publish_failure($state, $saved, "EXISTS", {}, $seen) end
+    return overwrite($state, $saved, $seen)
+  end
+  return send_rename($state, $saved, $seen)
+end
+
+fn send_rename($state, $saved, $seen)
+  $row = $saved.row
+  $caps = if $row.destination.scheme == "file" then {atomic_rename: true, no_clobber_rename: true} else $row.caps end
+  $mode = $policy.rename_mode($caps, $seen.present)
+  $intent = $row.intent
+  $intent.rename_sent = true
+  if $row.settled then $intent.renames = $intent.renames + 1 end
+  $row = $store.save($state.db, $saved, {intent: $intent}, []).row
+  $source = if $row.settled then nil else {location: $row.source, expected: $row.expected_source} end
+  return submit($state, $row, "rename", {op: "rename", session: session_id($state, $row), item: $row.item_id,
+    destination: $row.destination, temporary: $row.partial.path, mode: $mode, source: $source,
+    expected_target: $seen, expected_temporary: $intent.temporary})
+end
+
+fn finish_work($state, $row, $code = nil)
+  $work = $state.queue_work[$row.item_id]
+  if $work == nil then return $state end
+  $state.queue_work = delete($state.queue_work, $row.item_id)
+  return $s.finish($state, $state.ops[$work.op_id], if $code == nil then $q.result($row) else nil end, $code)
+end
+
+fn review($state, $saved, $temp, $target)
+  $patch = $q.review_patch($saved.row, $temp, $target)
+  $row = $store.save($state.db, $saved, $patch, []).row
+  $state = terminal_op($q.release($state, $row), $row, "PUBLICATION_UNCERTAIN")
+  return finish_work($state, $row, "PUBLICATION_UNCERTAIN")
+end
+
+fn publish_failure($state, $saved, $code, $temp = {}, $target = {})
+  if $saved.row.intent.replacement_deleted then return review($state, $saved, $temp, $target) end
+  $row = $store.save($state.db, $saved, {state: "failed", intent: nil, agreed: nil,
+    error_code: $code, partial: if $temp.present == false then nil else $saved.row.partial end}, []).row
+  $state = terminal_op($q.release($state, $row), $row, $code)
+  return finish_work($state, $row, $code)
+end
+
+fn settle_later($state, $saved, $code, $allow_retry = true)
+  $row = $saved.row
+  if $row.state != "needs_review" then
+    $patch = {error_code: $code, settled: true, due: nil}
+    if $allow_retry and $code == "UNAVAILABLE" then
+      $patch = merge($patch, retry_schedule($state, $row, $code) ?? {})
+    end
+    $row = $store.save($state.db, $saved, $patch, []).row
+    $state.queue_deferred[$row.item_id] = {site_id: $row.site_id, woken: false}
+  end
+  $state = $q.release($state, $row)
+  return finish_work($state, $row, $code)
+end
+
+fn source_check($state, $row)
+  return submit($state, $row, "source_check", {op: "inspect", session: session_id($state, $row),
+    item: $row.item_id, location: $row.source})
+end
+
+fn recheck_publication($state, $saved)
+  $row = $saved.row
+  if not $row.settled then $row = $store.save($state.db, $saved, {settled: true}, []).row end
+  $state = $q.release($state, $row)
+  if $row.destination.scheme == "file" then return names($state, $row, "settle") end
+  return connect($state, $row, "settle_connect")
+end
+
+fn transport_unreachable($seen)
+  return contains(["UNAVAILABLE", "TIMEOUT", "DISCONNECTED"], $seen.code)
+end
+
+fn after_discard($state, $saved, $body, $code, $stop)
+  $row = $saved.row
+  if ($row.intent ?? {}).replacement_deleted then return review($state, $saved, {}, {}) end
+  if $stop then return $q.release($state, $row) end
+  $left = $row.leftovers
+  if $code != "NOT_FOUND" and not contains(["Deleted", "NotFound"], $body.outcome) then
+    push($left, {path: $row.partial.path})
+  end
+  $next = if $row.intent != nil then "queued" else "running" end
+  $row = $store.save($state.db, $saved, {state: $next, partial: nil, intent: nil,
+    agreed: nil, error_code: nil, bytes: "0", settled: false, leftovers: $left}, []).row
+  if $next == "queued" then
+    $state = terminal_op($q.release($state, $row), $row, "INTEGRITY")
+    return finish_work($state, $row)
+  end
+  return probe($state, $row)
+end
+
+fn settlement($state, $saved, $body)
+  $row = $saved.row
+  $intent = $row.intent
+  $temp = $body.temporary
+  $target = $body.target
+  if $row.destination.scheme == "file" then
+    $result = $policy.settle_local($intent, $temp, $target)
+  else
+    $result = $policy.settle_remote($intent, $temp, $target, {reachable: not (transport_unreachable($temp) or transport_unreachable($target)),
+      passes: $intent.passes, renames: $intent.renames,
+      recheck_grant: ($state.queue_work[$row.item_id] ?? {}).action == "recheck" and not $row.recheck_spent})
+  end
+  $result = $policy.interrupted_publication($row.interrupted_state ?? $row.state, $result, $intent.replacement_deleted)
+  if $result.pass then
+    $intent.passes = $intent.passes + 1
+    $saved = $store.save($state.db, $saved, {intent: $intent}, [])
+  end
+  if $result.next == "needs_review" then return review($state, $saved, $temp, $target) end
+  if $result.next == "publishing" then return settle_later($state, $saved, $result.code) end
+  if $result.next == "failed" then return publish_failure($state, $saved, $result.code, $temp, $target) end
+  if $result.next == "done" then return published($state, $saved, false) end
+  if $result.next == "sync_and_finish" then return sync_directory($state, $row, "settled_sync") end
+  if $result.next == "paused" or $result.next == "cancelled" then
+    $patch = {state: $result.next, error_code: nil}
+    if $result.next == "cancelled" then $patch = $q.cancel_intent($row, $patch) end
+    $row = $store.save($state.db, $saved, $patch, []).row
+    return terminal_op($q.release($state, $row), $row, "CANCELLED")
+  end
+  if $result.next == "discard_temporary" then
+    return submit($state, $row, "discard_temporary", {op: "delete", session: session_id($state, $row),
+      item: $row.item_id, location: merge($row.destination, {path: $row.partial.path}),
+      expected: nil, sibling: nil, source: false, directory: false})
+  end
+  if $row.state == "needs_review" then
+    $saved = $store.save($state.db, $saved, {state: "publishing", review: nil, recheck_spent: true}, [])
+  end
+  return send_rename($state, $saved, $target)
+end
+
+fn closed_copy($state, $saved, $source_deleted = false)
+  $row = $store.save($state.db, $saved, {state: "done", partial: nil, intent: nil, agreed: nil, review: nil,
+    source_deleted: $source_deleted, error_code: nil}, []).row
+  $state = terminal_op($q.release($state, $row), $row, nil)
+  return finish_work($state, $row)
+end
+
+fn published($state, $saved, $stopping)
+  $row = $saved.row
+  $op = $state.ops[$row.op_id]
+  $eligible = {kind: $row.kind, publication_verified: true, created_temporary: $row.created_temporary,
+    settled: $row.settled, resumed_after_begin: $row.resumed_after_begin, stopping: $stopping, cancelled: false, history_ok: true}
+  if not $policy.move_can_delete($eligible) then return closed_copy($state, $saved) end
+  if $row.expected_source.size == nil or $row.expected_source.mtime_utc == nil then return closed_copy($state, $saved) end
+  if $op == nil or not $s.record($state, $op, "delete_source") then return closed_copy($state, $saved) end
+  $intent = merge($row.intent, {delete_sent: true, passes: 0})
+  $row = $store.save($state.db, $saved, {state: "deleting_source", intent: $intent, source_deleted: nil}, []).row
+  return submit($state, $row, "delete_source", {op: "delete", session: session_id($state, $row),
+    item: $row.item_id, location: $row.source, expected: $row.expected_source, sibling: nil, source: true, directory: false})
+end
+
+fn sync_directory($state, $row, $stage)
+  return submit($state, $row, $stage, {op: "sync", item: $row.item_id, location: $row.destination})
+end
+
+fn confirm_publication($state, $saved, $body, $stopping)
+  $row = $saved.row
+  $temp = $body.temporary
+  $target = $body.target
+  $expected = $row.intent.temporary
+  $same = if $row.destination.scheme == "file" then $policy.local_publication($target, $expected)
+    else $policy.matches_published($target, $expected) end
+  if $temp.present == false and $same then
+    if $row.destination.scheme == "file" then
+      if $stopping then return settle_later($state, $saved, "PUBLICATION_UNCERTAIN") end
+      return sync_directory($state, $row, "confirm_sync")
+    end
+    return published($state, $saved, $stopping)
+  end
+  if $stopping then return settle_later($state, $saved, "PUBLICATION_UNCERTAIN") end
+  return recheck_publication($state, $saved)
+end
+
+fn after_rename($state, $saved, $body)
+  $row = $saved.row
+  if $body.guard == "target" then
+    return guard_publication($state, $saved, $body.target)
+  end
+  if $body.guard == "temporary" then return recheck_publication($state, $saved) end
+  if $body.outcome == "Renamed" then return names($state, $row, "confirm") end
+  if contains(["Unknown", "NotFound"], $body.outcome) then return recheck_publication($state, $saved) end
+  if $body.outcome == "PermissionDenied" then return publish_failure($state, $saved, "PERMISSION") end
+  if $body.outcome == "Unsupported" then return publish_failure($state, $saved, "UNSUPPORTED") end
+  $intent = merge($row.intent, {rename_reply: $body.outcome})
+  $row = $store.save($state.db, $saved, {intent: $intent}, []).row
+  return names($state, $row, "rename_refused")
+end
+
+fn after_refusal($state, $saved, $body)
+  $row = $saved.row
+  $temp = $body.temporary
+  $target = $body.target
+  $decision = $policy.rename_reply($row.intent.rename_reply, $row.intent, $temp, $target)
+  if $decision.next == "failed" or $decision.next == "needs_review" then
+    return publish_failure($state, $saved, $decision.code, $temp, $target)
+  end
+  if $decision.next == "ask_overwrite" then
+    if $row.settled then return review($state, $saved, $temp, $target) end
+    return overwrite($state, $saved, $target)
+  end
+  if $decision.next == "check_publication" then return recheck_publication($state, $saved) end
+  $intent = merge($row.intent, {replacement_deleted: true})
+  $row = $store.save($state.db, $saved, {intent: $intent}, []).row
+  return submit($state, $row, "replace_delete", {op: "delete", session: session_id($state, $row),
+    item: $row.item_id, location: $row.destination, expected: $target, source: false, directory: false,
+    sibling: {path: $row.partial.path, expected: $intent.temporary}})
+end
+
+fn after_replace_delete($state, $saved, $body)
+  if $body.guard != nil then
+    -- The recorded replacement must not reuse approval for a changed target.
+    return recheck_publication($state, $saved)
+  end
+  if contains(["Deleted", "NotFound"], $body.outcome) then
+    return send_rename($state, $saved, {present: false})
+  end
+  if $body.outcome == "Unknown" then return recheck_publication($state, $saved) end
+  return names($state, $saved.row, "replacement_review")
+end
+
+fn check_source_later($state, $saved)
+  $row = $saved.row
+  if $row.intent.folder_delete then
+    if not $row.intent.delete_sent then return closed_copy($state, $saved) end
+    $state = $q.release($state, $row)
+    if $row.source.scheme == "file" then return check_folder($state, $row) end
+    return connect($state, $row, "folder_check_connect")
+  end
+  $state = $q.release($state, $row)
+  if $row.source.scheme == "file" then return source_check($state, $row) end
+  return connect($state, $row, "source_connect")
+end
+
+fn source_checked($state, $saved, $body)
+  $row = $saved.row
+  $passes = $row.intent.passes ?? 0
+  $result = $policy.settle_source($body, not transport_unreachable($body), $passes)
+  if $result.next == "done" then return closed_copy($state, $saved, $result.source_deleted) end
+  if $result.pass then
+    $saved = $store.save($state.db, $saved, {intent: merge($row.intent, {passes: $passes + 1})}, [])
+  end
+  return settle_later($state, $saved, $result.code)
+end
+
+fn reconcile_terminal($state, $saved, $job, $body, $code, $stopping)
+  $row = $saved.row
+  $stage = $job.stage
+  if $row.intent.folder_delete then return folder_delete_terminal($state, $saved, $stage, $body, $code, $stopping) end
+  if $stage == "confirm" and $code == nil then return confirm_publication($state, $saved, $body, $stopping) end
+  if $stage == "confirm_sync" and $code == nil then return published($state, $saved, $stopping) end
+  if $stage == "settled_sync" and $code == nil then return closed_copy($state, $saved) end
+  if $stage == "source_check" and $code == nil then return source_checked($state, $saved, $body) end
+  -- A definite second refusal survives stop. No further request is needed
+  -- to decide it, and a lost connection cannot turn it into another rename.
+  if ($stage == "rename" and $row.intent.replacement_deleted
+    and contains(["Refused", "TargetExists", "PermissionDenied", "Unsupported"], $body.outcome)) then
+    return review($state, $saved, {}, {})
+  end
+  if $stopping then return $q.release($state, $row) end
+  if $stage == "rename" and $code == "SOURCE_CHANGED" then return publish_failure($state, $saved, $code) end
+  if $code != nil then
+    if $stage == "delete_source" then return check_source_later($state, $saved) end
+    if $stage == "rename" or $stage == "replace_delete" then return recheck_publication($state, $saved) end
+    if contains(["UNAVAILABLE", "DISCONNECTED", "TIMEOUT"], $code) then $code = "UNAVAILABLE" end
+    return settle_later($state, $saved, $code)
+  end
+  if contains(["settle_connect", "source_connect"], $stage) and $body.kind == "trust" then
+    remote_drop_challenge($body.challenge_id)
+    return settle_later($state, $saved, "UNAVAILABLE", false)
+  end
+  if $stage == "settle_connect" then return names($state, $row, "settle") end
+  if $stage == "source_connect" then return source_check($state, $row) end
+  if $stage == "publish_look" then return guard_publication($state, $saved, $body.target) end
+  if $stage == "rename" then return after_rename($state, $saved, $body) end
+  if $stage == "rename_refused" then return after_refusal($state, $saved, $body) end
+  if $stage == "replace_delete" then return after_replace_delete($state, $saved, $body) end
+  if $stage == "replacement_review" then return review($state, $saved, $body.temporary, $body.target) end
+  if $stage == "settle" then return settlement($state, $saved, $body) end
+  if $stage == "delete_source" then
+    if $body.guard != nil then return closed_copy($state, $saved) end
+    if $body.outcome == "Unknown" then return check_source_later($state, $saved) end
+    return source_check($state, $row)
+  end
+  return $state
+end
+
+fn checkpoint($state, $worker, $data)
+  $job = $state.queue_jobs[$worker]
+  if $job == nil or $job.stage != "copy" then return $state end
+  $saved = $store.get($state.db, $job.item_id)
+  $row = $saved.row
+  if $row.attempt != $job.attempt or $row.partial == nil then return $state end
+  if $data.token == nil then
+    if $row.state == "running" and $data.bytes != nil and $state.publish then
+      $state.seq = $state.seq + 1
+      try
+        publish("remote.op", json_encode({v: 1, run: $state.run, seq: to_string($state.seq), op_id: $row.op_id,
+          item_id: $row.item_id, site_id: $row.site_id, attempt: $row.attempt, pane_generation: nil,
+          kind: "progress", bytes: $data.bytes, total: $row.total, rate_bps: nil, eta_s: nil, error_code: nil}), {retain: false})
+      catch $message
+        -- Latest-wins progress can be lost.
+      end
+    end
+    return $state
+  end
+  $part = merge($row.partial, {offset: $data.offset, device: $data.device, inode: $data.inode})
+  try
+    $store.save($state.db, $saved, {partial: $part, bytes: $data.offset}, [])
+  catch $message
+    -- A checkpoint without a durable save must not be acknowledged.
+    return $state
+  end
+  remote_queue_checkpoint($worker, $data.token)
+  return $state
+end
+
+fn bind_endpoint($state, $saved, $binding)
+  $row = $saved.row
+  if $binding == nil or ($row.bound_endpoint != nil and not deep_eq($row.bound_endpoint, $binding)) then
+    return nil
+  end
+  if $row.bound_endpoint == nil then return $store.save($state.db, $saved, {bound_endpoint: $binding}, []) end
+  return $saved
+end
+
+fn terminal($state, $worker, $data)
+  $job = $state.queue_jobs[$worker]
+  if $job == nil then return $state end
+  $state.queue_jobs = delete($state.queue_jobs, $worker)
+  $active = $state.queue_active[$job.item_id]
+  if $active.worker != $worker or $active.attempt != $job.attempt then return $state end
+  $state.queue_active = delete($state.queue_active, $job.item_id)
+  try
+    $saved = $store.get($state.db, $job.item_id)
+    if $saved.row.attempt != $job.attempt then return $state end
+    return terminal_row($state, $saved, $job, $data)
+  catch $message, $error
+    if ($data.result ?? {}).challenge_id != nil then remote_drop_challenge($data.result.challenge_id) end
+    return recover_row_error($state, $job.item_id, $error.code)
+  end
+end
+
+fn recover_row_error($state, $id, $code)
+  $code = if $code == "CONFLICT" then "CONFLICT" else "IO" end
+  $state = $q.release($state, {item_id: $id})
+  $state.queue_recovery[$id] = $code
+  for $question in values($state.questions)
+    if $question.item_id == $id then $state = $s.drop_question($state, $question.challenge_id) end
+  end
+  try
+    $saved = $store.get($state.db, $id)
+    $row = $saved.row
+    if $row.intent != nil then
+      $next = if $row.state == "waiting" then "publishing" else $row.state end
+      $store.save($state.db, $saved, {state: $next, settled: true, error_code: $code}, [])
+      $state = finish_work($state, $row, $code)
+    elif $state.queue_work[$id] != nil then
+      $state = finish_work($state, $row, $code)
+    elif $policy.live($row.state) then
+      $state = failed($state, $saved, $code)
+    else
+      $state = terminal_op($state, $row, $code)
+    end
+    $state.queue_recovery = delete($state.queue_recovery, $id)
+  catch $message, $error
+    if $error.code == "NOT_FOUND" then $state.queue_recovery = delete($state.queue_recovery, $id) end
+  end
+  return $state
+end
+
+fn terminal_row($state, $saved, $job, $data)
+  $row = $saved.row
+  $body = $data.result ?? {}
+  $code = $data.code
+  if $job.stage == "copy" then $code = $code ?? $body.code end
+  if $code == "WORKER_ABANDONED" then $code = "WORKER_DIED" end
+  if $body.session_id != nil and $code == nil then
+    $bound = bind_endpoint($state, $saved, $body.bound_endpoint)
+    if $bound == nil then
+      if $row.intent != nil then return settle_later($state, $saved, "STALE") end
+      if $state.queue_work[$row.item_id] != nil then return finish_work($q.release($state, $row), $row, "STALE") end
+      $row = $store.save($state.db, $saved, {state: "paused", error_code: "STALE"}, []).row
+      return terminal_op($q.release($state, $row), $row, "STALE")
+    end
+    $saved = $bound
+    $row = $saved.row
+    if not ($state.queue_connections[$row.item_id] ?? {}).from_wake then
+      $state = wake($state, $row.site_id)
+    end
+  end
+  $extra = {}
+  if $job.stage == "copy" and $body.offset != nil then
+    $part = merge($row.partial, {offset: $body.offset})
+    if $body.inode != nil then $part = merge($part, {inode: $body.inode, device: $body.device}) end
+    $extra = {partial: $part, bytes: $body.offset}
+  elif $job.stage == "copy" and $body.verified != nil then
+    -- A pause or stop can win after verification, before start_publication.
+    $extra = {partial: verified_partial($row, $body.verified), bytes: $body.bytes}
+  end
+  if $row.intent != nil and contains(["publishing", "deleting_source", "needs_review"], $row.state) and $job.stage != "copy" then
+    if $job.stage == "discard_temporary" then
+      return after_discard($state, $saved, $body, $code, $data.stop)
+    end
+    return reconcile_terminal($state, $saved, $job, $body, $code, $data.stop == true)
+  end
+  if starts_with($job.stage, "maintenance_") then
+    return maintenance_terminal($state, $saved, $job, $body, $code, $data.stop)
+  end
+  if $data.stop or contains(["cancelling", "pausing"], $row.state) then
+    if $body.challenge_id != nil then remote_drop_challenge($body.challenge_id) end
+    return failed($state, $saved, "CANCELLED", $data.stop == true, $extra)
+  end
+  if $body.restart == true then
+    $saved = $store.save($state.db, $saved, merge($extra, {restart: true}), [])
+    $state = $q.release($state, $row)
+    return connect($state, $saved.row, "connect")
+  end
+  if $code != nil then
+    return failed($state, $saved, $code, false, $extra, $body.checkpoint_timeout == true)
+  end
+  if $job.stage == "connect" or $job.stage == "answer" then
+    if $body.kind == "trust" then return question($state, $saved, $body) end
+    return probe($state, $row)
+  end
+  if $job.stage == "probe" then return probed($state, $saved, $body) end
+  if $job.stage == "reuse_verified" then
+    $local = $row.destination.scheme == "file"
+    $same = if $local then $policy.same_local_partial($body.temporary, $row.partial)
+      else $policy.matches_evidence($body.temporary, $row.partial) end
+    if $same then
+      return start_publication($state, $saved, $body.temporary, $row.partial.size)
+    end
+    if $local then
+      -- No verified prefix survives an evidence mismatch. Even a resized
+      -- part can still match the overlap at the old checkpoint.
+      return failed($state, $saved, "INTEGRITY", false, {partial: merge($row.partial, {offset: "0"})})
+    end
+    -- A mismatched upload is no longer verified. Probe its old name
+    -- for leftovers before uploading under a fresh name.
+    $saved = $store.save($state.db, $saved, {partial: {path: $row.partial.path}}, [])
+    return probe($state, $saved.row)
+  end
+  if $job.stage == "copy" then
+    return start_publication($state, $saved, $body.verified, $body.bytes, $body.created_temporary == true)
+  end
+  if $job.stage == "scan" then return scan_ready($state, $saved, $body.entries) end
+  if $job.stage == "mkdir" then return folder_created($state, $saved) end
+  return $state
+end
+
+fn expire_questions($state)
+  for $id in keys($state.questions)
+    $question = $state.questions[$id]
+    if $question.item_id != nil and not $question.consuming and $question.until <= monotonic() then
+      try
+        $saved = $store.get($state.db, $question.item_id)
+        $row = $saved.row
+        $store.save($state.db, $saved, {state: "paused", error_code: $row.question_code, agreed: nil}, [])
+        $op = $state.ops[$row.op_id]
+        $s.record($state, $op, "expired")
+        $state = $s.drop_question($state, $id)
+        $state = terminal_op($q.release($state, $row), merge($row, {state: "paused"}), $row.question_code)
+      catch $message, $error
+        $state = recover_row_error($state, $question.item_id, $error.code)
+      end
+    end
+  end
+  return $state
+end
+
+fn site_slots($state, $site_id)
+  return len(filter(values($state.queue_connections), fn($conn) = $conn.site_id == $site_id))
+end
+
+fn recover_startup($state)
+  for $saved in $store.rows($state.db)
+    $row = $saved.row
+    $decision = $policy.startup($row)
+    if $decision.next == "paused" and $row.state != "paused" then
+      $store.save($state.db, $saved, {state: "paused", error_code: $decision.code, agreed: nil}, [])
+    elif $decision.next == "check_publication" and $row.state != "publishing" then
+      $store.save($state.db, $saved, {state: "publishing", interrupted_state: $row.state, settled: true}, [])
+    elif $decision.next == "check_source" and $row.intent.folder_delete then
+      $store.save($state.db, $saved, {settled: true}, [])
+    end
+  end
+  $state.queue_initialised = true
+  return $state
+end
+
+fn wake($state, $site_id)
+  for $id in keys($state.queue_deferred)
+    if $state.queue_deferred[$id].site_id == $site_id then $state.queue_deferred[$id].woken = true end
+  end
+  return $state
+end
+
+fn maintenance_start($state, $saved)
+  $row = $saved.row
+  $work = $state.queue_work[$row.item_id]
+  if $work.action == "recheck" then
+    $saved = $store.save($state.db, $saved, {recheck_spent: false}, [])
+    return recheck_publication($state, $saved)
+  end
+  if $row.destination.scheme == "file" then return maintenance_delete($state, $row) end
+  return connect($state, $row, "maintenance_connect")
+end
+
+fn maintenance_delete($state, $row)
+  $part = $row.partial
+  $path = if $part != nil then $part.path else ($row.leftovers[0] ?? {}).path end
+  if $path == nil then return finish_work($q.release($state, $row), $row) end
+  $expected = if $row.destination.scheme == "file" and $part != nil and $part.inode != nil then
+    {inode: $part.inode, device: $part.device, type: "file"} else nil end
+  return submit($state, $row, "maintenance_delete", {op: "delete", session: session_id($state, $row),
+    item: $row.item_id, location: merge($row.destination, {path: $path}),
+    expected: $expected, sibling: nil, source: false, directory: false})
+end
+
+fn maintenance_terminal($state, $saved, $job, $body, $code, $stop)
+  $row = $saved.row
+  if $stop then return $q.release($state, $row) end
+  if $job.stage == "maintenance_connect" then
+    if $body.kind == "trust" then
+      remote_drop_challenge($body.challenge_id)
+      $code = "TRUST_REQUIRED"
+    end
+    if $code != nil then return finish_work($q.release($state, $row), $row, $code) end
+    return maintenance_delete($state, $row)
+  end
+  if $code != "NOT_FOUND" and not contains(["Deleted", "NotFound"], $body.outcome) then
+    return finish_work($q.release($state, $row), $row, $code ?? "REMOTE_REFUSED")
+  end
+  $patch = if $row.partial != nil then {partial: nil, bytes: "0"} else {leftovers: slice($row.leftovers, 1)} end
+  $row = $store.save($state.db, $saved, $patch, []).row
+  return maintenance_delete($state, $row)
+end
+
+fn folder_status($state, $saved, $rows)
+  $row = $saved.row
+  $children = filter($rows, fn($item) = $item.row.parent_id == $row.item_id)
+  if any($children, fn($item) = $policy.live($item.row.state)) then return $state end
+  if any($children, fn($item) = $item.row.state != "done") then return failed($state, $saved, "IO") end
+  if $row.kind == "move" and all($children, fn($item) = $item.row.entry_type == "directory" or $item.row.source_deleted == true) then
+    return folder_move($state, $saved, $children)
+  end
+  return closed_copy($state, $saved)
+end
+
+fn folder_move($state, $saved, $children)
+  $row = $saved.row
+  if $row.resumed_after_begin or $row.settled then return closed_copy($state, $saved) end
+  $op = $state.ops[$row.op_id]
+  if not $s.record($state, $op, "delete_source") then return closed_copy($state, $saved) end
+  $folders = reverse(sort_by(filter($children, fn($child) = $child.row.entry_type == "directory"),
+    fn($child) = $child.row.depth))
+  $queue = map($folders, fn($child) = $child.row.item_id)
+  push($queue, $row.item_id)
+  $intent = {folder_delete: true, remaining: $queue, delete_sent: false, passes: 0}
+  $row = $store.save($state.db, $saved, {state: "deleting_source", intent: $intent}, []).row
+  if $row.source.scheme == "file" then return delete_folder($state, $row) end
+  return connect($state, $row, "folder_connect")
+end
+
+fn delete_folder($state, $row)
+  $id = $row.intent.remaining[0]
+  $folder = $store.get($state.db, $id).row
+  $row = $store.save($state.db, $store.get($state.db, $row.item_id),
+    {intent: merge($row.intent, {delete_sent: true}), source_deleted: nil}, []).row
+  return submit($state, $row, "folder_delete", {op: "delete", session: session_id($state, $row), item: $row.item_id,
+    location: $folder.source, expected: nil, sibling: nil, source: true, directory: true})
+end
+
+fn check_folder($state, $row)
+  $folder = $store.get($state.db, $row.intent.remaining[0]).row
+  return submit($state, $row, "folder_check", {op: "inspect", session: session_id($state, $row),
+    item: $row.item_id, location: $folder.source})
+end
+
+fn folder_delete_terminal($state, $saved, $stage, $body, $code, $stop)
+  $row = $saved.row
+  if $stop then return $q.release($state, $row) end
+  if $body.kind == "trust" then remote_drop_challenge($body.challenge_id) end
+  if $stage == "folder_delete" and ($code != nil or $body.outcome == "Unknown") then
+    return check_source_later($state, $saved)
+  end
+  if $code != nil or $body.kind == "trust" then
+    if $row.intent.delete_sent then return settle_later($state, $saved, "UNAVAILABLE", transport_unreachable({code: $code})) end
+    return closed_copy($state, $saved)
+  end
+  if $stage == "folder_connect" then return delete_folder($state, $row) end
+  if $stage == "folder_check_connect" then return check_folder($state, $row) end
+  if $stage == "folder_check" then
+    if $body.present != false then return source_checked($state, $saved, $body) end
+  elif not contains(["Deleted", "NotFound"], $body.outcome) then
+    return closed_copy($state, $saved)
+  end
+  $child_id = $row.intent.remaining[0]
+  if $child_id == $row.item_id then return closed_copy($state, $saved, true) end
+  $child = $store.get($state.db, $child_id)
+  $store.save($state.db, $child, {source_deleted: true}, [])
+  if $row.settled then return closed_copy($state, $saved) end
+  $intent = merge($row.intent, {remaining: slice($row.intent.remaining, 1), delete_sent: false, passes: 0})
+  $row = $store.save($state.db, $saved, {intent: $intent}, []).row
+  return delete_folder($state, $row)
+end
+
+fn tick($state)
+  if not $state.queue_enabled then return $state end
+  if not $state.queue_initialised then $state = recover_startup($state) end
+  $state = expire_questions($state)
+  $rows = $store.rows($state.db)
+  for $saved in $rows
+    $row = $saved.row
+    if $state.queue_active[$row.item_id] != nil then continue end
+    try
+      if $state.queue_recovery[$row.item_id] != nil then
+        $state = recover_row_error($state, $row.item_id, $state.queue_recovery[$row.item_id])
+      else
+        $state = tick_row($state, $saved, $rows)
+      end
+    catch $message, $error
+      $state = recover_row_error($state, $row.item_id, $error.code)
+    end
+  end
+  return $state
+end
+
+fn tick_settlement($state, $saved)
+  $row = $saved.row
+  $wait = $state.queue_deferred[$row.item_id]
+  if $wait != nil and not $wait.woken and ($row.due == nil or $row.due > time()) then return $state end
+  $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
+  if $row.state == "deleting_source" then
+    $state = check_source_later($state, $saved)
+  else
+    $state = recheck_publication($state, $saved)
+  end
+  -- A connect can succeed while every stat fails. Do not let two
+  -- settlements wake each other indefinitely after one successful login.
+  if $wait != nil and $wait.woken and $state.queue_connections[$row.item_id] != nil then
+    $state.queue_connections[$row.item_id].from_wake = true
+  end
+  return $state
+end
+
+fn tick_row($state, $saved, $rows)
+  $row = $saved.row
+  if $state.queue_work[$row.item_id] != nil and site_slots($state, $row.site_id) < 2 then
+    $state = maintenance_start($state, $saved)
+  elif ($row.state == "publishing" and $row.agreed != nil and not deep_eq($row.intent.agreed, $row.last_publication_agreement)
+    and session_id($state, $row) != nil and not $row.settled) then
+    $row = $store.save($state.db, $saved, {last_publication_agreement: $row.intent.agreed}, []).row
+    $state = names($state, $row, "publish_look")
+  elif contains(["publishing", "deleting_source"], $row.state) and site_slots($state, $row.site_id) < 2 then
+    $state = tick_settlement($state, $saved)
+  elif $row.state == "running" and $row.folder == "children" and site_slots($state, $row.site_id) < 2 then
+    $state = folder_status($state, $saved, $rows)
+  elif $row.folder != nil and contains(["pausing", "cancelling"], $row.state) then
+    $children = $store.children($state.db, $row.item_id)
+    if not any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil) then
+      $state = failed($state, $saved, "CANCELLED")
+    end
+  elif $row.state == "running" and $row.agreed != nil and $row.intent == nil and $row.folder == nil then
+    $state = probe($state, $row)
+  elif (($row.state == "queued" or ($row.state == "retry_wait" and $row.due <= time()))
+    and $state.queue_work[$row.item_id] == nil
+    and site_slots($state, $row.site_id) < 2) then
+    if $row.parent_id == nil or child_ready($state, $rows, $row) then $state = claim($state, $saved) end
+  end
+  return $state
+end
+
+fn child_ready($state, $rows, $row)
+  $parent = $store.get($state.db, $row.parent_id).row
+  if $parent.folder != "children" or $parent.state != "running" then return false end
+  return not any($rows, fn($other) = $other.row.parent_id == $row.parent_id and
+    ($state.queue_active[$other.row.item_id] != nil or $state.queue_connections[$other.row.item_id] != nil))
+end

@@ -31,6 +31,10 @@ use serde_json::{Value as Json, json};
 
 use crate::bus::{json_to_value, value_to_json};
 
+#[cfg(unix)]
+#[path = "remote_transfer.rs"]
+mod transfer;
+
 const PAGE_BYTES: usize = 256 * 1024;
 const PAGE_OVERHEAD: usize = 512;
 const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
@@ -64,6 +68,11 @@ impl CredentialSource for FixtureCredentials {
         if self.forgotten.lock().unwrap().contains(&handle.0) {
             return Err(ProviderError::SecretUnavailable);
         }
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some() {
+            step.check()?;
+            return Ok(remote::Secret::new(bus_test::proftpd::PASSWORD.to_vec()));
+        }
         remote::fake::FakeCredentialSource::default().password(handle, step)
     }
 }
@@ -95,7 +104,19 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     let (registry, credentials) = {
         use remote::fake::{FakePeer, FakeProvider, FakeSsh};
         let mut registry = registry;
-        let provider = FakeProvider::new("r1");
+        let mut provider = FakeProvider::new("r1");
+        if let Some(root) = std::env::var_os("REMOTED_PROOF_FAKE_ROOT") {
+            provider
+                .attach_state(std::path::Path::new(&root))
+                .expect("fixture state");
+        }
+        if std::env::var_os("REMOTED_PROOF_PLAIN").is_some() {
+            provider.plain_rename_only = true;
+            provider.refuse_plain_replacement = true;
+        }
+        if std::env::var_os("REMOTED_PROOF_LOSE_RENAME").is_some() {
+            provider.mutation_reply = remote::fake::FakeReply::Lost;
+        }
         if std::env::var_os("REMOTED_PROOF_NEW_PEER").is_some() {
             let mut check = FakeProvider::certificate();
             check.identity.fingerprint_sha256 = [3; 32];
@@ -114,6 +135,23 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         });
         ssh.set_peer(FakePeer::Sftp(peer));
         registry.register(Box::new(ssh)).expect("fixture scheme");
+        if std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some() {
+            registry
+                .register(Box::new(remote::ftps::FtpsProvider::default()))
+                .expect("fixture FTPS scheme");
+        }
+        if let Some(config) = std::env::var_os("REMOTED_PROOF_REAL_SFTP") {
+            let provider = remote::sftp::SftpProvider::new(
+                "/usr/bin/ssh".into(),
+                std::env::current_exe().unwrap(),
+                Some(config.into()),
+                None,
+            )
+            .expect("fixture SFTP provider");
+            registry
+                .register(Box::new(provider))
+                .expect("fixture SFTP scheme");
+        }
         (registry, FixtureCredentials::default())
     };
     #[cfg(not(test))]
@@ -189,6 +227,8 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         }),
     );
     register_history(evaluator);
+    #[cfg(unix)]
+    transfer::install(evaluator, registrar.clone(), Arc::clone(&native));
     evaluator.register(
         "remote_private_storage",
         sync_ext(|args| {
@@ -783,6 +823,13 @@ impl Native {
 
     fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
         let caps = session.capabilities();
+        let binding = (session.identity().role == SessionRole::Transfer).then(|| {
+            let identity = session.identity();
+            json!({
+                "scheme": identity.scheme, "host": identity.endpoint.host,
+                "port": identity.endpoint.port, "user": identity.endpoint.user
+            })
+        });
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.contains_key(&id) {
             return Err(ErrorCode::Busy);
@@ -801,7 +848,11 @@ impl Native {
                 _permit: permit,
             }),
         );
-        Ok(json!({"session_id": id, "effective_caps": caps}))
+        let mut result = json!({"session_id": id, "effective_caps": caps});
+        if let Some(binding) = binding {
+            result["bound_endpoint"] = binding;
+        }
+        Ok(result)
     }
 
     fn connect(
@@ -809,6 +860,17 @@ impl Native {
         site: Site,
         session: String,
         challenge_id: String,
+        step: &Step<'_>,
+    ) -> Result<Json> {
+        self.connect_role(site, session, challenge_id, SessionRole::Browse, step)
+    }
+
+    fn connect_role(
+        &self,
+        site: Site,
+        session: String,
+        challenge_id: String,
+        role: SessionRole,
         step: &Step<'_>,
     ) -> Result<Json> {
         let provider = self.registry.get(&site.scheme)?;
@@ -856,7 +918,7 @@ impl Native {
         let outcome = provider.connect(
             &ConnectRequest {
                 endpoint: &endpoint,
-                role: SessionRole::Browse,
+                role,
                 auth: &AuthSelection {
                     kind,
                     profile_ref: site.profile_ref,

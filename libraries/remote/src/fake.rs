@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -159,6 +160,12 @@ pub struct FakeProvider {
     peer: Arc<Mutex<FakePeer>>,
     pub mutation_reply: FakeReply,
     pub confirm_upload_size: bool,
+    pub plain_rename_only: bool,
+    /// Number of working sessions to disconnect before their first call.
+    pub dead_sessions: Arc<AtomicUsize>,
+    /// Optional fixture-owned file and call journal across service restarts.
+    pub fixture_root: Option<PathBuf>,
+    pub refuse_plain_replacement: bool,
 }
 
 impl FakeProvider {
@@ -185,11 +192,33 @@ impl FakeProvider {
             peer: Arc::new(Mutex::new(FakePeer::Ftps(Self::certificate()))),
             mutation_reply: FakeReply::Received,
             confirm_upload_size: true,
+            plain_rename_only: false,
+            dead_sessions: Arc::default(),
+            fixture_root: None,
+            refuse_plain_replacement: false,
         }
     }
 
     pub fn set_peer(&self, peer: FakePeer) {
         *self.peer.lock().unwrap() = peer;
+    }
+
+    pub fn attach_state(&mut self, root: &Path) -> Result<()> {
+        match std::fs::read(root.join("files.json")) {
+            Ok(data) => {
+                let saved: Vec<(BytePath, Option<Vec<u8>>)> =
+                    serde_json::from_slice(&data).map_err(|_| ProviderError::Io)?;
+                let mut files = self.files.lock().unwrap();
+                files.retain(|_, node| matches!(node, Node::Failure(_)));
+                for (path, bytes) in saved {
+                    files.insert(path, bytes.map_or(Node::Directory, Node::File));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ProviderError::Io),
+        }
+        self.fixture_root = Some(root.into());
+        Ok(())
     }
 
     pub fn certificate() -> CertificateCheck {
@@ -259,6 +288,11 @@ impl Provider for FakeProvider {
             login_attempts: Arc::clone(&self.login_attempts),
             mutation_reply: self.mutation_reply,
             confirm_upload_size: self.confirm_upload_size,
+            plain_rename_only: self.plain_rename_only,
+            dead_sessions: Arc::clone(&self.dead_sessions),
+            disconnected: false,
+            fixture_root: self.fixture_root.clone(),
+            refuse_plain_replacement: self.refuse_plain_replacement,
             identity: SessionIdentity {
                 scheme: self.scheme,
                 endpoint: request.endpoint.clone(),
@@ -268,6 +302,7 @@ impl Provider for FakeProvider {
                 trust: request.trust.cloned(),
             },
         };
+        session.check(step)?;
         let (challenge, ssh_options) = match (&*peer, request.trust) {
             (FakePeer::Ftps(check), binding) => {
                 let pin = match binding {
@@ -370,11 +405,16 @@ struct FakeSession {
     login_attempts: Arc<AtomicUsize>,
     mutation_reply: FakeReply,
     confirm_upload_size: bool,
+    plain_rename_only: bool,
+    dead_sessions: Arc<AtomicUsize>,
+    disconnected: bool,
+    fixture_root: Option<PathBuf>,
+    refuse_plain_replacement: bool,
 }
 
 impl FakeSession {
     fn login(
-        self,
+        mut self,
         credentials: &dyn CredentialSource,
         step: &Step<'_>,
     ) -> Result<Box<dyn Session>> {
@@ -394,7 +434,70 @@ impl FakeSession {
         } else {
             self.login_attempts.fetch_add(1, Ordering::Relaxed);
         }
+        self.disconnected = self
+            .dead_sessions
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            .is_ok();
         Ok(Box::new(self))
+    }
+
+    fn check(&self, step: &Step<'_>) -> Result<()> {
+        if let Some(root) = &self.fixture_root
+            && root.join("offline").exists()
+        {
+            self.record("offline", &path(b"/"))?;
+            return Err(ProviderError::Unavailable);
+        }
+        if self.disconnected {
+            return Err(ProviderError::Disconnected);
+        }
+        step.check()
+    }
+
+    fn record(&self, action: &str, path: &BytePath) -> Result<()> {
+        let Some(root) = &self.fixture_root else {
+            return Ok(());
+        };
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join("calls"))
+            .map_err(|_| ProviderError::Io)?;
+        writeln!(
+            log,
+            "{action} {}",
+            serde_json::to_string(path).map_err(|_| ProviderError::Io)?
+        )
+        .map_err(|_| ProviderError::Io)
+    }
+
+    fn persist(&self, files: &BTreeMap<BytePath, Node>) -> Result<()> {
+        let Some(root) = &self.fixture_root else {
+            return Ok(());
+        };
+        let rows = files
+            .iter()
+            .filter_map(|(path, node)| match node {
+                Node::File(bytes) => Some((path, Some(bytes))),
+                Node::Directory => Some((path, None)),
+                Node::Failure(_) => None,
+            })
+            .collect::<Vec<_>>();
+        let temporary = root.join("files.new");
+        let mut file = std::fs::File::create(&temporary).map_err(|_| ProviderError::Io)?;
+        serde_json::to_writer(&mut file, &rows).map_err(|_| ProviderError::Io)?;
+        file.sync_all().map_err(|_| ProviderError::Io)?;
+        std::fs::rename(temporary, root.join("files.json")).map_err(|_| ProviderError::Io)
+    }
+
+    fn stat_node(&self, node: &Node) -> Result<Metadata> {
+        let mut metadata = node.metadata()?;
+        if self.fixture_root.is_some() && metadata.kind == Some(EntryType::File) {
+            metadata.mtime_utc = Some("2026-12-28T08:00:00Z".parse().unwrap());
+        }
+        Ok(metadata)
     }
 }
 
@@ -483,14 +586,14 @@ impl Session for FakeSession {
             write: true,
             mkdir: true,
             delete: true,
-            atomic_rename: true,
-            no_clobber_rename: true,
+            atomic_rename: !self.plain_rename_only,
+            no_clobber_rename: !self.plain_rename_only,
             download_resume: true,
         }
     }
 
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities> {
-        step.check()?;
+        self.check(step)?;
         Ok(Capabilities {
             delete: path.as_bytes() != b"/",
             ..self.capabilities()
@@ -498,18 +601,26 @@ impl Session for FakeSession {
     }
 
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>> {
-        step.check()?;
+        self.check(step)?;
         let files = self.files.lock().unwrap();
         directory(&files, path)?;
         self.listings.fetch_add(1, Ordering::Relaxed);
+        let omit_kind = self
+            .fixture_root
+            .as_ref()
+            .is_some_and(|root| root.join("omit-list-kind").exists());
         let entries = files
             .iter()
             .filter(|(name, _)| parent(name).as_ref() == Some(path))
             .map(|(path, node)| {
                 let name = path.as_bytes().rsplit(|&byte| byte == b'/').next().unwrap();
+                let mut meta = node.metadata()?;
+                if omit_kind {
+                    meta.kind = None;
+                }
                 Ok(ListingEntry {
                     name: ByteName::new(name.to_vec())?,
-                    meta: node.metadata()?,
+                    meta,
                 })
             })
             .collect::<Result<_>>()?;
@@ -517,15 +628,24 @@ impl Session for FakeSession {
     }
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
-        step.check()?;
-        lookup(&self.files.lock().unwrap(), path)?.metadata()
+        self.check(step)?;
+        self.record("stat", path)?;
+        let mut meta = self.stat_node(lookup(&self.files.lock().unwrap(), path)?)?;
+        if self.fixture_root.as_ref().is_some_and(|root| {
+            std::fs::read(root.join("omit-stat-kind")).is_ok_and(|p| p == path.as_bytes())
+        }) {
+            meta.kind = None;
+        }
+        Ok(meta)
     }
 
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {
-        step.check()?;
+        self.check(step)?;
         let mut files = self.files.lock().unwrap();
+        self.record("mkdir", path)?;
         new_path(&files, path)?;
         files.insert(path.clone(), Node::Directory);
+        self.persist(&files)?;
         drop(files);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => MkdirOutcome::Created,
@@ -540,8 +660,30 @@ impl Session for FakeSession {
         mode: RenameMode,
         step: &Step<'_>,
     ) -> Result<RenameOutcome> {
-        step.check()?;
-        let reply = rename_file(&mut self.files.lock().unwrap(), from, to, mode);
+        self.check(step)?;
+        if self.plain_rename_only && mode != RenameMode::Plain {
+            return Ok(RenameOutcome::Unsupported);
+        }
+        self.record("rename", to)?;
+        let mut files = self.files.lock().unwrap();
+        if let Some(root) = &self.fixture_root
+            && root.join("refuse-after-delete").exists()
+            && !files.contains_key(to)
+        {
+            std::fs::write(root.join("offline"), "").map_err(|_| ProviderError::Io)?;
+            return Ok(RenameOutcome::Refused);
+        }
+        let reply =
+            if self.refuse_plain_replacement && mode == RenameMode::Plain && files.contains_key(to)
+            {
+                RenameOutcome::Refused
+            } else {
+                rename_file(&mut files, from, to, mode)
+            };
+        if reply == RenameOutcome::Renamed {
+            self.persist(&files)?;
+        }
+        drop(files);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => reply,
             Err(_) => RenameOutcome::Unknown,
@@ -549,16 +691,18 @@ impl Session for FakeSession {
     }
 
     fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<DeleteOutcome> {
-        step.check()?;
+        self.check(step)?;
         if path.as_bytes() == b"/" {
             return Err(ProviderError::Permission);
         }
         let mut files = self.files.lock().unwrap();
+        self.record("delete", path)?;
         lookup(&files, path)?;
         if files.keys().any(|name| parent(name).as_ref() == Some(path)) {
             return Err(ProviderError::NotEmpty);
         }
         files.remove(path);
+        self.persist(&files)?;
         drop(files);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => DeleteOutcome::Deleted,
@@ -573,10 +717,14 @@ impl Session for FakeSession {
         sink: &mut (dyn Write + Send),
         step: &Step<'_>,
     ) -> Result<ReadCompletion> {
-        step.check()?;
-        let files = self.files.lock().unwrap();
-        let Node::File(bytes) = lookup(&files, path)? else {
-            return Err(ProviderError::Argument);
+        self.check(step)?;
+        self.record("read", path)?;
+        let bytes = {
+            let files = self.files.lock().unwrap();
+            let Node::File(bytes) = lookup(&files, path)? else {
+                return Err(ProviderError::Argument);
+            };
+            bytes.clone()
         };
         let offset = match extent {
             ReadExtent::Full => 0,
@@ -597,7 +745,8 @@ impl Session for FakeSession {
         source: &mut (dyn Read + Send),
         step: &Step<'_>,
     ) -> Result<WriteCompletion> {
-        step.check()?;
+        self.check(step)?;
+        self.record("upload", path)?;
         let mut bytes = Vec::new();
         source
             .read_to_end(&mut bytes)
@@ -608,7 +757,8 @@ impl Session for FakeSession {
         let count = bytes.len() as u64;
         let node = Node::File(bytes);
         files.insert(path.clone(), node);
-        let mut temporary = lookup(&files, path)?.metadata()?;
+        self.persist(&files)?;
+        let mut temporary = self.stat_node(lookup(&files, path)?)?;
         if !self.confirm_upload_size {
             temporary.size = None;
         }

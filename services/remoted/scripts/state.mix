@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 
+$store = require("queue_store.mix")
+
 fn initialise()
   $home = env("XDG_STATE_HOME", env("HOME") .. "/.local/state")
   $dir = $home .. "/mix/remoted"
@@ -9,6 +11,7 @@ fn initialise()
     remote_private_storage($path, true)
     $db = sqlopen($path, "rw")
     sqlexec($db, "CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+    $store.initialise($db)
     remote_private_storage($path, false)
   catch $message, $error
     if $db != nil then sqlclose($db) end
@@ -22,7 +25,9 @@ fn initialise()
     dir: $dir, db: $db, sites: $sites, run: uuid(), last_id: 0,
     seq: 0, action_seq: 0, dropped_actions: 0, node: hostname(),
     ops: {}, completed: [], jobs: {}, receipts: {}, receipt_ops: {}, receipt_limit: 20000, sessions: {},
-    questions: {}, pages: {}, refusals: {}, publish: remote_event_stream()
+    questions: {}, pages: {}, refusals: {}, publish: remote_event_stream(),
+    queue_enabled: false, queue_initialised: false, queue_active: {}, queue_jobs: {}, queue_work: {},
+    queue_connections: {}, queue_deferred: {}, queue_recovery: {}, watermark: "0"
   }
 end
 
@@ -31,7 +36,7 @@ fn record($state, $op, $kind)
     remote_history_store($state.dir .. "/history", "append", {
       node: $state.node, kind: $kind, ref: $op.op_id, data: {
         site_id: $op.site_id, op_id: $op.op_id, action: $op.action,
-        bytes: nil, code: $op.error_code
+        bytes: $op.bytes, code: $op.error_code
       }
     })
     return true
@@ -48,20 +53,21 @@ fn checked_record($state, $op, $kind, $required)
   return $saved
 end
 
-fn phase($state, $op, $kind, $required = false)
+fn phase($state, $op, $kind, $required = false, $history_written = false)
   $saved = true
-  if not contains(["list", "stat"], $op.action) then
+  if not $history_written and not contains(["list", "stat"], $op.action) then
     $saved = checked_record($state, $op, if $kind == "started" then "start" else $kind end, $required)
   end
   $state.seq = $state.seq + 1
   $op.seq = to_string($state.seq)
+  $state.watermark = $op.seq
   $state.ops[$op.op_id] = $op
   if $saved and $state.publish then
     try
       publish("remote.op", json_encode({
-        v: 1, run: $state.run, seq: $op.seq, op_id: $op.op_id, item_id: nil,
-        site_id: $op.site_id, attempt: nil, pane_generation: $op.pane_generation,
-        kind: $kind, bytes: nil, total: nil, rate_bps: nil, eta_s: nil,
+        v: 1, run: $state.run, seq: $op.seq, op_id: $op.op_id, item_id: $op.item_id,
+        site_id: $op.site_id, attempt: $op.attempt, pane_generation: $op.pane_generation,
+        kind: $kind, bytes: $op.bytes, total: $op.total, rate_bps: nil, eta_s: nil,
         error_code: $op.error_code
       }), {retain: false})
     catch $message
@@ -107,17 +113,21 @@ fn lookup_op($state, $id)
   raise("NOT_FOUND", "Unknown operation ticket.")
 end
 
-fn new_op($state, $action, $site_id, $pane, $session, $must_log)
+fn reserve_op($state, $action, $site_id, $pane, $session)
   $state.last_id = $state.last_id + 1
   $op = {
     op_id: $state.run .. "." .. to_string($state.last_id), run: $state.run,
     pane_generation: $pane, action: $action, site_id: $site_id, session_id: $session,
     state: "accepted", result: nil, error_code: nil, seq: nil
   }
-  $state = phase($state, $op, "accepted", $must_log)
   return {state: $state, op: $op}
 end
 
+fn new_op($state, $action, $site_id, $pane, $session, $must_log)
+  $admission = reserve_op($state, $action, $site_id, $pane, $session)
+  $admission.state = phase($admission.state, $admission.op, "accepted", $must_log)
+  return $admission
+end
 fn prune_completed($state)
   $keep = []
   $now = monotonic()
@@ -228,7 +238,7 @@ fn list_sites($state, $params, $caller)
     $rows = map($ids, fn($id) = public_site($state.sites[$id]))
   else
     $snapshot = $state.pages[$cursor]
-    if $snapshot == nil or $snapshot.until <= $now or $snapshot.caller != $caller then
+    if $snapshot == nil or $snapshot.kind != "sites" or $snapshot.until <= $now or $snapshot.caller != $caller then
       raise("CURSOR_EXPIRED", "The site page expired.")
     end
     $rows = $snapshot.rows
@@ -245,7 +255,7 @@ fn list_sites($state, $params, $caller)
   if len($rows) > len($page) then
     if len(keys($state.pages)) >= 16 then raise("BUSY", "Too many site snapshots.") end
     $next = uuid()
-    $state.pages[$next] = {rows: slice($rows, len($page)), caller: $caller, until: $now + 60}
+    $state.pages[$next] = {kind: "sites", rows: slice($rows, len($page)), caller: $caller, until: $now + 60}
   end
   return {state: $state, body: {sites: $page, next: $next}}
 end
@@ -301,7 +311,7 @@ fn expire($state)
   end
   for $id in keys($state.questions)
     $question = $state.questions[$id]
-    if $question.until <= $now and not $question.consuming then
+    if $question.item_id == nil and $question.until <= $now and not $question.consuming then
       $state = drop_question($state, $id)
       $op = $state.ops[$question.op_id]
       if $op == nil or $op.state != "waiting" then continue end

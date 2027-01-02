@@ -7,6 +7,7 @@ $contract = require("actions.mix")
 $policy = require("policy.mix")
 $s = require("state.mix")
 $execute = require("execute.mix")
+$transfer = require("queue_runtime.mix")
 $rows = $contract.discovery()
 $session_uid = uid()
 $state = nil
@@ -22,13 +23,22 @@ end
 
 on timer.tick
   if $event.args.tag == "remote-housekeeping" then
-    $state = $s.expire($state)
     timer_once(1, "remote-housekeeping")
+    $state = $s.expire($state)
+    $state = $transfer.tick($state)
   end
 end
 
 on worker.terminal
-  $state = $execute.terminal($state, $event.args.worker, $event.args.data)
+  if $state.queue_jobs[$event.args.worker] != nil then
+    $state = $transfer.terminal($state, $event.args.worker, $event.args.data)
+  else
+    $state = $execute.terminal($state, $event.args.worker, $event.args.data)
+  end
+end
+
+on worker.progress
+  $state = $transfer.checkpoint($state, $event.args.worker, $event.args.data)
 end
 
 fn refusal($error_code, $message, $hint = nil)
@@ -84,6 +94,7 @@ on remote.actions
     $state = note_call($state, "actions", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Expected an empty action discovery request.")
   else
+    if not $policy.agent_client($event.caller) then $state.queue_enabled = true end
     reply(0, json_encode({actions: $rows}))
   end
 end
@@ -107,11 +118,9 @@ on remote.execute
     elif $row.id == "queue.add" and byte_length(json_encode($args.params.entries)) > 262144 then
       $state = note_call($state, $row.id, "refused", "ARGUMENT")
       refusal("ARGUMENT", "The entries exceed the queue request budget.")
-    elif starts_with($row.id, "queue.") or $row.id == "overwrite.answer" then
-      $state = note_call($state, $row.id, "refused", "UNSUPPORTED")
-      refusal("UNSUPPORTED", $row.reason)
     else
       try
+        if not $policy.agent_client($event.caller) then $state.queue_enabled = true end
         $result = $execute.dispatch($state, $row.id, $args.params, $event.caller.service, $event.headers.broker_connection)
         $state = $result.state
         if $result.error_code != nil then
@@ -138,6 +147,7 @@ on remote.history
     $state = note_call($state, "history", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Invalid history filters.")
   else
+    $state.queue_enabled = true
     try
       $page = remote_history_store($state.dir .. "/history", "query", $event.args)
       reply(0, json_encode($page))

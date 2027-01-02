@@ -7,13 +7,10 @@ end
 fn row($id, $label, $class, $properties, $required, $args, $defs = {})
   $schema = object($properties, $required)
   if len(keys($defs)) > 0 then $schema["$" .. "defs"] = $defs end
-  $queue = starts_with($id, "queue.") or $id == "overwrite.answer"
-  $enabled = not $queue
-  $reason = "Transfer queue support is pending PR 5."
   return {
     id: $id, label: $label, class: $class, schema: $schema, args: $args,
-    menu: nil, shortcut: nil, more: [], checked: nil, enabled: $enabled,
-    reason: if $enabled then nil else $reason end
+    menu: nil, shortcut: nil, more: [], checked: nil, enabled: true,
+    reason: nil
   }
 end
 
@@ -43,7 +40,10 @@ fn discovery()
   $browse_keys = ["session_id", "location", "pane_generation"]
   $answer = {request_id: $request, challenge_id: $text, decision: {enum: ["accept", "refuse"]}}
   $answer_args = merge($request_arg, {challenge_id: "Active question handle", decision: "Accept or refuse"})
-  $entries = object({source: {oneOf: [$local, $remote]}, destination: {oneOf: [$local, $remote]}}, ["source", "destination"])
+  $queue_remote = object({scheme: merge($text, {not: {const: "file"}}), site_id: $text, path: $path},
+    ["scheme", "site_id", "path"])
+  $entries = object({source: {oneOf: [$local, $queue_remote]}, destination: {oneOf: [$local, $queue_remote]}},
+    ["source", "destination"])
   $rows = [
     row("providers", "Registered providers", "query", {}, [], {}),
     row("sites.list", "Saved sites", "query", $page, ["cursor", "limit"], $page_args),
@@ -65,7 +65,7 @@ fn discovery()
     row("trust.replace", "Replace certificate pin", "intent", merge($answer, $site_guard), ["request_id", "site_id", "if_rev", "challenge_id", "decision"], merge($answer_args, $site_guard_args)),
     row("overwrite.answer", "Answer overwrite question", "intent", $answer, ["request_id", "challenge_id", "decision"], $answer_args)
   ]
-  $item = {request_id: $request, item_id: $text, if_attempt: $positive}
+  $item = {request_id: $request, item_id: $text, if_attempt: {type: "integer", minimum: 0}}
   $item_keys = ["request_id", "item_id", "if_attempt"]
   $item_args = merge($request_arg, {item_id: "Queue item handle", if_attempt: "Expected attempt number"})
   for $entry in [["pause", "Pause transfer"], ["resume", "Resume transfer"], ["cancel", "Cancel transfer"], ["retry", "Retry transfer"], ["remove", "Remove transfer"], ["delete-partial", "Delete partial file"]]
@@ -88,6 +88,7 @@ fn schema_type($value, $kind)
 end
 
 fn matches_args($value, $spec, $defs)
+  if $spec.not != nil and matches_args($value, $spec.not, $defs) then return false end
   if $spec["$" .. "ref"] != nil then return matches_args($value, $defs.location, $defs) end
   if $spec.oneOf != nil then
     return len(filter($spec.oneOf, fn($variant) = matches_args($value, $variant, $defs))) == 1

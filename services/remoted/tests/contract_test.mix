@@ -21,6 +21,22 @@ $query = {session_id: "one", location: {scheme: "r1", site_id: "one", path: {b64
 check($contract.matches_args($query, $stat, $defs), "stat accepts a byte path")
 $query.location.path.utf8 = "/also"
 check(not $contract.matches_args($query, $stat, $defs), "two path forms are refused")
+$add = filter($rows, fn($row) = $row.id == "queue.add")[0].schema
+$pair = {source: {scheme: "r1", site_id: "one", path: {utf8: "/fixture"}},
+  destination: {scheme: "file", path: {utf8: "/home/user/fixture"}}}
+$add_args = {request_id: "00000000-0000-0000-0000-000000000001", kind: "copy", entries: [$pair]}
+check($contract.matches_args($add_args, $add, {}), "queue schema supports one local and one remote operand")
+$add_args.entries[0].destination.site_id = "foreign"
+check(not $contract.matches_args($add_args, $add, {}), "a local queue operand cannot carry a site authority")
+$entries = []
+while len($entries) < 500
+  push($entries, $pair)
+end
+$add_args.entries = $entries
+check($contract.matches_args($add_args, $add, {}), "queue.add accepts 500 entries")
+push($entries, $pair)
+$add_args.entries = $entries
+check(not $contract.matches_args($add_args, $add, {}), "queue.add refuses 501 entries")
 
 $desktop = {assurance: "local-unix", uid: 1000, service: "dopus"}
 check($policy.allowed("stat", $desktop, 1000), "verified session client browses")
@@ -37,3 +53,341 @@ end
 check($policy.allowed("trust.answer", $desktop, 1000), "Dopus is eligible to answer trust")
 check(not $policy.allowed("trust.answer", merge($desktop, {service: "other"}), 1000), "other names cannot answer trust")
 print("remote action schemas and caller classification passed")
+
+$store = require("../scripts/queue_store.mix")
+$queue = require("../scripts/queue_policy.mix")
+
+$db = sqlopen(":memory:", "rwc")
+$store.initialise($db)
+$ticket = {op_id: "test.1", item_ids: ["one"]}
+$first = {item_id: "one", request_id: "first", parent_id: nil, relative_key: nil,
+  site_id: "s1", state: "queued", attempt: 0, destination_key: "destination"}
+check(deep_eq($store.admit($db, "first", "same", $ticket, [$first]), $ticket), "queue admission")
+check(deep_eq($store.admit($db, "first", "same", {}, []), $ticket), "durable admission replay")
+check($store.site_busy($db, "s1"), "queued work blocks site edits")
+$second = merge($first, {request_id: "second", item_id: "two"})
+$unrelated = merge($second, {item_id: "also", destination_key: "other"})
+try
+  $store.admit($db, "second", "digest", {}, [$unrelated, $second])
+  raise("TEST", "accepted duplicate live destination")
+catch $message, $err
+  check($err.code == "CONFLICT", "duplicate destination refused")
+end
+check($store.receipt($db, "second", "digest") == nil, "failed admission leaves no receipt")
+try
+  $store.get($db, "also")
+  raise("TEST", "retained first row of failed admission")
+catch $message, $err
+  check($err.code == "NOT_FOUND", "failed admission rolls back all rows")
+end
+$queued = $store.get($db, "one")
+$running = $store.save($db, $queued, {state: "running", attempt: 1, op_id: "test.2"}, [])
+$checkpointed = $store.save($db, $running, {checkpoint: "16777216"}, [])
+$publishing = $store.save($db, $checkpointed, {state: "publishing", intent: {temporary: "/exact.part"}}, [])
+check($store.get($db, "one").row.intent.temporary == "/exact.part", "publication intent persisted")
+$attempt = sqlexec($db, "SELECT record FROM queue_attempts WHERE item_id = ? AND attempt = ?", ["one", 1])[0]
+check(deep_eq(json_parse($attempt.record), $publishing.row), "attempt snapshot and item commit together")
+try
+  $store.save($db, $running, {state: "paused"}, [])
+  raise("TEST", "stale callback updated the queue")
+catch $message, $err
+  check($err.code == "STALE", "revision fences delayed callbacks")
+end
+$child = merge($first, {item_id: "child", parent_id: "one", relative_key: "child", destination_key: "child"})
+$duplicate = merge($child, {item_id: "another", destination_key: "another"})
+try
+  $store.save($db, $publishing, {state: "done"}, [$child, $duplicate])
+  raise("TEST", "duplicate folder child accepted")
+catch $message, $err
+  check($err.code == "CONFLICT", "unique child key rejects duplicate")
+end
+check($store.get($db, "one").row.state == "publishing", "failed children write rolls back parent")
+$store.save($db, $publishing, {state: "done"}, [])
+check(not $store.site_busy($db, "s1"), "completed work releases site")
+$store.admit($db, "second", "digest", {}, [$second])
+check($store.site_busy($db, "s1"), "completed work releases destination")
+sqlclose($db)
+
+$db = sqlopen(":memory:", "rwc")
+$store.initialise($db)
+for $id in ["old", "young", "partial", "leftover", "first-removal", "second-removal", "full"]
+  $item = merge($first, {item_id: $id, request_id: $id, state: "done", destination_key: $id})
+  $store.admit($db, $id, "same", $ticket, [$item])
+end
+$store.save($db, $store.get($db, "old"), {attempt: 1, op_id: "old.1", state: "removed"}, [])
+$store.save($db, $store.get($db, "young"), {state: "removed"}, [])
+$store.save($db, $store.get($db, "partial"), {state: "removed", partial: {path: {utf8: "/partial"}}}, [])
+$store.save($db, $store.get($db, "leftover"), {state: "removed", leftovers: [{path: {utf8: "/leftover"}}]}, [])
+sqlexec($db, "UPDATE queue_admissions SET admitted_at = unixepoch() - 2592001 WHERE request_id IN ('old', 'partial')")
+sqlexec($db, "UPDATE queue_items SET removed_at = 1 WHERE item_id IN ('partial', 'leftover')")
+sqlexec($db, "UPDATE queue_items SET removed_at = 2 WHERE item_id = 'old'")
+sqlexec($db, "UPDATE queue_items SET removed_at = 3 WHERE item_id = 'young'")
+sqlexec($db, "WITH RECURSIVE fixture(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM fixture WHERE id < 4996)
+  INSERT INTO queue_items (item_id, request_id, site_id, destination_key, state, attempt, record, removed_at)
+  SELECT 'fixture-' || id, 'partial', 's1', 'fixture-' || id, 'removed', 0, '{}', 4 FROM fixture")
+check(deep_eq($store.receipt($db, "old", "same"), $ticket), "even an expired receipt has a live tombstone")
+$store.save($db, $store.get($db, "first-removal"), {state: "removed"}, [])
+check(len(sqlexec($db, "SELECT item_id FROM queue_items WHERE item_id = 'old'")) == 0, "prune the oldest removable tombstone")
+check(len(sqlexec($db, "SELECT item_id FROM queue_attempts WHERE item_id = 'old'")) == 0, "prune its attempt with it")
+check($store.receipt($db, "old", "same") == nil, "old receipt expires with its last item")
+$store.save($db, $store.get($db, "second-removal"), {state: "removed"}, [])
+check(len(sqlexec($db, "SELECT item_id FROM queue_items WHERE item_id = 'young'")) == 0, "next oldest removable tombstone")
+check(deep_eq($store.receipt($db, "young", "same"), $ticket), "young receipt outlives an evicted tombstone")
+check($store.get($db, "partial").row.partial != nil, "keep the older partial")
+check(len($store.get($db, "leftover").row.leftovers) == 1, "keep the older leftover")
+sqlexec($db, "UPDATE queue_items SET record = json_set(record, '$.partial', json('{}')) WHERE state = 'removed'")
+try
+  $store.save($db, $store.get($db, "full"), {state: "removed"}, [])
+  raise("TEST", "exceeded the tombstone limit with only protected tombstones")
+catch $message, $err
+  check($err.code == "BUSY", "full protected tombstones refuse removal")
+end
+check($store.get($db, "full").row.state == "done", "refused removal rolls back")
+sqlclose($db)
+
+$db = sqlopen(":memory:", "rwc")
+$store.initialise($db)
+sqlexec($db, "WITH RECURSIVE fixture(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM fixture WHERE id < 20000)
+  INSERT INTO queue_admissions SELECT 'fixture-' || id, 'same', '{}', unixepoch() FROM fixture")
+try
+  $store.admit($db, "new", "same", $ticket, [$first])
+  raise("TEST", "exceeded the queue receipt limit")
+catch $message, $err
+  check($err.code == "BUSY", "full unexpired receipt set refuses admission")
+end
+sqlexec($db, "UPDATE queue_admissions SET admitted_at = unixepoch() - 2592001 WHERE request_id = 'fixture-1'")
+$store.admit($db, "first", "same", $ticket, [$first])
+check($store.receipt($db, "fixture-1", "same") == nil, "admission reclaims expired orphan receipts")
+check(deep_eq($store.admit($db, "first", "same", {}, []), $ticket), "replay remains available at capacity")
+sqlclose($db)
+
+$db = sqlopen(":memory:", "rwc")
+$store.initialise($db)
+$store.admit($db, "first", "same", $ticket, [$first])
+$store.save($db, $store.get($db, "one"), {state: "removed"}, [])
+sqlexec($db, "DROP INDEX queue_tombstones")
+sqlexec($db, "ALTER TABLE queue_items DROP COLUMN removed_at")
+sqlexec($db, "ALTER TABLE queue_admissions DROP COLUMN admitted_at")
+$store.initialise($db)
+check(deep_eq($store.receipt($db, "first", "same"), $ticket), "upgrade retains earlier admissions")
+check(sqlexec($db, "SELECT removed_at FROM queue_items")[0].removed_at > 0, "upgrade dates earlier tombstones")
+check(sqlexec($db, "SELECT admitted_at FROM queue_admissions")[0].admitted_at > 0, "upgrade dates earlier receipts")
+sqlclose($db)
+
+for $case in [
+  ["queued", "pause", false, "paused"], ["retry_wait", "pause", false, "paused"],
+  ["running", "pause", true, "pausing"], ["waiting", "pause", false, "paused"],
+  ["paused", "resume", false, "queued"], ["running", "cancel", true, "cancelling"],
+  ["paused", "cancel", false, "cancelled"], ["failed", "retry", false, "queued"],
+  ["cancelled", "retry", false, "queued"], ["done", "remove", false, "removed"],
+  ["needs_review", "keep", false, "removed"], ["needs_review", "recheck", false, "needs_review"],
+  ["removed", "delete-partial", false, "removed"]
+]
+  check($queue.control({state: $case[0]}, $case[1], $case[2]) == $case[3], "allowed queue control")
+end
+for $case in [
+  [nil, "admit", {}, "queued"], ["queued", "claim", {history_ok: true}, "running"],
+  ["retry_wait", "claim", {due: true, history_ok: true}, "running"],
+  ["running", "question", {}, "waiting"], ["publishing", "question", {}, "waiting"],
+  ["waiting", "accept", {history_ok: true}, "running"], ["waiting", "refuse", {}, "failed"],
+  ["waiting", "expire", {}, "paused"], ["pausing", "drained", {}, "paused"],
+  ["cancelling", "drained", {}, "cancelled"], ["running", "failed", {}, "failed"],
+  ["pausing", "failed", {}, "failed"], ["cancelling", "failed", {}, "failed"],
+  ["waiting", "failed", {}, "failed"], ["queued", "trust_changed", {}, "paused"],
+  ["running", "retryable_failure", {history_ok: true, budget_left: true}, "retry_wait"],
+  ["running", "retryable_failure", {history_ok: false, budget_left: true}, "failed"],
+  ["running", "retryable_failure", {history_ok: true, budget_left: false}, "failed"],
+  ["running", "secret_unavailable", {}, "paused"], ["running", "verified_data", {}, "publishing"],
+  ["deleting_source", "checked_source", {}, "done"]
+]
+  check($queue.advance({state: $case[0]}, $case[1], $case[2]) == $case[3], "allowed worker transition")
+end
+for $case in [
+  ["queued", "claim", {history_ok: false}, "HISTORY_DEGRADED"],
+  ["retry_wait", "claim", {due: false, history_ok: true}, "BUSY"],
+  ["waiting", "accept", {history_ok: false}, "HISTORY_DEGRADED"],
+  ["done", "verified_data", {}, "BUSY"], ["cancelled", "verified_publication", {}, "BUSY"]
+]
+  try
+    $queue.advance({state: $case[0]}, $case[1], $case[2])
+    raise("TEST", "disallowed worker transition accepted")
+  catch $message, $err
+    check($err.code == $case[3], "disallowed worker transition refused")
+  end
+end
+for $case in [["running", "retry"], ["waiting", "resume"], ["needs_review", "cancel"],
+  ["needs_review", "delete-partial"], ["deleting_source", "cancel"], ["publishing", "pause"],
+  ["paused", "remove", {temporary: "/exact.part"}]]
+  try
+    $queue.control({state: $case[0], intent: $case[2]}, $case[1], false)
+    raise("TEST", "disallowed queue control accepted")
+  catch $message, $err
+    check($err.code == "BUSY", "disallowed queue control refused")
+  end
+end
+for $state in ["publishing", "deleting_source"]
+  check($queue.control({state: $state, error_code: "UNAVAILABLE"}, "cancel", false) == "cancelled",
+    "uncertainty permits offline cancel")
+  try
+    $queue.control({state: $state, error_code: "UNAVAILABLE"}, "cancel", true)
+    raise("TEST", "cancel raced an active check")
+  catch $message, $err
+    check($err.code == "BUSY", "active check fences offline cancel")
+  end
+end
+
+$absent = {present: false}
+$opaque = {present: nil}
+$mtime = "2026-12-29T00:00:00Z"
+$complete_file = {present: true, size: "42", mtime_utc: $mtime}
+$short = {present: true, size: "3", mtime_utc: $mtime}
+$agreed = {present: true, size: "5", mtime_utc: $mtime}
+$intent = {temporary: $complete_file, agreed: $agreed, replacement_deleted: false}
+$first_check = {reachable: true, passes: 0, renames: 0, recheck_grant: false}
+for $case in [
+  [$opaque, $absent, {}, "publishing", "PUBLICATION_UNCERTAIN", true],
+  [$absent, $opaque, {passes: 2}, "needs_review", "PUBLICATION_UNCERTAIN", true],
+  [$short, $opaque, {}, "discard_temporary", nil, false],
+  [$complete_file, $short, {}, "needs_review", "PUBLICATION_UNCERTAIN", false],
+  [$complete_file, $agreed, {}, "continue_publication", nil, false],
+  [$complete_file, $absent, {}, "continue_publication", nil, false],
+  [$complete_file, $absent, {renames: 2}, "needs_review", "PUBLICATION_UNCERTAIN", false],
+  [$complete_file, $absent, {renames: 2, recheck_grant: true}, "continue_publication", nil, false],
+  [$absent, $complete_file, {}, "done", nil, false],
+  [$absent, $short, {}, "needs_review", "PUBLICATION_UNCERTAIN", false],
+  [$absent, merge($complete_file, {mtime_utc: nil}), {}, "needs_review", "PUBLICATION_UNCERTAIN", false],
+  [$absent, $absent, {}, "failed", "INTEGRITY", false],
+  [$opaque, $opaque, {reachable: false, passes: 2}, "publishing", "UNAVAILABLE", false]
+]
+  $decision = $queue.settle_remote($intent, $case[0], $case[1], merge($first_check, $case[2]))
+  check(deep_eq($decision, {next: $case[3], code: $case[4], pass: $case[5]}), "remote settlement order")
+end
+$deleted = merge($intent, {replacement_deleted: true})
+for $case in [["publishing", $deleted, "needs_review"], ["publishing", $intent, "cancelled"],
+  ["deleting_source", $deleted, "cancelled"]]
+  $offline = {state: $case[0], intent: $case[1], error_code: "UNAVAILABLE"}
+  check($queue.control($offline, "cancel", false) == $case[2], "offline cancellation after replacement delete")
+end
+check($queue.settle_remote($deleted, $short, $absent, $first_check).next == "needs_review",
+  "do not discard a short temporary after replacement delete")
+for $case in [
+  [{atomic_rename: true, no_clobber_rename: true}, true, "AtomicReplace"],
+  [{atomic_rename: true, no_clobber_rename: true}, false, "NoClobber"],
+  [{atomic_rename: false, no_clobber_rename: true}, true, "NoClobber"],
+  [{atomic_rename: false, no_clobber_rename: false}, true, "Plain"],
+  [{atomic_rename: false, no_clobber_rename: false}, false, "Plain"]
+]
+  check($queue.rename_mode($case[0], $case[1]) == $case[2], "strongest applicable rename")
+end
+check($queue.settle_remote($deleted, $absent, $absent, $first_check).next == "needs_review",
+  "loss of both names after a replacement delete needs review")
+check($queue.settle_remote($deleted, $complete_file, $agreed, $first_check).next == "needs_review",
+  "an entry which appears after deletion is not the one agreed")
+$inode = merge($complete_file, {device: "2", inode: "17"})
+$local = {temporary: $inode, agreed: $agreed}
+$stamped = merge($inode, {changed: "123.456"})
+$rewritten = merge($inode, {changed: "124.456"})
+$recorded = merge($local, {temporary: $stamped})
+check($queue.settle_local($recorded, $rewritten, $absent).next == "needs_review",
+  "a rewritten part with restored mtime must not be published")
+check($queue.rename_reply("Refused", $recorded, $rewritten, $agreed).next == "check_publication",
+  "a rewritten part cannot authorise deleting the agreed target")
+check($queue.settle_local($recorded, $absent, $rewritten).next == "sync_and_finish",
+  "rename can change ctime on the published inode")
+$approved = merge($agreed, {type: "file", device: "2", inode: "18", changed: "123.456"})
+$replacement = merge($local, {agreed: $approved})
+check($queue.agreed_target($approved, $approved, false), "unchanged local identity")
+for $change in [{inode: "19"}, {device: "3"}, {type: "directory"}, {inode: nil}, {changed: "124.456"}]
+  $other = merge($approved, $change)
+  check(not $queue.agreed_target($other, $approved, false), "same size and time cannot transfer approval")
+  check($queue.settle_local($replacement, $inode, $other).next == "needs_review", "stale local approval on restart")
+  check($queue.rename_reply("Refused", $replacement, $inode, $other).next != "delete_agreed_target",
+    "refused rename cannot delete a substituted target")
+end
+check($queue.settle_local(merge($replacement, {replacement_deleted: true}), $inode, $approved).next == "needs_review",
+  "approval is spent after replacement deletion")
+check($queue.settle_local($local, $absent, merge($inode, {mtime_utc: nil})).next == "needs_review",
+  "same inode and extent with changed time cannot confirm a local copy")
+check($queue.settle_remote($intent, $absent, merge($complete_file, {type: "directory"}), $first_check).next == "needs_review",
+  "a directory cannot confirm a file upload")
+check($queue.settle_remote($intent, merge($short, {type: "directory"}), $absent, $first_check).next == "needs_review",
+  "do not discard a non-file at the temporary name")
+check($queue.rename_reply("Refused", $replacement, $inode, merge($approved, {type: "directory"})).code == "EXISTS",
+  "do not offer to overwrite a directory on rename refusal")
+check($queue.rename_reply("Refused", $replacement, merge($inode, {inode: "19"}), $approved).next == "check_publication",
+  "refused rename cannot use a substituted partial")
+check($queue.settle_local($local, $absent, $inode).next == "sync_and_finish", "local final matches inode and extent")
+check($queue.settle_local($local, $absent, $complete_file).next == "needs_review", "local size and time alone never prove publication")
+check($queue.settle_local($local, $absent, merge($inode, {size: "10"})).next == "needs_review", "local wrong extent needs review")
+check($queue.settle_local($local, $inode, $agreed).next == "continue_publication", "local owned part may replace agreed target")
+check($queue.settle_local($local, $inode, $short).next == "needs_review", "local changed target needs review")
+check($queue.advance({state: "waiting", intent: $intent}, "accept", {history_ok: true}) == "publishing", "late answer keeps intent")
+check($queue.startup({state: "waiting", question_code: "OVERWRITE_REQUIRED"}).code == "OVERWRITE_REQUIRED",
+  "question interrupted by restart keeps question code")
+for $case in [
+  ["Renamed", $intent, $complete_file, $agreed, "confirm_publication", nil],
+  ["TargetExists", $intent, $complete_file, $agreed, "delete_agreed_target", nil],
+  ["TargetExists", $intent, $complete_file, $short, "ask_overwrite", nil],
+  ["Refused", $intent, $complete_file, $agreed, "delete_agreed_target", nil],
+  ["Refused", $intent, $short, $agreed, "check_publication", nil],
+  ["Refused", $intent, $complete_file, $short, "ask_overwrite", nil],
+  ["Refused", $intent, $complete_file, $absent, "failed", "UNSUPPORTED"],
+  ["Refused", $deleted, $complete_file, $absent, "needs_review", "UNSUPPORTED"],
+  ["NotFound", $intent, $absent, $agreed, "check_publication", nil],
+  ["PermissionDenied", $intent, $complete_file, $agreed, "failed", "PERMISSION"],
+  ["PermissionDenied", $deleted, $complete_file, $absent, "needs_review", "PERMISSION"],
+  ["Unsupported", $intent, $complete_file, $agreed, "failed", "UNSUPPORTED"],
+  ["Unknown", $intent, $complete_file, $agreed, "check_publication", nil]
+]
+  $decision = $queue.rename_reply($case[0], $case[1], $case[2], $case[3])
+  check(deep_eq($decision, {next: $case[4], code: $case[5]}), "rename reply decision")
+end
+for $case in [["running", nil, "paused"], ["pausing", nil, "paused"], ["cancelling", nil, "paused"],
+  ["waiting", $intent, "paused"], ["pausing", $intent, "check_publication"],
+  ["cancelling", $intent, "check_publication"], ["publishing", $intent, "check_publication"],
+  ["deleting_source", $intent, "check_source"], ["cancelled", $intent, "cancelled"],
+  ["failed", $intent, "failed"], ["done", $intent, "done"], ["removed", $intent, "removed"]]
+  check($queue.startup({state: $case[0], intent: $case[1]}).next == $case[2], "startup decision")
+end
+for $next in ["continue_publication", "discard_temporary"]
+  for $control in ["cancelling", "pausing"]
+    check($queue.interrupted_publication($control, {next: $next}, true).next == "needs_review",
+      "interrupted replacement needs review after delete")
+  end
+  check($queue.interrupted_publication("pausing", {next: $next}).next == "paused", "pause fences settlement mutation")
+  check($queue.interrupted_publication("cancelling", {next: $next}).next == "cancelled", "cancel fences settlement mutation")
+end
+check($queue.interrupted_publication("cancelling", {next: "done"}).next == "done", "cancel observes verified completion")
+check($queue.stop_terminal({state: "running"}, false) == "queued", "clean stop without intent requeues")
+for $case in [["cancelling", "cancelled"], ["pausing", "paused"]]
+  check($queue.stop_terminal({state: $case[0]}, false) == $case[1], "stop honours the recorded control")
+  check($queue.stop_terminal({state: $case[0], intent: $intent}, false) == $case[0], "stop retains unsettled intent")
+end
+check($queue.stop_terminal({state: "publishing", intent: $intent}, false) == "publishing", "stop retains intent")
+check($queue.stop_terminal({state: "publishing", intent: $intent}, true) == "done", "stop records verified publication")
+check($queue.settle_source($absent, true, 0).source_deleted, "source proven gone")
+check($queue.settle_source($complete_file, true, 0).source_deleted == false, "source proven present")
+check($queue.settle_source($opaque, true, 2).next == "done", "source check exhausts proof attempts")
+check($queue.settle_source($opaque, true, 1).next == "deleting_source", "uncertain source keeps delete intent")
+check(not $queue.settle_source($opaque, false, 2).pass, "unreachable peer is not a pass")
+$move = {kind: "move", publication_verified: true, created_temporary: true, settled: false,
+  resumed_after_begin: false, stopping: false, cancelled: false, history_ok: true}
+check($queue.move_can_delete($move), "move can delete after an unbroken publication")
+check($queue.advance({state: "publishing"}, "verified_publication", $move) == "deleting_source", "move enters source deletion")
+for $fence in [{kind: "copy"}, {publication_verified: false}, {created_temporary: false}, {created_temporary: nil},
+  {settled: true}, {resumed_after_begin: true}, {stopping: true}, {cancelled: true}, {history_ok: false}]
+  check(not $queue.move_can_delete(merge($move, $fence)), "source delete fenced")
+  check($queue.advance({state: "publishing"}, "verified_publication", merge($move, $fence)) == "done",
+    "fenced move keeps source")
+end
+$priorities = ["finished_cancel_or_refusal", "request_sent", "stop", "cancel", "trust_changed", "pause", "question"]
+$signals = {}
+for $signal in $priorities
+  $signals[$signal] = true
+end
+for $signal in $priorities
+  check($queue.interrupt_priority($signals) == $signal, "overlap priority")
+  $signals = delete($signals, $signal)
+end
+check($queue.interrupt_priority($signals) == nil, "no pending interrupt")
+print("remote queue storage and recovery policy passed")

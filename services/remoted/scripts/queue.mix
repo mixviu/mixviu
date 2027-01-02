@@ -1,0 +1,374 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+$s = require("state.mix")
+$store = require("queue_store.mix")
+$policy = require("queue_policy.mix")
+
+fn canonical($params)
+  if len($params.entries) == 0 then raise("ARGUMENT", "A transfer needs at least one entry.") end
+  $entries = []
+  for $entry in $params.entries
+    $entry.source.path = remote_path($entry.source.path)
+    $entry.destination.path = remote_path($entry.destination.path)
+    push($entries, $entry)
+  end
+  $params.entries = $entries
+  return $params
+end
+
+fn endpoint($site)
+  return {scheme: $site.scheme, host: $site.host, port: $site.port, user: $site.user}
+end
+
+fn check_endpoint($state, $row)
+  $site = $state.sites[$row.site_id]
+  if $site == nil or not deep_eq(endpoint($site), $row.endpoint) then
+    raise("STALE", "This queue item belongs to a different endpoint.")
+  end
+  return $site
+end
+
+fn public_operand($location)
+  return {site_id: $location.site_id, path: $location.path}
+end
+
+fn public_row($row)
+  return {
+    item_id: $row.item_id, parent_id: $row.parent_id, kind: $row.kind, state: $row.state,
+    site_id: $row.site_id, op_id: $row.op_id, attempt: $row.attempt, bytes: $row.bytes,
+    total: $row.total, partial: $row.partial != nil, error_code: $row.error_code,
+    source: public_operand($row.source), destination: public_operand($row.destination),
+    source_deleted: $row.source_deleted, review: $row.review, leftovers: $row.leftovers
+  }
+end
+
+fn page($state, $p, $caller)
+  $now = monotonic()
+  if $p.cursor == nil then
+    if $p.item_id != nil then
+      $rows = [public_row($store.get($state.db, $p.item_id).row)]
+    else
+      $records = $store.rows($state.db)
+      $records = filter($records, fn($saved) = $saved.row.state != "removed")
+      $rows = map($records, fn($saved) = public_row($saved.row))
+    end
+    $seq = $state.watermark
+  else
+    $snapshot = $state.pages[$p.cursor]
+    if ($snapshot == nil or $snapshot.until <= $now or $snapshot.caller != $caller
+      or $snapshot.kind != "queue" or $p.item_id != $snapshot.item_id) then
+      raise("CURSOR_EXPIRED", "The queue page expired.")
+    end
+    $rows = $snapshot.rows
+    $seq = $snapshot.seq
+    $state.pages = delete($state.pages, $p.cursor)
+  end
+  $items = []
+  $bytes = 512
+  for $row in slice($rows, 0, $p.limit)
+    $bytes = $bytes + byte_length(json_encode($row)) + 1
+    if $bytes > 262144 then
+      if len($items) == 0 then raise("PROTOCOL", "A queue row exceeds the page budget.") end
+      break
+    end
+    push($items, $row)
+  end
+  $next = nil
+  if len($rows) > len($items) then
+    if len(keys($state.pages)) >= 16 then raise("BUSY", "Too many snapshots.") end
+    $next = uuid()
+    $state.pages[$next] = {kind: "queue", rows: slice($rows, len($items)), seq: $seq,
+      caller: $caller, item_id: $p.item_id, until: $now + 60}
+  end
+  return {state: $state, body: {items: $items, next: $next, run: $state.run, seq: $seq}}
+end
+
+fn new_row($p, $entry, $site)
+  return {
+    item_id: uuid(), parent_id: nil, relative_key: nil, request_id: $p.request_id,
+    site_id: $site.site_id, endpoint: endpoint($site), kind: $p.kind,
+    source: $entry.source, destination: $entry.destination,
+    destination_key: json_encode(public_operand($entry.destination)),
+    state: $policy.advance({}, "admit", {}), attempt: 0, op_id: nil,
+    entry_type: nil, bytes: "0", total: nil, budget: 3, due: nil, error_code: nil,
+    source_deleted: false, partial: nil, intent: nil, review: nil, leftovers: []
+  }
+end
+
+fn check_request_id($state, $request_id, $digest)
+  $store.receipt($state.db, $request_id, $digest)
+end
+
+fn add($state, $p, $digest)
+  $existing = $store.receipt($state.db, $p.request_id, $digest)
+  if $existing != nil then return {state: $state, body: $existing} end
+  $rows = []
+  $schemes = map(remote_providers().providers, fn($provider) = $provider.scheme)
+  for $entry in $p.entries
+    $upload = $entry.source.scheme == "file"
+    if $upload == ($entry.destination.scheme == "file") then
+      raise("UNSUPPORTED", "Use one local and one remote operand.")
+    end
+    $remote = if $upload then $entry.destination else $entry.source end
+    if not contains($schemes, $remote.scheme) then raise("UNKNOWN_SCHEME", "Unknown remote scheme.") end
+    $site = $s.site_record($state, $remote.site_id, nil)
+    if $remote.scheme != $site.scheme then raise("STALE", "The scheme differs from the site.") end
+    push($rows, new_row($p, $entry, $site))
+  end
+  $site_id = $rows[0].site_id
+  if not all($rows, fn($row) = $row.site_id == $site_id) then $site_id = nil end
+  $new = $s.reserve_op($state, "queue.add", $site_id, nil, nil)
+  $op = $new.op
+  $state = $new.state
+  $ids = map($rows, fn($row) = $row.item_id)
+  $ticket = merge($s.ticket($op), {item_ids: $ids})
+  $destinations = map($rows, fn($row) = $row.destination_key)
+  if len(unique($destinations)) != len($destinations) then
+    raise("CONFLICT", "Two entries name the same destination.")
+  end
+  for $row in $rows
+    $store.check_destination($state.db, $row)
+  end
+  $s.checked_record($state, $op, "accepted", true)
+  $store.admit($state.db, $p.request_id, $digest, $ticket, $rows)
+  $state = $s.phase($state, $op, "accepted", false, true)
+  $op.state = "running"
+  $state = $s.phase($state, $op, "started")
+  return {state: $s.finish($state, $op, {item_ids: $ids}), body: $ticket}
+end
+
+fn result($row)
+  $body = {item_id: $row.item_id, state: $row.state, attempt: $row.attempt, partial: $row.partial != nil}
+  if $row.state == "needs_review" and $row.intent.replacement_deleted then
+    $body.error_code = $row.error_code
+    $body.hint = "The old file may be gone. The new file may still have its temporary name. Use recheck to finish replacement or keep to leave both names unchanged."
+  end
+  return $body
+end
+
+fn review_entry($path, $seen)
+  return {path: $path, present: $seen.present, size: $seen.size, mtime_utc: $seen.mtime_utc}
+end
+
+fn review_patch($row, $temp, $target)
+  return {state: "needs_review", settled: true, interrupted_state: nil, error_code: "PUBLICATION_UNCERTAIN",
+    review: {temporary: review_entry($row.partial.path, $temp), final: review_entry($row.destination.path, $target)}}
+end
+
+fn release($state, $row)
+  $session = $state.queue_connections[$row.item_id]
+  if $session != nil then remote_drop_session($session.id) end
+  remote_queue_release($row.item_id)
+  $state.queue_connections = delete($state.queue_connections, $row.item_id)
+  return $state
+end
+
+fn forget_question($state, $row)
+  $op = $state.ops[$row.op_id]
+  if $op != nil and $op.challenge_id != nil then $state = $s.drop_question($state, $op.challenge_id) end
+  return $state
+end
+
+fn cancel_intent($row, $patch)
+  if ($row.intent != nil and $row.destination.scheme != "file" and $row.partial != nil
+    and contains(["publishing", "deleting_source"], $row.state)) then
+    $left = $row.leftovers
+    push($left, {path: $row.partial.path})
+    $patch.leftovers = $left
+    $patch.partial = nil
+  end
+  $patch.source_deleted = if ($row.intent ?? {}).delete_sent then nil else false end
+  return merge($patch, {intent: nil, agreed: nil, error_code: "CANCELLED", question_code: nil})
+end
+
+fn queued_patch($row, $budget = 3)
+  $patch = {state: "queued", error_code: nil, question_code: nil, budget: $budget, due: nil, settled: false,
+    source_deleted: false, resumed_after_begin: $row.started_bytes == true, agreed: nil, intent: nil, review: nil}
+  -- §3. A failed or cancelled upload must use a fresh name. Retain the
+  -- old name for the probe and cleanup, without authorising its reuse.
+  if contains(["failed", "cancelled"], $row.state) and $row.destination.scheme != "file" and $row.partial != nil then
+    $patch.partial = {path: $row.partial.path}
+  end
+  return $patch
+end
+
+fn control_patch($row, $command, $next)
+  if $next == "queued" then return queued_patch($row) end
+  if $command == "pause" then
+    return {state: $next, error_code: if $row.state == "waiting" then $row.question_code else nil end}
+  end
+  if $command == "cancel" and $next == "needs_review" then return review_patch($row, {}, {}) end
+  if $next == "cancelled" then return cancel_intent($row, {state: $next}) end
+  if $next == "removed" then return {state: $next, intent: nil, agreed: nil, review: nil} end
+  return {state: $next}
+end
+
+fn save_control($state, $saved, $patch, $children, $command)
+  if len($children) == 0 then return $store.save($state.db, $saved, $patch, []) end
+  sqlexec($state.db, "BEGIN IMMEDIATE")
+  try
+    $updated = $store.update_row($state.db, $saved, $patch, [])
+    for $child in $children
+      $row = $child.row
+      $busy = $state.queue_active[$row.item_id] != nil
+      $next = $policy.transfer_control($row.state, $command, $busy)
+      if $next != nil then
+        $store.update_row($state.db, $child, control_patch($row, $command, $next), [])
+      end
+    end
+    sqlexec($state.db, "COMMIT")
+    return $updated
+  catch $message, $error
+    sqlexec($state.db, "ROLLBACK")
+    if $error.code != nil and $error.code != "" then raise($error.code, $message) end
+    raise("IO", "Could not update the folder queue.")
+  end
+end
+
+-- After the control commits, an accepted overwrite can still own a
+-- connection between workers. Release it just like an unanswered question.
+fn finish_idle_transfer($state, $row, $next)
+  $state = forget_question($state, $row)
+  $state = release($state, $row)
+  $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
+  $transfer = $state.ops[$row.op_id]
+  if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
+    if $next == "paused" then
+      $state = $s.phase($state, $transfer, "paused")
+    end
+    $state = $s.finish($state, $transfer, nil, if $next == "needs_review" then $row.error_code else "CANCELLED" end)
+  end
+  return $state
+end
+
+fn control($state, $action, $p)
+  $saved = $store.get($state.db, $p.item_id)
+  $row = $saved.row
+  if $row.attempt != $p.if_attempt then raise("STALE", "The queue attempt changed.") end
+  $command = if $action == "queue.resolve" then $p.decision else substr($action, 6) end
+  $active = $state.queue_active[$row.item_id]
+  $children = if $row.parent_id == nil and $row.folder != nil then $store.children($state.db, $row.item_id) else [] end
+  $draining_children = any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil)
+  if $state.queue_work[$row.item_id] != nil then raise("BUSY", "The queue item has work in progress.") end
+  if contains(["resume", "retry", "recheck"], $command) then
+    $site = check_endpoint($state, $row)
+    if $site.trust_changed then raise("TRUST_CHANGED", "Review the changed pin first.") end
+  elif $command == "delete-partial" and $row.destination.scheme != "file" then
+    check_endpoint($state, $row)
+  end
+  $next = $policy.control($row, $command, $active != nil or $draining_children)
+  $required = contains(["resume", "retry"], $command)
+  $new = $s.reserve_op($state, $action, $row.site_id, nil, nil)
+  $op = merge($new.op, {item_id: $row.item_id, attempt: $row.attempt})
+  $state = $new.state
+  $logged = $s.checked_record($state, $op, "accepted", $required)
+  $patch = control_patch($row, $command, $next)
+  $needs_io = $command == "recheck" or ($command == "delete-partial" and ($row.partial != nil or len($row.leftovers) > 0))
+  if not $needs_io then $row = save_control($state, $saved, $patch, $children, $command).row end
+  if $active != nil and contains(["pausing", "cancelling"], $next) then remote_queue_cancel($active.worker) end
+  if contains(["pause", "cancel"], $command) then
+    for $child in $children
+      $child_row = $child.row
+      if not contains(["running", "waiting"], $child_row.state) then continue end
+      $job = $state.queue_active[$child_row.item_id]
+      if $job != nil then
+        remote_queue_cancel($job.worker)
+      else
+        $state = finish_idle_transfer($state, $child_row, if $command == "pause" then "paused" else "cancelled" end)
+      end
+    end
+  end
+  $state = $s.phase($state, $op, "accepted", false, $logged)
+  $op.state = "running"
+  $state = $s.phase($state, $op, "started")
+  if $needs_io then
+    $state.queue_work[$row.item_id] = {action: $command, op_id: $op.op_id}
+  else
+    if contains(["paused", "cancelled", "needs_review"], $next) then
+      $state = finish_idle_transfer($state, $row, $next)
+    end
+    $state = $s.finish($state, $op, result($row))
+  end
+  return {state: $state, body: $s.ticket($op), op_id: $op.op_id}
+end
+
+fn save_replaced_pin($state, $site)
+  sqlexec($state.db, "BEGIN IMMEDIATE")
+  try
+    $updated = commit_pin($state, $site)
+    sqlexec($state.db, "COMMIT")
+    return $updated
+  catch $message, $error
+    sqlexec($state.db, "ROLLBACK")
+    raise("IO", "The updated pin and queue state could not be saved.")
+  end
+end
+
+fn commit_pin($state, $site)
+  $state = $s.save_site($state, $site)
+  $count = 0
+  for $saved in $store.at_state($state.db, $site.site_id, "paused")
+    if $saved.row.error_code == "TRUST_CHANGED" and deep_eq($saved.row.endpoint, endpoint($site)) then
+      $store.update_row($state.db, $saved, queued_patch($saved.row, $saved.row.budget), [])
+      $count = $count + 1
+    end
+  end
+  return {state: $state, count: $count}
+end
+
+fn site_busy($state, $site_id)
+  return $store.site_busy($state.db, $site_id)
+end
+
+fn pin_changed($state, $site)
+  for $status in ["queued", "retry_wait", "paused", "waiting"]
+    for $saved in $store.at_state($state.db, $site.site_id, $status)
+      $row = $saved.row
+      $store.save($state.db, $saved, {state: "paused", error_code: "TRUST_CHANGED", agreed: nil}, [])
+      if $status == "waiting" then
+        $state = forget_question($state, $row)
+        $state = release($state, $row)
+        $transfer = $state.ops[$row.op_id]
+        if $transfer != nil then $state = $s.finish($state, $transfer, nil, "TRUST_CHANGED") end
+      end
+    end
+  end
+  return $state
+end
+
+fn overwrite_answer($state, $p, $connection)
+  $question = $state.questions[$p.challenge_id]
+  if $question == nil or $question.until <= monotonic() then raise("CHALLENGE_EXPIRED", "The overwrite question expired.") end
+  if $question.kind != "overwrite" then raise("STALE", "That question is not an overwrite.") end
+  if $connection == nil or $question.connection != $connection then raise("FORBIDDEN", "This question belongs to another dialog.") end
+  $saved = $store.get($state.db, $question.item_id)
+  $row = $saved.row
+  if $row.state != "waiting" or $row.op_id != $question.op_id or $row.attempt != $question.attempt then
+    raise("STALE", "The overwrite question was superseded.")
+  end
+  $accept = $p.decision == "accept"
+  $decision = if $accept then "accepted" else "refused" end
+  $new = $s.reserve_op($state, "overwrite.answer", $row.site_id, nil, nil)
+  $state = $new.state
+  $op = merge($new.op, {item_id: $row.item_id, attempt: $row.attempt})
+  $logged = $s.checked_record($state, $op, $decision, $accept)
+  $patch = if $accept then {state: $policy.advance($row, "accept", {history_ok: $logged}),
+    agreed: $question.observation, intent: if $row.intent == nil then nil else merge($row.intent, {agreed: $question.observation}) end,
+    question_code: nil, error_code: nil}
+  else {state: "failed", intent: nil, agreed: nil, question_code: nil, error_code: "OVERWRITE_REFUSED"} end
+  $store.save($state.db, $saved, $patch, [])
+  $state = $s.drop_question($state, $p.challenge_id)
+  $transfer = $state.ops[$row.op_id]
+  if $accept then
+    $transfer.state = "running"
+    $state = $s.phase($state, $transfer, "started")
+  else
+    $state = release($state, $row)
+    $state = $s.finish($state, $transfer, nil, "OVERWRITE_REFUSED")
+  end
+  $state = $s.phase($state, $op, "accepted", false, $logged)
+  $op.state = "running"
+  $state = $s.phase($state, $op, "started")
+  return {state: $s.finish($state, $op, {challenge_id: $p.challenge_id, decision: $decision}), body: $s.ticket($op), op_id: $op.op_id}
+end

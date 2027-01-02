@@ -8,8 +8,12 @@ Bus. The engine registers providers only in its test binary.
 to save a site, connect, list, stat, mkdir, rename, delete or disconnect.
 Worker requests return a ticket. Read its status with `op.get`, using the
 ticket and the echoed pane generation to associate results with a pane.
-Tickets and cursors belong to one service run. The queue and overwrite
-verbs return `UNSUPPORTED` until PR 5.
+Tickets and cursors belong to one service run. Use the queue actions to
+copy or move between a saved site and a local path. Queue records and
+publication evidence survive service restarts.
+
+On servers without no-clobber rename, another writer can put a target in
+place between the final check and a replacing rename.
 
 Sites live in a private SQLite database under
 `$XDG_STATE_HOME/mix/remoted`, with the normal home-state fallback.
@@ -48,6 +52,8 @@ per action and code in a rolling 60-second window. The row schema has no
 field for a suppressed count.
 
 Each run keeps up to 20,000 receipts for at least ten minutes after their operations end, refuses new requests while the limit is full of protected receipts, and treats a repeat after eviction as new.
+
+Queue admission receipts have a separate limit of 20,000 and expire only after 30 days and after their last item or tombstone is pruned. The queue keeps up to 5,000 tombstones and prunes the oldest eligible ones first. Tombstones that still record a partial or leftover stay addressable.
 
 `remote.op` is held off in product builds. The test route uses the store's
 topic publisher. An unverified loopback TCP subscriber can receive those

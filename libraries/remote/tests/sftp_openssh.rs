@@ -26,7 +26,7 @@ use remote::{
 };
 use remote::{HostKeyIdentity, KnownHostsOptions, KnownHostsRef, TrustBinding};
 
-const ACCOUNT: &str = "fixture-sftp";
+pub(crate) const ACCOUNT: &str = "fixture-sftp";
 const FIXTURE_ENV: [(&str, &str); 6] = [
     ("HOME", "/home/user"),
     ("USER", "fixture-user"),
@@ -71,6 +71,21 @@ fn main() -> ExitCode {
     }
     let scratch = Scratch::new();
     let root = &scratch.0;
+    let exe = std::env::current_exe().unwrap();
+    let mut fixture = namespace(root, &exe);
+    assert!(
+        fixture
+            .arg("--inside")
+            .arg(root)
+            .status()
+            .unwrap()
+            .success(),
+        "private OpenSSH fixture failed"
+    );
+    ExitCode::SUCCESS
+}
+
+fn namespace(root: &Path, exe: &Path) -> Command {
     fs::write(root.join("passwd"), format!("{ACCOUNT}:x:1000:1000:Fixture:{}:/usr/bin/false\nsshd:x:65534:65534:SSH:/:/usr/bin/false\n", root.display())).unwrap();
     fs::write(
         root.join("group"),
@@ -87,8 +102,8 @@ fn main() -> ExitCode {
         "passwd: files\ngroup: files\nshadow: files\n",
     )
     .unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let status = Command::new("/usr/bin/bwrap")
+    let mut command = Command::new("/usr/bin/bwrap");
+    command
         .env_clear()
         .envs(FIXTURE_ENV)
         .env("MIXD_FIXTURE_SERVICE_ONLY", "fixture-value")
@@ -130,13 +145,21 @@ fn main() -> ExitCode {
         .arg(root.join("nsswitch.conf"))
         .arg("/etc/nsswitch.conf")
         .arg("--")
-        .arg(exe)
-        .arg("--inside")
-        .arg(root)
+        .arg(exe);
+    command
+}
+
+#[allow(dead_code)]
+pub(crate) fn queue_namespace(test: &str) {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let exe = std::env::current_exe().unwrap();
+    let status = namespace(root, &exe)
+        .env("REMOTED_PROOF_REAL_SFTP_ROOT", root)
+        .args(["--exact", test, "--nocapture"])
         .status()
         .unwrap();
-    assert!(status.success(), "private OpenSSH fixture failed");
-    ExitCode::SUCCESS
+    assert!(status.success(), "private OpenSSH queue proof failed");
 }
 
 fn protocol_peer(mode: &str, args: &[OsString]) {
@@ -602,7 +625,7 @@ impl Drop for Scratch {
     }
 }
 
-struct FixtureChild(Child);
+pub(crate) struct FixtureChild(pub(crate) Child);
 
 impl Drop for FixtureChild {
     fn drop(&mut self) {
@@ -672,6 +695,21 @@ fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+#[allow(dead_code)]
+pub(crate) fn queue_server(root: &Path) -> (FixtureChild, u16, PathBuf) {
+    key(root, "host-queue", "");
+    key(root, "identity-queue", "");
+    fs::copy(root.join("identity-queue.pub"), root.join("authorised")).unwrap();
+    let port = free_port();
+    let daemon = server(root, "host-queue", port);
+    let known = root.join("known-queue");
+    let host = fs::read_to_string(root.join("host-queue.pub")).unwrap();
+    fs::write(&known, format!("[127.0.0.1]:{port} {host}")).unwrap();
+    let config = root.join("ssh-queue.conf");
+    fs::write(&config, format!("Host queue.example\n HostName 127.0.0.1\n Port {port}\n User {ACCOUNT}\n IdentityFile {}\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n IdentitiesOnly yes\n IdentityAgent none\n", root.join("identity-queue").display(), known.display())).unwrap();
+    (daemon, port, config)
 }
 
 struct Relay {

@@ -13,7 +13,7 @@ use std::{
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustls::{AlertDescription, ClientConnection};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{ProviderError, Result, Step};
@@ -172,6 +172,17 @@ impl HandshakeError {
 }
 
 impl Wire {
+    pub(super) fn keepalive(&self) -> Result<()> {
+        let interval = std::time::Duration::from_secs(5);
+        SockRef::from(&self.tcp)
+            .set_tcp_keepalive(
+                &TcpKeepalive::new()
+                    .with_time(interval)
+                    .with_interval(interval),
+            )
+            .map_err(|_| ProviderError::Unavailable)
+    }
+
     pub fn new(tcp: TcpStream) -> Self {
         Self {
             tcp,

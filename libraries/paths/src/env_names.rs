@@ -79,6 +79,7 @@ pub const RELEASESD_STATE: &str = "MIX_RELEASESD_STATE";
 pub const RELEASESD_SYSTEM: &str = "MIX_RELEASESD_SYSTEM";
 pub const RELEASESD_VIEW: &str = "MIX_RELEASESD_VIEW";
 pub const REMOTE_BIN: &str = "MIX_REMOTE_BIN";
+pub const REMOTE_CHECKPOINT_BYTES: &str = "MIX_REMOTE_CHECKPOINT_BYTES";
 pub const REMOTE_EXE: &str = "MIX_REMOTE_EXE";
 pub const ROOT: &str = "MIX_ROOT";
 pub const RUN: &str = "MIX_RUN";

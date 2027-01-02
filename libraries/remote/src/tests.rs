@@ -58,6 +58,73 @@ fn browse(provider: &dyn Provider) -> Box<dyn Session> {
 }
 
 #[test]
+fn fake_dead_session_rejects_calls_before_mutation() {
+    let provider = FakeProvider::new("r1");
+    provider.dead_sessions.store(1, Ordering::Relaxed);
+    let mut dead = browse(&provider);
+    let source = path(b"/video/\xff");
+    let target = path(b"/video/final");
+    assert_eq!(
+        dead.rename(&source, &target, RenameMode::Plain, &step()),
+        Err(ProviderError::Disconnected)
+    );
+    assert_eq!(
+        dead.stat(&source, &step()),
+        Err(ProviderError::Disconnected)
+    );
+    let mut working = browse(&provider);
+    assert!(working.stat(&source, &step()).is_ok());
+    assert_eq!(working.stat(&target, &step()), Err(ProviderError::NotFound));
+}
+
+#[test]
+fn plain_rename_can_replace_a_target_created_after_preflight() {
+    let mut provider = FakeProvider::new("r1");
+    provider.plain_rename_only = true;
+    provider.mutation_reply = FakeReply::Lost;
+    let mut publisher = browse(&provider);
+    let mut other = browse(&provider);
+    assert!(!publisher.capabilities().atomic_rename);
+    assert!(!publisher.capabilities().no_clobber_rename);
+    let temporary = path(b"/video/final.a1b2c3d4.part");
+    let target = path(b"/video/final");
+    publisher
+        .write_temporary(&temporary, &mut &b"upload"[..], &step())
+        .unwrap();
+    assert_eq!(
+        publisher.rename(&temporary, &target, RenameMode::NoClobber, &step()),
+        Ok(RenameOutcome::Unsupported)
+    );
+    assert_eq!(
+        publisher.rename(&temporary, &target, RenameMode::AtomicReplace, &step()),
+        Ok(RenameOutcome::Unsupported)
+    );
+    assert_eq!(
+        publisher.stat(&target, &step()),
+        Err(ProviderError::NotFound)
+    );
+    other
+        .write_temporary(&target, &mut &b"unapproved target"[..], &step())
+        .unwrap();
+    assert_eq!(
+        publisher.rename(&temporary, &target, RenameMode::Plain, &step()),
+        Ok(RenameOutcome::Unknown)
+    );
+
+    // A fresh session sees the same evidence as a rename without a racer.
+    let mut recovery = browse(&provider);
+    assert_eq!(
+        recovery.stat(&temporary, &step()),
+        Err(ProviderError::NotFound)
+    );
+    let mut bytes = Vec::new();
+    recovery
+        .read(&target, ReadExtent::Full, &mut bytes, &step())
+        .unwrap();
+    assert_eq!(bytes, b"upload");
+}
+
+#[test]
 fn registry_is_generic_and_caps_are_effective() {
     let mut registry = Registry::default();
     assert!(registry.providers().next().is_none());
@@ -820,14 +887,16 @@ fn upload_needs_matching_server_size_even_after_the_bytes_arrive() {
         Err(ProviderError::Integrity)
     );
     assert_eq!(session.stat(&target, &step()).unwrap().size, Some(4));
-    assert_eq!(
-        WriteCompletion::from_confirmed_stat(
-            4,
-            Metadata {
-                size: Some(3),
-                ..Metadata::default()
-            }
-        ),
-        Err(ProviderError::Integrity)
-    );
+    for size in [Some(3), Some(5), None] {
+        assert_eq!(
+            WriteCompletion::from_confirmed_stat(
+                4,
+                Metadata {
+                    size,
+                    ..Metadata::default()
+                }
+            ),
+            Err(ProviderError::Integrity)
+        );
+    }
 }

@@ -2,8 +2,11 @@
 
 $s = require("state.mix")
 $policy = require("policy.mix")
+$queue = require("queue.mix")
+$transfer = require("queue_runtime.mix")
 
 fn canonical($id, $params)
+  if $id == "queue.add" then return $queue.canonical($params) end
   for $key in ["location", "from", "to"]
     if $params[$key] != nil then $params[$key].path = remote_path($params[$key].path) end
   end
@@ -64,6 +67,10 @@ fn change_site($state, $id, $params)
     else
       $forget = true
     end
+    if (($id == "sites.remove" or not deep_eq($queue.endpoint($old), $queue.endpoint($site)) or $old.auth.kind != $site.auth.kind)
+      and $queue.site_busy($state, $old.site_id)) then
+      raise("BUSY", "Live queue items refer to this site.")
+    end
   end
   $admitted = $s.new_op($state, $id, $site.site_id, nil, nil, true)
   $op = $admitted.op
@@ -112,6 +119,7 @@ end
 
 fn connect_site($state, $p, $caller)
   $site = $s.site_record($state, $p.site_id, $p.if_rev)
+  $state = $transfer.wake($state, $site.site_id)
   for $op in values($state.ops)
     if $op.action == "connect" and $op.site_id == $site.site_id and contains(["accepted", "running", "waiting"], $op.state) then
       raise("BUSY", "A connection attempt is already active for this site.")
@@ -203,8 +211,8 @@ fn challenge_result($state, $op_id, $caller, $connection)
   end
   $result = $op.result ?? {}
   $review = $result.review ?? {}
-  if $op.error_code == "TRUST_REQUIRED" or $review.decision == "expired" then
-    raise("CHALLENGE_EXPIRED", "The trust question expired.")
+  if contains(["TRUST_REQUIRED", "OVERWRITE_REQUIRED"], $op.error_code) or $review.decision == "expired" then
+    raise("CHALLENGE_EXPIRED", "The question expired.")
   end
   $question = $state.questions[$op.challenge_id]
   if $question != nil and $question.until <= monotonic() then
@@ -215,6 +223,7 @@ fn challenge_result($state, $op_id, $caller, $connection)
   end
   if $connection == nil then raise("FORBIDDEN", "The dialog has no verified connection.") end
   if $question.connection != nil and $question.connection != $connection then
+    if $question.item_id != nil then raise("FORBIDDEN", "The question belongs to another dialog.") end
     $state = $s.drop_question($state, $op.challenge_id)
     return {state: $s.finish($state, $op, nil, "STALE"), error_code: "STALE"}
   end
@@ -231,6 +240,10 @@ fn answer($state, $id, $p, $caller, $connection)
     raise("CHALLENGE_EXPIRED", "The trust question expired.")
   end
   $connect = $state.ops[$question.op_id]
+  if $question.kind == "overwrite" then raise("STALE", "That is an overwrite question.") end
+  if $question.item_id != nil and $id == "trust.answer" then
+    return $transfer.answer_trust($state, $p, $connection)
+  end
   if $question.consuming or $connect == nil or $connect.state != "waiting" then
     raise("STALE", "The trust question was superseded.")
   end
@@ -248,6 +261,7 @@ fn answer($state, $id, $p, $caller, $connection)
   $state = $admitted.state
   $op = $admitted.op
   $decision = if $accept then "accepted" else "refused" end
+  $requeued = 0
   $saved = $s.record($state, $op, $decision)
   if $accept and not $saved then
     return {state: $s.finish($state, $op, nil, "HISTORY_DEGRADED"), error_code: "HISTORY_DEGRADED"}
@@ -257,7 +271,13 @@ fn answer($state, $id, $p, $caller, $connection)
       trust_ref: if $question.pin == nil then nil else uuid() end})
     if $review then $updated.rev = $site.rev + 1 end
     try
-      $state = $s.save_site($state, $updated)
+      if $review then
+        $change = $queue.save_replaced_pin($state, $updated)
+        $state = $change.state
+        $requeued = $change.count
+      else
+        $state = $s.save_site($state, $updated)
+      end
     catch $message
       return {state: $s.finish($state, $op, nil, "IO"), error_code: "IO"}
     end
@@ -268,7 +288,7 @@ fn answer($state, $id, $p, $caller, $connection)
     $state = $s.drop_question($state, $p.challenge_id)
     if $accept then
       $state = $s.retire_site($state, $site.site_id, $connect.op_id)
-      $result = merge($result, {site_rev: $site.rev, requeued: 0})
+      $result = merge($result, {site_rev: $site.rev, requeued: $requeued})
     end
     $state = $s.finish($state, $connect, {session_id: nil, review: {
       challenge_id: $p.challenge_id, decision: if $accept then "accepted" else "declined" end,
@@ -300,13 +320,24 @@ fn dispatch($state, $id, $p, $caller, $connection)
       end
       return {state: $state, body: $old.body}
     end
+    if $id == "queue.add" then
+      $admitted = $queue.add($state, $p, $digest)
+      $admitted.state = $s.executed($admitted.state, $id)
+      return $admitted
+    end
+    $queue.check_request_id($state, $p.request_id, $digest)
     $state = $s.reserve_receipt($state)
   end
   if $id == "providers" then return {state: $state, body: remote_providers()} end
   if $id == "sites.list" then return $s.list_sites($state, $p, $caller) end
+  if $id == "queue.list" then return $queue.page($state, $p, $caller) end
   if $id == "op.get" then return {state: $state, body: $s.status_body($s.lookup_op($state, $p.op_id))} end
   if $id == "challenge.get" then return challenge_result($state, $p.op_id, $caller, $connection) end
-  if starts_with($id, "sites.") then
+  if starts_with($id, "queue.") then
+    $admitted = $queue.control($state, $id, $p)
+  elif $id == "overwrite.answer" then
+    $admitted = $queue.overwrite_answer($state, $p, $connection)
+  elif starts_with($id, "sites.") then
     $admitted = change_site($state, $id, $p)
   elif $id == "connect" then
     $admitted = connect_site($state, $p, $caller)
@@ -350,6 +381,7 @@ fn terminal($state, $worker, $data)
     if $code == "TRUST_CHANGED" and $site.pin != nil then
       try
         $state = $s.save_site($state, merge($site, {trust_changed: true}))
+        $state = $queue.pin_changed($state, $site)
       catch $message
         return $s.finish($state, $op, nil, "IO")
       end

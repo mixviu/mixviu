@@ -33,6 +33,8 @@ pub use trust::*;
 /// let _provider = FakeProvider::new("example-protocol");
 /// ```
 pub mod fake;
+#[cfg(unix)]
+pub mod local;
 pub mod sftp;
 #[cfg(test)]
 mod tests;
