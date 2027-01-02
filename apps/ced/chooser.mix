@@ -81,8 +81,8 @@ fn expire($s)
 end
 
 -- The limit is for a requester that stopped answering, not for a person who is
--- still choosing: each answer that it is open starts the limit again. A program
--- that waits for the reply keeps the limit of its call.
+-- still choosing: each answer that it is open starts the limit again, also one
+-- that comes late. A program that waits for the reply keeps its call's limit.
 fn heard($s,$completion)
   $body=$completion.body
   if $s.chooser.call!=nil or $completion.rc!=0 or ($body?.state!="open" and type($body?.request)!="string") then return $s end
