@@ -6,13 +6,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use davproto::ical::{Change, Schedule, WrittenTime};
+use davproto::ical::{Change, Rule, Schedule, WrittenTime};
 use serde::Serialize;
 
-mod rule;
-
 pub const MAX_OCCURRENCES: usize = 1024;
-const MAX_DAYS: usize = 100_000;
 const EXPANSION_TIME: Duration = if cfg!(test) {
     Duration::from_secs(60)
 } else {
@@ -56,7 +53,7 @@ pub fn status(schedule: &Schedule) -> ExpansionStatus {
             schedule
                 .start
                 .as_ref()
-                .is_none_or(|start| rule::Rule::parse(raw, start).is_none())
+                .is_none_or(|start| Rule::parse(raw, start).is_none())
         })
     {
         return ExpansionStatus::UnsupportedRule;
@@ -236,75 +233,29 @@ fn expand_schedule(
             && let Some(rule) = schedule
                 .rule
                 .as_deref()
-                .and_then(|raw| rule::Rule::parse(raw, start))
+                .and_then(|raw| Rule::parse(raw, start))
         {
-            let first_day = start.local().date();
             let lookback = schedule
                 .duration
                 .as_deref()
                 .and_then(|d| zones.end_after(start, d, false))
                 .map_or(0, |end| end.saturating_sub(first).max(0));
             let earliest = after.saturating_sub(lookback).saturating_sub(172_800);
-            let mut day = if rule.count.is_none() {
-                zones
-                    .local_at(earliest, start)
-                    .map_or(first_day, |time| time.local().date().max(first_day))
-            } else {
-                first_day
-            };
-            let mut counted = 1;
-            let mut completed = false;
-            let mut selection = rule::PeriodSelection::default();
-            for _ in 0..MAX_DAYS {
-                if Instant::now() >= deadline {
-                    result.status = ExpansionStatus::TimedOut;
-                    break;
-                }
-                if rule.count.is_some_and(|count| counted >= count) {
-                    completed = true;
-                    break;
-                }
-                let local = day.to_datetime(start.local().time());
-                let candidate = start.at(local);
-                if rule.past_until(&candidate, zones)
-                    || zones
-                        .instant(&candidate, false)
-                        .is_some_and(|instant| instant >= before)
-                {
-                    completed = true;
-                    break;
-                }
-                if day > first_day {
-                    let Some(selected) = rule.selected(day, start, zones, &mut selection, deadline)
-                    else {
-                        if Instant::now() >= deadline {
-                            result.status = ExpansionStatus::TimedOut;
-                        }
-                        break;
-                    };
-                    if selected && zones.instant(&candidate, true).is_some() {
-                        counted += 1;
-                        let added = add(
-                            candidate.key(),
-                            Some(&candidate),
-                            schedule.duration.as_deref(),
-                            true,
-                            true,
-                        );
-                        if first_only && added {
-                            completed = true;
-                            break;
-                        }
-                    }
-                }
-                let Ok(next) = day.tomorrow() else {
-                    completed = true;
-                    break;
+            let complete = rule.visit(start, zones, earliest, before, deadline, |candidate| {
+                add(
+                    candidate.key(),
+                    Some(candidate),
+                    schedule.duration.as_deref(),
+                    true,
+                    true,
+                ) && first_only
+            });
+            if !complete {
+                result.status = if Instant::now() >= deadline {
+                    ExpansionStatus::TimedOut
+                } else {
+                    ExpansionStatus::Limit
                 };
-                day = next;
-            }
-            if !completed && result.status != ExpansionStatus::TimedOut {
-                result.status = ExpansionStatus::Limit;
             }
         }
     }

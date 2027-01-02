@@ -66,6 +66,7 @@ pub(super) struct Component {
     pub parent: Option<usize>,
     pub properties: Vec<Property>,
     pub(super) start: usize,
+    pub(super) first_child: Option<usize>,
     pub(super) end: usize,
     pub(super) after_end: usize,
 }
@@ -147,11 +148,15 @@ impl<'a> Document<'a> {
                         "expected one VCALENDAR"
                     );
                     let index = components.len();
+                    if let Some(&(parent, _)) = stack.last() {
+                        components[parent].first_child.get_or_insert(span.start);
+                    }
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
                         parent: stack.last().map(|&(index, _)| index),
                         properties: Vec::new(),
                         start: span.start,
+                        first_child: None,
                         end: 0,
                         after_end: 0,
                     });

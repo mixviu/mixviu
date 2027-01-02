@@ -20,12 +20,10 @@ pub(super) fn last(cal: Calendar<'_>) -> End {
     let Some(start) = schedule.start.as_ref() else {
         return End::Unknown;
     };
-    if schedule.unknown_zone {
+    if schedule.unknown_zone || schedule.unsupported {
         End::Unknown
     } else if schedule.rule.is_some() {
         End::Repeats
-    } else if schedule.unsupported {
-        End::Unknown
     } else {
         explicit(&schedule, start).map_or(End::Unknown, End::At)
     }
