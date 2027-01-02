@@ -336,6 +336,7 @@ fn prepare(
             hidden = schedule.event
                 && (schedule.cancelled
                     || (schedule.detached || schedule.participation.declined)
+                        && !schedule.unread_change
                         && !schedule
                             .changes
                             .iter()

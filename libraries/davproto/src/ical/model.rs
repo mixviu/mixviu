@@ -49,6 +49,8 @@ pub struct Schedule {
     pub cancelled: bool,
     pub participation: Participation,
     pub unsupported: bool,
+    /// A date that is on, but that `changes` can't hold.
+    pub unread_change: bool,
     pub unknown_zone: bool,
 }
 
@@ -136,6 +138,7 @@ impl Schedule {
             }
         }
         let mut changes = Vec::new();
+        let mut unread_change = false;
         let unknown_zone = doc.items().any(|component| {
             TIMES
                 .into_iter()
@@ -156,8 +159,10 @@ impl Schedule {
             let Some(id) = component.property("RECURRENCE-ID") else {
                 continue;
             };
+            let on = !cancelled(component) && !participation.declined;
             if id.parameter("RANGE").is_some() || component.property("RRULE").is_some() {
                 unsupported = true;
+                unread_change |= on;
                 continue;
             }
             if let Some(original) = WrittenTime::property(id) {
@@ -185,6 +190,7 @@ impl Schedule {
                 });
             } else {
                 unsupported = true;
+                unread_change |= on;
             }
         }
         Self {
@@ -206,6 +212,7 @@ impl Schedule {
             cancelled: !detached && cancelled(master),
             participation: main,
             unsupported,
+            unread_change,
             unknown_zone,
         }
     }

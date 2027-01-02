@@ -399,9 +399,14 @@ pub fn item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
 }
 
 /// Project a saved invitation even when it consists only of detached dates.
+///
+/// Takes every document that `Schedule` takes: a row in the calendar's index
+/// can always be shown, also when it would be refused as an invitation.
 pub fn stored_item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
-    let cal = Calendar::parse(raw, zone, false)?;
-    Ok(model::project(&cal.doc, cal.main(), &cal.zones))
+    let doc = Document::parse(raw)?;
+    let (main, _) = doc.schedule_item()?;
+    let zones = Zones::from_document(&doc, zone);
+    Ok(model::project(&doc, main, &zones))
 }
 
 /// End of a stored event, with the same expansion rules as incoming mail.

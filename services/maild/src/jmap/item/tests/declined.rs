@@ -170,6 +170,49 @@ async fn calendar_declines_follow_jmap_patches_and_dav_uploads() {
 }
 
 #[tokio::test]
+async fn calendar_odd_dates_neither_hide_an_event_nor_break_the_list() {
+    let (_dir, db, store, cal) = event_fixture().await;
+    let start = Utc::now() + Duration::hours(1);
+    let later = start + Duration::days(1);
+    // A declined series whose accepted date can't be expanded.
+    let no = guest("owner@example.org", "DECLINED");
+    for (uid, answer, total) in [("on", "ACCEPTED", 1), ("off", "DECLINED", 0)] {
+        let other = guest(&format!("{uid}@example.org"), "ACCEPTED");
+        let date = exception(uid, later, &guest("owner@example.org", answer))
+            .replace("RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:");
+        let fields = format!("{HOST}RRULE:FREQ=DAILY;COUNT=3\r\n{no}{other}");
+        put(&db, cal, uid, &event(uid, start, &fields, &date)).await;
+        let page = calendar_page(&db, json!({"person":format!("{uid}@example.org")})).await;
+        assert_eq!(page["total"], total, "{uid}: {page}");
+    }
+    // Dates without a series: a part of one would be refused as an invitation.
+    let yes = guest("owner@example.org", "ACCEPTED");
+    let end = (later + Duration::hours(1)).format("%Y%m%dT%H%M%SZ");
+    for (uid, odd) in [
+        ("length", format!("DTEND:{end}\r\nDURATION:PT1H\r\n")),
+        ("range", "X-ODD:1\r\n".into()),
+        ("sequence", "SEQUENCE:many\r\n".into()),
+    ] {
+        let mut second = exception(uid, later, &format!("SUMMARY:Later\r\n{odd}{HOST}{yes}"));
+        if uid == "range" {
+            second = second.replace("RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:");
+        }
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{second}END:VCALENDAR\r\n",
+            exception(uid, start, &format!("SUMMARY:First\r\n{HOST}{yes}")),
+        );
+        let (id, _) = put(&db, cal, uid, &raw).await;
+        calendar_page(&db, window(start)).await;
+        let page = query(&db, &store, 1, json!({"show":["event"],"sides":["ahead"]}))
+            .await
+            .unwrap();
+        let rows = page["ahead"]["rows"].as_array().unwrap();
+        let first = rows.iter().find(|row| row["id"] == id.to_string());
+        assert_eq!(first.unwrap()["title"], "First", "{uid}: {page}");
+    }
+}
+
+#[tokio::test]
 async fn calendar_answers_use_the_guest_for_the_selected_date() {
     let (_dir, db, store, cal) = event_fixture().await;
     let start = Utc::now() + Duration::hours(1);
