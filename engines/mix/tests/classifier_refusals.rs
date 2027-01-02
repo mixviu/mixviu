@@ -127,6 +127,71 @@ fn sourced_shell_line_ignores_comments() {
     assert_eq!((code, out.as_str(), err.as_str()), (0, "hi\n", ""));
 }
 
+/// A command line that ended inside a quote ran as if the quote were closed.
+#[test]
+fn an_open_quote_is_refused_and_nothing_runs() {
+    for (source, wanted) in [
+        ("echo 'one two", "the quote `'` is never closed: `'one two`"),
+        ("echo \"one two", "the quote `\"` is never closed"),
+        ("echo it's fine", "write `\\'` for the character itself"),
+        ("echo a; echo 'b", "never closed: `'b`"),
+        ("echo a\necho 'b\necho c", "line 2: the quote `'`"),
+        ("exec echo 'a", "never closed"),
+        ("cd '/tmp", "never closed"),
+        ("FOO=1 echo 'a", "never closed"),
+        ("time echo 'a", "never closed"),
+        ("zqxbare --x it's", "never closed"),
+        ("echo $(echo 'a", "never closed: `'a`"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source:?} {err}");
+        assert!(err.contains(wanted), "{source:?} {err}");
+    }
+
+    for (source, stdout) in [
+        ("echo 'one\ntwo'", "one\ntwo\n"),
+        ("echo it\\'s", "it's\n"),
+        ("echo \"it's\"", "it's\n"),
+        ("echo 'C:\\' ok", "C:\\ ok\n"),
+        ("echo hi # it's a note", "hi\n"),
+        ("echo \"$(echo 'a')\"", "a\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, stdout, ""),
+            "{source:?}"
+        );
+    }
+
+    let (code, out, err) = run(&["-c", "cat <<EOF\nit's\nEOF"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("is a bash heredoc"), "{err}");
+}
+
+#[test]
+fn a_sourced_shell_line_with_an_open_quote_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("open-quote.mix");
+    std::fs::write(&path, "echo first --x\necho 'one\ntwo'\necho last\n").unwrap();
+    let file = path.to_str().unwrap();
+    let (code, out, err) = run(&["-c", &format!("source {file:?}")]);
+    assert_eq!(code, 1, "{err}");
+    assert!(!out.contains("one") && !out.contains("last"), "{out}");
+    assert!(
+        err.contains("line 2: the quote `'`") && err.contains("run_argv"),
+        "{err}"
+    );
+
+    std::fs::write(&path, "cat <<< it's\n").unwrap();
+    let (code, _, err) = run(&["-c", &format!("source {file:?}")]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("here-string") && !err.contains("never closed"),
+        "{err}"
+    );
+}
+
 #[test]
 fn bash_keyword_refuses_the_whole_list() {
     let (code, out, err) = run(&["-c", "for x in 1; do echo hi; done; echo END"]);

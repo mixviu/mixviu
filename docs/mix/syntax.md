@@ -539,6 +539,11 @@ The order of checks (from `shell.rs`):
 6. **First word is found on `$PATH` or is a path** (`/`, `./`, `~/…`) → **external command** (the shell-first principle). If the head is a real program but the command line is malformed (e.g. a bad redirect), the shell tokenizer's error is surfaced.
 7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code, unless the line starts with [a missing program](#a-missing-program); if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
 
+A shell command whose quote is still open is *incomplete*: the prompt waits for
+the closing quote, so a text can be typed over several lines. `mix -c` and a
+sourced file refuse it and run none of it. For a plain apostrophe write `\'`, or
+put the word in double quotes.
+
 So the `$` sigil isn't decoration — it is what routes assignment to the Mix
 evaluator instead of the shell:
 
