@@ -279,13 +279,22 @@ impl Capture {
         let geometry = &widgets.geometry;
         self.kind.clone_from(&widget.kind);
         match widget.kind.as_str() {
-            "button" | "field" | "label" => {
+            "button" | "combo" | "field" | "label" => {
                 if let Some(&r) = geometry.get(id) {
                     self.add(
                         props["role"].as_str().unwrap_or(&widget.kind),
                         r,
                         props["selected"].as_bool(),
                     );
+                }
+            }
+            "toolbar" => {
+                for item in props["items"].as_array().into_iter().flatten() {
+                    if let Some(name) = item["id"].as_str()
+                        && let Some(&rect) = geometry.get(&format!("{id}.{name}"))
+                    {
+                        self.add(name, rect, Some(value == name));
+                    }
                 }
             }
             "command-bar" | "menubar" => {
@@ -423,6 +432,9 @@ impl Capture {
             self.kind = family.into();
         }
         let kind = self.kind.as_str();
+        if kind == "dock" {
+            return self.parts;
+        }
         let clip = ui.clip_rect().intersect(rect);
         if !clip.is_positive() {
             return Parts::default();
