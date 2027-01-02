@@ -2,7 +2,7 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- agentmail: mailboxes for agents. An agent sleeps in agentd with no process and
--- is woken by a chat line. Run: mix --serve agentmail.mix --name agentmail
+-- is woken by a chat line or mail. Run: mix --serve agentmail.mix --name agentmail
 --
 -- Each session waits in agentd for the operation "ADDRESS#N" of this service. It
 -- is done when the mailbox has lines that wake the agent, and the outcome carries
@@ -10,6 +10,8 @@
 -- when a turn fails. README.md has the rules and what happens when a part stops.
 --
 -- For each address, on disk: given[chat], agentd has the lines up to here;
+-- given[mail:id] records individual mails. Pending holds IDs still owed
+-- to a turn or waiting for their next fetch attempt.
 -- sent[await], what one wait carried, until agentd says how its turn went.
 $here = dirname(realpath(script_path()))
 $R = require("lib/rules.mix")
@@ -20,7 +22,7 @@ $DIR = env("MIX_AGENTMAIL_STATE", mix_path("var", "agentmail"))
 $KEPT = $DIR .. "/state.json"
 $KEEP_DAYS = 30
 -- lint: globals S
-$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}}
+$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}, notices: {}, start_error: {}}
 
 if not is_dir($DIR) then mkdir($DIR, {parents: true}) end
 chmod($DIR, 0o700)
@@ -82,50 +84,328 @@ end
 
 fn day_left($a) = $CONF.day - (if $a.day == today() then $a.today else 0 end)
 
-fn outcome($address, $op)
+-- The cache is process-local. Check the server state on every use, including
+-- after resolving a write destination. Nothing in this cache goes to disk.
+fn current_contacts($address, $deadline)
+  $box = $S.box[$address]
+  $box.deadline = $deadline
+  $book = $M.contact_book($box, $box.book)
+  $S.box[$address].book = $book
+  if len($R.missing($CONF.persons,$book.addresses)) > 0 then
+    tell($address, "persons", "is missing a person from Contacts. Check the persons setting.")
+  elif $S.a[$address].told.persons == true then
+    $S.a[$address].told = delete($S.a[$address].told,"persons")
+    save()
+  end
+  return $book.addresses
+end
+
+fn diagnose($address, $msg)
+  $cause = $R.cause($msg)
+  eprint("agentmail: " .. $cause)
+  if $S.a[$address] != nil then
+    $S.a[$address].last_error = $cause
+    if $R.page_limit($cause) then tell($address,"pageLimit",$cause) end
+  end
+  return $cause
+end
+
+fn limited_notice($address)
+  $a = $S.a[$address]
+  if $R.exposed($a) and not $a.replacing and ($a.replace_failed or not $R.managed($a,$CONF.mailboxes[$address])) then
+    tell($address,"stranger","is limited to persons. Start a new session to restore normal access.")
+  end
+end
+
+fn check_verification_notice($address,$supported)
+  $action = $R.verification_action($supported,$S.a[$address].told)
+  if $action == "tell" then
+    tell($address,"verify",$R.verification_notice(false))
+  elif $action == "clear" then
+    forget_notice($address,"verify")
+  end
+end
+
+fn clean_drafts($address,$box)
+  for $id in keys($S.a[$address].discard ?? {})
+    try
+      $M.discard_draft($box,$id)
+      $S.a[$address].discard = delete($S.a[$address].discard,$id)
+      save()
+    catch $msg
+      diagnose($address,$msg)
+      later(60,"draft",$address)
+      break
+    end
+  end
+end
+
+fn finish_mail($address,$box,$id,$r,$late)
+  $p = $S.a[$address].unconfirmed[$id]
+  if $r.pending then
+    $p = $R.deferred($p,$r,time())
+    $S.a[$address].unconfirmed[$id] = $p
+    save()
+    if $r.why != nil then diagnose($address,$r.why) end
+    if $r.fault then note("submission key conflict",$address) end
+    later(max(1,$p.next - time()),"submission/" .. $id,$address)
+    return $r
+  end
+  if $r.refused == "CONTACTS" then $S.box[$address].book = nil end
+  $S.a[$address] = $R.settled($S.a[$address],$id,$r,$late)
+  save()
+  if $r.key != nil then
+    note("submission confirmed",$address)
+  else
+    note("not sent",$address)
+    if $late then tell_lost($address) end
+    clean_drafts($address,$box)
+  end
+  return $r
+end
+
+fn settle_submission($address,$box,$id,$force = false)
+  $a = $S.a[$address]
+  $p = $a.unconfirmed[$id]
+  if $p == nil or $a.paused == "asked" then return nil end
+  -- Without a draft nothing was submitted.
+  if $p.email == nil then return finish_mail($address,$box,$id,{refused:"noDraft"},true) end
+  if not $force and not $R.submission_due($a,$p,time()) then
+    later(max(1,$p.next - time()),"submission/" .. $id,$address)
+    return nil
+  end
+  if $R.repeats($p,time()) then
+    -- Saved before the create leaves, so that the quiet minute holds after a crash.
+    $S.a[$address].unconfirmed[$id].tried = time()
+    save()
+  end
+  try
+    $r = $M.settle_mail($box,$p,time())
+  catch $msg
+    $r = {pending:true,why:$R.cause($msg)}
+  end
+  return finish_mail($address,$box,$id,$r,true)
+end
+
+-- Recovery must not depend on agentd answering a wait or a fresh Inbox event.
+fn schedule_submissions($address)
+  $a = $S.a[$address]
+  if $a.paused == "asked" then return nil end
+  for $id in keys($a.unconfirmed)
+    later(max(1,($a.unconfirmed[$id].next ?? 0) - time()),"submission/" .. $id,$address)
+  end
+end
+
+fn dispatch_mail($address,$box,$id,$b,$dest)
+  $draft = $M.draft_mail($box,$b,$dest)
+  if $draft.refused != nil then return finish_mail($address,$box,$id,$draft,false) end
+  $p = merge($S.a[$address].unconfirmed[$id],{email:$draft.email,at:time()})
+  $S.a[$address].unconfirmed[$id] = $p
+  save()
+  $r = $M.submit_mail($box,$p)
+  if $r.pending then $S.a[$address].unconfirmed[$id].tried = time() end
+  return finish_mail($address,$box,$id,$r,false)
+end
+
+fn outcome($address, $op, $deadline = nil)
+  $deadline = $deadline ?? monotonic() + 20
   $a = $S.a[$address]
   if $a == nil then return {op: $op, state: "unknown"} end
-  if $a.op != $op or $a.paused != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  retry_notices($address)
+  if $a.op != $op or $S.starting[$address] != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  if $R.fresh_due($a,$CONF.mailboxes[$address],nil) then return {op: $op, state: "running"} end
   $w = nil
+  $left_pending = 0
+  $continue = false
   try
-    $w = $R.next_wake($CONF.persons, $address, $M.unread($S.box[$address], $a.given), {wakes: $a.wakes, today: day_left($a)})
+    $box = $S.box[$address]
+    $box.deadline = $deadline
+    if $box.probe == true then
+      $box = $M.refresh_verification($box)
+      $S.box[$address].verification = $box.verification
+      $S.box[$address].probe = false
+    end
+    check_verification_notice($address,$box.verification)
+    $settle_by = min($deadline,monotonic() + 2)
+    $goals = sort(keys($a.unconfirmed ?? {}))
+    $last_goal = $box.submission_after ?? ""
+    $goals = concat(filter($goals,fn($id) = $id > $last_goal),filter($goals,fn($id) = $id <= $last_goal))
+    for $id in $goals
+      -- Share a small part of the look with submission queries.
+      $check = $box
+      $check.deadline = $settle_by
+      if $R.look_timeout($settle_by,monotonic()) == 0 then
+        later(2,"submission/" .. $id,$address)
+        continue
+      end
+      $S.box[$address].submission_after = $id
+      settle_submission($address,$check,$id)
+    end
+    if $a.discard != nil then clean_drafts($address,merge($box,{deadline:$settle_by})) end
+    flush_read_marks($address,$box,min($deadline,monotonic() + 4))
+    $a = $S.a[$address]
+    if $a.paused != nil then return {op:$op,state:"running"} end
+    $contacts = current_contacts($address,$deadline)
+    $book_state = $S.box[$address].book.state
+    if $a.chat_contacts != $book_state then
+      $a = $R.chat_contacts($a,$book_state)
+      $S.a[$address] = $a
+      $S.box[$address].chat_walk = {}
+      $box.chat_walk = {}
+      save()
+    end
+    $skipped = $a.skipped ?? {}
+    $given = $R.judged($a.given,$skipped)
+    $walk = $M.unread_walk($box,$given,$skipped,$box.chat_walk ?? {})
+    $S.box[$address].chat_walk = $walk.state
+    if $walk.issue != nil then diagnose($address,$walk.issue) end
+    $again = not $walk.cut and $box.chat_dirty == true
+    if $again then $S.box[$address].chat_dirty = false end
+    $lines = $R.after_marks($walk.items,$given)
+    $chat = $R.judge_lines($lines, $contacts, $skipped)
+    $box.ranges = $a.ranges
+    $topics = $M.wake_topics($box,$chat.items,$contacts)
+    $S.box[$address].topic_authors = $topics.authors
+    $fresh = $topics.items
+    if not deep_eq($skipped, $chat.skipped) then
+      $S.a[$address].skipped = $chat.skipped
+      save()
+    end
+    $a.recent = $R.active_prints($a.recent,time())
+    if len($a.recent) != len($S.a[$address].recent) then
+      $S.a[$address].recent = $a.recent
+      save()
+    end
+    if len($a.recent) >= 2000 then
+      $expiry = sort(map(values($a.recent),fn($entry) = $entry.until))[0]
+      later(max(1,$expiry - time()),"fingerprints",$address)
+    end
+    $limits = {wakes:$a.wakes,today:day_left($a)}
+    $mail = nil
+    $mail_cut = false
+    if $box.verification and not $walk.cut and not $topics.cut then
+      $book = $S.box[$address].book
+      $wake = {chat:$fresh,persons:$CONF.persons,left:$limits,recent:$a.recent}
+      try
+        $mail = $M.fresh_mail($box,$a,$book,$box.mail_changed == true,$box.ready ?? [],$box.mail_meta ?? {},$wake)
+      catch $msg, $err
+        if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+        $mail_cut = true
+      end
+    end
+    if $mail != nil then
+      if $mail.issue != nil then diagnose($address,$mail.issue) end
+      $kept = $R.mail_checkpoint($a,$mail)
+      if not deep_eq($a,$kept) then
+        for $key in ["email_state","pending","mail_contacts","mail_retry","mail_sweep","lost"] $S.a[$address][$key] = $kept[$key] end
+        save()
+      end
+      $S.box[$address].mail_changed = $mail.catch_up == true
+      $S.box[$address].ready = $mail.items
+      $S.box[$address].mail_meta = $mail.meta
+      $fresh = concat($fresh,$mail.items)
+      $left_pending = len($mail.pending) - len($mail.items)
+      if len(keys($mail.retry)) > 0 then later(10,"mail-fetch",$address) end
+      for $error in $mail.errors diagnose($address,$error.why) end
+      tell_lost($address)
+    else
+      $left_pending = len($a.pending ?? [])
+      if $box.verification and not $box.mail_changed and $a.mail_contacts == $S.box[$address].book.state then
+        $ready = filter($box.ready ?? [],fn($l) = contains($a.pending ?? [],$l.mail) and $a.given[$l.key] != true)
+        $fresh = concat($fresh,$ready)
+        $left_pending = $left_pending - len($ready)
+      end
+    end
+    $w = $R.or_hold($R.next_wake($CONF.persons,$address,$fresh,$limits,$contacts,$a.recent),$mail)
+    $cut = $walk.cut or $topics.cut or $mail_cut or ($mail ?? {}).cut
+    $continue = $again or $cut or ($mail ?? {}).catch_up or ($mail ?? {}).sweep != nil
+    -- Metadata can nominate a person whose fetched body turns out to be a
+    -- replay. Keep looking for a qualifying mail beyond that batch.
+    if ($w ?? {}).hold != nil and ($mail ?? {}).progress and $left_pending > 0 then $continue = true end
+    if $cut and not ($walk.progress or ($mail ?? {}).progress or (($w ?? {}).lines != nil)) then
+      raise("LOOK_TIMEOUT","mailbox/scan: lookTimeout")
+    end
   catch $m
-    eprint("agentmail: " .. $address .. ": " .. $m)
+    $why = diagnose($address,$m)
+    $S.a[$address].failures = ($a.failures ?? 0) + 1
+    if $S.a[$address].failures >= 3 then tell($address,"scan",$why .. " after three failed looks") end
+    save()
     $S.wait[$address] = min(($S.wait[$address] ?? 5) * 2, 300)
     later($S.wait[$address], "retry", $address)
     return {op: $op, state: "running"}
   end
+  if ($a.failures ?? 0) > 0 then
+    $S.a[$address].failures = 0
+    $S.a[$address].told = delete(delete($S.a[$address].told,"scan"),"pageLimit")
+    save()
+  end
   $S.wait = delete($S.wait, $address)
+  if $continue and (($w ?? {}).lines == nil) then later(1,"continue",$address) end
   if $w == nil then return {op: $op, state: "running"} end
   if $w.hold == "wakes" then
-    tell($address, "wakes", "has had " .. to_string($CONF.wakes) .. " wakes without a line from a person; new lines wait")
+    tell($address, "wakes", "has had " .. to_string($CONF.wakes) .. " wakes without a qualifying person wake. New items wait")
     return {op: $op, state: "running"}
   elif $w.hold == "day" then
-    tell($address, "day", "has had " .. to_string($CONF.day) .. " wakes today; new lines wait")
+    tell($address, "day", "has had " .. to_string($CONF.day) .. " wakes today. New items wait")
     later((today() + 1) * 86400 - time() + 1, "day", $address)
     return {op: $op, state: "running"}
   end
-  return {op: $op, state: "done", address: $address, lines: $w.lines, left: $w.left, person: $w.person}
+  return {op:$op,state:"done",address:$address,lines:$w.lines,left:$w.left + $left_pending,left_out:$w.left_out,person:$w.person}
 end
 
--- One timer at most for each address and reason.
+-- One timer at most for each address and reason: the one that is due first.
+-- The tick of a replaced timer finds no entry and does nothing.
 fn later($seconds, $why, $address)
-  if any(values($S.timers), fn($t) = $t.why == $why and $t.address == $address) then return nil end
-  $S.timers[timer_once($seconds, "agentmail")] = {why: $why, address: $address}
+  $due = monotonic() + $seconds
+  $left = $R.make_way($S.timers,$why,$address,$due)
+  if $left == nil then return nil end
+  $S.timers = $left
+  $S.timers[timer_once($seconds, "agentmail")] = {why: $why, address: $address, due: $due}
 end
-fn look($address)
+fn look($address,$deadline = nil)
   if $S.a[$address] == nil or $S.arming[$address] == true then return nil end
-  $out = outcome($address, $S.a[$address].op)
+  $out = outcome($address, $S.a[$address].op,$deadline)
   if $out.state == "done" then publish("agentmail.op.done", json_encode($out), {command: "agentmail.op.done"}) end
 end
 
--- The operator is told once for each reason, until it is over.
-fn tell($address, $why, $text)
-  if $S.a[$address].told[$why] == true then return nil end
-  $S.a[$address].told[$why] = true
-  save()
-  note("told", $address, {why: $why})
-  task_start("agentmail.tell", json_encode({summary: $address .. " " .. $text}))
+fn send_notice($key)
+  $n = $S.notices[$key]
+  if $n.running == true then return nil end
+  $n.ticket = uuid()
+  $n.running = true
+  $S.notices[$key] = $n
+  task_start("agentmail.tell",json_encode(merge($n,{key:$key})))
+end
+
+fn tell($address, $why, $text, $remember = true)
+  $key = $address .. "#" .. $why
+  $told = (($S.a[$address] ?? {}).told ?? {})
+  if $told[$why] == true then return nil end
+  if $S.notices[$key] == nil then
+    $S.notices[$key] = {address:$address,why:$why,summary:$text,remember:$remember}
+  end
+  send_notice($key)
+end
+
+-- Kept in the saved state: a restart between the save and the notice tells it again.
+fn tell_lost($address)
+  for $key in keys($S.a[$address].unsent ?? {}) tell($address,"unsent/" .. $key,"A mail was not sent.",false) end
+  $lost = $S.a[$address].lost ?? {}
+  for $id in keys($lost) tell($address,"fetch/" .. $id,$lost[$id] .. " left out " .. $id,false) end
+end
+
+fn retry_notices($address)
+  for $key in keys($S.notices)
+    if $S.notices[$key].address == $address then send_notice($key) end
+  end
+end
+
+fn forget_notice($address,$why)
+  $S.notices = delete($S.notices,$address .. "#" .. $why)
+  if $S.a[$address] != nil and $S.a[$address].told[$why] == true then
+    $S.a[$address].told = delete($S.a[$address].told,$why)
+    save()
+  end
 end
 -- For each task the async half waits, and the plain half after it changes the state.
 on agentmail.tell async
@@ -133,11 +413,36 @@ on agentmail.tell async
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
-  $b = json_encode({summary: slice(body().summary, 0, 120), app: "agentmail"})
+  $n = body()
+  $b = json_encode({summary: slice($n.summary,0,120),body:$n.address,app:"agentmail"})
   send notify notify.send body=$b timeout=5
-  if $rc != 0 then eprint("agentmail: not shown, no notify: " .. body().summary) end
+  $S.out[$n.ticket] = $R.notice_accepted($rc,$result)
 end
 on agentmail.tell
+  if not is_task() then return end
+  $n = body()
+  $accepted = $S.out[$n.ticket]
+  $S.out = delete($S.out,$n.ticket)
+  if ($S.notices[$n.key] ?? {}).ticket != $n.ticket then return end
+  if not $accepted then
+    $S.notices[$n.key].running = false
+    eprint("agentmail: notify.send: notConfirmed")
+    return
+  end
+  $S.notices = delete($S.notices,$n.key)
+  if $S.a[$n.address] != nil and starts_with($n.why,"unsent/") then
+    $S.a[$n.address].unsent = delete($S.a[$n.address].unsent,slice($n.why,7))
+    save()
+  end
+  if $S.a[$n.address] != nil and starts_with($n.why,"fetch/") then
+    $S.a[$n.address] = $R.lost_told($S.a[$n.address],$n.why)
+    save()
+  end
+  if $n.remember and $S.a[$n.address] != nil then
+    $S.a[$n.address].told = $R.notice_marks($S.a[$n.address].told,$n,$accepted)
+    save()
+  end
+  note("told",$n.address,{why:$n.why})
 end
 
 -- agentd's side of a wait --------------------------------------------------------
@@ -195,37 +500,87 @@ end
 -- agentd has the lines on its disk: don't offer them again, and place the next
 -- wait before this turn ends, so the session sleeps again by itself.
 fn taken($address, $await, $out)
-  $marks = $R.marks($out.lines)
-  for each $chat in keys($marks)
-    $S.a[$address].given[$chat] = max($S.a[$address].given[$chat] ?? 0, $marks[$chat])
+  -- An offer made before we stopped the wait won the race. Its turn
+  -- belongs to the old session until agentd gives us the final result.
+  if $S.a[$address].replacing then
+    cancel_replacement($address)
+    check_anew($address)
   end
-  $S.a[$address].sent[$await] = {marks: $marks, by: {}, at: time()}
+  $marks = $R.marks($out.lines)
+  if ($S.box[$address] ?? {}).chat_walk != nil then
+    $S.box[$address].chat_walk.ready = $R.after_marks($S.box[$address].chat_walk.ready ?? [],$marks)
+  end
+  $S.a[$address].given = $R.include_marks($S.a[$address].given, $marks)
+  $S.a[$address].pending = $R.pending($S.a[$address].pending ?? [], $S.a[$address].given)
+  $S.a[$address].recent = $R.remember($S.a[$address].recent, $out.lines, time())
+  $S.a[$address].skipped = $R.retire_skips($S.a[$address].skipped ?? {}, $marks)
+  $S.a[$address].sent[$await] = {marks:$marks,items:$R.answer_items($out.lines ?? []),by:{},at:time()}
   if $S.a[$address].day != today() then
     $S.a[$address].day = today()
     $S.a[$address].today = 0
     $S.a[$address].told = delete(delete($S.a[$address].told, "day"), "half")
   end
+  $balance = $R.charge($S.a[$address], $out.person == true, $CONF.wakes)
+  $S.a[$address].wakes = $balance.wakes
+  $S.a[$address].today = $balance.today
   if $out.person == true then
-    $S.a[$address].wakes = $CONF.wakes
     $S.a[$address].told = delete($S.a[$address].told, "wakes")
   else
-    $S.a[$address].wakes = $S.a[$address].wakes - 1
-    $S.a[$address].today = $S.a[$address].today + 1
     if $S.a[$address].today * 2 >= $CONF.day then tell($address, "half", "has had " .. to_string($S.a[$address].today) .. " wakes today, half of what it may have") end
   end
-  note("woken", $address, {person: $out.person == true, lines: len($out.lines ?? []), left: $out.left, chats: len(keys($marks))})
+  $mails = len(filter(keys($marks), fn($k) = starts_with($k, "mail:")))
+  note("woken", $address, {person: $out.person == true, lines: len($out.lines ?? []) - $mails, mails: $mails, left: $out.left, chats: len(keys($marks)) - $mails})
   arm($address)
 end
-fn went_well($address, $await)
+fn went_well($address, $await,$deadline = nil)
   $s = $S.a[$address].sent[$await]
   if $s == nil then return nil end
-  try $M.mark_read($S.box[$address], $R.read_after($s, $S.a[$address])) catch $m
-    -- They stay unread in the mailbox, and given here, so nobody gets them twice.
-    eprint("agentmail: " .. $address .. ": not marked read: " .. $m)
-  end
+  $S.a[$address].read_pending = $R.queue_read($S.a[$address],$s)
   $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  replace_if_idle($address)
+  -- Keep the read obligation even if maild or this process goes away.
   save()
+  $until = monotonic() + 8
+  if $deadline != nil then $until = min($until,$deadline) end
+  if $R.look_timeout($until,monotonic()) > 0 then
+    flush_read_marks($address,$S.box[$address],$until)
+  elif len(keys($S.a[$address].read_pending)) > 0 then
+    later(10,"read-mark",$address)
+  end
   note("done", $address, {answered: len(keys($s.by)), s: floor((time() - $s.at) * 10) / 10})
+end
+
+fn flush_read_marks($address,$box,$deadline)
+  $pending = $S.a[$address].read_pending ?? {}
+  if len(keys($pending)) == 0 then return nil end
+  if $box == nil then
+    later(10,"read-mark",$address)
+    return nil
+  end
+  $after = $box.read_after ?? ""
+  $ids = sort(keys($pending))
+  $ids = concat(filter($ids,fn($id) = $id > $after),filter($ids,fn($id) = $id <= $after))
+  $marks = {}
+  -- One JMAP method per pass so a slow Chat/set cannot consume the time
+  -- allotted to every Email/set retry.
+  $mail = starts_with($ids[0],"mail:")
+  for $id in slice($ids,0,50)
+    if starts_with($id,"mail:") != $mail then break end
+    $marks[$id] = $pending[$id]
+    $S.box[$address].read_after = $id
+  end
+  $box.deadline = $deadline
+  try
+    $r = $M.mark_read($box,$marks)
+    if len(keys($r.confirmed)) > 0 then
+      $S.a[$address] = $R.read_confirmed($S.a[$address],$r.confirmed)
+      save()
+    end
+    for $why in $r.errors diagnose($address,$why) end
+  catch $m
+    diagnose($address,$m)
+  end
+  if len(keys($S.a[$address].read_pending ?? {})) > 0 then later(10,"read-mark",$address) end
 end
 fn went_wrong($address, $await, $reason)
   $s = $S.a[$address].sent[$await]
@@ -234,6 +589,7 @@ fn went_wrong($address, $await, $reason)
     $S.a[$address].failed[$chat] = true
   end
   $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  replace_if_idle($address)
   $why = if re_match(to_string($reason), "^[A-Za-z_]{1,40}$") then " (" .. $reason .. ")" else "" end
   stop($address, "failed", "is paused: its agent could not take its lines" .. $why .. ". They stay unread")
 end
@@ -247,6 +603,7 @@ end
 subscribe("agent.await.fired")
 subscribe("agent.await.delivered")
 subscribe("agent.await.failed")
+subscribe("agent.session.suspended")
 subscribe("noded.props.changed")
 on agent.await.fired
   if not is_local() then return end
@@ -266,6 +623,13 @@ on agent.await.failed
     went_wrong($address, body().await, body().reason)
     check_anew($address)
   end
+end
+
+-- The session sleeps: a turn that somebody else gave it is over too.
+on agent.session.suspended
+  if not is_local() then return end
+  $address = $S.session[to_string(body().session ?? "")]
+  if $address != nil and $R.fresh_due($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then replace_if_idle($address) end
 end
 
 -- What agentd made of each wait, when an event may have been missed --------------
@@ -292,22 +656,35 @@ on agentmail.check async
   $b = body()
   $ask = json_encode({session: $b.session})
   $wait = 0.3
+  $rows = nil
   loop
     send agent agent.await.list body=$ask timeout=5
-    $got = {rc: $rc, body: $result}
-    if $got.rc == 0 or contains(text($got.body), "error_code") then break end
+    $rows = $R.await_rows($rc,$result)
+    if $rows != nil then break end
     sleep($wait)
     $wait = min($wait * 2, 10)
   end
+  if $R.fresh_due($S.a[$b.address],$CONF.mailboxes[$b.address],$S.starting[$b.address]) then
+    $one = json_encode({session: $b.session, limit: 1})
+    $wait = 0.3
+    loop
+      send agent agent.session.read body=$one timeout=5
+      if $rc == 0 or contains(text($result), "UNKNOWN_SESSION") then break end
+      sleep($wait)
+      $wait = min($wait * 2, 10)
+    end
+    $S.out["sleeps " .. $b.address] = $rc == 0 and $R.sleeps($result)
+  end
   -- A session agentd doesn't know has no waits.
-  $list = if $got.rc != 0 then {awaits: []} elif type($got.body) == "string" then json_parse($got.body) else $got.body end
-  $S.out["check " .. $b.address] = filter($list.awaits, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
+  $S.out["check " .. $b.address] = filter($rows, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
 end
 on agentmail.check
   if not is_task() then return end
+  $deadline = monotonic() + 20
   $address = body().address
   $rows = $S.out["check " .. $address]
-  $S.out = delete($S.out, "check " .. $address)
+  $sleeps = $S.out["sleeps " .. $address] == true
+  $S.out = delete(delete($S.out, "check " .. $address), "sleeps " .. $address)
   $S.checking[$address] = false
   if $S.a[$address] == nil then return end
   if $S.again[$address] == true or $S.a[$address].session != body().session then
@@ -320,9 +697,17 @@ on agentmail.check
   if len($now) > 0 and contains(["fired", "delivered", "failed"], $now[0].state) and $now[0].outcome != nil then
     note("caught up", $address)
     taken($address, $now[0].id, json_parse($now[0].outcome))
+  elif $S.a[$address].replacing then
+    -- Only the replacement task may retire this wait.
+    $S.arming[$address] = false
+  elif $sleeps and $R.fresh_due($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then
+    $S.arming[$address] = false
+    replace_if_idle($address)
+  elif len($now) > 0 and $now[0].state == "cancelled" and $now[0].reason == "cancelled" then
+    arm($address)
   elif len($now) > 0 and $now[0].state == "pending" then
     $S.arming[$address] = false
-    look($address)
+    look($address,$deadline)
   elif len($now) > 0 then
     stop($address, "session", "has no session: its agent has ended. New lines wait")
   elif $S.arming[$address] != true and $S.a[$address].paused != "session" then
@@ -330,19 +715,29 @@ on agentmail.check
   end
   -- Both do nothing for a wait that isn't open here.
   for each $w in $rows
-    if $w.state == "delivered" then went_well($address, $w.id) end
+    if $w.state == "delivered" then went_well($address, $w.id,$deadline) end
     if $w.state == "failed" then went_wrong($address, $w.id, $w.reason) end
   end
   $S.synced[$address] = true
 end
 on bus.connected
+  for $address in keys($S.a) limited_notice($address) end
   check_all()
 end
 on bus.gap
   check_all()
 end
-on noded.props.changed
-  if $event.args.path == "services.registered" and contains($event.args.new ?? [], "agent") and not contains($event.args.old ?? [], "agent") then check_all() end
+-- A fast restart leaves both lists alike; noded names it in `reregistered`.
+fn arrived($e, $name)
+  return contains($e.reregistered ?? [], $name) or (contains($e.new ?? [], $name) and not contains($e.old ?? [], $name))
+end
+-- The topic is noded.props.changed, the command in the message props.changed.
+on props.changed
+  if ($event.headers ?? {}).topic != "noded.props.changed" or $event.args.path != "services.registered" then return end
+  if arrived($event.args, "agent") then check_all() end
+  if arrived($event.args, "notify") then
+    for $key in keys($S.notices) send_notice($key) end
+  end
 end
 
 -- Owners and mailboxes -----------------------------------------------------------
@@ -355,18 +750,55 @@ end
 -- maild may be down when this starts: the listener is only started once it answers.
 fn open($address)
   try
-    $S.box[$address] = $M.open($address, $CONF.mailboxes[$address])
+    $S.box[$address] = $M.open($address, $CONF.mailboxes[$address], $R.handler_deadline("start",monotonic()))
+    check_verification_notice($address,$S.box[$address].verification)
+    schedule_submissions($address)
     listen($address)
   catch $m
-    eprint("agentmail: " .. $m)
+    diagnose($address,$m)
     later(10, "listen", $address)
   end
 end
 on proc.line
-  if $event.args.line == "look" then look($event.args.tag) end
+  $address = $event.args.tag
+  if $S.box[$address] == nil then return end
+  $line = $event.args.line
+  if starts_with($line,"stream ") then
+    stream_lost($address,substr($line,7))
+    return
+  end
+  if ($line == "look" or $line == "mail") and len(keys($S.box[$address].chat_walk ?? {})) > 0 then
+    $S.box[$address].chat_dirty = true
+  end
+  if $line == "mail" or starts_with($line,"mail ") then
+    if $line == "mail" then
+      $S.box[$address].probe = true
+      $S.box[$address].stream_down = nil
+      forget_notice($address,"stream")
+    end
+    if $line == "mail" or substr($line,5) != $S.a[$address].email_state then
+      $S.box[$address].mail_changed = true
+    end
+    -- A combined push may also carry a contacts change even when the
+    -- email cursor has already reached the reported state.
+    look($address)
+  elif $line == "look" then
+    look($address)
+  end
 end
+
+fn stream_lost($address,$kind)
+  if $S.box[$address] == nil then return nil end
+  if $S.box[$address].stream_down == nil then
+    $S.box[$address].stream_down = monotonic()
+    later(300,"stream",$address)
+  end
+  $S.box[$address].stream_error = $R.error_type($kind)
+end
+
 on proc.watch_exited
   $S.listening[$event.args.tag] = false
+  stream_lost($event.args.tag,"listenerExited")
   later(1, "listen", $event.args.tag)
 end
 on timer.tick
@@ -374,7 +806,22 @@ on timer.tick
   if $t == nil then return end
   $S.timers = delete($S.timers, $event.args.id)
   if $S.a[$t.address] == nil then return end
-  if $t.why != "listen" then
+  if starts_with($t.why,"submission/") then
+    if $S.box[$t.address] != nil then settle_submission($t.address,merge($S.box[$t.address],{deadline:monotonic() + 8}),slice($t.why,11)) end
+  elif $t.why == "stream" then
+    $box = $S.box[$t.address]
+    $delay = $R.stream_delay($box.stream_down,monotonic())
+    if $delay == nil then return end
+    if $delay > 0 then
+      later($delay,"stream",$t.address)
+      return
+    end
+    tell($t.address,"stream","EventSource has been unavailable for five minutes (" .. $box.stream_error .. "). Checking every five minutes.")
+    $S.box[$t.address].mail_changed = true
+    $S.box[$t.address].probe = true
+    later(300,"stream",$t.address)
+    look($t.address)
+  elif $t.why != "listen" then
     look($t.address)
   elif $S.box[$t.address] == nil then
     open($t.address)
@@ -384,30 +831,58 @@ on timer.tick
 end
 if is_file($KEPT) then
   $was = json_parse(read_file($KEPT))
+  $changed = false
   for each $address in keys($was)
     if $CONF.mailboxes[$address] == nil then
       eprint("agentmail: " .. $address .. " is no longer in the settings; its state is dropped")
       continue
     end
-    $S.a[$address] = $was[$address]
+    $S.a[$address] = $R.restore_answers($was[$address])
+    if not deep_eq($S.a[$address],$was[$address]) then $changed = true end
+    if $S.a[$address].replacing then
+      $changed = true
+      $S.a[$address].replacing = false
+      $S.a[$address].replace_failed = true
+      note("replacement interrupted",$address)
+    end
     $S.session[$was[$address].session] = $address
     open($address)
+    tell_lost($address)
   end
+  if $changed then save() end
 end
 
-fn take_over($address, $session)
+fn take_over($address, $session, $managed = false)
   $new = $S.a[$address] == nil
+  $previous = $S.a[$address] ?? {}
   if not $new then $S.session = delete($S.session, $S.a[$address].session) end
+  forget_notice($address,"stranger")
   -- What an earlier session did not finish is unread, and offered to this one. A
   -- pause that was asked for stays until resume.
   $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
-  $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes, day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused, told: {}}
+  $told = {}
+  for $why in keys($previous.told ?? {})
+    if $why == "verify" then $told[$why] = $previous.told[$why] end
+  end
+  $read_pending = $previous.read_pending ?? {}
+  $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
+    managed:$managed,limited_sessions:$previous.limited_sessions ?? {},
+    stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? {}, limit_told: $previous.limit_told,
+    mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
+    unsent:$previous.unsent, discard:$previous.discard,
+    ranges:$previous.ranges,
+    answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
+    mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
+    day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused,
+    told:$told}
   -- Nothing is open yet, so there is nothing to compare with agentd.
   $S.synced[$address] = true
   $S.session[$session] = $address
+  if $S.box[$address] != nil then $S.box[$address].chat_walk = {} end
   if $new then open($address) end
   note("bound", $address)
   arm($address)
+  limited_notice($address)
 end
 
 on agentmail.bind desc "{address, session}: this session of agentd reads and writes as address"
@@ -420,80 +895,200 @@ on agentmail.bind desc "{address, session}: this session of agentd reads and wri
   elif $S.session[$b.session] != nil and $S.session[$b.session] != $b.address then
     refuse("USAGE", "this session has the mailbox " .. $S.session[$b.session])
   elif $S.session[$b.session] == $b.address then
-    -- It has it already.
+    cancel_replacement($b.address)
+    $S.a[$b.address].managed = false
+    save()
+    limited_notice($b.address)
     reply(0, json_encode({ok: true}))
     check($b.address)
   else
+    $S.starting = delete($S.starting,$b.address)
     take_over($b.address, $b.session)
     reply(0, json_encode({ok: true}))
   end
 end
 
 on agentmail.start desc "{address}: start the agent named in the settings in a new session, and give it the mailbox"
+  $deadline = $R.handler_deadline("start",monotonic())
   if not for_operator() then return end
   $address = body().address ?? ""
   $c = $CONF.mailboxes[$address]
   if $c == nil or $c.agent == nil then
     refuse("NO_AGENT", "the settings name no agent for this mailbox", {hint: "agentmail.bind {address, session} gives it to a session you started"})
-  elif $S.starting[$address] == true then
+  elif $S.starting[$address] != nil and not ($S.a[$address] ?? {}).replacing then
     refuse("BUSY", "it is being started")
   else
-    $S.starting[$address] = true
+    try
+      $box = $S.box[$address] ?? $M.open($address, $c, $deadline)
+      $box.deadline = $deadline
+      $no = $R.start_refusal($CONF.persons, $M.contact_book($box,$box.book).addresses)
+    catch $err
+      refuse("NOT_CONNECTED", diagnose($address,$err))
+      return
+    end
+    if $no != nil then
+      refuse("CONTACTS", $no.message, {missing: $no.missing})
+      return
+    end
+    cancel_replacement($address)
+    start_session($address,false)
     reply(0, json_encode({ok: true}))
-    task_start("agentmail.starting", json_encode({address: $address, agent: $c.agent, cwd: $c.cwd, old: ($S.a[$address] ?? {}).session}))
   end
 end
+fn cancel_replacement($address)
+  if not ($S.a[$address] ?? {}).replacing then return nil end
+  $S.starting = delete($S.starting,$address)
+  $S.a[$address].replacing = false
+  note("replacement cancelled",$address)
+end
+
+fn replace_if_idle($address)
+  if $R.replace_after_turn($S.a[$address],$CONF.mailboxes[$address],$S.starting[$address]) then
+    start_session($address,true)
+  end
+end
+
+fn start_session($address,$automatic)
+  $c = $CONF.mailboxes[$address]
+  $a = $S.a[$address] ?? {}
+  $ticket = uuid()
+  $S.starting[$address] = $ticket
+  if $automatic then
+    $S.a[$address].replacing = true
+    note("replacing",$address)
+  end
+  task_start("agentmail.starting",json_encode({address:$address,agent:$c.agent,cwd:$c.cwd,
+    old:$a.session,op:$a.op,ticket:$ticket,automatic:$automatic}))
+end
+
+-- Offers are frozen before this task starts. A pending wait can be
+-- cancelled atomically. If it already fired, reconcile it before starting.
+fn retire_wait($b)
+  send agent agent.await.list body=json_encode({session:$b.old}) timeout=5
+  $wait = $R.wait_to_cancel($R.await_rows($rc,$result),$b.op)
+  if $wait.failed then return "wait" end
+  if $wait.fired then return "fired" end
+  if $wait.id == nil then return nil end
+  send agent agent.await.cancel body=json_encode({await:$wait.id}) timeout=5
+  if $rc != 0 then return "wait" end
+  try
+    if json_parse(text($result)).cancelled == true then return nil end
+    return "fired"
+  catch $err
+    return "wait"
+  end
+end
+
 on agentmail.starting async
   if not is_task() then
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
   $b = body()
-  $new = json_encode({agent: $b.agent, cwd: $b.cwd})
-  $got = {}
-  send agent agent.session.new body=$new timeout=20
-  $ok = $rc == 0
-  $why = text($result)
-  if $ok then
-    $session = json_parse($why).session
-    $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
-    send agent agent.session.prompt body=$first timeout=20
-    if $rc == 0 then
-      $got.session = $session
-    else
-      $why = text($result)
-      $got.drop = $session
+  if $b.automatic then
+    $stage = retire_wait($b)
+    if $stage != nil then
+      $S.out[$b.ticket] = {stage:$stage}
+      return
     end
   end
-  $got.why = slice($why, 0, 300)
-  $S.out["start " .. $b.address] = $got
+  $new = json_encode({agent: $b.agent, cwd: $b.cwd})
+  $got = {stage:"new"}
+  send agent agent.session.new body=$new timeout=20
+  if $rc == 0 then
+    try
+      $session = json_parse(text($result)).session
+      if not re_match($session ?? "", "^[a-z0-9]{4,12}$") then raise("AGENT","missing session") end
+      $got.stage = "prompt"
+      $got.drop = $session
+      $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
+      send agent agent.session.prompt body=$first timeout=20
+      if $rc == 0 then $got.session = $session end
+    catch $err
+      $got.session = nil
+    end
+  end
+  $S.out[$b.ticket] = $got
 end
 on agentmail.starting
   if not is_task() then return end
-  $address = body().address
-  $got = $S.out["start " .. $address]
-  $S.out = delete($S.out, "start " .. $address)
-  $S.starting[$address] = false
-  if $got.session != nil then
+  $b = body()
+  $address = $b.address
+  $got = $S.out[$b.ticket]
+  $S.out = delete($S.out,$b.ticket)
+  $ticket = $S.starting[$address]
+  if $ticket == $b.ticket then $S.starting = delete($S.starting,$address) end
+  if $ticket != $b.ticket then
+    -- An operator intervened, or a wait fired. The result owns only
+    -- the session it just made. A cancellation may still have landed.
+    if $b.automatic and $S.a[$address].session == $b.old then check_anew($address) end
+  elif $b.automatic then
+    $a = $R.replacement($S.a[$address],$ticket,$b,$got.session)
+    if $a != nil and $got.session != nil then
+      $S.a[$address] = $a
+      $S.session = delete($S.session,$b.old)
+      $S.session[$got.session] = $address
+      $S.notices = delete($S.notices,$address .. "#stranger")
+      arm($address)
+      note("replaced",$address)
+      $got.drop = $b.old
+    else
+      if $a != nil then $S.a[$address] = $a end
+      $S.a[$address].replacing = false
+      if $got.stage != "fired" then
+        note("replacement failed",$address,{stage:$got.stage})
+        limited_notice($address)
+      else
+        $S.a[$address].replace_failed = false
+      end
+      save()
+      check_anew($address)
+    end
+  elif $got.session != nil then
+    $S.start_error = delete($S.start_error,$address)
+    forget_notice($address,"start")
     -- Closed only after that: the end of its waits is no news about the new one.
-    take_over($address, $got.session)
-    $got.drop = body().old
+    take_over($address, $got.session,true)
+    $got.drop = $b.old
   else
-    eprint("agentmail: " .. $address .. ": no session: " .. $got.why)
-    note("not started", $address)
+    $cause = $R.start_failure($got.stage)
+    $S.start_error[$address] = $cause
+    eprint("agentmail: " .. $cause)
+    note("not started", $address,{cause:$cause})
+    tell($address,"start",$cause,false)
+    if $S.a[$address] != nil then
+      $S.a[$address].replace_failed = true
+      save()
+      limited_notice($address)
+      check_anew($address)
+    end
   end
-  if $got.drop != nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
+  if $got.drop != nil and $S.session[$got.drop] == nil then
+    task_start("agentmail.close", json_encode({address: $address, session: $got.drop}))
+  end
 end
 on agentmail.close async
   if not is_task() then
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
-  $close = json_encode({session: body().session})
+  -- Read once: after a send the event may be gone.
+  $id = body().session
+  $close = json_encode({session: $id})
   send agent agent.session.close body=$close timeout=20
-  if $rc != 0 then eprint("agentmail: session " .. body().session .. " was not closed; it may have ended") end
+  $S.out["close " .. $id] = $rc == 0
+  if $rc != 0 then eprint("agentmail: session " .. $id .. " was not closed; it may have ended") end
 end
 on agentmail.close
+  if not is_task() then return end
+  $b = body()
+  $closed = $S.out["close " .. $b.session]
+  $S.out = delete($S.out,"close " .. $b.session)
+  -- One that may still live could be bound again, so its limit is kept.
+  if $closed and $S.a[$b.address] != nil then
+    $S.a[$b.address].limited_sessions = delete($S.a[$b.address].limited_sessions ?? {},$b.session)
+    save()
+  end
 end
 
 on agentmail.pause desc "{address?}: its lines wait; without an address, all"
@@ -501,6 +1096,11 @@ on agentmail.pause desc "{address?}: its lines wait; without an address, all"
   if body().address != nil and bound() == nil then return end
   for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
     $S.a[$address].paused = "asked"
+    if $S.a[$address].replacing then
+      cancel_replacement($address)
+      $S.a[$address].replace_failed = true
+      limited_notice($address)
+    end
     note("paused", $address, {why: "asked"})
     -- No turn begins from here on, so one answer from agentd tells resume which are open.
     check_anew($address)
@@ -523,34 +1123,48 @@ on agentmail.resume desc "{address}: offer what is unread again"
     refuse("BUSY", "a turn that its agent was given is not over yet", {hint: "agentmail.resume {address} again when agentmail.status says open: 0. If that does not come, agentmail.start or agentmail.bind gives it a new session; then agentmail.resume"})
     return
   end
-  $S.a[$address].paused = nil
-  $S.a[$address].failed = {}
-  $S.a[$address].told = {}
-  $S.a[$address].wakes = $CONF.wakes
-  -- Lines in a turn that is still going stay given.
-  $given = {}
-  for each $s in values($S.a[$address].sent)
-    for each $chat in keys($s.marks) $given[$chat] = max($given[$chat] ?? 0, $s.marks[$chat]) end
-  end
-  $S.a[$address].given = $given
+  $S.a[$address] = $R.resumed($S.a[$address], $CONF.wakes)
+  if $S.box[$address] != nil then $S.box[$address].chat_walk = {} end
   save()
   note("resumed", $address)
+  schedule_submissions($address)
   reply(0, json_encode({ok: true}))
-  check($address)
+  check_anew($address)
 end
 
 on agentmail.status desc "each mailbox: whether it is paused, the wakes it has left, and its session for a local operator"
   $out = {}
   $all = is_operator()
-  for each $address in keys($CONF.mailboxes)
+  $scope = $R.mailbox_access($all,caller())
+  if not $scope.allowed then
+    refuse("NOT_ALLOWED","Only a local operator or a bound session can see mailbox status.")
+    return
+  end
+  for each $address in (if $all then keys($CONF.mailboxes) else [$scope.address] end)
     $a = $S.a[$address]
     $out[$address] = if $a == nil then {bound: false} else {bound: true, connected: $S.box[$address] != nil, session: if $all then $a.session else nil end, paused: $a.paused, wakes_left: $a.wakes, today: $CONF.day - day_left($a), open: len(keys($a.sent)), told: keys($a.told)} end
+    if $a != nil then
+      $out[$address].mails_left = $CONF.mails - $R.mail_count($a, today())
+      $out[$address].unconfirmed = len(keys($a.unconfirmed ?? {}))
+      $out[$address].stranger = $R.exposed($a)
+      $out[$address].managed = $R.managed($a,$CONF.mailboxes[$address])
+      $out[$address].last_error = $a.last_error
+      if ($S.box[$address] ?? {}).verification != true then
+        $out[$address].mail = "No verifiedFrom from maild. Mail wakes and replies disabled."
+      end
+    end
+    if $S.start_error[$address] != nil then $out[$address].start_error = $S.start_error[$address] end
   end
   reply(0, json_encode({mailboxes: $out}))
 end
 on agentmail.history desc "{address?, limit?}: what happened, newest first, without text"
+  $scope = $R.mailbox_access(is_operator(),caller(),body().address)
+  if not $scope.allowed then
+    refuse("NOT_ALLOWED","This caller cannot see that mailbox's history.")
+    return
+  end
   $limit = min(max(1, body().limit ?? 50), 500)
-  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, body().address, body().address, $limit])
+  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, $scope.address, $scope.address, $limit])
   reply(0, json_encode({rows: map($rows, fn($r) = {seq: $r.seq, at: $r.at, address: $r.address, what: $r.what, detail: json_parse($r.detail ?? "{}")})}))
 end
 
@@ -568,98 +1182,206 @@ fn mailbox_of($me)
   return if $me == nil then nil else $S.box[$me.address] end
 end
 
-on agentmail.send desc "for an agent's session: write a line as yourself {chat | to, topic?, text, line_id}"
+on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, event.add or event.remove"
+  $deadline = monotonic() + 30
   $me = caller()
   $box = mailbox_of($me)
   if $box == nil then return end
+  $box.deadline = $deadline
   $b = body()
-  if type($b.text) != "string" or trim($b.text) == "" or type($b.line_id) != "string" or ($b.chat == nil) == ($b.to == nil) then
-    refuse("USAGE", "need text, line_id, and chat or to")
+  try
+    $R.validate_tool("do", delete($b, "line_id"))
+    if type($b.line_id) != "string" or not re_match($b.line_id, "^[a-f0-9-]{36}$") then raise("USAGE","missing request id") end
+  catch $err
+    refuse("USAGE","invalid action arguments")
     return
   end
-  $a = $S.a[$me.address]
+  $address = $me.address
+  retry_notices($address)
+  $a = $S.a[$address]
   if $a.paused == "asked" then
-    -- Its turn goes on, also if this service has not heard of it: resume waits for agentd again.
-    check_anew($me.address)
-    refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: what you have not answered comes again with a later wake-up, and then you can send.")
+    check_anew($address)
+    refuse("PAUSED","End your turn. Unanswered items come again after resume.")
     return
   end
-  -- Two waits can be open: the second fires while the turn of the first still goes
-  -- on. Turns run in order, so the oldest is the one that writes now.
-  $turn = nil
-  for each $k in keys($a.sent)
-    if $turn == nil or $a.sent[$k].at < $a.sent[$turn].at then $turn = $k end
+  $turn = $R.oldest($a)
+  $goal = $R.goal($b)
+  $was = if $turn != nil then $R.prior_answer($a,$a.sent[$turn],$goal) else nil end
+  $first = $was == nil or $was.who != $me.who
+  if $first and len(keys($a.sent)) > 1 and $S.sure[$address] != $b.line_id then
+    $S.sure[$address] = $b.line_id
+    check_anew($address)
   end
-  $goal = if $b.chat != nil then $b.chat elif type($b.to) == "list" then "to " .. lower(join(sort($b.to), " ")) else "to " .. lower(to_string($b.to)) end
-  $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
-  $other = $was != nil and $was.who != $me.who
-  -- The first line of this turn to them: the oldest wait must really be the open one,
-  -- or what is noted under it goes away with it.
-  $first = $was == nil or $other
-  if $first and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
-    $S.sure[$me.address] = $b.line_id
-    check_anew($me.address)
-  end
-  if $first and $S.synced[$me.address] != true then
-    -- Not an answer: the tool asks again, and by then agentd has said.
-    reply(10, json_encode({message: "one moment"}))
+  if $S.synced[$address] != true then
+    -- Explicitly before dispatch. This is the only busy response safe for mail.
+    refuse("CHECKING","Still checking open turns. Nothing dispatched.")
     return
   end
-  if $other and ($was.warned != $me.who or $was.warned_line == $b.line_id) then
-    -- An earlier try of this turn has answered, then failed. The same line again is
-    -- the tool asking twice because it had no reply: it gets the same one.
-    $S.a[$me.address].sent[$turn].by[$goal].warned = $me.who
-    $S.a[$me.address].sent[$turn].by[$goal].warned_line = $b.line_id
+  if $turn == nil then
+    refuse("NO_TURN","Wait for a mailbox turn before writing.")
+    return
+  end
+  if not $R.same_mail_sent($a.sent[$turn],$b) and $R.mail_attempt_blocked($a,$b) then
+    $earlier = settle_submission($address,$box,hash_sha256($goal),true)
+    if $earlier.pending then
+      refuse("ALREADY_ANSWERED","Agentmail is still checking the earlier mail. Do not send it again.")
+      return
+    elif $earlier.key != nil then
+      refuse("ALREADY_ANSWERED","maild confirmed the earlier submission.")
+      return
+    elif $earlier.refused == "CONTACTS" then
+      refuse("CONTACTS",$R.CONTACTS)
+      return
+    end
+    $a = $S.a[$address]
+    $was = $R.prior_answer($a,$a.sent[$turn],$goal)
+  end
+  if $R.same_mail_sent($a.sent[$turn],$b) then
+    $message = if $was != nil and $was.reconciled and $was.payload == $R.action_payload($b) then $R.already($was) else "This mail was already sent in this turn." end
+    refuse("ALREADY_ANSWERED",$message)
+    return
+  end
+  if $R.warn_action($was,$me.who,$b) then
+    $S.a[$address].sent[$turn].by[$goal] = merge(delete($was,"reoffered"),{warned:$me.who,warned_line:$b.line_id})
     save()
-    note("held", $me.address)
-    refuse("ALREADY_ANSWERED", $R.already($was), {your_line: $was.text})
+    note("held", $address)
+    $excerpt = $R.answer_excerpt($was,$a)
+    refuse("ALREADY_ANSWERED", $R.already($was,has_key($excerpt,"your_line")), $excerpt)
     return
   end
-  $line = {lineId: $b.line_id, text: $b.text}
-  if $b.chat != nil then
-    $line.id = $b.chat
-  else
-    $line.to = if type($b.to) == "list" and len($b.to) == 1 then $b.to[0] else $b.to end
-    $line.topic = $b.topic ?? ""
+  $mail = $R.is_mail($b.act)
+  if $mail and $R.mail_full($a,today(),$CONF.mails) then
+    if $R.alert_limit($a,today()) then
+      $S.a[$address].limit_told = today()
+      $S.a[$address].told = delete($S.a[$address].told,"mails")
+      tell($address,"mails","has reached the daily mail limit. A mail was refused.")
+    end
+    refuse("LIMIT","Daily mail limit reached.",{hint: "Answer by chat today: act chat.send, with to and text."})
+    return
   end
-  -- On disk before it is sent: this process may end between the two.
-  if $turn != nil then
-    $S.a[$me.address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text, 0, 1000), sent: false}
-    save()
+  try
+    $dest = $M.destination($box, $b)
+    $contacts = current_contacts($address,$deadline)
+    $no = $R.permission($b.act, $dest.to, $CONF.persons, $contacts, $R.exposed($a))
+  catch $err
+    refuse("REFUSED",diagnose($address,$err))
+    return
   end
-  $r = nil
-  try $r = $M.say($box, $line) catch $m
-    -- Not an answer: the tool tries again with the same line_id.
-    eprint("agentmail: " .. $me.address .. ": not sent: " .. $m)
-    reply(10, json_encode({message: "the mail server did not answer"}))
+  if $no != nil then
+    $why = {CONTACTS: $R.CONTACTS,
+      STRANGER: "From now on write only to persons and make no calendar changes.",
+      UNVERIFIED: "No verifiedFrom from maild. This mail cannot be answered."}
+    refuse($no, $why[$no])
+    return
+  end
+  -- Reserve before the network call. An ambiguous result consumes the slot.
+  if $mail then
+    $S.a[$address].mailed = $R.mail_count($a,today()) + 1
+    $S.a[$address].mail_day = today()
+    $id = hash_sha256($goal)
+    $S.a[$address].unconfirmed[$id] = {key:uuid(),goal:$goal,day:today(),request:$b.line_id}
+  end
+  $payload = $R.action_payload($b)
+  $b.limited = $R.exposed($a)
+  if $b.limited and $b.act == "chat.send" then $b.line_id = $R.limited_id($b.line_id) end
+  $dispatch = $R.dispatch_id($a.sent[$turn],$was,$b)
+  $idempotent = contains(["chat.send","event.add"],$b.act)
+  $pending = $a.sent[$turn].action_pending ?? {}
+  if $idempotent then
+    $pending[$payload] = $dispatch
+    $S.a[$address].sent[$turn].action_pending = $pending
+  end
+  $b.line_id = $dispatch
+  $attempt = {who:$me.who,text:slice($b.text ?? $b.title ?? $b.act,0,1000),sent:false,act:$b.act,request:$dispatch,payload:$payload,limited:$R.exposed($a)}
+  if $mail and $was != nil then $attempt.before = delete($was,"before") end
+  $S.a[$address].sent[$turn].by[$goal] = $attempt
+  $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
+  save()
+  if $mail then
+    $r = dispatch_mail($address,$box,$id,$b,$dest)
+    if $r.pending then
+      $code = if $r.timeout or $R.look_timeout($deadline,monotonic()) < 8 then "UNCONFIRMED" else "PENDING" end
+      refuse($code,"Agentmail will keep trying to confirm this mail. Do not send it again.")
+    elif $r.refused == "CONTACTS" then
+      refuse("CONTACTS",$R.CONTACTS)
+    elif $r.refused != nil then
+      refuse("REFUSED",diagnose($address,$r.why))
+    else
+      reply(0,json_encode($r))
+    end
+    return
+  end
+  try
+    $r = $M.perform($box, $b, $dest)
+  catch $err
+    $why = diagnose($address,$err)
+    if $R.page_limit($why) then
+      refuse("REFUSED",$why)
+    else
+      reply(10, json_encode({message: "the server did not answer"}))
+    end
     return
   end
   if $r.refused != nil then
-    if $turn != nil and $was == nil then $S.a[$me.address].sent[$turn].by = delete($S.a[$me.address].sent[$turn].by, $goal) end
-    if $turn != nil and $was != nil then $S.a[$me.address].sent[$turn].by[$goal] = $was end
-    save()
-    note("refused", $me.address, {why: $r.refused})
-    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, "the line was not sent: " .. to_string($r.why ?? $r.refused))
-  else
-    if $turn != nil and $S.a[$me.address].sent[$turn] != nil then
-      $S.a[$me.address].sent[$turn].by[$goal].sent = true
-      save()
+    if $idempotent then $S.a[$address].sent[$turn].action_pending = $a.sent[$turn].action_pending ?? {} end
+    $previous_attempt = $a.sent[$turn].by[$goal]
+    if $previous_attempt == nil then
+      $S.a[$address].sent[$turn].by = delete($S.a[$address].sent[$turn].by, $goal)
+    else
+      $S.a[$address].sent[$turn].by[$goal] = $previous_attempt
     end
-    note("sent", $me.address, {new: $b.chat == nil})
-    reply(0, json_encode({chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state}))
+    $S.a[$address].answers = $a.answers
+    $why = diagnose($address,$r.why)
+    save()
+    note("refused", $address)
+    if $r.refused == "CONTACTS" then
+      $S.box[$address].book = nil
+      refuse("CONTACTS",$R.CONTACTS)
+      return
+    end
+    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $why)
+    return
   end
+  $S.a[$address].sent[$turn].by[$goal].sent = true
+  $attempt.sent = true
+  $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
+  if $idempotent then $S.a[$address].sent[$turn].action_pending = delete($pending,$payload) end
+  if $b.act == "chat.send" and $b.limited then
+    $S.a[$address].ranges = $R.limited_range($a.ranges ?? {},$r.chatId ?? $b.chat,$r.seq)
+  end
+  save()
+  note("sent", $address, {act: $b.act})
+  if $b.act == "chat.send" then $r = {chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state} end
+  reply(0, json_encode($r))
 end
 
-on agentmail.read desc "for an agent's session: the last lines of a chat of yours {chat, limit?}"
+on agentmail.read desc "for an agent's session: one list page, one key or contacts"
+  $deadline = $R.handler_deadline("read",monotonic())
   $me = caller()
   $box = mailbox_of($me)
   if $box == nil then return end
   $b = body()
-  if type($b.chat) != "string" or type($b.limit ?? 30) != "number" then
-    refuse("USAGE", "need chat")
+  try $R.validate_tool("read", $b) catch $err
+    refuse("USAGE","invalid read arguments")
     return
   end
-  try reply(0, json_encode($M.last_lines($box, $b.chat, min(max(1, $b.limit ?? 30), 100)))) catch $m
-    refuse("REFUSED", "not read: " .. $m)
+  try
+    $address = $me.address
+    $contacts = current_contacts($address,$deadline)
+    $box = $S.box[$address]
+    $box.deadline = $deadline
+    $box.ranges = $S.a[$address].ranges
+    $r = $M.read_item($box, $b, $contacts)
+    if $r.authors != nil then $S.box[$address].topic_authors = $r.authors end
+    if $r.stranger == true then
+      $S.a[$address].stranger = $R.after_read($S.a[$address],$r.stranger)
+      $S.a[$address].limited_sessions[$S.a[$address].session] = true
+      save()
+      limited_notice($address)
+      $r.value = $R.say_limited($r.value,$S.a[$address])
+    end
+    reply(0, json_encode($r.value))
+  catch $err
+    refuse("REFUSED",diagnose($me.address,$err))
   end
 end
