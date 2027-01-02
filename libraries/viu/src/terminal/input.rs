@@ -349,10 +349,7 @@ fn steps(pending: &mut f32, amount: f32) -> i32 {
 /// belongs to inputd/viud, never this encoder.
 pub fn keys_for(key: Key, modifiers: Modifiers) -> Vec<TerminalKey> {
     if let Some(named) = sequence_key(key) {
-        let arrow = matches!(
-            named,
-            Named::Up | Named::Down | Named::Left | Named::Right
-        );
+        let arrow = matches!(named, Named::Up | Named::Down | Named::Left | Named::Right);
         let mut mods = Mods {
             shift: modifiers.shift,
             alt: modifiers.alt,
@@ -455,7 +452,11 @@ mod sequence_tests {
             (Key::Delete, shift, "\x1b[3~"),
             (Key::PageDown, shift, "\x1b[6~"),
         ] {
-            assert_eq!(bytes(key, modifiers), sent.as_bytes(), "{key:?} {modifiers:?}");
+            assert_eq!(
+                bytes(key, modifiers),
+                sent.as_bytes(),
+                "{key:?} {modifiers:?}"
+            );
         }
     }
 
