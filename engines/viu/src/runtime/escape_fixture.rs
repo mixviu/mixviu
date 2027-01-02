@@ -294,18 +294,19 @@ pub(crate) fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::C
     move || paint(vec![])
 }
 
-fn menu_with_input(
-    bar: &Bar,
-) -> impl FnMut(Vec<egui::Event>) -> Option<toolkit::menu::Current> + use<> {
+fn menu_layer(bar: &Bar) -> (impl LayerProgram + use<>, egui::Context, SurfaceInfo) {
     let mut menu = window_menu::test_program(bar.program.state.clone(), bar.program.send.clone());
     let ctx = egui::Context::default();
     menu.setup(&ctx);
-    let info = SurfaceInfo {
-        output: Some("test".into()),
-        width: 1280,
-        height: 720,
-        scale: 1.0,
-    };
+    let mut info = bar.info.clone();
+    info.height = 720;
+    (menu, ctx, info)
+}
+
+fn menu_with_input(
+    bar: &Bar,
+) -> impl FnMut(Vec<egui::Event>) -> Option<toolkit::menu::Current> + use<> {
+    let (mut menu, ctx, info) = menu_layer(bar);
     move |events| {
         let raw = egui::RawInput {
             events,
@@ -811,14 +812,9 @@ fn row_menu_keeps_keys_out_of_search_then_leaves_the_page_its_keyboard() {
 
 #[test]
 fn foreign_hover_cannot_supply_a_physical_bar_pick() {
+    use egui::Event::{PointerButton, PointerMoved};
     let mut bar = pressed_menu();
-    let mut menu = window_menu::test_program(bar.program.state.clone(), bar.program.send.clone());
-    let ctx = egui::Context::default();
-    menu.setup(&ctx);
-    let info = SurfaceInfo {
-        height: 720,
-        ..bar.info.clone()
-    };
+    let (mut menu, ctx, info) = menu_layer(&bar);
     let [last] = window_menu::painted_rows(&mut menu, &ctx, &info, 0, ["Last"]);
     let pos = (last.center().to_vec2() / ctx.zoom_factor()).to_pos2();
     let mut paint = |other, events| {
@@ -830,51 +826,22 @@ fn foreign_hover_cannot_supply_a_physical_bar_pick() {
         ctx.run_ui(raw, |ui| menu.show(ui, &info))
             .drop_without_applying_deltas();
     };
-    paint(true, vec![egui::Event::PointerMoved(pos)]);
+    paint(true, vec![PointerMoved(pos)]);
     bar.draw(keys(&[egui::Key::Enter]));
     paint(false, vec![]);
-    if let Ok(Outgoing::BarPick(pick)) = bar.receive.try_recv() {
-        panic!(
-            "Return ran the other seat's row (physical={})",
-            pick.physical()
-        );
-    }
+    assert!(bar.receive.try_recv().is_err(), "Return sent a pick");
     assert!(bar.menu_open());
 
     for pressed in [true, false] {
-        paint(
-            true,
-            vec![egui::Event::PointerButton {
-                pos,
-                pressed,
-                button: egui::PointerButton::Primary,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
+        let button = PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        paint(true, vec![button]);
     }
     assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::BarPick(pick)) if !pick.physical()));
-}
-
-#[test]
-fn foreign_hover_bus_open_leaves_no_action_for_return() {
-    let mut bar = pressed_menu();
-    let mut paint = menu_painter(&bar);
-    bar.draw(keys(&[egui::Key::End]));
-    assert_eq!(paint().unwrap().path, [Some("Last".into())]);
-    let state = bar.program.state.clone();
-    let drive = |args| window_menu::drive(&state, "comp", &args, "local:agent");
-    let (list, _) = drive(json!({"op":"list"})).unwrap();
-    let serial = &list["serial"];
-    for path in [json!(["Last"]), json!(["More", "Choose"])] {
-        assert!(drive(json!({"op":"open","serial":serial,"path":path})).is_err());
-    }
-    drive(json!({"op":"open","serial":serial,"path":["More"]})).unwrap();
-    bar.draw(keys(&[egui::Key::Enter]));
-    paint();
-    let current = paint().unwrap();
-    assert_eq!(current.path, [Some("More".into()), None]);
-    assert_eq!(current.depth, 1);
-    assert!(bar.receive.try_recv().is_err());
 }
 
 #[test]

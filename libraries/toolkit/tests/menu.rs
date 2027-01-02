@@ -242,39 +242,31 @@ fn other_seat(ctx: &egui::Context, other: bool) {
 }
 
 #[test]
-fn seat_choice_resting_pointer_keeps_arrow_selection() {
-    check_pointer_return(false, "file.new");
-}
-
-#[test]
-fn seat_choice_reentering_compact_menu_selects_again() {
-    check_pointer_return(true, "file.open");
-}
-
-fn check_pointer_return(reenter: bool, expected: &str) {
-    let mut h = window();
-    other_seat(&h.ctx, false);
-    h.hover_at(Pos2::ZERO);
-    h.run();
-    if reenter {
-        menu::popup(&h.ctx, None, None).unwrap();
-    }
-    menu::open_path(&h.ctx, &["File".into()]).unwrap();
-    h.run();
-    let open = h.get_by_label("Open…").rect().center();
-    h.event(Event::PointerMoved(open));
-    h.run();
-    assert_eq!(path(&h), labels("File", &[Some("Open…")]));
-    press(&mut h, Key::ArrowUp);
-    assert_eq!(path(&h), labels("File", &[Some("New…")]));
-    if reenter {
-        h.event(Event::PointerGone);
+fn seat_choice_only_reentry_overrides_the_arrow_at_the_same_position() {
+    for (reenter, expected) in [(false, "file.new"), (true, "file.open")] {
+        let mut h = window();
+        other_seat(&h.ctx, false);
+        open_file(&mut h);
+        if reenter {
+            menu::popup(&h.ctx, None, None).unwrap();
+            menu::open_path(&h.ctx, &["File".into()]).unwrap();
+            h.run();
+        }
+        let open = h.get_by_label("Open…").rect().center();
+        h.hover_at(open);
         h.run();
+        assert_eq!(path(&h), labels("File", &[Some("Open…")]));
+        press(&mut h, Key::ArrowUp);
+        assert_eq!(path(&h), labels("File", &[Some("New…")]));
+        if reenter {
+            h.event(Event::PointerGone);
+            h.run();
+        }
+        h.event(Event::PointerMoved(open));
+        h.run();
+        press(&mut h, Key::Enter);
+        assert_eq!(h.state().ran, [expected]);
     }
-    h.event(Event::PointerMoved(open));
-    h.run();
-    press(&mut h, Key::Enter);
-    assert_eq!(h.state().ran, [expected]);
 }
 
 #[test]
