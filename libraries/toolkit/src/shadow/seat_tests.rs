@@ -273,6 +273,8 @@ fn exercise(names: &[&'static str]) {
     pass(&[], Open);
     pass(&[person, agent], Draw);
     assert!(pass(&[], Return).is_none());
+    pass(&[person, ("agent", last)], Draw);
+    assert!(pass(&[], Return).is_none());
     pass(&[agent, person], Draw);
     assert_eq!(pass(&[], Return).as_deref(), Some("Last"));
     for (step, moves) in [

@@ -184,7 +184,7 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Globals {
             }
             _ => return,
         }
-        if let Some(surface) = seat.focus {
+        if state.seats.shared && let Some(surface) = seat.focus {
             // Only the last pointer on this surface can confirm a hover.
             for (name, seat) in &mut state.seats.bindings {
                 if seat.focus == Some(surface) {

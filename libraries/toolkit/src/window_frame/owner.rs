@@ -391,7 +391,7 @@ fn bind(
     display: RawDisplayHandle,
 ) -> Option<Box<dyn Send + Sync>> {
     // X11 has one core pointer and no Wayland queue to mark its input.
-    if matches!(display, RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) {
+    if let RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) = display {
         let key = crate::other_seat_input_id().with(viewport);
         ctx.data_mut(|d| d.insert_temp(key, false));
         return Some(Box::new(()));
