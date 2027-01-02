@@ -1054,20 +1054,25 @@ fn a_close_during_the_session_load_leaves_only_the_restored_tab() {
     }
 }
 
-/// Answer the save that is running: with this refusal, or as done.
-fn answer_save(app: &mut App, refusal: Option<&Value>) {
-    let io = app.job("io");
+/// Answer the save of `document` that is running: with this refusal, or as done.
+fn answer_save(app: &mut App, document: &str, refusal: Option<&Value>) {
+    let io = app
+        .jobs("io")
+        .into_iter()
+        .find(|job| job["payload"]["document"] == document)
+        .expect("a save is running");
     let request = &io["payload"]["request"];
     assert_eq!(request["command"], "edit.save");
     let (_, tabs) = app.answered("ced.tabs", json!({}));
     let asked: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
-    let done = json!({"buffer":asked["buffer"],"epoch":"12345678","path":tabs["tabs"][0]["path"],"rev":0,"saved_rev":0,
+    let row = document.parse::<usize>().unwrap() - 1;
+    let done = json!({"buffer":asked["buffer"],"epoch":"12345678","path":tabs["tabs"][row]["path"],"rev":0,"saved_rev":0,
         "file_bytes":11,"disk":"clean","durable":true,"warning":null});
     let (rc, body) = refusal.map_or((0, &done), |r| (10, r));
     app.docs
         .call(
             "reply",
-            io["payload"]["document"].as_str().unwrap(),
+            document,
             json!({"op_id":request["op_id"],"rc":rc,"body":body}),
         )
         .unwrap();
@@ -1089,26 +1094,54 @@ fn a_refused_save_says_why_until_the_document_is_saved_or_closed() {
     ] {
         let mut app = App::new();
         app.event(name, body.clone());
-        answer_save(&mut app, Some(&refusal));
+        answer_save(&mut app, "1", Some(&refusal));
         assert!(app.status_line().contains(why), "{}", app.status_line());
         app.event(name, body);
-        answer_save(&mut app, None);
+        answer_save(&mut app, "1", None);
         assert_eq!(app.status_line(), "");
     }
     // Closed instead.
     let mut app = App::new();
     app.event("ced.key", json!({"id":"file.save"}));
-    answer_save(&mut app, Some(&refusal));
+    answer_save(&mut app, "1", Some(&refusal));
     assert!(app.status_line().contains(why));
     app.event("ced.key", json!({"id":"file.close"}));
     let close = app.job("close");
     app.complete_job(&close, 0, json!({}));
     assert!(!app.status_line().contains(why), "{}", app.status_line());
     // A program's save: the program has the answer.
+    for (name, body) in [
+        ("ced.execute", json!({"id":"file.save"})),
+        ("ced.command", json!({"op":"save"})),
+    ] {
+        let mut app = App::new();
+        let _call = app.command(name, body);
+        answer_save(&mut app, "1", Some(&refusal));
+        assert_eq!(app.status_line(), "", "{name}");
+    }
+}
+
+#[test]
+fn each_refused_save_keeps_its_own_words() {
     let mut app = App::new();
-    let _call = app.command("ced.execute", json!({"id":"file.save"}));
-    answer_save(&mut app, Some(&refusal));
-    assert_eq!(app.status_line(), "");
+    let _call = app.command("ced.open", json!({"paths":["/tmp/second.rs"]}));
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "2");
+    app.attach(&open);
+    app.event("ced.key", json!({"id":"file.save_all"}));
+    let first = json!({"error_code":"CONFLICT","message":"/tmp/contract.rs was not saved"});
+    // These words do not name their file, so the line does.
+    let second = json!({"error_code":"IO_ERROR","message":"the disk is full"});
+    answer_save(&mut app, "1", Some(&first));
+    answer_save(&mut app, "2", Some(&second));
+    let (one, two) = (
+        "Failed: /tmp/contract.rs was not saved",
+        "Failed: /tmp/second.rs: the disk is full",
+    );
+    assert_eq!(app.status_line(), format!("{one} · {two}"));
+    app.event("ced.key", json!({"id":"file.save"}));
+    answer_save(&mut app, "2", None);
+    assert_eq!(app.status_line(), one);
 }
 
 #[test]
