@@ -36,6 +36,7 @@ const DATA_V1_8_SQL: &str = include_str!("schema/v1_8.sql");
 const DATA_V1_9_SQL: &str = include_str!("schema/v1_9.sql");
 const DATA_V1_10_SQL: &str = include_str!("schema/v1_10.sql");
 const DATA_V1_11_SQL: &str = include_str!("schema/v1_11.sql");
+const DATA_V1_12_SQL: &str = include_str!("schema/v1_12.sql");
 const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 
 /// Latest per-set `data.sqlite` schema version.
@@ -68,7 +69,8 @@ const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 ///        an inline training event; NULL on pre-existing rows).
 ///   v11 — v1.10 (nullable mail_envelopes.verified_from).
 ///   v12 — v1.11 (Message-ID lookup index).
-pub(crate) const DATA_LATEST: u32 = 12;
+///   v13 — v1.12 (nullable mail_envelopes.invitation).
+pub(crate) const DATA_LATEST: u32 = 13;
 const BLOBS_LATEST: u32 = 1;
 
 pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
@@ -91,6 +93,7 @@ pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
             10 => Some(DATA_V1_9_SQL),
             11 => Some(DATA_V1_10_SQL),
             12 => Some(DATA_V1_11_SQL),
+            13 => Some(DATA_V1_12_SQL),
             _ => None,
         },
     )
@@ -1057,11 +1060,30 @@ mod tests {
     }
 
     #[test]
+    fn old_envelopes_have_no_invitation_after_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mail_envelopes DROP COLUMN invitation;
+             PRAGMA user_version = 12;
+             INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
+             INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.org');",
+        )
+        .unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        let invitation: Option<String> = conn
+            .query_row("SELECT invitation FROM mail_envelopes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(invitation, None);
+    }
+
+    #[test]
     fn old_envelopes_have_no_verified_from_after_upgrade() {
         let mut conn = Connection::open_in_memory().unwrap();
         apply_data_migrations(&mut conn).unwrap();
         conn.execute_batch(
             "DROP INDEX mail_envelopes_by_message_id;
+             ALTER TABLE mail_envelopes DROP COLUMN invitation;
              ALTER TABLE mail_envelopes DROP COLUMN verified_from;
              PRAGMA user_version = 10;
              INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
@@ -1083,6 +1105,7 @@ mod tests {
         apply_data_migrations(&mut conn).unwrap();
         conn.execute_batch(
             "DROP INDEX mail_envelopes_by_message_id;
+             ALTER TABLE mail_envelopes DROP COLUMN invitation;
              PRAGMA user_version = 11;
              INSERT INTO item (id,blob_hash,size_bytes,received_at)
                  VALUES ('a','deadbeef',1,0),('b','deadbeef',1,0);
