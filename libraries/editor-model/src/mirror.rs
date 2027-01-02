@@ -1582,7 +1582,8 @@ impl Mirror {
 
     fn keep_view(&mut self, rev: u64, step: &mut Step) {
         let text = read_all(&self.text);
-        step.notices.push(Notice::DetachedCopy { bytes: text.len() });
+        step.notices
+            .push(Notice::DetachedCopy { bytes: text.len() });
         self.detached_copy = Some(DetachedCopy {
             text,
             rev_seen: rev,

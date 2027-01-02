@@ -31,9 +31,11 @@ for $kind in ["probe","reattach","io"]
   $s=empty_state()
   $s.tabs=[{document:"1",reattaching:$kind!="probe"}]
   for $other in ["lex","preview","caret","classify"] $s=$core.queue_job($s,$other,{document:"2"}) end
+  $s=$core.queue_job($s,"reattach",{document:"2"})
   if $kind=="probe" then $s=$session.request_probe($s)
   else $s=$core.queue_job($s,$kind,{document:"1",restart:$kind=="io",request:{command:"edit.get"}}) end
-  if $core.front_first($s).queue[0].kind!=$kind then raise("RESTART","Waiting behind background jobs: "..$kind) end
+  $next=$core.front_first($s).queue[0]
+  if $next.kind!=$kind or $next.payload.document=="2" then raise("RESTART","Waiting behind background jobs: "..$kind) end
 end
 
 for $order in ["before","during","during with late completion","after","select","select with late completion","close"]

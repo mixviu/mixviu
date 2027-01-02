@@ -563,7 +563,9 @@ impl Documents {
                     return Ok(json!({"text":copy.text}));
                 }
                 let mut text = String::new();
-                doc.mirror.text().read(0..doc.mirror.text().len(), &mut text);
+                doc.mirror
+                    .text()
+                    .read(0..doc.mirror.text().len(), &mut text);
                 return Ok(json!({"text":text}));
             }
             "conflict" => {

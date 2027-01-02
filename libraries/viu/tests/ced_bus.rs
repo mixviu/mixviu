@@ -1118,6 +1118,27 @@ fn restart_failure_blocks_more_typing_and_offers_the_draft_before_exit() {
     assert_eq!(state["close_dialog"], "1");
     let (_, tab) = app.answered("ced.state", json!({"text":true}));
     assert!(tab["text"].as_str().unwrap().contains("draft"));
+    let draft = app.docs.call("copy-draft", "1", json!({})).unwrap();
+    assert_eq!(draft["text"], tab["text"]);
+    app.event(
+        "ced.intent",
+        json!({"id":"close-dialog","action":"answer","value":{"choice":"cancel"}}),
+    );
+    let retry = json!({"value":{"kind":"reattach","document":"1"}});
+    app.event("viu.timer", retry.clone());
+    let reopen = app.job("reattach");
+    assert_eq!(app.model["editor"]["properties"]["read_only"], true);
+    let mut server = editor_model::fake::FakeEditd::new("87654321");
+    let buffer = server.create(Some("/tmp/contract.rs"), "λ one\ntwo\n");
+    let open = server.handle("ced", "edit.open", &json!({"path":"/tmp/contract.rs"}));
+    app.docs.call("reattach", "1", open.body).unwrap();
+    fixture::settle(&app.docs, "1", &mut server);
+    app.complete_job(&reopen, 0, json!({}));
+    assert_eq!(tab["text"], server.text(&buffer));
+    assert_eq!(app.model["editor"]["properties"]["read_only"], false);
+    assert_eq!(app.model["show_notice"], false);
+    app.event("viu.timer", retry);
+    assert!(app.jobs("reattach").is_empty());
 }
 
 #[test]
@@ -1538,6 +1559,12 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     ced_frame(&ctx, &mut view, vec![]);
+    let state = app.docs.call("state", "0", json!({})).unwrap();
+    assert_eq!(state["dirty"], false);
+    ced_frame(&ctx, &mut view, vec![egui::Event::Text("d".into())]);
+    app.event("ced.intent", json!({"id":"editor"}));
+    let lost = app.job("io");
+    assert_eq!(lost["payload"]["request"]["command"], "edit.insert");
 
     app.event(
         "noded.props.changed",
@@ -1548,9 +1575,10 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     let reattach = app.job("reattach");
     let state = app.docs.call("state", "0", json!({})).unwrap();
     assert_eq!(state["phase"], "detached");
-    assert_eq!(state["dirty"], false);
+    assert_eq!(state["dirty"], true);
+    app.complete_job(&lost, 0, json!({}));
     view.apply_model(app.model.clone()).unwrap();
-    ced_frame(&ctx, &mut view, vec![egui::Event::Text("dr".into())]);
+    ced_frame(&ctx, &mut view, vec![egui::Event::Text("r".into())]);
 
     let mut server = editor_model::fake::FakeEditd::new("87654321");
     let open = server.handle("ced", "edit.open", &json!({"text":""}));
@@ -1565,6 +1593,10 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     view.apply_model(app.model.clone()).unwrap();
     for ch in ["a", "f", "t"] {
         ced_frame(&ctx, &mut view, vec![egui::Event::Text(ch.into())]);
+        app.event("ced.intent", json!({"id":"editor"}));
+        assert_eq!(app.job("io")["id"], io["id"]);
+        assert!(app.jobs("reattach").is_empty());
+        view.apply_model(app.model.clone()).unwrap();
     }
     app.docs
         .call(
@@ -1577,6 +1609,8 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     let state = app.docs.call("state", "0", json!({})).unwrap();
     assert_eq!(state["phase"], "live");
     assert_eq!(server.text(&buffer), "draft", "{state}");
+    assert_eq!(state["selection"]["head"]["offset"], 5);
+    assert_eq!(state["selection"]["anchor"]["offset"], 5);
     assert_eq!(state["detached_copy"], false);
     assert_eq!(state["dirty"], true);
 }

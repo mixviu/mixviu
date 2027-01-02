@@ -1046,6 +1046,21 @@ fn before_the_first_snapshot_the_open_reply_says_whether_a_scratch_is_empty() {
 }
 
 #[test]
+fn restart_without_typing_leaves_an_untouched_scratch_clean() {
+    let mut net = Net::new("", None, 1, None);
+    let _ = net.mirror.epoch_changed();
+    assert!(!net.mirror.meta().dirty);
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({}));
+    let step = net.mirror.reattach(&open);
+    net.mirror.note_saved(None, false);
+    net.process(step);
+    assert!(!net.mirror.meta().dirty);
+    assert!(net.mirror.detached_copy().is_none());
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+}
+
+#[test]
 fn restart_sends_only_the_missing_suffix() {
     for (restored, missing) in [("abc", 3), ("aλc", 2), ("aλ!c", 1)] {
         let mut net = Net::new("abc", Some(DOC), 1, None);

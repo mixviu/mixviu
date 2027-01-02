@@ -113,6 +113,7 @@ on viu.job.completed
       if $state.status_failure==$job.kind and not $unused then $state.status="";$state.status_failure=nil end
       if $state.status_failure==nil and $job.kind=="notify" and $completion.body.fallback then $state.status=$completion.body.text;$state.status_until=monotonic()+6 end
       if $job.kind=="io" and $completion.body.deadline_after_ms!=nil then
+        if $job.payload.restart then $state.reattach_told[$job.payload.document]="Failed: the edit service did not answer" end
         viu_timer($job.payload.document..":deadline:"..$job.payload.request.op_id,$completion.body.deadline_after_ms,{document:$job.payload.document,kind:"deadline",op_id:$job.payload.request.op_id})
       end
       if $job.kind=="session-load" then $state=$ced_session.restore_session($state,$completion.body)
@@ -230,7 +231,8 @@ on viu.timer
     if any($state.tabs,fn($tab)=$tab.document==$t.document) then
       $tab=viu_document("state",$t.document,{})
       $left=1-(monotonic()-($state.caret_at[$t.document] ?? -100))
-      if not $tab.idle or $tab.phase!="live" then viu_timer($t.document..":caret",200,{kind:"caret",document:$t.document})
+      if $tab.phase!="live" then $state.caret_wanted=delete($state.caret_wanted,$t.document)
+      elif not $tab.idle then viu_timer($t.document..":caret",200,{kind:"caret",document:$t.document})
       elif $left>0 then viu_timer($t.document..":caret",$left*1000,{kind:"caret",document:$t.document})
       elif not deep_eq($state.caret_wanted[$t.document],$state.caret_published[$t.document]) then
         $state.caret_at[$t.document]=monotonic();$state.caret_published[$t.document]=$state.caret_wanted[$t.document]
