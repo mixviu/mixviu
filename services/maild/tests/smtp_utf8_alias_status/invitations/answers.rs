@@ -584,7 +584,12 @@ async fn a_cancelled_date_says_so() -> Result<()> {
         .await?;
     let refused = &result["notUpdated"][&id];
     assert_eq!(refused["properties"], json!(["answer"]), "{result}");
-    assert!(refused["description"].as_str().unwrap().contains("cancelled"));
+    assert!(
+        refused["description"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled")
+    );
     assert_eq!(g.counts()?, counts);
     Ok(())
 }
