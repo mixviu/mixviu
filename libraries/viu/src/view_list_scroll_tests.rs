@@ -42,6 +42,91 @@ caption: {widget:text, text:"= $item.name"}
     }
 }
 
+/// A row with a click of its own is still one list item: its name keeps the
+/// text of an inner row that can be clicked too.
+#[test]
+fn a_list_row_with_its_own_click_keeps_its_full_name() {
+    let source = r#"---
+scene: 1
+name: names
+citizen: test
+---
+```mix
+root: {widget:list, rows:[{id:a}], row:tile, scroll:false}
+tile: {widget:row, children:[label, more], on_click:open, height:32}
+label: {widget:text, text:Alpha}
+more: {widget:row, children:[more-label], on_click:more}
+more-label: {widget:text, text:Details}
+```
+"#;
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            view.show(ui);
+        });
+        let tree = out.platform_output.accesskit_update.take().unwrap();
+        out.drop_without_applying_deltas();
+        names = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+    }
+    assert!(names.iter().any(|n| n == "Alpha Details"), "{names:?}");
+}
+
+/// Sharing out the width of a horizontal list clips a cell at its sides only:
+/// without a row_height, a cell of several lines is drawn in full.
+#[test]
+fn a_tall_horizontal_cell_keeps_its_whole_height() {
+    let source = r#"---
+scene: 1
+name: tall
+citizen: test
+---
+```mix
+root: {widget:list, flow:horizontal, rows:[{id:a},{id:b}], row:tile}
+tile: {widget:column, children:[one, two, three, four], grow:1, min_width:40}
+one: {widget:text, text:One}
+two: {widget:text, text:Two}
+three: {widget:text, text:Three}
+four: {widget:text, text:Four}
+```
+"#;
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    let mut lines = Vec::new();
+    for _ in 0..3 {
+        let out = ctx.run_ui(Default::default(), |ui| {
+            view.show(ui);
+        });
+        lines = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    text.visual_bounding_rect().y_range(),
+                    s.clip_rect.y_range(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+    }
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    for (text, line, clip) in lines {
+        assert!(
+            clip.min <= line.min && line.max <= clip.max,
+            "{text} is cut: {line:?} in {clip:?}"
+        );
+    }
+}
+
 #[test]
 fn focus_and_accessible_name_follow_the_item_and_release_never_selects_a_replacement() {
     exercise_row("", false);
