@@ -721,6 +721,11 @@ impl<'a> DataTable<'a> {
         ui.visuals_mut().selection.stroke.color = chrome.palette.menu_highlight_text;
         // Rows abut: the selection and hover fills meet.
         ui.spacing_mut().item_spacing.y = 0.0;
+        // egui takes the limits of the last frame for its rubber band: a place
+        // that was out of reach then would spring back to the old end.
+        if scroll_offset.is_some() {
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        }
         // The rules are the header's own; a column edge shows only while
         // its resize handle is hovered or dragged.
         let header_ui = ui.new_child(UiBuilder::new());
