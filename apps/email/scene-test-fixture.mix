@@ -133,7 +133,9 @@ fn verify_value($control,$value,$where)
     end
   elif $kind=="header-form" then
     -- Only the file requester of this control is used in a chat.
-    if $control.id=="chat-address-headers" then
+    if ends_with($control.id,"-when") then
+      check($value.fields[0].id=="when" and $value.fields[0].visible and $value.attach_label=="",$where.." needs the When field")
+    elif $control.id=="chat-address-headers" then
       check($value.fields[0].label=="" and $value.attach_label=="",$where.." has no outside label or attachment row")
       check($value.fields[0].id=="to" and $value.fields[0].visible and deep_eq($value.attachments,[]),$where.." needs a To field")
     else check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester") end

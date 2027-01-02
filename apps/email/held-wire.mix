@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 $protocol=require("protocol.mix")
+$schedule=require("schedule.mix")
 $arg=require("arguments.mix")
 
 fn refusal()
@@ -56,10 +57,15 @@ fn execute($entry,$session,$command,$args,$transport=nil)
     end
     return {rc:10,body:{error_code:"REFUSED",message:"Refresh the Inbox and check that this email is still held."}}
   end
+  $failure=($answer.notCreated ?? {}).replacement
+  if $failure!=nil then
+    $problem=$schedule.quota($failure) ?? $failure.description ?? "Check the send time."
+    return $schedule.refused("REFUSED",$problem,"Check the held email before trying again.")
+  end
   $stopped=(($answer.updated ?? {})[$args.submission] ?? {}).undoStatus=="canceled"
   $replacement=($answer.created ?? {}).replacement
-  if $answer.accountId!=$session.account or not $stopped or ($patch.create!=nil and ($replacement ?? {}).undoStatus!="pending") then
-    return {rc:10,body:{error_code:"REFUSED",message:"Refresh the Inbox and choose a held send. For Change time, use a future time within 365 days."}}
+  if $answer.accountId!=$session.account or not $stopped or ($patch.create!=nil and not $schedule.pending($replacement,$when)) then
+    return {rc:10,body:{error_code:"REFUSED",message:"Refresh the Inbox and choose a held send."}}
   end
   return {rc:0,body:{emailId:$args.email_id,submission:($replacement ?? {}).id,sendAt:($replacement ?? {}).sendAt}}
 end

@@ -33,7 +33,9 @@ end
 fn check_send($at,$now,$limit)
   if $at<=$now then return "That time has passed." end
   if $limit!=nil and $at-$now>$limit then
-    return "Mail can wait "..to_string(floor($limit/$day)).." days at most."
+    $n=floor($limit/$day)
+    $span=if $n==0 then to_string($limit).." seconds" elif $n==1 then "1 day" else to_string($n).." days" end
+    return "Mail can wait "..$span.." at most."
   end
   return nil
 end
@@ -76,6 +78,10 @@ fn calendar_day($d,$m,$year,$today,$time)
   raise("WHEN","No such day: "..to_string($d).." "..$months[$m-1]..".")
 end
 fn take_day($s)
+  -- The editable held label includes its weekday before the date.
+  if re_match($s,'^(mon|tue|wed|thu|fri|sat|sun) [0-9]{1,2} [a-z]{3}( |$)') then
+    $s=after($s," ")
+  end
   $g=parts_of($s,'^([0-9]{4})-([0-9]{2})-([0-9]{2})(?: (.*))?$')
   if $g!=nil then return {year:$g[0],m:to_number($g[1]),d:to_number($g[2]),rest:$g[3]} end
   $g=parts_of($s,'^([0-9]{1,2})(?:/([0-9]{1,2})(?:/([0-9]{4}))?|\.([0-9]{1,2})\.(?:([0-9]{4}))?| ([a-z]+)(?: ([0-9]{4}))?)(?: (.*))?$')
@@ -147,7 +153,8 @@ fn parse_parts($s,$now,$send,$old,$opts)
   if len($times)>2 or (len($times)==2 and ($send or $length.duration!=nil)) then raise("WHEN",$unread) end
   $prior=$old?.at
   $prev=$prior==nil ? nil : wall($prior)
-  $all=not $typed and not $send and ($length.days ?? $old?.all_day ?? true)
+  $all=not $typed and not $send and ($length.days==true or ($old?.all_day ?? true))
+  if $all and $length.days==false then raise("WHEN",$unread) end
   if $typed and $length.days then raise("WHEN",$unread) end
   $time=if $typed then hour($times[0]) elif $all then 0
     elif $prev!=nil then $prev%$day else 32400 end
@@ -190,6 +197,7 @@ fn send_label($at,$now,$opts={})
   return {at:$at,label:$label,short:$short,reading:$label.." · "..relative($at-$now)}
 end
 fn read($text,$now,$mode,$old=nil,$opts={})
+  if type($old)=="number" then $old={at:$old} end
   $s=trim($text)
   if $s=="" then return {reading:""} end
   $send=$mode=="send"
@@ -221,6 +229,7 @@ fn read($text,$now,$mode,$old=nil,$opts={})
     $start=date_format($w,$all ? "%Y-%m-%d" : "%Y-%m-%dT%H:%M:%S",$utc)
     $out={at:$at,start:$start,duration:$duration,all_day:$all,place:$place,
       reading:event_label($w,wall($now),$duration,$all,$opts)}
+    if not $all and $at<$now then $out.reading=before($out.reading," · ") end
     if $place!="" then $out.reading=$out.reading.." · "..$place end
     if $at<$now then $out.reading=$out.reading.." · "..relative($at-$now) end
   end
@@ -236,13 +245,17 @@ fn presets($now,$mode,$opts={})
   $send=$mode=="send"
   $first=$send ? wall($now+3600) : (floor($w/3600)+1)*3600
   $items=[]
-  for $time in [$first,$today+64800,$morning,$mon]
-    if $time==$today+64800 and (not $send or $w>=$today+61200) and $time!=$first then continue end
+  $times=[$first]
+  if $send and $w<$today+61200 then push($times,$today+64800) end
+  for $time in concat($times,[$morning,$mon])
     $name=if $time<$today+$day then "Today" elif $time==$mon then "Mon" else "Tomorrow" end
     if $time==$morning and $time>=$today+$day then $name="Tomorrow" end
     $label=$name.." "..clock($time,$opts)
     if $send and $time==$first then $label="In 1 hour ("..clock($time,$opts)..")" end
-    $text=lower($name).." "..date_format($time,"%H:%M",$utc)
+    $format=if $opts.h24==false then clock($time,$opts)
+      elif $time%$day<25200 then date_format($time,"%H:%M",$utc)
+      else clock($time,$opts) end
+    $text=lower($name).." "..$format
     if not any($items,fn($v)=$v.text==$text) then push($items,{text:$text,label:$label}) end
   end
   if not $send then push($items,{text:"tomorrow",label:"Tomorrow, all day"}) end

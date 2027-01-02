@@ -47,12 +47,13 @@ end
 fn item_summary($account,$key)
   $data=$wire_data[$account] ?? {}
   return ($owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key) ??
-    (if $data.open_key==$key then $data.open_item else nil end))
+    (if $data.open_key==$key then $data.open_item elif $data.waiting?.key==$key then $data.waiting.summary else nil end))
 end
 fn item_is_held($account,$key)
   $data=$wire_data[$account] ?? {}
   $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
   if $known!=nil then return $known end
+  if $data.waiting?.key==$key and $key!=nil and $data.waiting.summary.at>time()*1000 then return true end
   return $data.open_key==$key and ($data.open_item ?? {}).held!=nil
 end
 fn item_reader()
@@ -68,6 +69,7 @@ fn item_open_local($key,$summary)
   selection_cancel($active)
   $mail_everything=false
   $wire_open_targets=delete($wire_open_targets,$active)
+  if $data.waiting?.key==$key then $data.waiting=nil end
   $wire_data[$active]=merge($data,{message:nil,open_ticket:nil,open_key:$key,open_item:$summary})
   $message=nil;$selected=nil
   return {rc:0,body:{key:$key,kind:$summary.kind,id:$summary.id,account:$active,occurrence:$summary.occurrence}}

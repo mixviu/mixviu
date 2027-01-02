@@ -389,7 +389,9 @@ fn chat_owner_view()
   $meta=$p.meta ?? {}
   $offered=if $p.group then filter($meta.members ?? [],fn($member)=$member.me!=true) else [$meta.peer ?? {email:$p.to}] end
   $pending_contacts=filter($offered,fn($person)=contacts_can_add($person.email))
-  return merge($chat_state,{form:group_display_form($chat_state.form),contact_choices:$pending_contacts})
+  $form=group_display_form($chat_state.form)
+  if $form?.key!=nil then $form.can_hold=message_options($active).limit!=nil end
+  return merge($chat_state,{form:$form,contact_choices:$pending_contacts})
 end
 fn chat_owner_intent($input)
   global $chat_state

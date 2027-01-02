@@ -10,7 +10,49 @@
 -- lint: globals contacts_matches contacts_overflow contacts_have_overflow contacts_can_suggest
 -- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals mail_selection mail_focus mail_everything selection_cancel composer_message status pane
+-- lint: globals composers held_edit chrome chat_owner_visible chat_owner_view
 $message_drafts={}
+$message_when=require("when-field.mix")
+$message_clock=require("one-list-clock.mix")
+
+fn message_options($account)
+  return $message_when.options($wire_sessions[$account],$message_clock.settings())
+end
+fn message_clock_changed()
+  global $chat_state,$composers,$held_edit,$message_drafts
+  if $chat_state.form?.when!=nil then
+    $chat_state.form.when=$message_when.refresh($chat_state.form.when,message_options($active))
+  end
+  for $key in keys($message_drafts)
+    $f=$message_drafts[$key]
+    if $f.when!=nil then $message_drafts[$key].when=$message_when.refresh($f.when,message_options($f.account)) end
+  end
+  for $key in keys($composers)
+    $c=$composers[$key]
+    if $c.when!=nil then $composers[$key].when=$message_when.refresh($c.when,message_options($c.account)) end
+  end
+  if $held_edit!=nil then $held_edit.when=$message_when.refresh($held_edit.when,message_options($active)) end
+end
+fn message_actions()
+  global $chrome
+  $chrome.message_actions=nil
+  if not chat_owner_visible() or $chat_state.form?.key==nil then return end
+  $m=$owned_chat_scene.model({form:chat_owner_view().form,panes:{},active:""})
+  $chrome.message_actions={later:$m.has_clock and not $chat_state.form.busy,
+    send:$m.start.properties.enabled,label:$m.start.label}
+end
+fn message_time($a)
+  global $chat_state
+  $f=$chat_state.form
+  $opts=message_options($active)
+  if $f?.key==nil or $f.way!="email" or $f.busy or ($opts.limit==nil and $f.when==nil) then
+    return wire_refuse("DISABLED","Send later is unavailable.")
+  end
+  $chat_state.form.when=$message_when.change($f.when,$a,floor(time()),$opts)
+  $chat_state.form.chosen=true
+  $chat_state.form.focus=nil
+  return {rc:0,body:{}}
+end
 $message_addresses=require("addresses.mix")
 $message_suggest=require("suggest.mix")
 $message_reasons=require("chat-reason.mix")
@@ -91,7 +133,7 @@ fn message_new($args,$defer=false)
   $existing=(if ($chat_state.form ?? {}).key==$key then $chat_state.form else $message_drafts[$key] end) ?? {}
   if $existing.busy then return wire_refuse("BUSY","Sending…") end
   $reuse=$existing.key==$key and ($group==nil or $existing.group==$group.key) and $args.to==nil and $args.subject==nil and $args.text==nil
-  $draft=$existing.key==$key and (($existing.text ?? "")!="" or ($existing.topic ?? "")!="" or len(keys($existing.attempt ?? {}))>0)
+  $draft=$existing.key==$key and ($existing.when!=nil or ($existing.text ?? "")!="" or ($existing.topic ?? "")!="" or len(keys($existing.attempt ?? {}))>0)
   if $draft and not $reuse and not (($group==nil or $group.key==$existing.group) and $to==$existing.to and $args.subject==nil and $args.text==nil) then
     return wire_refuse("BUSY","Finish the open message first.")
   end
@@ -222,10 +264,14 @@ fn message_sent($args,$answer)
   if $f==nil or $f.receipt!=$args.receipt then return end
   if $answer.rc==0 then
     $f=nil
-    $status="Email sent."
+    if $answer.body.held!=true then $status="Email sent." end
   else
     $f.busy=false
     $f.note=$answer.body.message
+    if $f.when?.at!=nil and $answer.body.error_code=="REFUSED" then
+      $f.when.error=$f.note
+      $f.note=""
+    end
     $f.attempt=$answer.attempt ?? $f.attempt
     if $answer.attempt==nil and $answer.body.error_code=="SERVER" then
       $f.unknown=true
@@ -240,6 +286,7 @@ fn message_intent($a)
   global $chat_state
   $f=$chat_state.form
   if $f.busy then return wire_refuse("BUSY","Sending…") end
+  if $a.kind=="when" then return message_time($a.input) end
   if $a.kind=="new_input" then
     $chat_state.form.topic=$a.topic ?? $f.topic
     $chat_state.form.text=$a.text ?? $f.text
@@ -285,9 +332,15 @@ fn message_submit($f,$full)
   else
     if $f.unknown then return wire_refuse("DISABLED",$f.note) end
     if not $full then
+      $checked=$message_when.check_line($f.when,floor(time()),message_options($f.account))
+      if $checked.rc!=0 then
+        $chat_state.form.when.error=$checked.body.message
+        return $checked
+      end
       $f=merge($f,{busy:true,receipt:uuid(),note:"Sending…",ticket:nil,checking:false})
       $chat_state.form=$f
     end
+    if not $full and $checked.stamp!=nil then $f.send_at=$checked.stamp end
     $r=composer_message($f,$full)
     if $r.rc!=0 then $chat_state.form.busy=false;$chat_state.form.note=$r.body.message
     elif $full then $chat_state.form=nil end

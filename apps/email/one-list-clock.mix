@@ -1,5 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 
+-- lint: globals mail_settings
+$when=require("when.mix")
+fn settings()
+  -- Standalone row renderers have no session yet.
+  try return $mail_settings.clock ?? {} catch $absent return {} end
+end
 fn date_only($date)
   try
     return date_format(date_parse($date.."T00:00:00Z"),"%a %-d %b",{utc:true})
@@ -7,14 +13,14 @@ fn date_only($date)
     return ""
   end
 end
-fn clock_label($at,$now)
+fn clock_label($at,$now,$opts=settings())
   if type($at)!="number" or type($now)!="number" then return "" end
   $instant=floor($at/1000)
   $today=date_format(floor($now/1000),"%Y-%m-%d")
   $day=date_format($instant,"%Y-%m-%d")
   $tomorrow=date_format(date_parse($today.."T00:00:00Z")+86400,"%Y-%m-%d",{utc:true})
-  if $day==$today then return "Today "..date_format($instant,"%-H:%M") end
-  if $day==$tomorrow then return "Tomorrow "..date_format($instant,"%-H:%M") end
+  if $day==$today then return "Today "..$when.clock($when.wall($instant),$opts) end
+  if $day==$tomorrow then return "Tomorrow "..$when.clock($when.wall($instant),$opts) end
   return date_format($instant,"%a %-d %b")
 end
 fn desk_zone()

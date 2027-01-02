@@ -3,6 +3,7 @@ $actions_layout=require("../../libraries/viu/mix/layout.mix")
 -- Registry data adapted from the pinned gold actions/theme catalogue.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $kinds=require("item-kinds.mix")
+$later={id:"mail.send_later",label:"Send later",class:"intent",shortcut:"Ctrl+Shift+L"}
 $pane_actions={
   "view.toggle-places":{pane:"places",label:"Show or hide folders",shortcut:"Ctrl+B"},
   "view.toggle-list":{pane:"list",label:"Show or hide the list",shortcut:"Ctrl+Shift+B"}
@@ -84,6 +85,12 @@ fn registry($s)
   end
   $allowed=$s.composable==true and $s.dialog==nil and $s.form==nil
   push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
+  $buttons=$s.message_actions
+  if $buttons!=nil then
+    push($out,{id:"email.message.send",label:$buttons.label,class:"intent",
+      enabled:$allowed and $buttons.send,shortcut:"Ctrl+Enter"})
+    if $buttons.later then push($out,merge($later,{enabled:$allowed})) end
+  end
   $chat=$s.chat ?? {}
   if $chat.people then
     push($out,{id:"email.person.show",label:"Show person",enabled:true,palette:false,class:"intent"})
@@ -124,7 +131,7 @@ fn palette($s)
   return map(filter(registry($s),fn($a)=$a.palette!=false),fn($a)={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled and $a.id!="view.search"})
 end
 $repeating=["view.next_account","view.previous_account","mail.delete","mail.junk","mail.not_junk"]
-fn binding_defaults() return $base end
+fn binding_defaults() return concat($base,[$later]) end
 fn shortcuts($s)
   $out=[]
   for $a in registry($s)

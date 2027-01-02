@@ -11,13 +11,18 @@ citizen: email
 "compose-error":{"definition":{"id":"compose-error","initial":"","kind":"label","label":"","properties":{"role":"error","wrap":true}},"hidden":"= !$model.error_visible","widget":"control"},
 "compose-footer":{"children":["compose-position","compose-stale","compose-error","compose-busy"],"hidden":"= !$model.footer_visible or $model.parked","native_spacing":true,"widget":"column"},
 "compose-headers":{"definition":"= $model.headers","on_intent":"email.compose.intent","widget":"control"},
-"compose-layout":{"children":["compose-headers","compose-footer","compose-content"],"placements":{"compose-content":{"edge":"fill"},"compose-footer":{"edge":"bottom","size":"content"},"compose-headers":{"edge":"top","native_spacing":true,"size":"content"}},"widget":"dock"},
+"compose-layout":{"children":["compose-top","compose-footer","compose-content"],"placements":{"compose-content":{"edge":"fill"},"compose-footer":{"edge":"bottom","size":"content"},"compose-top":{"edge":"top","native_spacing":true,"size":"content"}},"widget":"dock"},
 "compose-new-from":{"definition":{"id":"compose-new-from","initial":"","kind":"button","label":"","properties":{"style":"secondary","text":"Use New Address"}},"on_intent":"email.compose.intent","widget":"control"},
 "compose-owner-notice":{"definition":{"id":"compose-owner-notice","initial":"","kind":"label","label":"","properties":{"wrap":true}},"hidden":"= !$model.owner_wait","widget":"control"},
 "compose-position":{"definition":"= $model.reply_toggle","hidden":"= !$model.reply_visible","on_intent":"email.compose.intent","widget":"control"},
+"compose-reading":{"definition":"= $model.when.reading","hidden":"= !$model.when.has_reading","widget":"control"},
 "compose-stale":{"children":["compose-stale-text","compose-new-from"],"hidden":"= !$model.stale_visible","native_spacing":true,"widget":"row","wrap":true},
 "compose-stale-text":{"definition":{"id":"compose-stale-text","initial":"","kind":"label","label":"","properties":{"role":"warning","wrap":true}},"widget":"control"},
 "compose-surface":{"children":["compose-body"],"scroll":false,"settings":"= $model.reader_content","surface":"editor","widget":"content"},
+"compose-time":{"children":["compose-when","compose-reading","compose-timed-send"],"gap":"design.spacing_xxxs","hidden":"= !$model.when.visible or $model.parked","widget":"column"},
+"compose-timed-send":{"definition":"= $model.when.send","on_intent":"email.compose.intent","widget":"control"},
+"compose-top":{"children":["compose-headers","compose-time"],"gap":"design.spacing_xxxs","widget":"column"},
+"compose-when":{"definition":"= $model.when.field","on_intent":"email.compose.intent","widget":"control"},
 "root":{"children":["compose-owner-notice","compose-layout"],"native_spacing":true,"padding":"design.space_md","scroll":true,"widget":"column"}
 }
 ```

@@ -1,13 +1,19 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: globals active wire_start wire_refuse item_summary item_open_key form_open wire_refresh_list status
+-- lint: globals active wire_start wire_refuse item_summary item_open_key wire_refresh_list status
+-- lint: globals wire_sessions wire_data wire_generations chat_state
 $held_key=require("item-key.mix")
-$held_args=require("arguments.mix")
+$held_schedule=require("schedule.mix")
+$held_field=require("when-field.mix")
+$held_clock=require("one-list-clock.mix")
+$held_when=require("when.mix")
+$held_view=require("message-view.mix")
+$held_edit=nil
 $held_wire=require("held-wire.mix")
 
 fn held_refusal()=$held_wire.refusal()
 
-fn held_request($command,$args,$event=nil,$purpose="held")
+fn held_request($command,$args,$event=nil,$purpose="held",$now=floor(time()))
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply a held email key from email.list.") end
   $key=$args.key ?? item_open_key()
   $item=$held_key.read($key) ?? {}
@@ -18,23 +24,118 @@ fn held_request($command,$args,$event=nil,$purpose="held")
   end
   $worker={account:$item.account,submission:$summary.held.id,email_id:$item.id}
   if $command=="held.change-time" then
-    try
-      $worker.send_at=$held_args.instant($held_args.required($args,"send_at"))
-    catch $invalid
-      return wire_refuse("INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset.")
-    end
+    $check=$held_schedule.check_time($wire_sessions[$item.account],$args,$now)
+    if $check.rc!=0 then return $check end
+    $worker.send_at=$check.stamp
   end
   return wire_start($command,$worker,$event,$purpose)
 end
-fn held_intent($id)
+fn held_options()
+  return $held_field.options($wire_sessions[$active],$held_clock.settings())
+end
+fn held_intent($id,$now=floor(time()))
+  global $held_edit
   if $id=="held-stop" then return held_request("held.stop",{}) end
   $key=item_open_key()
   $summary=item_summary($active,$key) ?? {}
   if $summary.held==nil then return wire_refuse("STALE","Open a held email to change its time.") end
-  return form_open("held-time",nil,$active,merge($summary,{key:$key}))
+  if $held_edit?.key==$key and held_current() then
+    if $held_edit.busy then return wire_refuse("BUSY","Changing time…") end
+    $held_edit=nil
+    return {rc:0,body:{}}
+  end
+  $at=floor($summary.held.sendAt/1000)
+  $opts=held_options()
+  $date=lower($held_when.day_label($held_when.wall($at),$held_when.wall($now)))
+  $time=$held_when.clock($held_when.wall($at),$opts)
+  if $opts.h24!=false and to_number(date_format($at,"%H"))<7 then $time=date_format($at,"%H:%M") end
+  $text=$date.." "..$time
+  $line=merge($held_field.line("",$now,$opts,{at:$at}),$held_when.send_label($at,$now,$opts))
+  $line.text=$text
+  $line.choices=[]
+  $line.error=$held_when.check_send($at,$now,$opts.limit)
+  $held_edit={key:$key,submission:$summary.held.id,when:$line,context:uuid(),busy:false,
+    generation:$wire_generations[$active] ?? 0}
+  return {rc:0,body:{}}
+end
+fn held_current()
+  if $held_edit==nil or $held_edit.key!=item_open_key() or $held_edit.generation!=($wire_generations[$active] ?? 0) then return false end
+  return item_summary($active,$held_edit.key)?.held?.id==$held_edit.submission
+end
+fn held_input($a,$now=floor(time()))
+  global $held_edit
+  if $a.id=="waiting-show" then
+    $note=($wire_data[$active] ?? {}).waiting
+    if $note!=nil and $note.context==$a.context then return wire_start("email.open",{key:$note.key},nil,"open") end
+  elif held_current() and not $held_edit.busy and $a.context==$held_edit.context then
+    if $a.id=="held-when" then
+      $line=$held_field.change($held_edit.when,$a,$now,held_options())
+      if $line==nil then $held_edit=nil else $held_edit.when=$line end
+      return {rc:0,body:{}}
+    elif $a.id=="held-timed-send" and $held_edit.when.at!=nil then
+      $args={key:$held_edit.key,send_at:$held_when.stamp($held_edit.when.at)}
+      $out=held_request("held.change-time",$args,nil,"held-edit",$now)
+      if $out.rc==0 then $held_edit.busy=true else $held_edit.when.error=$out.body.message end
+      return $out
+    end
+  end
+  return wire_refuse("STALE","Open a held email to change its time.")
+end
+fn held_model($m)
+  $edit=if $m.held_controls and held_current() then $held_edit else {} end
+  $context=$edit.context ?? "closed"
+  $line=$edit.when
+  $m.held_edit=$held_field.model("held",$line,$edit.busy,$context)
+  $caption=$held_field.caption("Send",$line)
+  $m.held_edit.send=$held_view.control("held-timed-send","button",$caption,"",
+    {style:"secondary",text:$caption,context:$context,enabled:not $edit.busy and $line?.at!=nil and $line.error==nil})
+  $note=($wire_data[$active] ?? {}).waiting ?? {}
+  $visible=$note.key!=nil and $note.summary.at>time()*1000 and not $m.chat.form and $note.key!=item_open_key()
+  $m.waiting={visible:$visible,
+    text:$held_view.control("waiting-text","label","",$note.label ?? "",{wrap:true}),
+    show:$held_view.control("waiting-show","button","Show","",{style:"secondary",text:"Show",context:$note.context ?? "closed"})}
+  if $m.chat.form and $chat_state.form.way=="email" and $chat_state.form.when?.accepted!=nil then
+    $m.native_focus={id:"chat-start",serial:$chat_state.form.when.accepted}
+  elif $line?.accepted!=nil then $m.native_focus={id:"held-timed-send",serial:$line.accepted} end
+  return $m
+end
+
+-- A receipt can precede the refreshed page or lie beyond its first three rows.
+-- Retain the confirmed summary for email.open in either case.
+fn held_sent($job,$body)
+  global $wire_data,$status
+  $account=$job.account
+  $at=date_parse($body.send_at)
+  $now=floor(time())
+  $item=$held_key.read($body.key)
+  $summary={kind:"mail",id:$item.id,title:$job.args.subject ?? "",preview:substr($job.args.body ?? "",0,500),
+    at:$at*1000,list_now:$now*1000,held:{id:$body.submission,sendAt:$at*1000}}
+  $label="Waits until "..$held_when.send_label($at,$now,$held_clock.settings()).label
+  $wire_data[$account].waiting={context:uuid(),key:$body.key,label:$label,summary:$summary}
+  if $account==$active then
+    $status=$label
+    wire_refresh_list($account)
+  end
 end
 fn held_finished($job,$answer)
-  global $status
+  global $status,$held_edit
+  if $job.command=="email.send" and $answer.rc==0 and $answer.body.held==true then
+    held_sent($job,$answer.body)
+    return
+  end
+  if $answer.rc==0 and contains(["held.stop","held.change-time"],$job.command) then
+    global $wire_data
+    $note=($wire_data[$job.account] ?? {}).waiting
+    if $note!=nil and $job.args?.submission==$note.summary.held.id then $wire_data[$job.account].waiting=nil end
+  end
+  if ($held_edit!=nil and $job.args?.submission==$held_edit.submission and
+      $job.account==$held_key.read($held_edit.key).account) then
+    if $answer.rc==0 then $held_edit=nil
+    elif $job.purpose=="held-edit" then
+      $held_edit.busy=false
+      $held_edit.when.error=$answer.body.message
+    end
+  end
   if $job.account!=$active or not contains(["held.stop","held.change-time"],$job.command) then return end
   if $answer.rc!=0 then $status=$answer.body.message;return end
   $status=if $job.command=="held.stop" then "Held send stopped." else "Send time changed." end

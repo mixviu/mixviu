@@ -35,6 +35,7 @@ fn publish_email()
   if not $fixture then chat_owner_shown();previews_sync() end
   if not $fixture then pane_reader_changed() end
   if not $fixture then config_schedule() end
+  if not $fixture then message_actions() end
   $m=email_scene_model()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}
 end
@@ -109,11 +110,10 @@ on email.info
   if $target.rc!=0 then reply($target.rc,json_encode($target.body));return end
   if not $fixture then
     $email_info=merge(surface_info(),{push:{state:$push.state}})
-    if $chat_view.availability($wire_sessions[$active]).read then
-      $email_info.chat=chat_owner_info()
-      if $chat_state.form!=nil and chat_owner_visible() then
-        $email_info.chat_form={state:if $chat_state.form.ticket!=nil then "looking-up" else "address" end,message:$chat_state.form.note}
-      end
+    if $chat_view.availability($wire_sessions[$active]).read then $email_info.chat=chat_owner_info() end
+    if $chat_state.form!=nil and chat_owner_visible() then
+      $email_info.chat_form={state:$chat_state.form.ticket!=nil ? "looking-up" : "address",
+        message:$chat_state.form.note,when:$message_when.info($chat_state.form.when)}
     end
     reply(0,json_encode(composer_snapshot($email_info,$event.args.window)));return
   end
@@ -172,6 +172,12 @@ on email.intent
     end
     if $a.action=="command" and contains(["places-toggle","pim-places-toggle","account-places-toggle","list-toggle","pim-list-toggle"],$a.id) then
       $r=execute_email($a.value.command,"panel");reply($r.rc,json_encode($r.body));return
+    end
+    if contains(["held-when","held-timed-send","waiting-show"],$a.id) then
+      $r=held_input($a)
+      publish_email()
+      reply($r.rc,json_encode($r.body))
+      return
     end
     $r=surface_intent($a);publish_email();reply($r.rc,json_encode($r.body));return
   end

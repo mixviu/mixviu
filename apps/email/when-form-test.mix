@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+include "compose-identities.mix"
+$wire_running={a:true,b:true,c:true,d:true}
+$timers=[]
+$saved=nil
+-- lint: ignore MIX-W2313
+fn viu_app_dirs($app)={state:"/home/user/.local/state/email"}
+-- lint: ignore MIX-W2313
+fn viu_private_directory($path)=nil
+-- lint: ignore MIX-W2313
+fn viu_read_optional($path)={found:false}
+-- lint: ignore MIX-W2313
+fn viu_atomic_replace($path,$text)
+  global $saved
+  $saved=json_parse($text)
+end
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  push($timers,$value)
+end
+fn input_time($action,$value=nil)
+  $control=email_scene_model().chat.when.field
+  $r=chat_owner_intent({id:"chat-when",context:$control.properties.context,action:$action,value:$value})
+  check($r.rc==0,json_encode($r))
+end
+fn press_mail($button)
+  $r=chat_owner_intent({id:$button.id,context:$button.properties.context,action:"activate"})
+  check($r.rc==0,json_encode($r))
+end
+connect_mail_fixture()
+$entries[0].user="sender@example.org"
+$entries[0].label="Writer"
+$entries[0].url="https://example.org"
+$cap="urn:ietf:params:jmap:submission"
+$mail={to:"reader@example.org",way:"email",subject:"Hello",text:"Later"}
+check(message_new($mail).rc==0,"Open")
+check(not email_scene_model().chat.has_clock,"No clock")
+check(wire_start("email.send",{send_at:"tomorrow"}).body.error_code=="DISABLED","No fallback")
+check(len($wire_waiting)==0,"No job")
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maxDelayedSend:31536000,submissionExtensions:{FUTURERELEASE:[]}}
+$initial=email_scene_model().chat
+check($initial.has_clock,"Clock")
+check_icon($initial.clock,"chat-clock","Send later","clock",true)
+press_mail($initial.clock)
+verify_scene("Empty When")
+input_time("completion_move",{delta:1})
+check($chat_state.form.when.cursor==1,"Down")
+input_time("completion_move",{delta:-1})
+input_time("complete",{index:0})
+check($chat_state.form.when.at!=nil and email_scene_model().native_focus.id=="chat-start","Enter takes a preset")
+check(len($wire_waiting)==0,"No submission")
+$line=$chat_state.form.when
+check($message_when.check_line($line,$line.at,message_options("a")).body.message=="That time has passed.","No rollover")
+check(starts_with($message_when.caption("Send email",$line,"a@example.org,b@example.org"),"Send email to 2, "),"Recipient count")
+input_time("edit",{when:"25:00"})
+check(not email_scene_model().chat.start.properties.enabled,"Unreadable")
+check(email_scene_model().chat.when.reading.properties.role=="error","Error role")
+input_time("completion_close",{})
+check($chat_state.form.when==nil,"Escape")
+press_mail(email_scene_model().chat.clock)
+input_time("edit",{when:"tomorrow 14:30"})
+$at=$chat_state.form.when.at
+$chat_state.form.chat=true
+message_way("chat")
+$hidden=email_scene_model().chat
+check(not $hidden.has_clock and not $hidden.when.visible and $hidden.start.label=="Send chat","Chat")
+message_way("email")
+$mail_settings.clock={h24:false,first_day:"sunday"}
+message_clock_changed()
+check(contains(email_scene_model().chat.start.label,"2:30 pm"),"Desk clock")
+check($chat_state.form.when.at==$at,"Same time")
+message_actions()
+check(any($actions.shortcuts(action_context()),fn($a)=$a.shortcut=="Ctrl+Shift+L" and $a.enabled),"Shortcut")
+check(chat_owner_intent({id:"chat-start",context:$initial.start.properties.context,action:"activate"}).rc!=0,"Stale submit")
+press_mail(email_scene_model().chat.new_email)
+$key=$compose_focused
+check($composers[$key].when.at==$at and $composers[$key].when.text=="tomorrow 14:30","Full editor")
+composer_save($key)
+$compose_restore=[$saved]
+$composers={}
+$key=composer_restore_answer("restore").body.window
+check($composers[$key].when.at==$at and $composers[$key].when.text=="tomorrow 14:30","Saved draft")
+$child=email_scene_model().native_windows[0].model
+check($child.when.visible and $child.values["gold-toolbar"][1].icon=="clock","Editor clock")
+check(composer_command($key,"mail.send_later").rc==0 and $composers[$key].when==nil,"Editor clears")
+composer_command($key,"mail.send_later")
+composer_intent({window:$key,id:"compose-when",context:$composers[$key].draft_id,action:"edit",value:{when:"in 20 min"}})
+$expected=$held_when.stamp($composers[$key].when.at)
+check(composer_command($key,"mail.send").rc==0,"Editor submit")
+check($wire_pending[$wire_waiting[-1]].args.send_at==$expected,"Editor stamp")
+$composers={}
+$compose_focused=nil
+message_new($mail)
+press_mail(email_scene_model().chat.clock)
+input_time("edit",{when:"in 2 h"})
+$stamp=$held_when.stamp($chat_state.form.when.at)
+press_mail(email_scene_model().chat.start)
+$job=$wire_pending[$wire_waiting[-1]]
+check($job.args.send_at==$stamp,"Form stamp")
+message_sent($job.args,{rc:10,body:{message:"Try again"}})
+check($chat_state.form.when.text=="in 2 h" and $chat_state.form.text=="Later","Retained")
+input_time("completion_close",{})
+press_mail(email_scene_model().chat.start)
+$job=$wire_pending[$wire_waiting[-1]]
+check(not contains(keys($job.args),"send_at"),"No old stamp after clearing")
+message_sent($job.args,{rc:10,body:{message:"Try later"}})
+press_mail(email_scene_model().chat.clock)
+input_time("edit",{when:"in 2 h"})
+$stamp=$held_when.stamp($chat_state.form.when.at)
+press_mail(email_scene_model().chat.start)
+$job=$wire_pending[$wire_waiting[-1]]
+$reply_body={held:true,key:$surface_key.make("a","mail","new"),send_at:$stamp,submission:"s"}
+message_sent($job.args,{rc:0,body:$reply_body})
+held_finished($job,{rc:0,body:$reply_body})
+$note=email_scene_model().waiting
+check($note.visible and starts_with($note.text.initial,"Waits until "),"Waiting")
+check(held_input({id:"waiting-show",context:$note.show.properties.context}).rc==0 and item_reader()=="held","Show")
+held_intent("held-time")
+verify_scene("Change time")
+check(email_scene_model().held_edit.visible and $mail_form==nil,"Inline")

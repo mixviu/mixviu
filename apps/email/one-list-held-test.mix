@@ -7,6 +7,8 @@ include "forms.mix"
 $one=require("one-list-wire.mix")
 $held=require("held-wire.mix")
 $wire_sessions.one=one_list_offer($session)
+$wire_sessions.one.raw.accounts.server.accountCapabilities["urn:ietf:params:jmap:submission"]={
+  maxDelayedSend:31536000,submissionExtensions:{FUTURERELEASE:[]}}
 $first=one_list_fixture("server","mail",$group)
 wire_start("email.list",{mailbox:"in"},nil,"list")
 finish_job(last_job(),$one.project($first,[]))
@@ -22,10 +24,11 @@ end
 $invalid=held_request("held.change-time",{key:$key,send_at:"Tuesday"})
 equal([$invalid.body.error_code,$invalid.body.message],
   ["INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset."])
-equal(held_intent("held-time").rc,0)
-equal([$mail_form.kind,$mail_form.key],["held-time",$key])
-$mail_form.start="2027-01-03T15:00:00+10:00"
-equal(form_submit(nil).rc,0)
+$now=date_parse("2027-01-02T05:00:00Z")
+equal(held_intent("held-time",$now).rc,0)
+equal([$mail_form,$held_edit.key],[nil,$key])
+equal(held_input({id:"held-when",context:$held_edit.context,action:"edit",value:{when:"in 24 h"}},$now).rc,0)
+equal(held_input({id:"held-timed-send",context:$held_edit.context,action:"activate"},$now).rc,0)
 $change=last_job()
 equal([$change.command,$change.args.submission,$change.args.send_at],["held.change-time","submission-1","2027-01-03T05:00:00Z"])
 $packets=[]

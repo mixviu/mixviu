@@ -4,7 +4,7 @@
 -- lint: globals publish_email action_context wire_refuse chat_owner_command message_from_mail message_new composer_quit composer_open
 -- lint: globals form_open contacts_home_set group_dialog_open wire_start selection_act push_rearm wire_refresh begin_mail
 -- lint: globals surface_mode reader_files_intent wire_entry surface_address
--- lint: globals item_open_key
+-- lint: globals item_open_key message_intent message_time
 -- lint: globals pane_toggle surface_intent
 $execute_targets=require("item-arguments.mix")
 $execute_kinds=require("item-kinds.mix")
@@ -40,6 +40,8 @@ fn apply_email($id,$origin,$args={})
   if $found[0].list_sort!=nil then return surface_intent({id:"emails",value:{event:"sort",sort:$found[0].list_sort}}) end
   if $id=="email.person.show" then return chat_owner_command($id,$args) end
   if $id=="mail.chat" then return message_from_mail($message) end
+  if $id=="mail.send_later" then return message_time({action:"toggle"}) end
+  if $id=="email.message.send" then return message_intent({kind:"new_submit"}) end
   if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
   if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
   if $id=="mail.compose" and not $fixture then return message_new({}) end

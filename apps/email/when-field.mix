@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The owner keeps the reference instant across repaints, editor handoff
+-- and draft restore. Only editing the line starts a new relative time.
+$when=require("when.mix")
+$schedule=require("schedule.mix")
+$addresses=require("addresses.mix")
+$view=require("message-view.mix")
+
+fn options($session,$clock)
+  return merge($clock ?? {},{limit:$schedule.limit($session)})
+end
+fn line($text,$now,$opts,$old=nil)
+  $read=$when.read($text,$now,"send",$old,$opts)
+  return merge($read,{text:$text,base:$now,old:$old,cursor:0,focus:uuid(),
+    choices:trim($text)=="" ? $when.presets($now,"send",$opts) : []})
+end
+fn info($line)
+  return {text:$line?.text ?? "",reading:$line?.reading ?? "",error:$line?.error}
+end
+fn refresh($line,$opts)
+  if $line==nil then return nil end
+  $new=line($line.text,$line.base,$opts,$line.old)
+  -- Do not retarget a draft on a different desk or after a clock change.
+  if $line.at!=nil and $line.at!=$new.at then
+    $new=$when.send_label($line.at,$line.base,$opts)
+    return merge($line,merge($new,{choices:[],cursor:0,focus:$line.focus ?? uuid()}))
+  end
+  return merge($new,{focus:$line.focus ?? uuid(),accepted:$line.accepted,cursor:$line.cursor ?? 0})
+end
+fn change($line,$a,$now,$opts)
+  if $a.action=="toggle" then return $line==nil ? line("",$now,$opts) : nil end
+  if $line==nil then return nil end
+  if $a.action=="completion_close" then return nil end
+  if $a.action=="edit" and type($a.value.when)=="string" then
+    $next=line($a.value.when,$now,$opts,$line.old)
+    $next.focus=$line.focus
+    return $next
+  end
+  $n=len($line.choices)
+  if $a.action=="completion_move" and $n>0 then
+    $line.cursor=($line.cursor+$n+$a.value.delta)%$n
+  elif $a.action=="complete" then
+    if $n>0 then
+      $pick=$line.choices[$a.value.index]
+      if $pick==nil then return $line end
+      $line=line($pick.text,$line.base,$opts,$line.old)
+    end
+    if $line.at!=nil then $line.accepted=uuid() end
+  end
+  return $line
+end
+fn caption($base,$line,$to=nil)
+  if $line?.short==nil then return $base end
+  if $base=="Send email" and $to!=nil then
+    try
+      $n=len($addresses.decode($to))
+      if $n>1 then $base=$base.." to "..to_string($n) end
+    catch $editing nil end
+  end
+  return $base..(contains($base," to ") ? ", " : " ")..$line.short
+end
+fn check_line($line,$now,$opts)
+  if $line==nil or trim($line.text)=="" then return {rc:0} end
+  $hint="Change the time or clear When."
+  if $line.error!=nil then return $schedule.refused("INVALID_ARGUMENT",$line.error,$hint) end
+  if $opts.limit==nil then return $schedule.refused("DISABLED","This account can’t hold mail.",$hint) end
+  $problem=$when.check_send($line.at,$now,$opts.limit)
+  if $problem!=nil then return $schedule.refused("INVALID_ARGUMENT",$problem,$hint) end
+  return {rc:0,stamp:$when.stamp($line.at)}
+end
+fn model($prefix,$line,$busy,$context)
+  $v=info($line)
+  $text=$v.error ?? $v.reading
+  $suggestions=map($line?.choices ?? [],fn($choice)={email:$choice.label})
+  -- A single completion on a typed line lets the same native field handle
+  -- Escape and Enter. Its persistent label stays visible after focus moves.
+  if $text!="" then $suggestions=[{email:$text}] end
+  $focus=$line!=nil and $line.accepted==nil
+  $field={id:"when",label:"When",value:$v.text,visible:true,focus:$focus,
+    actions:[],hint:"tomorrow 9",suggestions:$suggestions,cursor:$line?.cursor ?? 0}
+  $header={enabled:not $busy,identity:$context,native_spacing:true,focus_instance:$line?.focus,
+    fields:[$field],attachments:[],attachment_label:"",attach_label:"",remove_label:"Remove",
+    chooser:{open:false,title:"",directory:"/"}}
+  return {visible:$line!=nil,has_reading:$text!="",
+    field:$view.control($prefix.."-when","header-form","When",$header,{context:$context}),
+    reading:$view.control($prefix.."-reading","label","",$text,{wrap:true,weak:$v.error==nil,role:$v.error==nil ? "weak" : "error"})}
+end
