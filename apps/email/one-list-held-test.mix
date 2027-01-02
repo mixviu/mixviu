@@ -79,3 +79,29 @@ equal(item_is_held("one",$wire_data.one.open_key),true)
 held_finished($stop,{rc:0,body:{}})
 equal(item_is_held("one",$wire_data.one.open_key),false)
 equal(require("kind-mail.mix").held_detail($wire_data.one.open_item).lines,["Stopped. It is in Drafts."])
+-- Beyond the loaded rows no refresh reaches the open mail: the answer itself must.
+fn beyond_rows()
+  global $wire_data
+  $wire_data.one.items=[];$wire_data.one.list_items=[];$wire_data.one.held_keys={};$wire_data.one.list_held_keys={}
+  $wire_data.one.open_item=$open
+  $wire_data.one.waiting={context:"note",key:$key,label:"Waits until then",summary:merge($open,{at:$open.held.sendAt})}
+end
+beyond_rows()
+held_finished(merge($change,{purpose:"held"}),{rc:0,body:{emailId:"waiting",submission:"new",sendAt:"2027-01-03T05:00:00Z"}})
+equal($wire_data.one.open_item.held,{id:"new",sendAt:date_parse("2027-01-03T05:00:00Z")*1000})
+equal($wire_data.one.waiting,nil)
+equal(held_intent("held-stop").rc,0)
+equal(last_job().args.submission,"new")
+$lost={rc:10,body:{error_code:"OUTCOME_UNKNOWN",message:"Refresh the Inbox and check the held send before trying again."}}
+for $job in [$stop,merge($change,{purpose:"held"})]
+  beyond_rows()
+  held_finished($job,$lost)
+  equal($wire_data.one.waiting,nil)
+  equal(contains(require("kind-mail.mix").held_detail($wire_data.one.open_item).lines[0],"didn’t answer"),true)
+  equal(item_held_controls("one",$key),false)
+end
+-- A plain refusal changes nothing on the server, so nothing changes here.
+beyond_rows()
+held_finished($stop,{rc:10,body:{error_code:"REFUSED",message:"No."}})
+equal([$wire_data.one.waiting.key,$wire_data.one.open_item.held.unknown],[$key,nil])
+equal(item_held_controls("one",$key),true)

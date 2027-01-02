@@ -117,31 +117,46 @@ fn held_sent($job,$body)
     wire_refresh_list($account)
   end
 end
+-- The open mail can lie beyond the loaded rows, where no refresh reaches it.
+fn held_reader($job,$answer)
+  global $wire_data
+  $open=($wire_data[$job.account] ?? {}).open_item
+  if $open?.held?.id==nil or $open.held.id!=$job.args?.submission then return end
+  if $answer.rc!=0 then $wire_data[$job.account].open_item.held.unknown=true
+  elif $job.command=="held.stop" then $wire_data[$job.account].open_item.held.stopped=true
+  else
+    $at=date_parse($answer.body.sendAt)*1000
+    $wire_data[$job.account].open_item.at=$at
+    $wire_data[$job.account].open_item.held={id:$answer.body.submission,sendAt:$at}
+  end
+end
 fn held_finished($job,$answer)
   global $status,$held_edit
   if $job.command=="email.send" and $answer.rc==0 and $answer.body.held==true then
     held_sent($job,$answer.body)
     return
   end
-  if $answer.rc==0 and contains(["held.stop","held.change-time"],$job.command) then
+  -- With no answer the server may have done it: claim neither the old time nor the new.
+  $unknown=$answer.rc!=0 and ($answer.body ?? {}).error_code=="OUTCOME_UNKNOWN"
+  if ($answer.rc==0 or $unknown) and contains(["held.stop","held.change-time"],$job.command) then
     global $wire_data
+    held_reader($job,$answer)
     $note=($wire_data[$job.account] ?? {}).waiting
     if $note!=nil and $job.args?.submission==$note.summary.held.id then $wire_data[$job.account].waiting=nil end
   end
   if ($held_edit!=nil and $job.args?.submission==$held_edit.submission and
       $job.account==$held_key.read($held_edit.key).account) then
-    if $answer.rc==0 then $held_edit=nil
+    if $answer.rc==0 or $unknown then $held_edit=nil
     elif $job.purpose=="held-edit" then
       $held_edit.busy=false
       $held_edit.when.error=$answer.body.message
     end
   end
   if $job.account!=$active or not contains(["held.stop","held.change-time"],$job.command) then return end
-  if $answer.rc!=0 then $status=$answer.body.message;return end
-  $open=($wire_data[$active] ?? {}).open_item
-  if $job.command=="held.stop" and $open?.held?.id!=nil and $open.held.id==$job.args?.submission then
-    global $wire_data
-    $wire_data[$active].open_item.held.stopped=true
+  if $answer.rc!=0 then
+    $status=$answer.body.message
+    if $unknown then wire_refresh_list($active) end
+    return
   end
   $status=if $job.command=="held.stop" then "Held send stopped." else "Send time changed." end
   wire_refresh_list($active)

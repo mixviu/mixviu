@@ -19,6 +19,7 @@ fn held_row($row,$summary)
 end
 fn held_line($summary)
   if $summary.held.stopped==true then return "Stopped. It is in Drafts." end
+  if $summary.held.unknown==true then return "The server didn’t answer. Open this email from the list again." end
   if $summary.held.sendAt<=$summary.list_now then return held_when($summary) end
   return "Waits until "..$when.send_label(floor($summary.held.sendAt/1000),floor($summary.list_now/1000),$clock.settings()).label
 end
