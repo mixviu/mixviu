@@ -1152,10 +1152,12 @@ pub(crate) fn draw(
         }
         "property-grid" => {
             ui.vertical(|ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt((id, "fields"))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                toolkit::pane_scroll::show(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .id_salt((id, "fields"))
+                        .auto_shrink([false, false]),
+                    |ui| {
                         if widget.properties["preview"]["phase"] == "ready" {
                             images.draw(
                                 ui,
@@ -1194,7 +1196,8 @@ pub(crate) fn draw(
                                 toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
                             );
                         }
-                    });
+                    },
+                );
             })
             .response
         }
