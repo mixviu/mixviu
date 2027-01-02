@@ -63,7 +63,7 @@ fn action_rows($s)
   $rows=$s.actions
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else nil end
   $live=$has and $t.phase=="live"
-  $modal=$s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
+  $modal=$s.exit_dialog or $s.open_dialog or $s.save_dialog or $s.goto_dialog or $s.close_dialog!=nil or $s.disk_dialog!=nil or contains(["keys","about"],$s.help) or ($s.recovery_open ?? false)
   for $i=0 to len($rows)-1
     $id=$rows[$i].id
     $rows[$i].enabled=$live
@@ -124,7 +124,9 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="file.open" then
     if $a.paths==nil then $s=$chooser.request($s,"open",$t,$a,$who,$call);$kind="chooser"
     else for $path in $a.paths $s=$ced_core.operation($s,"open",{path:$path}) end end
-  elif $id=="file.exit" then $s=$ced_core.begin_exit($s)
+  elif $id=="file.exit" then
+    $ced_dialogs.require_available($s)
+    $s=$ced_core.begin_exit($s)
   elif $id=="file.save_all" then
     for $tab in $s.tabs
       if $s.mail[$tab.document]!=nil then $out=$ced_mail.mail_action($s,"file.save",{},$tab.document);$s=$out.state
