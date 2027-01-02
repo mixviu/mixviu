@@ -116,6 +116,10 @@ The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
 by role. Open sections have separate header and content inset comparisons.
+The checker compares neighbouring button and combo label sizes on the same
+horizontal row. A dock's `sidebar-slot/<id>` part gives the reference top
+for its sidebar. The sidebar starts at the slot's top below any earlier
+docked strips.
 For each horizontal tool group the first gap is checked against the entry's
 `gap_size` token. Ordinary tool rows and section actions use `space_md`.
 Gold command bars with hosting enabled use `space_snug`.
