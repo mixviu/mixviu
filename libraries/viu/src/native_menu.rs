@@ -6,6 +6,13 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use toolkit::menu::{Entry, Menu, Row};
 
+pub fn has_context_menu(node: &scene::Node) -> bool {
+    node.ports
+        .get("context_menu")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+}
+
 /// The shared scene command-menu model. A separator is a row with
 /// `separator:true`; command rows carry an id, label and optional shortcut.
 pub fn context_entries(items: &Value, default_command: Option<&str>) -> Vec<Entry> {

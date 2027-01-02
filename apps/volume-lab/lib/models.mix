@@ -725,11 +725,10 @@ end
 -- One control card: a device or a stream ($d nil: an empty, hidden card).
 fn vol_control($d, $name)
   if $d == nil then
-    return {shown: false, name: "", level_text: "", mute_label: text("vol_mute"), mute_bg: $C.task_bg, mute_color: $C.fg, bar: []}
+    return {shown: false, name: "", level_text: "", mute_label: text("vol_mute"), muted: false, bar: []}
   end
-  $chip = chip($d.muted)
   return {shown: true, name: $name, level_text: $d.muted ? text("muted") : text("level", {n: $d.level}),
-    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), mute_bg: $chip.bg, mute_color: $chip.color,
+    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), muted: $d.muted,
     bar: vol_bar($d.level, $d.muted)}
 end
 
