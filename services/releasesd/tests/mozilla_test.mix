@@ -218,6 +218,70 @@ try
       end
     end
   end
+  -- Entries an older version wrote for itself. Only one that starts a version
+  -- installed by releasesd is pointed at the launcher.
+  $tb = $r.load_catalogue(dirname(script_path()) .. "/../scripts/catalogues/other.mx")[1]
+  mkdir($tmp .. "/tb/thunderbird/chrome/icons/default", {parents: true})
+  write_file($tmp .. "/tb/thunderbird/chrome/icons/default/default128.png", "fixture icon")
+  copy(which("true"), $tmp .. "/tb/thunderbird/thunderbird")
+  tar_pack($tmp .. "/tb", $tmp .. "/tb.tar", {codec: "none"})
+  run_argv_must(["xz", "--keep", $tmp .. "/tb.tar"])
+  for $case in [{app: $app, name: "Firefox", tar: $fixture, wrote: "firefox-bin"}, {app: $tb, name: "Thunderbird", tar: $tmp .. "/tb.tar.xz", wrote: "thunderbird"}]
+    $p = $case.app.product
+    $at = $tmp .. "/adopt-" .. $p
+    $c = $r.new_context({root: $at, state: $at .. "/state", share: $at .. "/share-data", bin: $at .. "/commands", offline: true})
+    $c.desktop_dirs = [$c.share_dir]
+    $r.install_tarball($c, $case.app, "161.0", $case.tar, {proofs: ["fixture"]})
+    $own = $c.share_dir .. "/applications/userapp-" .. $case.name .. "-"
+    $opt = $c.opt_dir .. "/" .. $p
+    $way = $c.view_opt .. "/" .. $p .. "/current/bin/" .. $p
+    -- Unpacked there by hand, so without our proof.
+    mkdir($opt .. "/120.0")
+    -- As GLib writes it for "Make default".
+    $wrote = fn($exec) = "[Desktop Entry]\nEncoding=UTF-8\nVersion=1.0\nType=Application\nNoDisplay=true\nExec=" .. $exec .. "\nName=" .. $case.name .. "\nComment=Custom definition for " .. $case.name .. "\n"
+    $old = $opt .. "/161.0/" .. $case.wrote .. " %u"
+    $entries = {
+      AAAAAA: {exec: $old, becomes: $way .. " %u", mode: 0o600},
+      BBBBBB: {exec: $opt .. "/150.0/" .. $p .. " --new-window %u", becomes: $way .. " --new-window %u", mode: 0o644},
+      CCCCCC: {exec: "/opt/" .. $p .. "/" .. $case.wrote .. " %u"},
+      DDDDDD: {exec: $opt .. "-nightly/161.0/" .. $case.wrote .. " %u"},
+      EEEEEE: {exec: "/usr/bin/env A=1 " .. $old},
+      FFFFFF: {exec: $opt .. "/161.0/other %u"},
+      GGGGGG: {exec: $opt .. "/120.0/" .. $case.wrote .. " %u"},
+      HHHHHH: {exec: $opt .. "/nightly/" .. $case.wrote .. " %u"},
+      IIIIII: {exec: $old, mode: 0o444}}
+    for $id in keys($entries)
+      write_file($own .. $id .. ".desktop", $wrote($entries[$id].exec))
+      chmod($own .. $id .. ".desktop", $entries[$id].mode ?? 0o600)
+    end
+    write_file($at .. "/elsewhere", $wrote($old))
+    symlink($at .. "/elsewhere", $own .. "LINKED.desktop")
+    write_file($own .. "BROKEN.desktop", buffer(["Exec=", 255, 254]))
+    $other = $c.share_dir .. "/applications/userapp-Other-AAAAAA.desktop"
+    write_file($other, $wrote($old))
+    $r.install_tarball($c, $case.app, "162.0", $case.tar, {proofs: ["fixture"]})
+    check($r.current_version($c, $case.app) == "162.0", "an unreadable entry does not stop an update of " .. $p)
+    for $id in keys($entries)
+      $e = $entries[$id]
+      $f = $own .. $id .. ".desktop"
+      if $e.becomes == nil then
+        check(read_file($f) == $wrote($e.exec), "left alone: " .. $id .. " " .. $e.exec)
+      else
+        $want = replace_first($wrote($e.becomes), "[Desktop Entry]\n", "[Desktop Entry]\nStartupNotify=true\n")
+        check(read_file($f) == $want, "pointed at the launcher: " .. $id .. " " .. $e.exec)
+      end
+      check(band(stat($f).perm, 0o777) == ($e.mode ?? 0o600), "its mode is kept: " .. $id)
+    end
+    check(read_file($at .. "/elsewhere") == $wrote($old), "nothing is written through a link")
+    check(read_file($other) == $wrote($old), "an entry with another name is left alone")
+    $once = read_file($own .. "AAAAAA.desktop")
+    $r.link($c, [$case.app])
+    check(read_file($own .. "AAAAAA.desktop") == $once, "linking again changes nothing")
+    -- A plain link, as at login, is enough; no update is needed.
+    write_file($own .. "AAAAAA.desktop", $wrote($old))
+    $r.link($c, [$case.app])
+    check(read_file($own .. "AAAAAA.desktop") == $once, "a link alone repairs an entry")
+  end
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
