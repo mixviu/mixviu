@@ -417,8 +417,14 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
                 separators += 1;
                 let gap = &around[1]["rect"];
                 let top = |r: &serde_json::Value| r["y"].as_f64().unwrap();
-                assert!((top(gap) - bottom(&around[0]["rect"])).abs() <= 0.5, "{around:?}");
-                assert!((bottom(gap) - top(&around[2]["rect"])).abs() <= 0.5, "{around:?}");
+                assert!(
+                    (top(gap) - bottom(&around[0]["rect"])).abs() <= 0.5,
+                    "{around:?}"
+                );
+                assert!(
+                    (bottom(gap) - top(&around[2]["rect"])).abs() <= 0.5,
+                    "{around:?}"
+                );
             }
             assert!(separators > 0, "{tools:?}");
         } else {
