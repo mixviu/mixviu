@@ -3150,7 +3150,8 @@ fn level_rows(
     if let Some(index) = under
         && moved
         && !heading
-        && let origin @ (PointerOrigin::Personal | PointerOrigin::Unknown) = pointer_origin(ui.ctx())
+        && let origin @ (PointerOrigin::Personal | PointerOrigin::Unknown) =
+            pointer_origin(ui.ctx())
     {
         if nav.vertical_root
             && chrome.narrow_form != NarrowForm::Cascade

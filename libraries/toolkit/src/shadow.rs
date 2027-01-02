@@ -458,6 +458,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_complete_single_seat_registry_identifies_the_pointer() {
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("toolkit.single-seat");
+        let single = || ctx.data(|d| d.get_temp::<bool>(key));
+        let mut globals = Globals {
+            seats: 1,
+            ..Default::default()
+        };
+        assert!(!globals.ready(&ctx));
+        assert_eq!(single(), None);
+        globals.done = true;
+        assert!(globals.ready(&ctx));
+        assert_eq!(single(), Some(true));
+        globals.seats += 1;
+        assert!(globals.ready(&ctx));
+        assert_eq!(single(), Some(false));
+    }
+
+    #[test]
     fn late_sync_keeps_scheduling_until_region_can_be_sent() {
         let ctx = egui::Context::default();
         let mut globals = Globals::default();
