@@ -627,8 +627,8 @@ impl egui::Plugin for SceneKeys {
         if popup.is_none() && self.held.is_empty() {
             return;
         }
-        let focused = toolkit::layer::has_human_keyboard(ctx)
-            && toolkit::drive::input_request(ctx).is_none();
+        let focused =
+            toolkit::layer::has_human_keyboard(ctx) && toolkit::drive::input_request(ctx).is_none();
         let human = focused && !toolkit::layer::other_seat_input(ctx);
         // A held button marks every pass as mixed. A new key from another
         // seat also sets other_action, so its Escape cannot use this exception.
