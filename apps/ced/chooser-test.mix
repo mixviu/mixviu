@@ -8,6 +8,7 @@ $app=dirname(script_path())
 mkdir($dir)
 try
   $clock=path_join($dir,"clock")
+  $limit_file=path_join($dir,"limit.json")
   $receipt=path_join($dir,"receipt.json")
   $reply_file=path_join($dir,"reply.json")
   $command_file=path_join($dir,"command.json")
@@ -42,7 +43,9 @@ end
     $source=replace($source,"monotonic()","test_time()")
     $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"
     $source=$source.."\nfn record_action($id,$origin,$params,$result) = {id:$id}\n"
-    $source=$source.."fn record_timer($id,$delay,$value) = write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+    $source=$source.."fn record_timer($id,$delay,$value)\n"
+    $source=$source.."  write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+    $source=$source.."  if $id==\"file-chooser-deadline\" then write_file("..json_encode($limit_file)..",json_encode({delay:$delay,at:test_time()})) end\nend\n"
     if $f=="bus" then
       $source=replace(replace(replace($source,"viu_reply(","record_receipt("),"reply(","record_reply("),"viu_context()","{}")
       $source=$source.."fn record_reply($code,$body) = write_file("..json_encode($reply_file)..",json_encode({rc:$code,body:json_parse($body)}))\n"
@@ -140,6 +143,7 @@ end
     write_file($clock,$now)
     $slow=$chooser.completed($slow,$poll,{rc:0,body:{state:"open"}})
     verify($slow.chooser!=nil and $slow.chooser.deadline==to_number($now)+90 and $slow.status==$ready.status,"An open requester stays while the person chooses")
+    verify(deep_eq(json_parse(read_file($limit_file)),{delay:90000,at:to_number($now)}),"Each answer starts the limit's timer again")
   end
   write_file($clock,"440")
   $late=$chooser.chosen($slow,merge($event,{response:0,uris:["file:///tmp/late"]}))
