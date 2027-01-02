@@ -73,6 +73,15 @@ fn registry($s)
   end
   push($out,{id:"contacts.use_home",label:"Use this account for new contacts",enabled:$s.connected==true and $s.dialog==nil and $s.form==nil,class:"intent"})
   push($out,{id:"contacts.new_group",label:"New group",enabled:($s.books ?? 0)>0 and $s.dialog==nil and $s.form==nil,class:"intent"})
+  for $name in ["Subject","From","Date"]
+    $column=lower($name)
+    $current=$s.list_sort ?? {}
+    $down=$current.column==$column and $current.order=="ascending"
+    $order=if $down then "descending" else "ascending" end
+    push($out,{id:"view.sort."..$column,label:"Sort by "..$name.." ("..$order..")",class:"intent",menu:"View",
+      enabled:$s.list_sort!=nil and $s.dialog==nil and $s.form==nil,checked:$current.column==$column,
+      list_sort:{column:$column,order:$order}})
+  end
   $allowed=$s.composable==true and $s.dialog==nil and $s.form==nil
   push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
   $chat=$s.chat ?? {}
@@ -144,7 +153,7 @@ fn menus($s)
     {name:"Message",groups:[["mail.reply","mail.reply_all","mail.forward","mail.send_as_new"],["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],["mail.flag","mail.mark_unread"],["mail.junk","mail.not_junk"],["mail.move","mail.delete"],["mail.print","mail.attachments","mail.save_attachments"]]},
     {name:"Calendar",groups:[["calendar.new_event"]]},
     {name:"Contacts",groups:[["contacts.new_contact","contacts.new_group"],["contacts.use_home"]]},
-    {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.toggle-places","view.toggle-list"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
+    {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.toggle-places","view.toggle-list"],["view.sort.subject","view.sort.from","view.sort.date"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
   $new=if $by["email.chat.new"]!=nil then ["mail.compose","email.message.new","email.chat.new"] else ["mail.compose"] end
