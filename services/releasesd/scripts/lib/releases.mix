@@ -832,6 +832,51 @@ fn prepare_version($app, $prefix)
   check_entries($app, $prefix)
 end
 
+-- "Make default" in a Firefox from before the launcher wrote an entry of its
+-- own, userapp-Firefox-*.desktop, and sent every web link to it. It names one
+-- version's directory, so it starts an old Firefox with another profile, or
+-- nothing once that version is pruned. Point it at the launcher. The file
+-- stays, because mimeapps.list names it. Only an Exec that starts a version in
+-- this opt/firefox is changed; any other Firefox keeps its entry.
+fn adopt_entries($ctx, $app)
+  if $app.source != "mozilla" or $app.product != "firefox" then return end
+  $appdir = $ctx.opt_dir .. "/firefox"
+  $viewdir = $ctx.view_opt .. "/firefox"
+  $new = $viewdir .. "/current/bin/firefox"
+  -- Without the launcher there is nothing better to name, and a path that
+  -- needs quoting in an Exec is left alone.
+  if not _program($appdir .. "/current/bin/firefox") or not re_match($new, "^[A-Za-z0-9/._+-]+$") then return end
+  -- Firefox writes its real path.
+  $roots = filter([$appdir, $viewdir, realpath($appdir), realpath($viewdir)], fn($p) = $p != nil)
+  for $f in glob($ctx.share_dir .. "/applications/userapp-Firefox-*.desktop")
+    if stat($f, {follow_symlinks: false}).is_symlink or not is_file($f) then continue end
+    -- An entry that cannot be read or written must not stop an install.
+    try
+      $text = read_file($f)
+      $moved = join(map(split($text, "\n"), fn($l) = _adopt_exec($l, $roots, $new)), "\n")
+      if $moved != $text then
+        -- GLib hands over the activation token only when the entry says so.
+        if not re_match($moved, "(?m)^StartupNotify[ \\t]*=") then
+          $moved = replace_first($moved, "[Desktop Entry]\n", "[Desktop Entry]\nStartupNotify=true\n")
+        end
+        write_atomic($f, $moved)
+      end
+    catch $ignored
+    end
+  end
+end
+
+-- One line of an entry: an Exec of <root>/<version>/firefox[-bin] starts $new
+-- instead, with its options kept. Any other line comes back unchanged.
+fn _adopt_exec($line, $roots, $new)
+  if not starts_with($line, "Exec=") then return $line end
+  $prog = split(slice($line, len("Exec=")), " ")[0]
+  if not contains(["firefox", "firefox-bin"], basename($prog)) then return $line end
+  $version = dirname($prog)
+  if not contains($roots, dirname($version)) or not valid_version(basename($version)) then return $line end
+  return "Exec=" .. $new .. slice($line, len("Exec=" .. $prog))
+end
+
 -- Link the current version into this target, replacing only what is still
 -- ours, then drop our unchanged leftovers. Returns {links, skipped, kept}.
 fn relink($ctx, $app)
@@ -904,6 +949,7 @@ fn relink($ctx, $app)
     end
   end
   _publish_manifest($ctx, $app, $final)
+  adopt_entries($ctx, $app)
   if which("update-desktop-database") != nil and is_dir($ctx.share_dir .. "/applications") then
     run_argv(["update-desktop-database", $ctx.share_dir .. "/applications"], {timeout: 60})
   end

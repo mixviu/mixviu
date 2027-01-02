@@ -154,6 +154,11 @@ across updates. Before this, the command on its own could open a different
 profile from the desktop entry. To open that one, run `firefox -P` and choose
 it.
 
+"Make default" in an older Firefox could write its own desktop entry,
+`userapp-Firefox-*.desktop`, naming one installed version. Releasesd points such
+an entry at the same script whenever it links Firefox. It leaves alone an entry
+for a Firefox it did not install.
+
 To let AI agents use an app, each user opts in from a terminal inside their
 desktop session:
 

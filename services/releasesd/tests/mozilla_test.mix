@@ -218,6 +218,54 @@ try
       end
     end
   end
+  -- Entries an older Firefox wrote for itself. Only one that starts a version
+  -- in this opt is pointed at the launcher.
+  $at = $tmp .. "/adopt"
+  $c = $r.new_context({root: $at, state: $at .. "/state", share: $at .. "/share-data", bin: $at .. "/commands", offline: true})
+  $c.desktop_dirs = [$c.share_dir]
+  $r.install_tarball($c, $app, "161.0", $fixture, {proofs: ["fixture"]})
+  $apps = $c.share_dir .. "/applications"
+  $opt = $c.opt_dir .. "/firefox"
+  $way = $c.view_opt .. "/firefox/current/bin/firefox"
+  -- As GLib writes it for "Make default".
+  $wrote = fn($exec) = "[Desktop Entry]\nEncoding=UTF-8\nVersion=1.0\nType=Application\nNoDisplay=true\nExec=" .. $exec .. "\nName=Firefox\nComment=Custom definition for Firefox\n"
+  $entries = {
+    AAAAAA: {exec: $opt .. "/161.0/firefox-bin %u", becomes: $way .. " %u"},
+    BBBBBB: {exec: $opt .. "/150.0/firefox --new-window %u", becomes: $way .. " --new-window %u"},
+    CCCCCC: {exec: "/opt/firefox/firefox-bin %u"},
+    DDDDDD: {exec: $opt .. "-nightly/161.0/firefox-bin %u"},
+    EEEEEE: {exec: "/usr/bin/env A=1 " .. $opt .. "/161.0/firefox-bin %u"},
+    FFFFFF: {exec: $opt .. "/161.0/other %u"}}
+  for $id in keys($entries)
+    write_file($apps .. "/userapp-Firefox-" .. $id .. ".desktop", $wrote($entries[$id].exec))
+    chmod($apps .. "/userapp-Firefox-" .. $id .. ".desktop", 0o600)
+  end
+  write_file($at .. "/elsewhere", $wrote($opt .. "/161.0/firefox-bin %u"))
+  symlink($at .. "/elsewhere", $apps .. "/userapp-Firefox-LINKED.desktop")
+  write_file($apps .. "/userapp-Firefox-BROKEN.desktop", buffer(["Exec=", 255, 254]))
+  write_file($apps .. "/userapp-Other-AAAAAA.desktop", $wrote($opt .. "/161.0/firefox-bin %u"))
+  $r.install_tarball($c, $app, "162.0", $fixture, {proofs: ["fixture"]})
+  check($r.current_version($c, $app) == "162.0", "an unreadable entry does not stop an update")
+  for $id in keys($entries)
+    $e = $entries[$id]
+    $f = $apps .. "/userapp-Firefox-" .. $id .. ".desktop"
+    if $e.becomes == nil then
+      check(read_file($f) == $wrote($e.exec), "not ours, left alone: " .. $e.exec)
+    else
+      $want = replace_first($wrote($e.becomes), "[Desktop Entry]\n", "[Desktop Entry]\nStartupNotify=true\n")
+      check(read_file($f) == $want, "pointed at the launcher: " .. $e.exec)
+      check(band(stat($f).perm, 0o777) == 0o600, "its mode is kept: " .. $id)
+    end
+  end
+  check(read_file($at .. "/elsewhere") == $wrote($opt .. "/161.0/firefox-bin %u"), "nothing is written through a link")
+  check(read_file($apps .. "/userapp-Other-AAAAAA.desktop") == $wrote($opt .. "/161.0/firefox-bin %u"), "an entry with another name is left alone")
+  $once = read_file($apps .. "/userapp-Firefox-AAAAAA.desktop")
+  $r.link($c, [$app])
+  check(read_file($apps .. "/userapp-Firefox-AAAAAA.desktop") == $once, "linking again changes nothing")
+  -- A plain link, as at login, is enough; no update is needed.
+  write_file($apps .. "/userapp-Firefox-AAAAAA.desktop", $wrote($opt .. "/161.0/firefox-bin %u"))
+  $r.link($c, [$app])
+  check(read_file($apps .. "/userapp-Firefox-AAAAAA.desktop") == $once, "a link alone repairs an entry")
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
