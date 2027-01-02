@@ -1505,6 +1505,66 @@ mod tests {
     }
 
     #[test]
+    fn row_return_click_and_enter_run_once_and_drop_trailing_keys() {
+        let (state, _, _) = top_bar("test", 720, PanelMode::Pinned, 0);
+        let ctx = egui::Context::default();
+        let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+        let mut menu = test_program(state.clone(), send);
+        menu.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 1280,
+            height: 720,
+            scale: 1.0,
+        };
+        let (_, content) = state.lock().unwrap().content("test", "top").unwrap();
+        let tree = &content.tree;
+        let route = view::Route::new(tree, "apps_btn", &tree.nodes["apps_btn"]);
+        open_scene(
+            &mut state.lock().unwrap(),
+            &egui::Context::default(),
+            "o_test".into(),
+            egui::Pos2::ZERO,
+            &route,
+            vec![Entry::Row(Row::command("choose", "Choose", None, true))],
+        );
+        let [rect] = painted_rows(&mut menu, &ctx, &info, 0, ["Choose"]);
+        let pos = (rect.center().to_vec2() / ctx.zoom_factor()).to_pos2();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for pressed in [true, false] {
+            if !pressed {
+                let popup = state.lock().unwrap().window_menu.clone().unwrap();
+                for key in [egui::Key::Enter, egui::Key::Space, egui::Key::Escape] {
+                    popup.keys.lock().unwrap().push(egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        physical_key: None,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let raw = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pos), button(pressed)],
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                menu.show(ui, &info);
+                assert!(!ui.input(|i| i.events.iter().any(menu::keyboard_event)));
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(matches!(recv.try_recv(), Ok(Outgoing::Fire(_, cmd, _)) if cmd == "choose"));
+        assert!(recv.try_recv().is_err());
+        assert!(state.lock().unwrap().window_menu.is_none());
+    }
+
+    #[test]
     fn window_menu_paints_both_levels_from_one_event() {
         let state = Arc::new(Mutex::new(State::new()));
         let (send, mut outgoing) = tokio::sync::mpsc::unbounded_channel();

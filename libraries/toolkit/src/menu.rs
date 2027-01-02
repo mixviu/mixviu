@@ -3807,6 +3807,45 @@ mod tests {
     }
 
     #[test]
+    fn row_return_app_context_keeps_main_escape_and_left_on_hover() {
+        for key in [Key::Escape, Key::ArrowLeft] {
+            let ctx = Context::default();
+            let menu = &menus()[0];
+            let draw = |opening, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        context_at(ui, menu, Pos2::ZERO, opening);
+                    },
+                )
+                .drop_without_applying_deltas();
+                current(&ctx)
+            };
+            draw(true, vec![]);
+            let id = state_id(&ctx);
+            let point = ctx.data(|d| {
+                let rows = d.get_temp::<State>(id).unwrap().context_rows;
+                let open = rows.iter().find(|(id, _)| id == "open").unwrap().1;
+                open.center() + vec2(0.0, open.height())
+            });
+            let hovered = draw(false, vec![egui::Event::PointerMoved(point)]).unwrap();
+            assert_eq!(hovered.path, [Some("recent".into()), None]);
+            draw(false, vec![egui::Event::Key {
+                key, pressed: true, physical_key: None, repeat: false, modifiers: Modifiers::NONE,
+            }]);
+            let after = draw(false, vec![]);
+            if key == Key::Escape {
+                assert!(after.is_none());
+            } else {
+                assert_eq!(after.unwrap().path, [None]);
+            }
+        }
+    }
+
+    #[test]
     fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
         let ctx = Context::default();
         let menu = &menus()[0];
