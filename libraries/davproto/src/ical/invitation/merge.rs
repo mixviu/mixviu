@@ -194,10 +194,15 @@ fn replace(
     for c in new.doc.items() {
         let Some(key) = new.key(c)? else { continue };
         let matched = prior.remove(&key);
-        if !date_order(c, matched, master)?.is_gt() {
-            let text = matched.map_or("", |p| &old.doc.raw[p.start..p.after_end]);
-            kept |= matched.is_some();
-            edits.replace(c.start..c.after_end, text.to_owned());
+        // A date we never stored belongs to this newer series whatever its own sequence.
+        if let Some(p) = matched
+            && !date_order(c, Some(p), None)?.is_gt()
+        {
+            kept = true;
+            edits.replace(
+                c.start..c.after_end,
+                old.doc.raw[p.start..p.after_end].to_owned(),
+            );
         } else {
             size += restore(old, c, Some(main), matched, me, &mut edits)?;
             check_size(size)?;
