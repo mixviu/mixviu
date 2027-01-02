@@ -440,6 +440,9 @@ async fn row_return_does_not_wait_for_an_unanswered_personal_pick() {
         .await
         .expect("unanswered pick parked the keyboard")
         .unwrap();
+    // A late hold must not cancel the return before the bar's next frame.
+    hold_launcher(&mut bar, "scene-topbar");
+    assert!(!bar.program.state.lock().unwrap().autofocus.is_empty());
     bar.program.presentation(&bar.ctx, &bar.info);
     let calls = bar.draw(vec![]);
     assert_eq!(calls.len(), 1);
@@ -712,6 +715,11 @@ async fn row_menu_bus_pick_has_a_driver_and_no_autofocus() {
     assert!(!bar.menu_open());
     hold_launcher(&mut bar, "scene-topbar");
     assert!(bar.program.state.lock().unwrap().autofocus.is_empty());
+    // The driven pick owes the return even before the citizen replies.
+    bar.program.presentation(&bar.ctx, &bar.info);
+    let calls = bar.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2["release_serial"], 38);
     worker.abort();
     for task in [citizen_task, agent_task, forward] {
         task.abort();

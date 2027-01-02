@@ -537,6 +537,20 @@ struct BarPress {
 }
 
 impl BarPress {
+    // This release is owed even if a page opens before the bar repaints.
+    // A new hold cancels page_keyboard_returns, but not keyboard_releases.
+    // viud still checks the opening serial and current focus.
+    fn release(&self, state: &mut State) {
+        if let Some(ctx) = state.contexts.get(&self.key) {
+            ctx.request_repaint();
+        }
+        queue_release(
+            &mut state.keyboard_releases,
+            self.key.clone(),
+            Some(self.serial),
+        );
+    }
+
     fn finish(self, state: &mut State) {
         // Like a bar click, a menu lends the keyboard to a held page.
         // Presentation checks for human focus, viud checks for a newer press.
@@ -563,19 +577,33 @@ pub(super) struct BarPick {
 
 impl BarPick {
     // The citizen may call the loader, which calls back into this shell.
-    // Keep the Bus loop free and check holds after the handler replies.
+    // Only a person's pick may borrow focus while the handler opens a page.
     pub(super) async fn run(self, state: Shared, client: Arc<bus::SupervisedClient>) {
+        if !self.physical {
+            self.press.release(&mut state.lock().unwrap());
+        }
         let input = if self.physical { "physical" } else { "bus" };
         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
-        let _ = client
-            .call_with_headers_raw(
+        // Bound the whole call, including a stalled send. A late page can
+        // still request autofocus through the normal grant path.
+        let reply = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.call_with_headers_raw(
                 &self.citizen,
                 &self.command,
                 &headers,
                 &self.body.to_string(),
-            )
-            .await;
-        self.press.finish(&mut state.lock().unwrap());
+            ),
+        )
+        .await;
+        if self.physical {
+            let mut state = state.lock().unwrap();
+            if matches!(reply, Ok(Ok(_))) {
+                self.press.finish(&mut state);
+            } else {
+                self.press.release(&mut state);
+            }
+        }
     }
 }
 
@@ -599,9 +627,14 @@ impl egui::Plugin for SceneKeys {
         if popup.is_none() && self.held.is_empty() {
             return;
         }
-        let human = toolkit::layer::has_human_keyboard(ctx)
-            && !toolkit::layer::other_seat_input(ctx)
+        let focused = toolkit::layer::has_human_keyboard(ctx)
             && toolkit::drive::input_request(ctx).is_none();
+        let human = focused && !toolkit::layer::other_seat_input(ctx);
+        // A held button marks every pass as mixed. A new key from another
+        // seat also sets other_action, so its Escape cannot use this exception.
+        let escape = focused
+            && !toolkit::layer::activation(ctx).other_action
+            && toolkit::layer::escape_serial(ctx).is_some();
         let mut keys = Vec::new();
         // The layer sends text immediately after its key. A repeating
         // Space must keep both events out of the underlying editor.
@@ -613,31 +646,37 @@ impl egui::Plugin for SceneKeys {
             if !menu::keyboard_event(event) {
                 return true;
             }
-            if human
-                && let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat,
-                    ..
-                } = event
+            let mut accept = human;
+            if let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                ..
+            } = event
             {
-                if !pressed || !repeat {
-                    // A fresh press replaces a hold released on another surface.
-                    if self.held.remove(key) && !pressed {
+                accept |= escape && *key == egui::Key::Escape && !repeat;
+                if !pressed {
+                    if self.held.remove(key) {
                         return false;
                     }
-                } else if popup.is_none() && self.held.contains(key) {
-                    drop_text = true;
-                    return false;
-                }
-                if *pressed && popup.is_some() {
-                    self.held.insert(*key);
+                } else if *repeat {
+                    if popup.is_none() && self.held.contains(key) {
+                        drop_text = true;
+                        return false;
+                    }
+                } else if accept {
+                    if popup.is_some() {
+                        self.held.insert(*key);
+                    } else {
+                        // A fresh press replaces a hold released on another surface.
+                        self.held.remove(key);
+                    }
                 }
             }
             if popup.is_none() {
                 return true;
             }
-            if human
+            if accept
                 && matches!(
                     event,
                     egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)

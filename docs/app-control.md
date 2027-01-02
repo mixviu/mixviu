@@ -37,8 +37,14 @@ one level. Hold a key to repeat inside the menu. Repeats stop at dismissal
 until you release the key. A page without keyboard focus keeps pointer and Bus control.
 
 Closing a bar menu returns the keyboard to the previous window unless a
-page is held or newer input took focus. A pick waits for the citizen's reply
-before checking for a page. Only a person's pick can request launcher autofocus.
+page is held or newer input took focus. A program's pick returns the bar's
+keyboard immediately, even if the action opens a page. A person's pick waits
+up to 500 ms for the citizen to open a page and reply. On timeout the bar
+returns the keyboard. Only a person's pick can request launcher autofocus.
+
+Another seat's keys cannot steer the menu or reach the page underneath.
+The person's Escape still works while another seat holds a button. If both
+seats send actions in the same frame, press Escape again.
 
 ## App host
 
