@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::ops::Range;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use mix::evaluator::{Evaluator, ShellVarResolver};
@@ -330,91 +329,52 @@ fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
 }
 
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
-/// their newlines, and join the lines that a backslash at a line end joins:
-/// everywhere but in single quotes, as in a POSIX shell. Every shell command
-/// comes through here before it is split, so an operator, a `$(` or a name may
-/// go over two lines.
-///
-/// Most joins outside quotes are made already (`mix::continuation`), but that
-/// scan reads quotes as Mix does, where `'C:\'` is still open. A `$(...)` is
-/// left as it is: the shell that runs it takes care of both.
+/// their newlines, and join the lines that a backslash at a line end joins.
+/// Substitutions own their contents. Every shell command comes through here
+/// before it is split, so an operator, a `$(` or a name may go over two lines.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
-    let mut cuts = Vec::new();
-    find_cuts(source.as_bytes(), 0..source.len(), None, true, &mut cuts);
-    if cuts.is_empty() {
-        return Cow::Borrowed(source);
+    let clean = strip_comments(source);
+    match join_lines(&clean) {
+        Some(joined) => Cow::Owned(joined),
+        None => clean,
     }
-    let mut clean = String::with_capacity(source.len());
-    let mut start = 0;
-    for cut in cuts {
-        clean.push_str(&source[start..cut.start]);
-        start = cut.end;
-    }
-    clean.push_str(&source[start..]);
-    Cow::Owned(clean)
 }
 
-/// Collect the joins in `span`, and the comments if `comments` is set, for
-/// [`strip_shell_comments`]. `quote` is the quote that `span` starts in.
-fn find_cuts(
-    bytes: &[u8],
-    span: Range<usize>,
-    mut quote: Option<u8>,
-    comments: bool,
-    cuts: &mut Vec<Range<usize>>,
-) {
-    let mut i = span.start;
+fn strip_comments(source: &str) -> Cow<'_, str> {
+    let bytes = source.as_bytes();
+    let mut clean = None;
+    let mut start = 0;
+    let mut i = 0;
+    let mut quote = None;
     let mut word_start = true;
-    // The character before, in the joined text, is a `$` that isn't escaped.
-    let mut dollar = false;
-    while i < span.end {
-        let after_dollar = std::mem::take(&mut dollar);
+    while i < bytes.len() {
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
-                if let Some(end) = join_end(bytes, i) {
-                    cuts.push(i..end);
-                    dollar = after_dollar;
-                    i = end;
-                } else {
+                if bytes.get(i + 1) != Some(&b'\n') {
                     word_start = false;
-                    i += 2;
                 }
+                i += 2;
                 continue;
             }
             b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
             b if quote == Some(b) => quote = None,
-            b'$' => dollar = quote != Some(b'\''),
-            b'(' if after_dollar => {
-                let mut next = i + 1;
-                while let Some(after) = join_end(bytes, next) {
-                    next = after;
-                }
-                // `$((...))` and backticks are text to Mix: no comments in
-                // them, but joins. One inside the other needs no new scan.
-                let arithmetic = bytes.get(next) == Some(&b'(');
-                if comments || !arithmetic {
-                    let end = cmdsubst_span_end(bytes, i + 1);
-                    if arithmetic {
-                        find_cuts(bytes, i + 1..end, quote, false, cuts);
-                    }
-                    i = end;
-                    word_start = false;
-                    continue;
-                }
+            b'$' if quote != Some(b'\'') && bytes.get(skip_joins(bytes, i + 1)) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, skip_joins(bytes, i + 1) + 1);
+                word_start = false;
+                continue;
             }
-            b'`' if comments && quote != Some(b'\'') => {
-                let open = i + 1;
-                i = open;
+            b'`' if quote != Some(b'\'') => {
+                i += 1;
                 while i < bytes.len() && bytes[i] != b'`' {
                     i += if bytes[i] == b'\\' { 2 } else { 1 };
                 }
-                find_cuts(bytes, open..i.min(bytes.len()), quote, false, cuts);
             }
-            b'#' if comments && quote.is_none() && word_start => {
-                let end = bytes[i..].iter().position(|b| *b == b'\n');
-                let end = end.map_or(bytes.len(), |end| i + end);
-                cuts.push(i..end);
-                i = end;
+            b'#' if quote.is_none() && word_start => {
+                clean
+                    .get_or_insert_with(|| String::with_capacity(source.len()))
+                    .push_str(&source[start..i]);
+                i = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
+                start = i;
                 continue;
             }
             b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' if quote.is_none() => {
@@ -427,14 +387,68 @@ fn find_cuts(
         word_start = false;
         i += 1;
     }
+    match clean {
+        Some(mut clean) => {
+            clean.push_str(&source[start..]);
+            Cow::Owned(clean)
+        }
+        None => Cow::Borrowed(source),
+    }
 }
 
-/// Where a backslash at a line end, with that line end, stops if `at` is one.
-fn join_end(bytes: &[u8], at: usize) -> Option<usize> {
-    match bytes.get(at..)? {
-        [b'\\', b'\n', ..] => Some(at + 2),
-        [b'\\', b'\r', b'\n', ..] => Some(at + 3),
-        _ => None,
+/// `source` without each backslash at a line end and that line end, unless it
+/// stands in single quotes, as in a POSIX shell. `None` if there is none.
+///
+/// Most joins outside quotes are made already (`mix::continuation`), but that
+/// scan reads quotes as Mix does, where `'C:\'` is still open. This one reads
+/// them as [`lex_literal`] does. A `$(...)` is left as it is: the shell that
+/// runs it joins its lines.
+fn join_lines(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut joined = String::new();
+    let mut quote = None;
+    // The character before, in the joined text, is a `$` that isn't escaped.
+    let mut dollar = false;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_dollar = std::mem::take(&mut dollar);
+        match bytes[i] {
+            b'\\' if quote != Some(b'\'') => {
+                let end = skip_joins(bytes, i);
+                if end == i {
+                    i += 2;
+                    continue;
+                }
+                joined.push_str(&source[start..i]);
+                i = end;
+                start = end;
+                dollar = after_dollar;
+                continue;
+            }
+            b'$' => dollar = quote != Some(b'\''),
+            // `$((` is plain text to Mix.
+            b'(' if after_dollar && bytes.get(skip_joins(bytes, i + 1)) != Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 1);
+                continue;
+            }
+            b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
+            b if quote == Some(b) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    (start > 0).then(|| joined + &source[start..])
+}
+
+/// The place after the joins that stand at `at`: `at` itself if there is none.
+fn skip_joins(bytes: &[u8], mut at: usize) -> usize {
+    loop {
+        at += match bytes.get(at..) {
+            Some([b'\\', b'\n', ..]) => 2,
+            Some([b'\\', b'\r', b'\n', ..]) => 3,
+            _ => return at,
+        };
     }
 }
 
@@ -3806,6 +3820,8 @@ mod redirect_tests {
             ("echo \"`a\\\nb\\`\\\n`\"", "echo \"`ab\\``\""),
             ("echo `a\\", "echo `a\\"),
             ("a $((1 # \\\n))#b # c", "a $((1 # ))#b "),
+            ("\"$\\\n(b \"c # d\")\" # e", "\"$(b \"c # d\")\" "),
+            ("a `$(b \"`\" 'c\\\nd')", "a `$(b \"`\" 'c\\\nd')"),
             // A command in them runs, so its single quotes count.
             ("a $(( $(b 'c\\\nd') +\\\n1))", "a $(( $(b 'c\\\nd') +1))"),
             ("a `b 'c\\\nd' \\\ne`", "a `b 'c\\\nd' e`"),
