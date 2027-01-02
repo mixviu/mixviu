@@ -262,6 +262,6 @@ fn presets($now,$mode,$opts={})
     $text=lower($name).." "..$format
     if not any($items,fn($v)=$v.text==$text) then push($items,{text:$text,label:$label}) end
   end
-  if not $send then push($items,{text:"tomorrow",label:"Tomorrow, all day"}) end
+  if not $send then push($items,{text:"tomorrow 1d",label:"Tomorrow, all day"}) end
   return $items
 end

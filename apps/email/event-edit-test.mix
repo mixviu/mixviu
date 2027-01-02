@@ -43,3 +43,16 @@ check(email_scene_model().values["pim-body"]=="Away","calendar item text")
 check($held_edit.when.all_day and $held_edit.when.duration==172800,"all day")
 $wire_data.a.events[0].item.added=[{date:"2027-02-01"}]
 check(not email_scene_model().event_time and not held_current(),"added dates repeat")
+$w=require("when.mix")
+$now=date_parse("2027-01-02T12:00:00Z")
+$picked=filter($w.presets($now,"event"),fn($v)=$v.label=="Tomorrow, all day")[0].text
+$read=$w.read($picked,$now,"event",{at:$now+90000,duration:5400,all_day:false,place:""})
+check($read.all_day and $read.duration==86400,"a picked whole day replaces a time")
+$typed=$w.read("tomorrow",$now,"event",{at:$now+90000,duration:5400,all_day:false,place:""})
+check(not $typed.all_day and $typed.duration==5400,"a typed day keeps the time")
+$i=require("event-item.mix")
+check($i.days_label("2028-03-10","P3D",$now)=="Fri 10 – Sun 12 Mar 2028 · all day","several days")
+check($i.days_label("2028-03-10",nil,$now)=="Fri 10 Mar 2028 · all day","one day")
+check($i.days_label("2028-03-10","P1M",$now)=="Fri 10 Mar 2028 · all day","an unknown length shows the day")
+$lines=require("kind-event.mix").detail({title:"Away",start:{date:"2028-03-10"},duration:"P3D"},[]).lines
+check($lines[0]=="When: Fri 10 – Sun 12 Mar 2028 · all day","the reader names the last day")

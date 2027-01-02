@@ -10,7 +10,10 @@ fn event_title($e)
   return $e.title ?? ($e.data ?? {}).title ?? ""
 end
 fn event_range($e)
-  if $e.item?.start?.date!=nil then return $e.item.start.date.." · all day" end
+  $date=$e.item?.start?.date
+  if $date!=nil then
+    try return require("event-item.mix").days_label($date,$e.item.duration) catch $invalid return $date end
+  end
   $out=[]
   for $stamp in [$e.start,$e.end]
     try

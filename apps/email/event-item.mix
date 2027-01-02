@@ -46,6 +46,11 @@ end
 fn seconds($duration)
   return date_parse($arg.end_after("1970-01-01T00:00:00Z",$duration))
 end
+fn days_label($date,$duration,$now=floor(time()))
+  $span=86400
+  try $span=max($span,seconds($duration ?? "P1D")) catch $unknown nil end
+  return $when.event_label(date_parse($date.."T00:00:00Z"),$when.wall($now),$span,true,{})
+end
 fn timing($a,$create,$zone)
   $start=$arg.text($a,"start")
   $end=$arg.text($a,"end")
