@@ -149,6 +149,22 @@ end")
     check(contains(read_file($log),"no room") and len(split(read_file($log),"!"))==2,"log the failure once")
     write_file($log,"")
   end
+  -- The last document gets its saved place in the pump that also writes the
+  -- session and closes: the file must hold that place, not the one before it.
+  $place=path_join($dir,"place.json")
+  write_file($place,json_encode({caret:0,first_line:1}))
+  write_file(path_join($dir,"placed-core.mix"),replace($source,"viu_document(","fake_document(").."\nfn fake_document($op,$document,$args)
+  if $op=='effects' then return {out:[],outcomes:[]} end
+  if $op=='restore-view' then write_file("..json_encode($place)..",json_encode($args)) end
+  $at=json_parse(read_file("..json_encode($place).."))
+  return {document:$document,path:'/tmp/one.txt',phase:'live',idle:true,dirty:false,language:'text',rev:1,view_gen:1,pending:0,inflight:false,resyncs:0,conflicts:0,selection:{anchor:{offset:$at.caret},head:{offset:$at.caret}},first_line:$at.first_line}
+end\n")
+  $placed=require(path_join($dir,"placed-core.mix"))
+  write_file($file..".refuse","0")
+  $s=merge($start,{session_path:$file,tabs:[{document:"1",phase:"bootstrapping"}],restore:{"1":{caret:9,first_line:4}},classified:{"1":true},edit:{},locations:{},diagnostics:{},previews:{},lex_requested:{},outcomes:{},save_prompts:{}})
+  $s=$placed.pump($placed.begin_exit($s))
+  $row=json_parse(read_file($file)).tabs[0]
+  check($s.window_close and $row.caret==9 and $row.first_line==4,"a close during the restore keeps the saved place")
   -- Bus callers wait for their own write, even when the second is deferred.
   $source=read_file(path_join($app,"light.mix"))
   $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')

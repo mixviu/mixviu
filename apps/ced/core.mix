@@ -290,6 +290,10 @@ fn refresh_tabs($s)
     end
     if $s.restore[$t.document]!=nil and $t.phase=="live" then
       $v=viu_document("restore-view",$t.document,$s.restore[$t.document]);$s.restore=delete($s.restore,$t.document)
+      -- This pump can write the session and close: give it the restored place.
+      for $i=0 to len($s.tabs)-1
+        if $s.tabs[$i].document==$t.document then $s.tabs[$i].selection=$v.selection;$s.tabs[$i].first_line=$v.first_line end
+      end
     end
   end
   $s=finish_restore($s)
