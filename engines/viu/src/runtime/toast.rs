@@ -156,10 +156,7 @@ impl Card {
             self.natural_height = card.natural_height;
             self.controls_height = card.controls_height;
         } else {
-            let mut view = SceneUi::new(self.content.clone());
-            if let Some(look) = &state.look {
-                view.apply_appearance(look.clone());
-            }
+            let mut view = SceneUi::with_session(self.content.clone(), state.look.clone());
             // Presentation runs outside the paint pass. Measure with the same
             // fonts and scale in a separate context before sizing the layer.
             let measure = egui::Context::default();
@@ -237,14 +234,14 @@ fn notes_geometry(
         let value = notes.nodes.get(id)?.ports.get(port)?;
         Some(value.as_f64().or_else(|| lengths.token(value))? as f32)
     };
-    let style = state.look.as_ref().map_or_else(
-        || toolkit::Theme::embedded().style(),
-        |look| look.theme.style(),
+    let scroll = state.look.as_ref().map_or_else(
+        || toolkit::style::scroll_style(&toolkit::Theme::embedded().style()),
+        |look| look.panel().scroll,
     );
     let bounds = card_bounds(
         width,
         length("root", "padding")?,
-        toolkit::style::scroll_style(&style).allocated_width(),
+        scroll.allocated_width(),
         length("nh", "max_height")?,
         length("root", "gap")?,
     );
@@ -363,12 +360,10 @@ struct Handover {
     input_passthrough: bool,
 }
 
-type ToastView = (String, SceneUi, u64, Option<&'static str>);
-
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, ToastView>,
+    views: BTreeMap<String, SurfaceView<Option<&'static str>>>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
@@ -545,32 +540,21 @@ impl LayerProgram for ToastProgram {
             ..
         } = card.clone();
         ui.set_opacity(handover.opacity);
-        let entry = self.views.entry(output.clone()).or_insert_with(|| {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            (name.clone(), view, u64::MAX, scroll)
-        });
-        if entry.0 != name {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            *entry = (name.clone(), view, u64::MAX, scroll);
-        }
-        if entry.1.revision() != content.revision || entry.3 != scroll {
-            entry.1.update(SceneMessage::Replace(content));
-            entry.3 = scroll;
-        }
-        if entry.2 != look_revision {
-            if let Some(look) = look {
-                entry.1.update(SceneMessage::Appearance(look));
-            }
-            entry.2 = look_revision;
-        }
+        let entry = SurfaceView::mount(
+            self.views.entry(output.clone()),
+            ui.ctx(),
+            &name,
+            content,
+            look,
+            look_revision,
+            scroll,
+        );
         let mut messages = Vec::new();
         readback::paint(
             &self.state,
             (output.clone(), "toast".into()),
             &name,
-            &mut entry.1,
+            &mut entry.view,
             ui,
             &mut messages,
             (info, || {
@@ -607,21 +591,21 @@ impl LayerProgram for ToastProgram {
                     .send
                     .send(scene_input(ui.ctx(), to, command, body, None));
             }
-            entry.1.update(message);
+            entry.view.update(message);
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        if let Some((name, view, ..)) = self.views.get(output) {
+        if let Some(entry) = self.views.get(output) {
             self.state
                 .lock()
                 .unwrap()
                 .layouts
-                .presented((output.into(), "toast".into()), name);
+                .presented((output.into(), "toast".into()), &entry.name);
             let _ = self.send.send(Outgoing::Presented(
-                name.clone(),
+                entry.name.clone(),
                 info.output.clone().unwrap_or_default(),
-                view.revision(),
+                entry.view.revision(),
             ));
         }
     }
@@ -634,8 +618,8 @@ impl LayerProgram for ToastProgram {
             .skipped(&(output.into(), "toast".into()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
-        if let Some((name, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
-            let _ = self.send.send(Outgoing::Frame(name.clone(), time));
+        if let Some(entry) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+            let _ = self.send.send(Outgoing::Frame(entry.name.clone(), time));
         }
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
@@ -682,6 +666,8 @@ pub(super) fn start(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    mod refusal;
 
     const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
 
@@ -806,7 +792,7 @@ pub(super) mod tests {
         for _ in 0..3 {
             draw(&mut program, vec![]);
         }
-        let layout = program.views["test"].1.layout();
+        let layout = program.views["test"].view.layout();
         let button = layout.placed.iter().find(|item| item.id == "b0").unwrap();
         let focus = egui::Id::unique(("scene-node", &button.key));
         ctx.memory_mut(|m| m.request_focus(focus));
@@ -1291,7 +1277,7 @@ pub(super) mod tests {
             ));
             ctx.run_ui(input.clone(), |ui| program.show(ui, &info))
                 .drop_without_applying_deltas();
-            let toast = program.views["test"].1.layout();
+            let toast = program.views["test"].view.layout();
             for (toast_id, notes_id) in [
                 ("t_app", "n_app"),
                 ("t_sum", "n_sum"),
@@ -1352,7 +1338,7 @@ pub(super) mod tests {
             )
             .drop_without_applying_deltas();
         }
-        let layout = program.views["test"].1.layout();
+        let layout = program.views["test"].view.layout();
         if actions && layout.lists.contains_key("t_text") {
             assert!(layout.lists["t_text"].rect.bottom() <= layout.nodes["t_actions"].top());
         }

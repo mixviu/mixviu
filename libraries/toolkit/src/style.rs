@@ -31,8 +31,15 @@ pub fn token_colour(value: design::family::style::StyleColour) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+#[cfg(all(debug_assertions, feature = "test-work"))]
+thread_local! {
+    pub static ROLE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Resolve semantic colours before any toolkit rendering or tuning.
 pub fn roles(theme: &Theme) -> design::roles::Roles {
+    #[cfg(all(debug_assertions, feature = "test-work"))]
+    ROLE_RESOLUTIONS.update(|n| n + 1);
     let accent = theme.accent().expect("compiled design accent").to_linear();
     // A styled authored source already owns its accent ramp. Its resolved
     // automatic accent is a selection fill, not a replacement ramp seed.
