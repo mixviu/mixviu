@@ -67,9 +67,9 @@ finish_invite($send,$yes)
 equal([$message.id,$message.invitation,invitation_current(),$wire_waiting],["other",nil,nil,[]])
 equal(invitation_command({key:$key,answer:"resend"},nil).rc,10)
 equal(invitation_command({id:"m",answer:"yes",occurrence:"one"},nil).rc,10)
-equal(invitation_command({key:$key,answer:"yes",calendar:"todo"},nil).rc,10)
 equal(invitation_command({key:$key,answer:"maybe"},nil).rc,0)
 equal([last_job().args.id,last_job().args.card],["m",nil])
+equal([last_job().args.calendars,last_job().args.default],[["a","b"],"b"])
 finish_invite(last_job(),$maybe)
 equal($message.id,"other")
 open_letter("m",$yes)
@@ -125,6 +125,21 @@ equal([invitation_current().edit.change,invitation_current().view.error],[true,"
 invitation_read("one","event","e")
 finish_invite(last_job(),$maybe,{rc:0,body:{},row:merge($row,{item:merge($row.item,{answer:"maybe"})})})
 equal([invitation_current().edit.change,invitation_current().view.error],[false,""])
+-- The same when the list's own row was enough to show the card.
+$wire_pending={};$wire_waiting=[]
+$item={id:"own",kind:"event",at:2000,rule:"FREQ=DAILY",organiser:{me:false,address:$ann.email},answer:"maybe"}
+item_open_local($surface_key.make("one","event","own"),$item)
+equal($wire_waiting,[])
+equal(invitation_input({id:"invite-event-change",action:"activate",context:invitation_current().edit.context}).rc,0)
+invitation_push("one",{CalendarEvent:"another"})
+finish_invite(last_job(),$maybe,{rc:0,body:{},row:{id:"own",item:$item}})
+equal(invitation_current().edit.change,true)
+-- Calendars that aren't read yet are the worker's to read.
+$read=$wire_data.one.calendars
+$wire_data.one.calendars=nil
+equal(invitation_command({key:$key,answer:"yes",calendar:"b"},nil).rc,0)
+equal([last_job().args.calendar,last_job().args.calendars],["b",nil])
+$wire_data.one.calendars=$read
 -- An event that waits to be sent isn't on the server yet.
 $wire_pending={};$wire_waiting=[]
 invitation_event_open("one",{kind:"event",id:"w",held:{id:"s"}})

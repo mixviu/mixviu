@@ -28,6 +28,16 @@ fn reason($failure)
   end
   return refused($failure.type,$message,$failure.hint ?? "Check the invitation and the organiser’s address.")
 end
+fn choose($e,$s,$a,$transport)
+  $ids=$a.calendars
+  if $ids==nil then $ids=map($v.calendars($p.call($e,$s,"Calendar/get",{},$transport).list),fn($r)=$r.id) end
+  if len($ids)==0 then return refused("DISABLED","This account has no calendar for events.") end
+  if $a.calendar!=nil then
+    if contains($ids,$a.calendar) then return {rc:0,id:$a.calendar} end
+    return refused("INVALID_ARGUMENT","Choose a calendar that takes events.","Use email.calendars to find its id.")
+  end
+  return {rc:0,id:if contains($ids,$a.default) then $a.default else $ids[0] end}
+end
 fn execute($e,$s,$a,$transport=nil)
   $cap=$p.invitation_offer($s)
   if $cap.property==nil then return refused("DISABLED","This account has no invitations.") end
@@ -39,8 +49,9 @@ fn execute($e,$s,$a,$transport=nil)
   end
   $id=$card.event?.id
   if $card.event==nil then
-    if $a.calendar==nil then return refused("DISABLED","This account has no calendar for events.") end
-    $patch={create:{c0:{invitation:$a.id,calendarId:$a.calendar,answer:$a.answer}}}
+    $calendar=choose($e,$s,$a,$transport)
+    if $calendar.rc!=0 then return $calendar end
+    $patch={create:{c0:{invitation:$a.id,calendarId:$calendar.id,answer:$a.answer}}}
   else
     $patch={update:{}}
     $patch.update[$id]=if $a.answer=="resend" then {resend:true} else {answer:$a.answer} end

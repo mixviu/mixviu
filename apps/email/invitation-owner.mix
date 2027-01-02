@@ -33,6 +33,12 @@ fn invitation_event_open($account,$item)
   $wire_data[$account].invitation_event=nil
   if $item.organiser==nil then invitation_read($account,"event",$item.id) end
 end
+-- The row the event's own reader shows: the newest read of it that there is.
+fn invitation_row($d,$id)
+  if $d.invitation_event?.id==$id then return $d.invitation_event end
+  if $d.open_item?.kind=="event" and $d.open_item.id==$id then return $d.open_item end
+  return filter($d.events ?? [],fn($r)=$r.id==$id)[0]
+end
 fn invitation_target()
   $d=$wire_data[$active] ?? {}
   if $mode=="mail" and $message?.invitation!=nil and item_reader()=="mail" then
@@ -41,7 +47,7 @@ fn invitation_target()
   if $mode=="calendar" and $d.open_event!=nil then
     $row=filter($d.events ?? [],fn($r)=$r.id==$d.open_event)[0]
   elif $mode=="mail" and $d.open_item?.kind=="event" and item_reader()=="event" then
-    $row=if $d.invitation_event?.id==$d.open_item.id then $d.invitation_event else $d.open_item end
+    $row=invitation_row($d,$d.open_item.id)
   else return nil end
   $card=$invite_view.event_card($row,invitation_cap($active).can ?? [])
   if $card==nil then return nil end
@@ -77,12 +83,12 @@ fn invitation_start($account,$kind,$id,$answer,$calendar,$event,$card=nil)
     return $invite_wire.refused("DISABLED","This account cannot give that answer.")
   end
   $d=$wire_data[$account] ?? {}
-  $rows=$invite_view.calendars($d.calendars)
-  -- Without a card the worker reads it, and refuses a new event without a calendar.
-  if $card?.event==nil and $calendar!=nil and not any($rows,fn($r)=$r.id==$calendar) then
-    return $invite_wire.refused("INVALID_ARGUMENT","Choose a calendar that takes events.","Use email.calendars to find its id.")
-  end
-  $args={account:$account,id:$id,key:$key,kind:$kind,answer:$answer,calendar:$calendar ?? invitation_default($d,$rows)}
+  -- Only the worker knows from the card whether a calendar is needed. It reads
+  -- them itself when they aren't here yet.
+  $rows=invitation_rows($d)
+  $args={account:$account,id:$id,key:$key,kind:$kind,answer:$answer,calendar:$calendar,
+    default:if $rows!=nil then invitation_default($d,$rows) else $d.calendar end,
+    calendars:if $rows!=nil then map($rows,fn($r)=$r.id) else nil end}
   if $card!=nil then
     $args.card={state:$card.state,can:$card.can,event:$card.event,me:$card.me,conflict:$card.conflict}
   end
@@ -173,9 +179,7 @@ fn invitation_finished($job,$answer)
       if $account==$active and $message?.id==$args.id then $message.invitation=$answer.card end
     end
   elif $answer.row!=nil then
-    $open=$d.invitation_event
-    if $open?.id!=$args.id then $open=filter($d.events ?? [],fn($r)=$r.id==$args.id)[0] end
-    $prior=$invite_view.event_card($open,invitation_cap($account).can ?? [])?.state
+    $prior=$invite_view.event_card(invitation_row($d,$args.id),invitation_cap($account).can ?? [])?.state
     if $d.open_item?.kind=="event" and $d.open_item.id==$args.id then $wire_data[$account].invitation_event=$answer.row end
     if $d.events!=nil then
       $wire_data[$account].events=map($d.events,fn($r)=if $r.id==$args.id then $answer.row else $r end)

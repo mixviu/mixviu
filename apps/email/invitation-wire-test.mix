@@ -10,6 +10,7 @@ $verified="https://mixviu.ai/jmap/mail:verifiedFrom"
 $can=["yes","maybe","no","add","resend"]
 $base={state:"ask",me:"me@example.org",organiser:"host@example.org",method:"REQUEST",title:"Lunch",can:$can,
   item:{title:"Lunch"},start:{date:"2099-02-02"},event:nil}
+$calendars=[{id:"todo",allowedKinds:["todo"]},{id:"first"},{id:"cal",allowedKinds:["event"]}]
 $stored=$base;$failure=nil;$lose=false;$drop=false;$sent=0;$calls=[]
 fn same($a,$b)
   if not deep_eq($a,$b) then raise("TEST",json_encode([$a,$b])) end
@@ -27,6 +28,8 @@ fn server($packet)
       $m[$verified]={address:"host@example.org"}
     end
     $r.list=[$m]
+  elif $call[0]=="Calendar/get" then
+    $r.list=$calendars
   elif $call[0]=="CalendarEvent/get" then
     $r.list=[{id:"e",item:{kind:"event",organiser:{me:false},answer:$stored.state},told:$stored.event.told}]
   elif $call[0]=="CalendarEvent/set" then
@@ -52,7 +55,7 @@ fn request_job($cmd,$args)
   return $worker.execute({command:$cmd,args:$args,entry:$entry,session:$session},fn($p)=server($p))
 end
 fn respond_to($answer,$card=nil)
-  return request_job("invitation",{id:"m",kind:"mail",answer:$answer,calendar:"cal",card:$card})
+  return request_job("invitation",{id:"m",kind:"mail",answer:$answer,calendar:"cal",calendars:["cal"],card:$card})
 end
 for $cmd in ["email.open","email.get"]
   same(request_job($cmd,{id:"m"}).rc,0)
@@ -103,4 +106,21 @@ same(respond_to("add",$base).body,{event:"e",state:"added"})
 same($sent,6)
 same(respond_to("yes",{can:["add"]}).body.error_code,"DISABLED")
 same($calls,[])
+-- Without the calendars at hand they are read, and only for an event that isn't in one.
+fn pick($more)
+  global $stored
+  $stored=$base
+  $out=request_job("invitation",merge({id:"m",kind:"mail",answer:"yes"},$more))
+  return [$out.rc,$out.body.error_code,filter(map($calls,fn($c)=$c[1].create?.c0?.calendarId),fn($c)=$c!=nil),any($calls,fn($c)=$c[0]=="Calendar/get")]
+end
+same(pick({}),[0,nil,["first"],true])
+same(pick({default:"cal"}),[0,nil,["cal"],true])
+same(pick({default:"todo"}),[0,nil,["first"],true])
+same(pick({calendar:"cal"}),[0,nil,["cal"],true])
+same(pick({calendar:"todo"}),[10,"INVALID_ARGUMENT",[],true])
+same(pick({calendars:["first","cal"],calendar:"gone"}),[10,"INVALID_ARGUMENT",[],false])
+same(pick({calendars:[]}),[10,"DISABLED",[],false])
+$stored=merge($base,{state:"no",event:{id:"e",answer:"no",told:nil}})
+same(request_job("invitation",{id:"m",kind:"mail",answer:"yes",calendar:"gone"}).rc,0)
+same(map($calls,fn($c)=$c[0]),["Email/get","CalendarEvent/set","Email/get"])
 print("Invitation requests, receipts and refusals pass")
