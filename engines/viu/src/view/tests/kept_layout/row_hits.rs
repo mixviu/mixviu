@@ -119,13 +119,15 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
     let list = format!("{{widget:list, rows:[{rows}], row:tile, row_height:32, fill:true}}");
     let column = "{widget:column, scroll:true, fill:true, children:[tile]}";
     let keyed = "{widget:column, scroll:true, fill:true, scroll_key:page, children:[tile]}";
-    for (name, pane, height) in [
-        ("list", list.as_str(), 32),
-        ("column", column, 900),
-        ("keyed column", keyed, 900),
+    use egui::PointerButton::{Primary, Secondary};
+    // A list keeps left clicks to itself; a right click goes to the card.
+    for (name, pane, height, button) in [
+        ("list", list.as_str(), 32, Secondary),
+        ("column", column, 900, Primary),
+        ("keyed column", keyed, 900, Primary),
     ] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[wide], height:240, on_click:card, motion:false}}\nwide: {{widget:column, children:[pane], min_width:400, height:240}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:300, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[wide], height:240, on_click:card, on_context:card, motion:false}}\nwide: {{widget:column, children:[pane], min_width:400, height:240}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:300, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
@@ -134,12 +136,14 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
             let bar = ctx.global_style().spacing.scroll;
             let mut press = |x: f32| {
                 let pos = egui::pos2(x, 40.);
+                let edge = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                };
                 let mut events = Vec::new();
-                for event in [
-                    egui::Event::PointerMoved(pos),
-                    primary(pos, true),
-                    primary(pos, false),
-                ] {
+                for event in [egui::Event::PointerMoved(pos), edge(true), edge(false)] {
                     let (out, emitted) = frame(vec![event]);
                     out.drop_without_applying_deltas();
                     events.extend(emitted);
