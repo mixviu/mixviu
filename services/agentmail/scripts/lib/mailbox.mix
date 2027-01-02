@@ -761,6 +761,8 @@ fn read_page($box, $b, $contacts)
   $held = all($page.rows,fn($row) = $row.kind != "mail" or $row.held != nil)
   $trusted = {}
   $marks = {}
+  -- A mail that is deleted before its look shows key and time only.
+  for $id in $ids $marks[$id] = {limited:true} end
   $own = if (not $held and len($ids) > 0) or any($page.rows, fn($row) = $row.kind == "event") then identities($box) else [] end
   if len($ids) > 0 then
     for $e in emails($box, $ids, if $held then ["id","keywords"] else $SOURCE end)
@@ -783,10 +785,21 @@ fn read_page($box, $b, $contacts)
   return {stranger: $stranger, authors:$authors, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
 end
 
+-- What became of a mail for later. It opens no text. A new time cancels the old
+-- submission in the same write, so what is held comes first.
+fn held_state($box,$key)
+  $email = $R.key_id($key)
+  $ids = submissions($box,$email,"pending").ids
+  if len($ids) > 0 then return {key:$key,state:"held",at:one($box,"EmailSubmission/get",$ids[0]).sendAt} end
+  if len(submissions($box,$email,"final").ids) > 0 then return {key:$key,state:"sent"} end
+  return {key:$key,state:if len(submissions($box,$email).ids) > 0 then "stopped" else "never held" end}
+end
+
 fn read_item($box, $b, $contacts)
   if $b.contacts == "" and $box.book != nil then return {value: $box.book.cards} end
   if $b.contacts != nil then return {value: cards($box, $b.contacts)} end
   if $b.key == nil then return read_page($box, $b, $contacts) end
+  if $b.side == "ahead" then return {value: held_state($box,$b.key)} end
   $id = $R.key_id($b.key)
   if starts_with($b.key,"chat:") then
     $chat = last_lines($box, $id, 50)

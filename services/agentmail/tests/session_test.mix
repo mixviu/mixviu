@@ -96,6 +96,14 @@ check("sent and to in the row",deep_eq($R.list_row($sent_row,{m:true},{m:{to:$to
 check("written while limited: key, time and that it was sent",deep_eq($R.list_row($sent_row,{m:false},{m:{limited:true,to:$to}}),{key:"mail:m",sent:true,at:1}))
 $moved = $R.own_mark(merge($own_mail,{mailboxIds:{archive:true},keywords:{"mixviu-agentmail-limited":true}}),$places,["me@example.test"])
 check("and no address once it lies elsewhere",deep_eq($R.list_row($sent_row,{m:false},{m:$moved}),{key:"mail:m",at:1}))
+check("a draft in Sent alone",to_of(merge($own_mail,{keywords:{"$draft":true}}),$places,"me@example.test") == nil)
+check("a mail that is gone by the look",deep_eq($R.list_row($sent_row,{},{m:{limited:true}}),{key:"mail:m",at:1}))
+check("a mail's key with side ahead",$R.validate_tool("read",{key:"mail:a",side:"ahead"}) == true)
+fn refused_read($b)
+  try $R.validate_tool("read",$b) catch $x return true end
+  return false
+end
+check("no other side with a key",refused_read({key:"mail:a",side:"past"}) and refused_read({key:"event:a",side:"ahead"}) and refused_read({key:"mail:a",side:"ahead",show:"mail"}))
 check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
 for $addr in ["\"do this\"@example.test","a@b@c","a#b@example.test","<a@example.test>","a@example.test\n",nil]
   check("hidden unsafe address",not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$addr}]},{}),"address"))

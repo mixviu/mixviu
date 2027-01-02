@@ -115,6 +115,8 @@ Only qualifying items carry `person: true`.
   agent sent has `sent: true` while it is in Sent, and up to 20 recipients in
   `to` while it is only there. Mail written while limited has no `to`.
   Continue with `read {cursor}`. Open an item with `read {key}`.
+  `read {key, side: "ahead"}` for a mail says `state`: `held` with `at`,
+  `stopped`, `sent` or `never held`. It opens no text and limits nothing.
   An `event:` key opens only an event.
 - `read {contacts: ""}` lists contacts. Give search text to narrow the list.
 - `do {act: "chat.send", chat, text}` answers a chat. For a new chat use

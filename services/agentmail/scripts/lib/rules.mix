@@ -251,10 +251,11 @@ fn trusted_mail($e, $box, $identities, $contacts)
 end
 
 -- limited: written while limited, wherever it lies now. to: the addresses that a mail
--- of its own went to, nil for any other mail. A draft went nowhere, also if it is in Sent too.
+-- of its own went to, nil for any other mail. A draft went nowhere, also if it lies in Sent.
 fn own_mark($e, $box, $identities)
   $mark = {limited: ($e.keywords ?? {})[$LIMITED_MAIL] == true, to: nil}
   $folders = $e.mailboxIds ?? {}
+  if ($e.keywords ?? {})["$draft"] == true then return $mark end
   if $box.sent == nil or $folders[$box.sent] != true or ($box.drafts != nil and $folders[$box.drafts] == true) then return $mark end
   if len($e.from ?? []) != 1 or not is_person($identities, $e.from[0].email) then return $mark end
   $mark.to = slice(filter(other_recipients($e,$identities,""),fn($p) = plain_address($p)),0,20)
@@ -530,7 +531,7 @@ end
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)
-  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Send it without at, or stop a held mail first if there is one."}[$why] ?? $why
+  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Send it without at. If another mail is held and you may stop it, you can do that first."}[$why] ?? $why
 end
 
 fn mail_failure($code, $message)
@@ -541,7 +542,7 @@ end
 
 -- A person may have set a new time or edited the event since the try whose answer
 -- is missing. A blind repeat would undo that.
-$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. List the held mail with read: side ahead, show mail, and follow the cursor to the last page. If this mail is on none of them and its time has not come, it is stopped. Stop it again only if it is still there and that is still wanted.",
+$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. Ask with read: this key and side ahead. Its state is held, stopped or sent. Stop it again only if it is held and that is still wanted.",
   "event.change":"Nobody confirmed this. Open the event with read. Try again only if it did not happen and is still wanted.",
   "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, the calendar no longer shows it and there is nothing to try again. Try again only if it is still there and that is still wanted."}
 
@@ -685,8 +686,9 @@ fn validate_tool($name, $b, $now = nil)
       _only($b, ["contacts"])
       if type($b.contacts) != "string" then _usage("contacts takes text or an empty string") end
     elif has_key($b, "key") then
-      _only($b, ["key"])
+      _only($b, ["key","side"])
       if not _need($b.key) or not re_match($b.key, '^(chat|mail|event):[^:\s]+$') then _usage("give a key from the list") end
+      if $b.side != nil and ($b.side != "ahead" or not starts_with($b.key,"mail:")) then _usage("side with a key is only ahead, for a mail: it says whether the mail is held") end
     else
       _only($b, ["side","show","person","text","cursor","limit"])
       if $b.cursor != nil and (not _need($b.cursor) or $b.side != nil) then _usage("omit side with a cursor") end
