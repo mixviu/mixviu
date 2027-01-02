@@ -55,8 +55,8 @@ citizen: test
 root: {widget:list, rows:[{id:a}], row:tile, scroll:false}
 tile: {widget:row, children:[label, more], on_click:open, height:32}
 label: {widget:text, text:Alpha}
-more: {widget:row, children:[more-label], on_click:more}
-more-label: {widget:text, text:Details}
+more: {widget:row, children:[details], on_click:more}
+details: {widget:text, text:Details}
 ```
 "#;
     let mut view = SceneView::new(source).unwrap();
