@@ -1784,8 +1784,10 @@ impl LayerProgram for Program {
                 json!({"scene":name}),
             ));
         }
+        let mut activated = false;
         for message in messages {
             if let SceneMessage::Menu(route, point, entries) = message {
+                activated = true;
                 let mut state = self.state.lock().unwrap();
                 if let Some(key) = state.resolve_output(Some(&output))
                     && let Some(origin) = origin
@@ -1796,6 +1798,10 @@ impl LayerProgram for Program {
                 continue;
             }
             if let Some((to, command, mut body)) = view::event_of(&message) {
+                activated |= matches!(
+                    body["kind"].as_str(),
+                    Some("click" | "context" | "submit" | "change")
+                );
                 self.state
                     .lock()
                     .unwrap()
@@ -1844,6 +1850,9 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
+        }
+        if is_bar(&self.edge) {
+            self.finish_bar_press(ui.ctx(), &key, activated);
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -2350,6 +2359,41 @@ async fn request_launch_token(
             "COMPOSITOR_UNAVAILABLE",
             "Launch without a token while the compositor is unavailable.",
         ),
+    }
+}
+
+impl Program {
+    fn finish_bar_press(&self, ctx: &egui::Context, key: &Key, activated: bool) {
+        if toolkit::drive::input_request(ctx).is_some()
+            || toolkit::layer::other_seat_input(ctx)
+            || !toolkit::layer::pointer_keyboard(ctx)
+        {
+            return;
+        }
+        let Some(serial) = toolkit::layer::press_serial(ctx) else {
+            return;
+        };
+        // Some controls fire on press. Their hold may still be travelling
+        // through the loader when the button comes up.
+        let used = egui::Id::new("bar-activated-press");
+        if activated {
+            ctx.data_mut(|data| data.insert_temp(used, serial));
+        }
+        if !ctx.input(|i| i.pointer.any_released())
+            || ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial)
+        {
+            return;
+        }
+        let state = self.state.lock().unwrap();
+        if !state
+            .holds
+            .iter()
+            .any(|((output, _), hold)| *output == key.0 && hold.page.is_some())
+        {
+            let _ = self
+                .send
+                .send(Outgoing::PanelRelease(key.clone(), Some(serial)));
+        }
     }
 }
 

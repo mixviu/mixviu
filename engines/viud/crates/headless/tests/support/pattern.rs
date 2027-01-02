@@ -98,6 +98,7 @@ pub struct State {
     pub key_codes: Vec<u32>,
     pub key_press_serial: Option<u32>,
     pub keyboard_enters: u64,
+    pub last_keyboard_enter: Option<u32>,
     pub keyboard_mods: u32,
     pub keyboard_focus: Option<WlSurface>,
     pub keyboard_group: u32,
@@ -1604,7 +1605,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keys += 1;
                 state.key_codes.push(key);
             }
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter {
+                surface, serial, ..
+            } => {
+                state.last_keyboard_enter = Some(serial);
                 state.keyboard_enters += 1;
                 state.keyboard_focus = Some(surface);
             }

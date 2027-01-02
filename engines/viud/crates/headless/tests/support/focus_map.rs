@@ -1474,6 +1474,7 @@ map_test!(placement_focus_old_close_cannot_spend_the_next_bar_press, {
     f.focus("a", true);
     f.bottom_press();
     let close = f.a.state.last_press.as_ref().unwrap().0;
+    assert_eq!(f.a.state.last_keyboard_enter, Some(close));
     f.bottom_press();
     let next = f.a.state.last_press.as_ref().unwrap().0;
     assert_ne!(close, next);

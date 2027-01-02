@@ -2094,7 +2094,7 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         _: &QueueHandle<Self>,
         keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
@@ -2102,8 +2102,12 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
             return;
         }
         self.input.keyboard_focus = Some(surface.id());
+        let human = self.human_keyboard_focus() == Some(&surface.id());
         let allowed = self.input_allowed(&surface.id());
         if let Some(s) = self.by_wl(&surface.id()) {
+            if human {
+                s.origin.human_entered(serial);
+            }
             s.focused = true;
             s.events.push(egui::Event::WindowFocused(true));
             s.dirty |= allowed;

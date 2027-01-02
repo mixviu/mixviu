@@ -26,6 +26,8 @@ pub(super) struct Origin {
     press: Option<u32>,
     escape: Option<u32>,
     button: Option<u32>,
+    human_enter: Option<u32>,
+    pointer_keyboard: bool,
     activation: Activation,
     released: bool,
 }
@@ -38,6 +40,14 @@ struct Activation {
 }
 
 impl Origin {
+    // viud uses the button's serial for the keyboard enter it causes.
+    // Keep the origin for this whole focus stay, including a second click
+    // that overtakes a return. A keyboard grant has a different serial.
+    pub(super) fn human_entered(&mut self, serial: u32) {
+        self.human_enter = Some(serial);
+        self.pointer_keyboard = self.button == Some(serial);
+    }
+
     /// An event was queued for the next pass, from the seat of this name.
     pub(super) fn queued(&mut self, seat: Option<&str>) {
         self.pending |= seat != Some(HUMAN_SEAT);
@@ -48,6 +58,7 @@ impl Origin {
     pub(super) fn pressed(&mut self, serial: u32) {
         self.press = (!self.released).then_some(serial);
         self.button = Some(serial);
+        self.pointer_keyboard |= self.human_enter == Some(serial);
         self.activation.down.get_or_insert(serial);
     }
 
@@ -86,6 +97,7 @@ impl Origin {
             data.insert_temp(press_key(), press);
             data.insert_temp(escape_key(), self.escape.take());
             data.insert_temp(activation_key(), std::mem::take(&mut self.activation));
+            data.insert_temp(pointer_keyboard_key(), self.pointer_keyboard);
         });
     }
 
@@ -121,6 +133,16 @@ pub fn escape_serial(ctx: &egui::Context) -> Option<u32> {
 
 fn activation_key() -> egui::Id {
     egui::Id::new("toolkit-activation")
+}
+
+fn pointer_keyboard_key() -> egui::Id {
+    egui::Id::new("toolkit-pointer-keyboard")
+}
+
+/// Whether a button brought the person's keyboard to this surface.
+pub fn pointer_keyboard(ctx: &egui::Context) -> bool {
+    has_human_keyboard(ctx)
+        && ctx.data(|data| data.get_temp(pointer_keyboard_key()).unwrap_or(false))
 }
 
 /// A release and the next press can share a frame. A control that fires
@@ -221,6 +243,26 @@ mod tests {
         origin.dropped();
         let release = vec![(Some(HUMAN_SEAT), button(false))];
         assert!(pass(&ctx, &mut origin, release));
+    }
+
+    #[test]
+    fn a_press_on_a_keyboard_grant_does_not_turn_it_into_a_pointer_loan() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        set_human_keyboard(&ctx, true);
+        origin.human_entered(7);
+        origin.pressed(8);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(!pointer_keyboard(&ctx));
+        origin.human_entered(9);
+        origin.pressed(9);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(pointer_keyboard(&ctx));
+        origin.pressed(10);
+        pass(&ctx, &mut origin, vec![]);
+        assert!(pointer_keyboard(&ctx));
+        set_human_keyboard(&ctx, false);
+        assert!(!pointer_keyboard(&ctx));
     }
 
     #[test]

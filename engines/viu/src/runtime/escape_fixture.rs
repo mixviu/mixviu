@@ -245,9 +245,11 @@ impl Bar {
 #[test]
 fn clock_and_escape_name_their_own_press() {
     let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
     let pos = bar.program.views["test"].1.layout().nodes["clock"].center();
     bar.draw(vec![egui::Event::PointerMoved(pos)]);
     bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("toolkit-pointer-keyboard"), true);
         data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(37_u32));
     });
     let calls = bar.draw(vec![egui::Event::PointerButton {
@@ -258,6 +260,13 @@ fn clock_and_escape_name_their_own_press() {
     }]);
     let click = calls.iter().find(|(_, cmd, _)| cmd == "calendar").unwrap();
     assert_eq!(click.2["release_serial"], 37);
+    let up = bar.draw(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
     bar.calendar_hold(true);
     bar.ctx.data_mut(|data| {
         data.insert_temp(egui::Id::new("toolkit-escape-serial"), Some(42_u32));
@@ -284,6 +293,7 @@ fn empty_press_and_cancelled_button_return_on_release() {
         };
         bar.draw(vec![egui::Event::PointerMoved(start)]);
         bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("toolkit-pointer-keyboard"), true);
             data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(51_u32));
         });
         let down = bar.draw(vec![button(start, true)]);
