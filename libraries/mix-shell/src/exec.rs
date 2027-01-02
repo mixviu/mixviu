@@ -350,10 +350,13 @@ fn strip_comments(source: &str) -> Cow<'_, str> {
     while i < bytes.len() {
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
-                if bytes.get(i + 1) != Some(&b'\n') {
+                let end = skip_joins(bytes, i);
+                if end == i {
                     word_start = false;
+                    i += 2;
+                } else {
+                    i = end;
                 }
-                i += 2;
                 continue;
             }
             b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
@@ -3814,6 +3817,7 @@ mod redirect_tests {
             ("a 'C:\\' &\\\n& b", "a 'C:\\' && b"),
             ("a \\\n# note \\\nb", "a \nb"),
             ("a\\\n#b", "a#b"),
+            ("a\\\r\n#b \\\r\n# note", "a#b "),
             // Mix keeps both of these as text.
             ("echo \"$((1 +\\\n 2))\"", "echo \"$((1 + 2))\""),
             ("echo \"$(\\\n(a\\\nb))\"", "echo \"$((ab))\""),
