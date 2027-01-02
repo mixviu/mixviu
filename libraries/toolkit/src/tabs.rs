@@ -24,8 +24,7 @@
 //! hovered tab uses `hover` at 50%; a 16 pt close box 12 pt from the right, filled `hover`
 //! at radius 4 when hovered, with an 11 pt ×. A tab under a layer drag
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
-//! underline. Both styles use `accent_soft` with `accent_text` for
-//! selection, outlined in `separator` (open at the bottom when attached).
+//! underline. Both styles use the shared selected control fill and ink.
 
 use crate::button::{IconButton, paint_icon};
 use crate::chrome::Chrome;
@@ -582,7 +581,22 @@ fn doc_tab(
     let ppp = ui.pixels_per_point();
     let painter = ui.painter();
     let radius = if pro { 0 } else { chrome.metrics.radius_sm };
-    if selected {
+    let (idle, surface) = if pro {
+        (p.text_faint, p.tab_strip)
+    } else {
+        (p.text_dim, p.canvas)
+    };
+    let selection = selected.then(|| {
+        use design::roles::from_bytes;
+        let pair = crate::button::control_selection(ui.ctx());
+        let key = Id::unique(("document-selection", pair.fill.to_srgba8(), idle, surface));
+        ui.ctx().data_mut(|data| {
+            *data.get_temp_mut_or_insert_with(key, || {
+                pair.beside(from_bytes(idle.to_array()), from_bytes(surface.to_array()))
+            })
+        })
+    });
+    if let Some(selection) = selection {
         let corner = if attached {
             egui::CornerRadius {
                 nw: radius,
@@ -593,7 +607,7 @@ fn doc_tab(
         } else {
             radius.into()
         };
-        painter.rect_filled(rect, corner, p.accent_soft);
+        painter.rect_filled(rect, corner, crate::style::colour(selection.fill));
         if chrome.high_contrast {
             let hairline = chrome.style.hairline_width as f32;
             // An attached tab opens into the body below: no bottom edge. Stroke
@@ -634,11 +648,7 @@ fn doc_tab(
     let lead = marker_room(ui, tab);
     let text_room = close_rect.left() - (rect.left() + left + lead);
     let (galley, cut) = label(ui, name, name_font.clone(), text_room, 0.0);
-    let ink = match (pro, selected) {
-        (_, true) => p.accent_text,
-        (true, false) => p.text_faint,
-        (false, false) => p.text_dim,
-    };
+    let ink = selection.map_or(idle, |pair| crate::style::colour(pair.ink));
     if let Some(turn) = tab.marker {
         // A ring with a solid half-disc inside it, touching the ring's inner edge
         // (no gap). The half is turned in place; the ring never moves.

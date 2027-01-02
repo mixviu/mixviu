@@ -239,7 +239,7 @@ fn build(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 17] = [
+    static BUTTON: [Port; 18] = [
         pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
@@ -252,6 +252,7 @@ fn build(f: &str) -> Option<Vec<Port>> {
             &["standard", "panel", "pill"],
         ),
         p("selected", "bool", false, None),
+        p("exclusive", "bool", false, None),
         p("activate_on_press", "bool", false, Some("false")),
         p("outline", "string", false, None),
         pn("outline_width", false, Some(0.0)),
@@ -662,7 +663,7 @@ pub(crate) fn valid_background_inset(value: &JsonValue, allow_tokens: bool) -> b
 
 pub(crate) fn port_hint(port: &str) -> &'static str {
     match port {
-        "selected" | "activate_on_press" => ". Use true or false",
+        "selected" | "exclusive" | "activate_on_press" => ". Use true or false",
         "button_style" => ". Use standard, panel or pill",
         "outline_offset" => ". Use a length between -1024 and 1024, or a design size",
         _ => "",
