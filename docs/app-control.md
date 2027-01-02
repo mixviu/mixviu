@@ -117,7 +117,9 @@ Associations]` and `[Removed Associations]` are read from plain
 For schemes, defaults take precedence, then added associations, then
 entries declaring the MIME type. A default counts only when its desktop file is associated
 with the type, and a removal in a config directory voids it; the user's
-remedy is their own `[Added Associations]`. Schemes use
+remedy is their own `[Added Associations]`. An entry whose program is missing
+or not executable is passed over, as GLib does, so the next default is
+used or, for a link, an app that declares the type. Schemes use
 `x-scheme-handler/<lowercase-scheme>`. Desktop filenames map to registry
 ids without the `.desktop` suffix.
 

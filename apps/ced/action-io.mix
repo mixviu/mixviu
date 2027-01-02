@@ -16,6 +16,7 @@ $specs={
   "file.save":{path:$path,force:$force},
   "file.save_as":{path:$path,force:$force},
   "file.reload":{force:$force},
+  "file.exit":{close_anyway:$io.arg("boolean",false,"Retry saving open files and positions, then quit even if that fails. Refused with unsaved text.")},
   "file.close":{
     save:$io.arg("boolean",false,"Save before closing. Defaults to false."),
     path:$io.arg("string",false,"Path to save to when save is true."),

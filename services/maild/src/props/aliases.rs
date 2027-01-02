@@ -404,16 +404,18 @@ async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<P
         Err(::props::store::StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("aliases store read failed: {e}")),
     };
-    let Some(obj) = snap.value.value.as_object() else {
-        return Ok(None);
-    };
-    let enabled = match obj.get("enabled") {
-        Some(PropValue::Bool(b)) => *b,
+    Ok(is_enabled(&snap.value.value)
+        .unwrap_or(false)
+        .then_some(snap.value.value))
+}
+
+pub(crate) fn is_enabled(value: &PropValue) -> Option<bool> {
+    match value.as_object()?.get("enabled") {
+        Some(PropValue::Bool(b)) => Some(*b),
         // Field absent ⇒ schema default (true).
-        None => true,
-        _ => return Ok(None),
-    };
-    Ok(enabled.then_some(snap.value.value))
+        None => Some(true),
+        _ => None,
+    }
 }
 
 /// Every mailbox behind an alias is gone. Unlike a store error, this lasts.

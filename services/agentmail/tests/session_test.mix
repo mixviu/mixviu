@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Session policy, wake accounting and durable marks without a Bus or maild.
+$R = require("../scripts/lib/rules.mix")
+$me = "agent@example.test"
+$ann = "ann@example.test"
+$bob = "bob@example.test"
+$eve = "eve@example.test"
+$book = [$ann,$bob]
+$persons = [$ann]
+$plenty = {wakes:2,today:4}
+fn check($name,$ok)
+  if not $ok then raise("FAIL",$name) end
+end
+
+-- 1 and 4. The next wait can open before or after the first one completes.
+for $overlap in [false,true]
+  $a = {session:"first",stranger:false,sent:{w1:{at:1}}}
+  $a.stranger = $R.after_read($a,true)
+  if $overlap then $a.sent.w2 = {at:2} end
+  $a = json_parse(json_encode($a))
+  $a.sent = delete($a.sent,"w1")
+  if not $overlap then $a.sent.w2 = {at:2} end
+  $a.stranger = $R.after_read($a,false)
+  check("session survives later wait", $R.permission("mail.send",[$bob],$persons,$book,$R.exposed($a)) == "STRANGER")
+  check("session permits persons", $R.permission("chat.send",[$ann],$persons,$book,$R.exposed($a)) == nil)
+  check("same bind stays limited", $R.session_limit($a,"first"))
+  check("new bind clears", not $R.session_limit($a,"second"))
+  for $act in ["event.add","event.remove"]
+    check("limited calendar " .. $act, $R.permission($act,[],$persons,$book,$R.exposed($a)) == "STRANGER")
+  end
+end
+check("unknown legacy session", $R.exposed({sent:{}}))
+$resumed = $R.resumed({paused:"asked",told:{stranger:true},sent:{},stranger:true,limit_told:4,failed:{g:true},skipped:{g:{through:3,count:2}}},12)
+check("resume keeps limit and notices",$R.exposed($resumed) and $resumed.told.stranger and not $R.alert_limit($resumed,4))
+check("resume reaches earlier failure",len(keys($R.judged($resumed.given,$resumed.skipped))) == 0)
+
+-- 2 and 10. Only skipped lines overtaken by a given chat mark are counted.
+$line = {chat:"g",seq:1,group:true,from:$eve,text:"agent hi",topic:"private topic",members:[$me,$ann,$eve]}
+$prefix = $R.judge_lines([$line],$book,{})
+check("skip watermark", $R.judged({},$prefix.skipped).g == 1 and len($prefix.items) == 0)
+$contact = merge($line,{from:$ann,seq:2})
+$chat = $R.judge_lines([$contact,merge($line,{seq:3}),merge($contact,{seq:4}),merge($line,{seq:5})],$book,json_parse(json_encode($prefix.skipped)))
+$w = $R.next_wake($persons,$me,$chat.items,$plenty,$book)
+check("mixed topic withheld",not has_key($w.lines[0],"topic") and not contains(json_encode($w),"private topic"))
+check("earlier gaps counted", $w.left_out == 2 and len($w.lines) == 2 and $R.marks($w.lines).g == 4)
+check("only trailing skips remain",$R.retire_skips($chat.skipped,$R.marks($w.lines)).g.through == 5)
+check("skips retire on take",len(keys($R.retire_skips($chat.skipped,{g:6}))) == 0)
+$known = $R.next_wake($persons,$me,[merge($contact,{members:[$me,$ann,$bob],topic_author:$ann})],$plenty,$book)
+check("contact group topic", $known.lines[0].topic == "private topic")
+check("unknown group fail closed",not $R.known_group([],$me,$book))
+
+-- 5 and 6. A list must not return unconstrained fields from other kinds.
+check("guest in occurrence", $R.stranger_event({changes:{a:{patch:{guests:[{address:"mailto:" .. $eve}]}}}},$book))
+check("an event with only an organiser isn't private", $R.private_event({title:"x"})
+  and not $R.private_event({organiser:{address:"mailto:" .. $ann}})
+  and not $R.private_event({changes:{"2027-01-05T09:00:00":{patch:{organiser:{address:$ann}}}}}))
+check("known people", not $R.stranger_event({organiser:{address:"MAILTO:" .. $ann},guests:[{address:$bob}]},$book))
+check("own identity in occurrence", not $R.stranger_event({changes:{a:{patch:{who:[{email:$me}]}}}},$book,[$me]))
+check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
+for $addr in ["\"do this\"@example.test","a@b@c","a#b@example.test","<a@example.test>","a@example.test\n",nil]
+  check("hidden unsafe address",not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$addr}]},{}),"address"))
+end
+check("plain address", $R.plain_address("A_2.x+y-z@example.test"))
+$long = "sender@" .. repeat("a",90) .. ".example.test"
+check("hidden mail address stops at 80", $R.list_row({kind:"mail",id:"a",at:1,who:[{email:$long}]},{}).address == slice($long,0,80))
+$long_local = repeat("a",80) .. "@example.test"
+check("hidden address is omitted if truncation removes the at sign",
+  not has_key($R.list_row({kind:"mail",id:"a",at:1,who:[{email:$long_local}]},{}),"address"))
+
+-- 7, 8 and 12. Being addressed and recognising the sender are separate.
+$box = {drafts:"d",sent:"s",inbox:"i"}
+$e = {id:"one",messageId:["m@example.test"],from:[{email:$ann}],to:[{email:$bob}],mailboxIds:{i:true},headers:[]}
+$e[$R.VERIFIED] = {how:"dkim",address:$ann}
+check("wrong destination",not $R.trusted_mail($e,$box,[$me],$book))
+check("alias in cc",$R.trusted_mail(merge($e,{cc:[{email:"alias@example.test"}]}),$box,[$me,"alias@example.test"],$book))
+$own = {from:[{email:$me}]}
+for $folder in [{s:true},{d:true}]
+  check("own filing",$R.trusted_mail(merge($own,{mailboxIds:$folder}),$box,[$me],$book))
+end
+for $folder in [{i:true},{s:true,i:true},{}]
+  check("own From elsewhere",not $R.trusted_mail(merge($own,{mailboxIds:$folder}),$box,[$me],$book))
+end
+$original = merge($e,{to:[{email:$me}],subject:"A subject",textBody:[{type:"text/plain",partId:"p"}],bodyValues:{p:{value:"hello"}}})
+$m = $R.wake_mail($original)
+$copy = $R.wake_mail(merge($original,{id:"two",messageId:["other@example.test"]}))
+$first = $R.next_wake($persons,$me,[$m,$copy],$plenty,$book)
+check("same batch replay with another Message-ID",$first.lines[0].person and not $first.lines[1].person)
+$recent = json_parse(json_encode($R.remember([],$first.lines)))
+$again = $R.next_wake($persons,$me,[$m],{wakes:0,today:0},$book,$recent)
+check("same mail after failed turn restores allowance",$again.person and $again.lines[0].person)
+$again = $R.next_wake($persons,$me,[$copy],$plenty,$book,$recent)
+check("another mail ID costs a wake",not $again.person and not $again.lines[0].person)
+$without_id = $R.wake_mail(delete(merge($original,{id:"three"}),"messageId"))
+check("replay without Message-ID held",$R.next_wake($persons,$me,[$without_id],{wakes:0,today:1},$book,$recent).hold == "wakes")
+for $edit in [{to:[{email:$bob}]},{cc:[{email:$me}]},{subject:"Another subject"},{bodyValues:{p:{value:"different text"}}}]
+  check("changed signed fields change fingerprint", $R.wake_mail(merge($original,$edit)).message != $m.message)
+end
+$other_sender = $original
+$other_sender[$R.VERIFIED] = {how:"dkim",address:$bob}
+check("white space that DKIM ignores keeps the fingerprint", $R.wake_mail(merge($original,{subject:"  " .. replace($original.subject," ","  ") .. " ",
+  bodyValues:{p:{value:"hello  \n\n"}}})).message == $m.message)
+$conf = {mailboxes:{},persons:["ann@bücher.example"]}
+$why = nil
+try $R.check_conf($conf) catch $msg $why = $msg end
+check("a person's domain must be in its ASCII form",contains($why ?? "","ASCII form"))
+check("the ASCII form is fine",$R.check_conf({mailboxes:{},persons:["ann@xn--bcher-kva.example"]}).persons[0] == "ann@xn--bcher-kva.example")
+check("verified sender changes fingerprint", $R.wake_mail($other_sender).message != $m.message)
+$all = map(range(1,201),fn($i) = {message:to_string($i),mail:"id" .. to_string($i)})
+$last = $R.remember([], $all)
+check("last 200",len($last) == 200 and $last[0].message == "2" and $last[199].mail == "id201")
+$spf = $R.next_wake($persons,$me,[merge($m,{how:"spf"})],$plenty,$book)
+check("SPF label",not $spf.lines[0].person and not $spf.person)
+
+-- 3, 9, 14 and 15. Notice thresholds, partial success and private errors.
+check("third failed look",not $R.alert_scan(2) and $R.alert_scan(3) and not $R.alert_scan(4))
+check("one daily notice",$R.alert_limit({},1) and not $R.alert_limit({limit_told:1},1) and $R.alert_limit({limit_told:1},2))
+check("newer mark retained",deep_eq($R.retire_given({g:8,"mail:a":true,"mail:b":true},{g:4,"mail:a":true}),{g:8,"mail:b":true}))
+check("confirmed mark gone",deep_eq($R.retire_given({g:8},{g:8}),{}))
+check("opaque server sentence",$R.cause("Email/get: secret@example.test") == "mailbox/scan: invalidResponse")
+
+$send = {act:"mail.send",to:$ann,subject:"Hi",text:"yes"}
+$goal = $R.goal($send)
+$item = {key:"mail:original",mail:"original"}
+$turn = {items:$R.answer_items([$item,{chat:"g",seq:7}]),by:{},marks:{"mail:original":true,g:7}}
+$done = {act:"mail.send",sent:true,who:"old",text:"yes"}
+$answers = $R.record_answer([],$turn,$goal,$done)
+$limited_answers = $R.record_answer([],$turn,$goal,merge($done,{limited:true}))
+$limited_answer = $R.prior_answer({answers:json_parse(json_encode($limited_answers))},$turn,$goal)
+check("limited answer has no excerpt in a new clean session", $limited_answer.reoffered and not has_key($R.answer_excerpt($limited_answer,{stranger:false}),"your_line"))
+check("notice without excerpt does not refer to it",not contains($R.already(delete($limited_answer,"reoffered"),false),"your_line"))
+check("limited session can still see its excerpt", $R.answer_excerpt($limited_answer,{stranger:true}).your_line == "yes")
+check("unknown limit on old answers keeps words private",not has_key($R.answer_excerpt($done,{stranger:false}),"your_line"))
+check("clean answer still has an excerpt", $R.answer_excerpt(merge($done,{limited:false}),{stranger:false}).your_line == "yes")
+$persisted = {session:"first",sent:{w:$turn},answers:$answers,unconfirmed:{}}
+$persisted.unconfirmed = $R.mail_attempts($persisted.unconfirmed,$goal,true)
+$persisted = json_parse(json_encode($persisted))
+for $who in ["old","new"]
+  -- Fences do not consult the run ID, the turn or the warning.
+  $persisted.sent.w.by[$goal] = {who:$who,sent:false,warned:$who}
+  check("unconfirmed goal stays blocked after a warning",$R.mail_attempt_blocked($persisted,$send))
+end
+$persisted.sent = {}
+$legacy_fence = $persisted.unconfirmed
+$persisted = $R.resumed($persisted,12)
+$persisted.session = "replacement"
+$reoffered = {by:{},items:$R.answer_items([$item])}
+$was = $R.prior_answer($persisted,$reoffered,$goal)
+check("failed/resumed/rebound item was already answered",$was.sent and $R.answer_warning($was,"old","new-id"))
+check("new item may get a new confirmed answer",$R.prior_answer($persisted,{by:{},items:[{key:"mail:new"}]},$goal) == nil)
+check("confirmed read retires only its items",len($R.retire_answers($answers,{"mail:original":true,g:6})) == 1)
+check("ambiguous goal survives mark retirement",$R.mail_attempt_blocked({unconfirmed:$legacy_fence,answers:[]},$send))
+check("resume releases unconfirmed goals",not $R.mail_attempt_blocked($persisted,$send))
+check("confirmed answer releases the goal",not $R.mail_attempt_blocked({unconfirmed:$R.mail_attempts($persisted.unconfirmed,$goal,false)},$send))
+$full = $R.record_answer([],{items:map(range(1,201),fn($i) = {key:"g",seq:$i})},$goal,$done)
+check("answer history cap",len($full) == 200 and $full[0].seq == 2)
+$old_turn = {marks:{"mail:original":true},by:{}}
+$old_turn.by[$goal] = {act:"mail.send",sent:false,who:"old"}
+$legacy = $R.restore_answers({sent:{w:$old_turn}})
+check("legacy open attempt survives",$R.mail_attempt_blocked($legacy,$send) and len($legacy.answers) == 1)
+
+check("stream refused for five minutes",$R.stream_delay(1,300) == 1 and $R.stream_delay(1,301) == 0 and $R.stream_delay(nil,301) == nil)
+check("failed start names stage",starts_with($R.start_failure("new"),"agent.session.new") and starts_with($R.start_failure("prompt"),"agent.session.prompt"))
+check("unsupported verification tells once when accepted",$R.verification_notice(false) != nil and $R.verification_notice(true) == nil)
+$notice = {why:"verify",remember:true}
+$told = $R.notice_marks({},$notice,$R.notice_accepted(10,{status:"open",id:1}))
+check("failed notification can be tried again",$told.verify != true and not $R.notice_accepted(0,{status:"open"}))
+$told = $R.notice_marks($told,$notice,$R.notice_accepted(0,'{"id":1,"status":"open"}'))
+check("confirmed notification counts",$told.verify == true)
+check("session sees own mailbox only",$R.mailbox_access(false,{address:$me}).address == $me and not $R.mailbox_access(false,{address:$me},$ann).allowed)
+check("operator can see all mailboxes",$R.mailbox_access(true,nil).allowed and $R.mailbox_access(true,nil).address == nil)
+check("unbound or remote gets no status or history",not $R.mailbox_access(false,nil).allowed)
+
+$first_mail = {act:"mail.send",to:[$ann,$bob],subject:"Subject",text:repeat("a",1001),line_id:"first"}
+$again = merge($first_mail,{to:[$bob,$ann],line_id:"fresh"})
+$different = merge($again,{text:repeat("a",1000) .. "b"})
+$turn = {by:{},mail_sent:{}}
+$turn.mail_sent[$R.action_payload($first_mail)] = true
+$turn.mail_sent[$R.action_payload($different)] = true
+check("lost reply cannot repeat an already sent payload",$R.same_mail_sent($turn,$again))
+check("another subject can be sent",not $R.same_mail_sent($turn,merge($again,{subject:"New subject"})))
+check("another full body can be sent",not $R.same_mail_sent($turn,merge($again,{text:repeat("a",1000) .. "c"})))
+$was = {sent:true,who:"old",payload:$R.action_payload($first_mail)}
+check("different mail in this turn avoids prior-answer warning",not $R.warn_action($was,"old",$different))
+check("a retried turn is warned before a mail in other words",$R.warn_action($was,"new",$different))
+check("and may send it after the warning",not $R.warn_action(merge($was,{warned:"new",warned_line:"earlier"}),"new",$different))
+check("a mail confirmed late warns before another text",$R.warn_action(merge($was,{reconciled:true}),"old",$different))
+check("and only once",not $R.warn_action(merge($was,{reconciled:true,warned:"old",warned_line:"earlier"}),"old",$different))
+check("a read that limits says so",starts_with($R.say_limited({text:"t",limited:"no"},{stranger:true}).limited,"This read limited"))
+check("another read says nothing",deep_eq($R.say_limited({text:"t"},{stranger:false}),{text:"t"}))
+check("tool waits past the action budget",$R.tool_timeout("agentmail.do") == 40 and $R.tool_timeout("agentmail.read") == 15)
+
+for $action in [{act:"chat.send",chat:"g",text:"hello",line_id:"x"},
+  {act:"event.add",title:"meeting",start:"2027-01-05T01:00:00Z",end:"2027-01-05T02:00:00Z",line_id:"x"}]
+  $repeat = merge($action,{line_id:"y"})
+  $payload = $R.action_payload($action)
+  $pending = {}
+  $pending[$payload] = $action.line_id
+  check("repeat uses the original id " .. $action.act,$R.dispatch_id({action_pending:$pending},nil,$repeat) == "x")
+  check("reoffered ambiguous action keeps its id " .. $action.act,$R.dispatch_id({}, {sent:false,payload:$payload,request:"x"},$repeat) == "x")
+end
+$c = {act:"chat.send",chat:"g",text:"hello",line_id:"x"}
+check("different chat text has a fresh id",$R.dispatch_id({}, {sent:false,payload:$R.action_payload($c),request:"x"},merge($c,{text:"again",line_id:"y"})) == "y")
+
+$wait = {chat:"waiting",seq:1,from:$eve,text:"hi",group:false}
+$skipped = $R.judge_lines([$wait],[$ann],{}).skipped
+check("stranger line was skipped", $R.judged({},$skipped).waiting == 1)
+$book_changed = $R.chat_contacts({chat_contacts:"old",skipped:$skipped},"new")
+$walk = $R.after_marks([$wait],$R.judged({},$book_changed.skipped))
+check("new contact can wake with their old unread line",
+  $R.next_wake([], $me,$walk,{wakes:1,today:1},[$eve]).lines[0].seq == 1)
+check("unchanged contacts keep skip marks",deep_eq($R.chat_contacts({chat_contacts:"old",skipped:$skipped},"old").skipped,$skipped))
+
+$verify = $R.notice_marks({},$notice,true)
+check("ongoing verification outage is quiet",$R.verification_action(false,$verify) == nil)
+if $R.verification_action(true,$verify) == "clear" then $verify = delete($verify,"verify") end
+check("second loss of verification is told",$R.verification_action(false,$verify) == "tell")
+
+$also = {guests:[{address:$ann}],who:[{email:$bob}],contacts:["mailto:" .. $eve]}
+check("check guest, who and contact representations together",$R.stranger_event($also,[$ann,$bob]) and not $R.stranger_event($also,[$ann,$bob,$eve]))
+check("empty guest list cannot mask who",$R.stranger_event({guests:[],who:[{email:$eve}]},[$ann]))
+check("event removal rejects participants in who or contacts",not $R.private_event({guests:[],who:[{email:$eve}]}) and not $R.private_event({guests:[],contacts:[$ann]}))
+check("extra event properties alone do not taint reads",not $R.stranger_event({more:true},[$ann]))
+print("session policy passed")

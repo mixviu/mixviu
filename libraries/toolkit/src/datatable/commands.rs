@@ -480,6 +480,7 @@ mod tests {
             [TableEvent::SelectionChanged {
                 keys: vec!["a".into(), "b".into(), "c".into()],
                 focus: Some(0),
+                anchor: None,
             }]
         );
         assert_eq!(

@@ -275,6 +275,15 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 if response.has_focus()
                                     && let Some(suggestions) = suggestions
                                 {
+                                    // TextEdit resets its filter each frame. Keep its arrows
+                                    // and Tab behaviour, but reserve Escape for the popup.
+                                    let filter = egui::EventFilter {
+                                        horizontal_arrows: true,
+                                        vertical_arrows: true,
+                                        tab: false,
+                                        escape: true,
+                                    };
+                                    ui.memory_mut(|m| m.set_focus_lock_filter(field_id, filter));
                                     egui::Area::new(response.id.with("suggestions"))
                                         .order(egui::Order::Foreground)
                                         .fixed_pos(response.rect.left_bottom())

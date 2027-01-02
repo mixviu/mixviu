@@ -749,7 +749,10 @@ impl FakeEditd {
             language: "text".into(),
             rev: fb.buf.rev(),
             saved_rev: fb.buf.saved_rev(),
-            dirty: fb.buf.is_dirty() || fb.recovered,
+            // As in editd: an untouched empty scratch is clean.
+            dirty: fb.recovered
+                || (fb.buf.is_dirty()
+                    && !(fb.buf.saved_rev().is_none() && fb.buf.rev() == 0 && fb.buf.is_empty())),
             disk: wire::DiskState::Clean,
             lines: fb.buf.line_count(),
             bytes: fb.buf.len(),
