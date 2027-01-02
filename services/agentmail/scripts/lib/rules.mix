@@ -250,11 +250,15 @@ fn trusted_mail($e, $box, $identities, $contacts)
   return addressed($e, $identities) and is_person($contacts, verified($e))
 end
 
--- The addresses that a mail of its own went to, nil for any other mail.
-fn sent_to($e, $box, $identities)
-  if $box.sent == nil or ($e.mailboxIds ?? {})[$box.sent] != true then return nil end
-  if len($e.from ?? []) != 1 or not is_person($identities, $e.from[0].email) then return nil end
-  return slice(filter(other_recipients($e,$identities,""),fn($p) = plain_address($p)),0,20)
+-- limited: written while limited, wherever it lies now. to: the addresses that a mail
+-- of its own went to, nil for any other mail. A draft went nowhere, also if it is in Sent too.
+fn own_mark($e, $box, $identities)
+  $mark = {limited: ($e.keywords ?? {})[$LIMITED_MAIL] == true, to: nil}
+  $folders = $e.mailboxIds ?? {}
+  if $box.sent == nil or $folders[$box.sent] != true or ($box.drafts != nil and $folders[$box.drafts] == true) then return $mark end
+  if len($e.from ?? []) != 1 or not is_person($identities, $e.from[0].email) then return $mark end
+  $mark.to = slice(filter(other_recipients($e,$identities,""),fn($p) = plain_address($p)),0,20)
+  return $mark
 end
 
 fn mail_wakes($e, $box, $identities, $contacts)
@@ -526,7 +530,7 @@ end
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)
-  return {"EmailSubmission/set: overQuota":"The mailbox can hold no more mail for later. Stop a held mail first, or send this one without at."}[$why] ?? $why
+  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Send it without at, or stop a held mail first if there is one."}[$why] ?? $why
 end
 
 fn mail_failure($code, $message)
@@ -537,9 +541,9 @@ end
 
 -- A person may have set a new time or edited the event since the try whose answer
 -- is missing. A blind repeat would undo that.
-$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. List the held mail with read: side ahead, show mail. If this mail is not there and its time has not come, it is stopped. Stop it again only if it is still there and that is still wanted.",
+$LOOK_FIRST = {"mail.stop":"Nobody confirmed this. List the held mail with read: side ahead, show mail, and follow the cursor to the last page. If this mail is on none of them and its time has not come, it is stopped. Stop it again only if it is still there and that is still wanted.",
   "event.change":"Nobody confirmed this. Open the event with read. Try again only if it did not happen and is still wanted.",
-  "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, it is removed. Try again only if it is still there and that is still wanted."}
+  "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, the calendar no longer shows it and there is nothing to try again. Try again only if it is still there and that is still wanted."}
 
 fn reply_to($e,$own = nil)
   $from = verified($e)
@@ -625,20 +629,23 @@ end
 
 fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9._+-]+$")
 
-fn list_row($row, $trusted, $sent = {})
+fn list_row($row, $trusted, $marks = {})
   $key = $row.kind .. ":" .. $row.id
+  $mark = $marks[$row.id] ?? {}
   if not contains(["mail","chat","event"], $row.kind) then return {key: $key, kind: $row.kind, at: $row.at} end
   if $row.kind == "mail" and $row.held != nil then
     if $trusted[$row.id] != true then return {key:$key,at:$row.at} end
     return {key:$key,at:$row.at,title:$row.title,who:$row.who}
   end
   if $row.kind == "mail" and $trusted[$row.id] != true then
+    if $mark.to != nil then return {key: $key, sent: true, at: $row.at} end
+    if $mark.limited == true then return {key: $key, at: $row.at} end
     $from = if len($row.who ?? []) > 0 then $row.who[0].email else nil end
     if plain_address($from) then
       $address = slice($from,0,80)
-      if $sent[$row.id] == nil and plain_address($address) then return {key: $key, address: $address, at: $row.at} end
+      if plain_address($address) then return {key: $key, address: $address, at: $row.at} end
     end
-    return if $sent[$row.id] != nil then {key: $key, sent: true, at: $row.at} else {key: $key, at: $row.at} end
+    return {key: $key, at: $row.at}
   end
   if $row.kind == "chat" then
     -- The summary doesn't establish who wrote the last line.
@@ -647,7 +654,7 @@ fn list_row($row, $trusted, $sent = {})
     if $row.topic != nil then $chat.topic = $row.topic end
     return $chat
   end
-  if $sent[$row.id] != nil then return merge($row, {key: $key, sent: true, to: $sent[$row.id]}) end
+  if $row.kind == "mail" and $mark.to != nil then return merge($row, {key: $key, sent: true, to: $mark.to}) end
   return merge($row, {key: $key})
 end
 

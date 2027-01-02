@@ -110,10 +110,10 @@ Only qualifying items carry `person: true`.
   events and held mail. Held mail shows the key, time, title and recipients
   (`who`). Mail written while limited shows only the key and time.
   Filter by `show` (mail, chat, event), `person` addresses or `text`.
-  Past without `person` is the Inbox and the chats. With `person` it is every
+  Past mail without `person` is what is in the Inbox. With `person` it is every
   mail from or to those addresses outside Trash, Junk and Drafts. Mail that the
-  agent sent has `sent: true` and up to 20 recipients in `to`; `to` is missing
-  if it was written while limited.
+  agent sent has `sent: true` while it is in Sent, and up to 20 recipients in
+  `to` while it is only there. Mail written while limited has no `to`.
   Continue with `read {cursor}`. Open an item with `read {key}`.
   An `event:` key opens only an event.
 - `read {contacts: ""}` lists contacts. Give search text to narrow the list.
