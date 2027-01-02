@@ -31,6 +31,7 @@ use maild_rules::{
 fn clean_auth() -> VerifyResult {
     let peer = "203.0.113.1".parse::<IpAddr>().unwrap();
     VerifyResult {
+        first_non_spf_timeout: None,
         spf: SpfCheck::MailFrom {
             result: SpfResult::Pass,
             domain: "example.test".into(),
@@ -310,6 +311,7 @@ rule: [
         // SpfFailDmarcReject is in EngineConfig::default().mail_auth_hard_fail_kinds:
         // craft SPF Fail + DMARC published=Reject.
         let verify = VerifyResult {
+            first_non_spf_timeout: None,
             spf: SpfCheck::MailFrom {
                 result: SpfResult::Fail,
                 domain: "example.test".into(),

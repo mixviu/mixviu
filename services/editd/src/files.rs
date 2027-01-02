@@ -9,31 +9,27 @@
 //!   its inode/mtime).
 //! - `observed` — the latest identity the watcher saw.
 //!
-//! # Contract: save (frozen)
-//! The actor first fixes the destination precondition [`Expect`]:
-//! plain save → `Identity(base)` if the buffer has one, else `Absent`;
-//! save-as → reserve the destination with the router (`path_open` if taken),
-//! then stat it: absent → `Absent`; present without `force` → release,
-//! CONFLICT `exists`; present with `force` → `Identity(that stat, hashed)`.
-//! Then: `expect_rev` check (scratch without path → `scratch_needs_path`);
-//! write `<dir>/.<name>.editd-<pid>-<n>.tmp` (mode of the file replaced; new
-//! files `0o666 & !umask`) and fsync; REVALIDATE the destination against
-//! `Expect` immediately before replacement (mismatch → remove temp, release any
-//! reservation, CONFLICT `disk_modified`; a plain save with `force` skips the
-//! comparison); `rename`; fsync the directory (failure after a committed rename
-//! → saved with `durable: false`); record `base`, `mark_saved`; save-as then
-//! commits the rebind through the router.
+//! # Contract: save
+//! How a file is read and replaced is `edit-disk`'s, the same code as `mix
+//! edit` and the in-process documents; this module fixes what the save expects
+//! and words its refusals. Plain save → the buffer's `base` if it has one, else
+//! `Absent`; `force` → `Anything`. Save-as → reserve the destination with the
+//! router (`path_open` if taken), then [`save_as_expect`]: absent → `Absent`;
+//! present without `force` → CONFLICT `exists`; present with `force` → what is
+//! there now, so nothing newer is overwritten. Then the `expect_rev` check
+//! (scratch without path → `scratch_needs_path`) and [`save`]; a destination
+//! that is not what was expected → CONFLICT `disk_modified`. Record `base`,
+//! `mark_saved`; save-as then commits the rebind through the router.
 //!
-//! Honest guarantee: an atomic REPLACEMENT with a revalidated precondition,
-//! not a filesystem compare-and-swap; a writer landing between the final
-//! `stat` and the `rename` is overwritten.
+//! A save keeps owner, group, mode, attributes and hard links. Where replacing
+//! the file would lose one of them it is written over instead, and the reply's
+//! `warning` says so.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+
+use edit_disk::SaveError;
+pub use edit_disk::{Base as DiskIdentity, Expect, Stat};
 
 use edit::buffer::{Buffer, FileMeta};
 use edit::error::{ErrorCode, reason};
@@ -41,63 +37,6 @@ use edit::limits::MAX_BUFFER_BYTES;
 use edit::wire::Refusal;
 
 use crate::refusal::{RefusalExt, from_core, io_error, refusal};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DiskIdentity {
-    pub dev: u64,
-    pub ino: u64,
-    pub size: u64,
-    pub mtime_ns: i128,
-    pub blake3: [u8; 32],
-}
-
-/// The `stat` half of a [`DiskIdentity`] (no content hash).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stat {
-    pub dev: u64,
-    pub ino: u64,
-    pub size: u64,
-    pub mtime_ns: i128,
-}
-
-impl Stat {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.size(),
-            mtime_ns: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
-        }
-    }
-}
-
-impl DiskIdentity {
-    pub fn stat(&self) -> Stat {
-        Stat {
-            dev: self.dev,
-            ino: self.ino,
-            size: self.size,
-            mtime_ns: self.mtime_ns,
-        }
-    }
-
-    pub fn from_parts(stat: Stat, bytes: &[u8]) -> Self {
-        Self {
-            dev: stat.dev,
-            ino: stat.ino,
-            size: stat.size,
-            mtime_ns: stat.mtime_ns,
-            blake3: *blake3::hash(bytes).as_bytes(),
-        }
-    }
-}
-
-/// Save destination precondition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Expect {
-    Absent,
-    Identity(DiskIdentity),
-}
 
 /// A loaded file.
 pub struct Loaded {
@@ -126,10 +65,10 @@ fn bad_path(message: impl Into<String>) -> Refusal {
 /// Resolve `~/` against `HOME`, require absolute, canonicalise (`bad_path`).
 ///
 /// An existing path resolves to its canonical target (symlinks followed). A
-/// missing file resolves through its canonical parent, so `create: true` and
-/// save-as bind the same spelling a later open of the created file will. A
-/// DANGLING symlink resolves to the link's own path, so a save replaces the
-/// link with a regular file (the one case where a symlink is not kept).
+/// missing file resolves through the nearest folder that exists, so
+/// `create: true` and save-as bind the same spelling a later open of the
+/// created file will. A DANGLING symlink resolves to the link's own path, where
+/// a save is refused.
 ///
 /// Both the given spelling and the result must JSON-encode within
 /// `PATH_MAX_ENCODED_BYTES` (they are repeated in replies, props and events).
@@ -167,15 +106,48 @@ fn resolve_unbounded(path: &str) -> Result<PathBuf, Refusal> {
     if let Ok(canonical) = std::fs::canonicalize(&expanded) {
         return Ok(canonical);
     }
-    // Missing (or dangling): resolve the parent, keep the final name.
-    let name = expanded
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    match expanded.parent().map(std::fs::canonicalize) {
-        Some(Ok(parent)) => Ok(parent.join(name)),
+    // Missing (or dangling): resolve the folder, keep the final name.
+    match (expanded.parent(), expanded.file_name()) {
+        (Some(folder), Some(name)) => Ok(real_folder(folder, MAX_LINKS).join(name)),
         _ => Ok(expanded),
     }
+}
+
+/// Links followed by hand below a folder that exists; the kernel's own limit.
+const MAX_LINKS: u32 = 40;
+
+/// Where `folder` is, or will be once what is missing of it has been made:
+/// the links that are there are followed, those to nothing too.
+fn real_folder(folder: &Path, links: u32) -> PathBuf {
+    for known in folder.ancestors() {
+        let Ok(mut at) = std::fs::canonicalize(known) else {
+            continue;
+        };
+        let mut rest = folder
+            .strip_prefix(known)
+            .unwrap_or(Path::new(""))
+            .components();
+        while let Some(part) = rest.next() {
+            match part {
+                // `at` holds no links, so its parent is the real one.
+                Component::ParentDir => {
+                    at.pop();
+                }
+                Component::Normal(name) => {
+                    at.push(name);
+                    if links > 0
+                        && let Ok(to) = std::fs::read_link(&at)
+                    {
+                        at.pop();
+                        return real_folder(&at.join(to).join(rest.as_path()), links - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return at;
+    }
+    folder.to_path_buf()
 }
 
 /// The current `stat` of `path` (following symlinks), `None` when absent.
@@ -187,95 +159,15 @@ pub fn stat(path: &Path) -> std::io::Result<Option<Stat>> {
     }
 }
 
-/// Why [`regular`] refused a path. A type of its own, as an error kind alone
-/// also comes from elsewhere: a NUL in a path is `InvalidInput` too.
-#[derive(Debug)]
-struct NotRegular(&'static str);
-
-impl std::fmt::Display for NotRegular {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
-    }
+/// The file's bytes and the version they are. Blocking.
+pub fn read(path: &Path) -> Result<(DiskIdentity, Vec<u8>), SaveError> {
+    edit_disk::read(path, MAX_FILE_BYTES)
 }
 
-impl std::error::Error for NotRegular {}
-
-fn regular(meta: &std::fs::Metadata) -> std::io::Result<()> {
-    if meta.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::IsADirectory,
-            NotRegular("is a directory"),
-        ));
-    }
-    if !meta.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            NotRegular("is a pipe, socket or device, not a regular file"),
-        ));
-    }
-    Ok(())
-}
-
-/// Read a whole regular file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
-///
-/// Opening a device can itself do something, and opening a named pipe waits for
-/// its writer, so the path is held first and only a regular file is opened.
-pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
-    read_held(&hold(path)?)
-}
-
-/// Hold what `path` names now without opening it (`O_PATH`).
-fn hold(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(path)
-}
-
-/// Read the held file through its descriptor, never by its path again: whatever
-/// is put at the path meanwhile is not opened.
-fn read_held(held: &File) -> std::io::Result<(Stat, Vec<u8>)> {
-    regular(&held.metadata()?)?;
-    let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd())).map_err(|e| {
-        // The held file exists, so this is a missing /proc. `NotFound` would
-        // read as an absent file, which a save may create.
-        if e.kind() == std::io::ErrorKind::NotFound {
-            std::io::Error::other("cannot open the file through /proc/self/fd")
-        } else {
-            e
-        }
-    })?;
-    let meta = file.metadata()?;
-    let mut bytes = Vec::with_capacity(meta.len().min(MAX_FILE_BYTES + 1) as usize);
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    Ok((Stat::of(&meta), bytes))
-}
-
-/// Bounded load (stat size first; read at most `MAX_BUFFER_BYTES + 1`).
-/// Blocking: call from `spawn_blocking`.
+/// Bounded load. Blocking: call from `spawn_blocking`.
 pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
     let shown = canonical.display().to_string();
-    match std::fs::metadata(canonical) {
-        Ok(meta) if !meta.is_file() => {
-            let e = regular(&meta).expect_err("not a regular file");
-            return Err(read_error(&shown, &e));
-        }
-        Ok(meta) if meta.len() > MAX_FILE_BYTES => {
-            return Err(too_large(&shown, meta.len()));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(file_not_found(&shown)),
-        Err(e) => return Err(read_error(&shown, &e)),
-    }
-    let (stat, bytes) = match read_bounded(canonical) {
-        Ok(read) => read,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(file_not_found(&shown)),
-        Err(e) => return Err(read_error(&shown, &e)),
-    };
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(too_large(&shown, bytes.len() as u64));
-    }
-    let base = DiskIdentity::from_parts(stat, &bytes);
+    let (base, bytes) = read(canonical).map_err(|e| read_error(canonical, e))?;
     let (buffer, meta) = Buffer::from_bytes(&bytes).map_err(|e| {
         let mut r = from_core(e, None).with("path", shown.clone());
         if r.reason.as_deref() == Some(reason::NOT_UTF8) {
@@ -293,14 +185,27 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
 
 /// A failed read. A path that is no regular file, whenever that was seen, is
 /// `bad_path` with a hint.
-pub fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
-    if e.get_ref().is_some_and(|inner| inner.is::<NotRegular>()) {
-        return bad_path(format!("{shown} {e}")).with("path", shown).with(
+pub fn read_error(path: &Path, e: SaveError) -> Refusal {
+    let shown = path.display().to_string();
+    match e {
+        SaveError::NotRegular(what) => not_regular(&shown, what),
+        SaveError::Io(e) if e.kind() == ErrorKind::NotFound => file_not_found(&shown),
+        SaveError::Io(e) if e.kind() == ErrorKind::FileTooLarge => {
+            let size = std::fs::metadata(path).map_or(MAX_FILE_BYTES + 1, |m| m.len());
+            too_large(&shown, size)
+        }
+        SaveError::Io(e) => io_error(&format!("reading {shown}"), &e).with("path", shown),
+        e => io_error(&format!("reading {shown}"), &std::io::Error::other(e)).with("path", shown),
+    }
+}
+
+fn not_regular(shown: &str, what: &str) -> Refusal {
+    bad_path(format!("{shown} {what}"))
+        .with("path", shown)
+        .with(
             "hint",
             "Only regular files open in the editor. Choose a regular file.",
-        );
-    }
-    io_error(&format!("reading {shown}"), e).with("path", shown)
+        )
 }
 
 pub fn file_not_found(shown: &str) -> Refusal {
@@ -321,156 +226,142 @@ fn too_large(shown: &str, size: u64) -> Refusal {
     .with("path", shown.to_string())
 }
 
-/// Current identity of `path`, or `None` when absent. Blocking.
-pub fn identity(path: &Path) -> std::io::Result<Option<DiskIdentity>> {
-    match read_bounded(path) {
-        Ok((stat, bytes)) => Ok(Some(DiskIdentity::from_parts(stat, &bytes))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+/// What a save-as expects at `dest`, or why it may not go there. Blocking.
+pub fn save_as_expect(dest: &Path, force: bool) -> Result<Expect, Refusal> {
+    let found = match read(dest) {
+        Ok((base, _)) => Expect::Base(base),
+        Err(SaveError::Io(e)) if e.kind() == ErrorKind::NotFound => return Ok(Expect::Absent),
+        // Too large to be one of ours, and still there to be replaced.
+        Err(SaveError::Io(e)) if e.kind() == ErrorKind::FileTooLarge => Expect::Anything,
+        Err(e) => return Err(read_error(dest, e)),
+    };
+    if force {
+        return Ok(found);
     }
+    let shown = dest.display().to_string();
+    Err(refusal(
+        ErrorCode::Conflict,
+        Some(reason::EXISTS),
+        format!("{shown} exists; pass force:true to overwrite it"),
+    )
+    .with("path", shown))
 }
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Test hook (ced E1 plan §6 E1c): saves into these directories fail their
-/// post-rename directory fsync, i.e. commit with `durable: false`. Empty
-/// outside tests.
+/// Test hook (ced E1 plan §6 E1c): saves into these directories report
+/// `durable: false`, as if syncing the directory had failed. Empty outside
+/// tests.
 #[doc(hidden)]
 pub static FAIL_DIR_FSYNC: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    if FAIL_DIR_FSYNC
+fn sync_fails(dir: &Path) -> bool {
+    FAIL_DIR_FSYNC
         .lock()
-        .map(|dirs| dirs.iter().any(|d| d == dir))
-        .unwrap_or(false)
-    {
-        return Err(std::io::Error::other("injected directory fsync failure"));
-    }
-    File::open(dir).and_then(|d| d.sync_all())
+        .is_ok_and(|dirs| dirs.iter().any(|d| d == dir))
 }
 
-/// Steps 2-5 of the save contract. Blocking.
+/// Save `bytes` to `dest`. Blocking.
 ///
-/// `force` skips the step-3 comparison and is passed only for a PLAIN save
-/// with `force: true`; a forced save-as passes `false` with
-/// `Expect::Identity(<the stat it observed>)`, so nothing newer is overwritten.
-///
-/// The new `base` is the WRITTEN inode's own metadata, read through the temp
-/// file's descriptor after its fsync (a rename changes neither its inode nor
-/// its mtime) — never a post-rename `stat` of the path, which could observe
-/// another writer's replacement and adopt its identity for our content.
-pub fn save(dest: &Path, bytes: &[u8], expect: Expect, force: bool) -> Result<Saved, Refusal> {
-    save_with(dest, bytes, expect, force, || {})
-}
-
-/// [`save`] with a hook run right after the rename (tests race it).
-fn save_with(
-    dest: &Path,
-    bytes: &[u8],
-    expect: Expect,
-    force: bool,
-    after_rename: impl FnOnce(),
-) -> Result<Saved, Refusal> {
+/// A file that became a link since it was opened is saved where the link
+/// points. A folder that did is refused, forced or not: see [`where_to`].
+pub fn save(dest: &Path, bytes: &[u8], expect: Expect) -> Result<Saved, Refusal> {
     let shown = dest.display().to_string();
-    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
-        return Err(bad_path(format!("{shown} does not name a file")));
+    let dir = dest
+        .parent()
+        .ok_or_else(|| bad_path(format!("{shown} does not name a file")))?;
+    let (saved, written_over) = where_to(dest)
+        .and_then(|target| edit_disk::save_or_write_over(&target, bytes, &expect))
+        .map_err(|e| save_error(&shown, e))?;
+    let durable = saved.durable && !sync_fails(dir);
+    let warning = if !durable {
+        Some(format!("saved, but {} could not be synced", dir.display()))
+    } else {
+        written_over.map(|why| {
+            format!(
+                "saved by writing over the file, not by replacing it: {}",
+                why.why()
+            )
+        })
     };
-    let tmp = dir.join(format!(
-        ".{}.editd-{}-{}.tmp",
-        name.to_string_lossy(),
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let write_err =
-        |e: std::io::Error| io_error(&format!("writing {shown}"), &e).with("path", shown.clone());
-    let existing_mode = std::fs::metadata(dest)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777);
-
-    // 2. Temp file (new files get 0o666 & !umask from the kernel), fsync.
-    let written = (|| -> std::io::Result<Stat> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o666)
-            .open(&tmp)?;
-        if let Some(mode) = existing_mode {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(Stat::of(&file.metadata()?))
-    })();
-    let written = match written {
-        Ok(stat) => stat,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(write_err(e));
-        }
-    };
-
-    // 3. Revalidate the destination immediately before replacing it.
-    if !force {
-        let matches = match expect {
-            Expect::Absent => matches!(
-                std::fs::symlink_metadata(dest),
-                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-            ),
-            Expect::Identity(id) => matches!(stat(dest), Ok(Some(now)) if now == id.stat()),
-        };
-        if !matches {
-            let _ = std::fs::remove_file(&tmp);
-            let message = match expect {
-                Expect::Absent => format!(
-                    "{shown} was created on disk before the save; pass force:true to overwrite"
-                ),
-                Expect::Identity(_) => {
-                    format!(
-                        "{shown} changed on disk since it was loaded; pass force:true to overwrite"
-                    )
-                }
-            };
-            return Err(
-                refusal(ErrorCode::Conflict, Some(reason::DISK_MODIFIED), message)
-                    .with("path", shown),
-            );
-        }
-    }
-
-    // 4. Replace, then make the rename durable. From here the save HAS
-    // happened: nothing below can turn it into a failed save.
-    if let Err(e) = std::fs::rename(&tmp, dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(write_err(e));
-    }
-    after_rename();
-    let (durable, warning) = match sync_dir(dir) {
-        Ok(()) => (true, None),
-        Err(e) => (
-            false,
-            Some(format!("saved, but fsync of {} failed: {e}", dir.display())),
-        ),
-    };
-
-    // 5. The new base: the inode we wrote (see the doc above).
     Ok(Saved {
-        base: DiskIdentity::from_parts(written, bytes),
+        base: saved.base,
         file_bytes: bytes.len(),
         durable,
         warning,
     })
 }
 
+/// The file a save to `dest` replaces. `dest` was canonical when it was bound,
+/// so a link among its folders was put there since: the text would go to a
+/// place nobody chose, and `force` only answers for the file. Saving as the
+/// same name binds the new place.
+fn where_to(dest: &Path) -> Result<PathBuf, SaveError> {
+    let target = if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_symlink()) {
+        edit_disk::resolve(dest)
+    } else {
+        // Not followed: `edit-disk` refuses a folder swapped after the check.
+        Ok(dest.to_path_buf())
+    };
+    // After following the link: a swap before that shows here, and a later one
+    // no longer changes the answer.
+    match dest.parent() {
+        Some(folder) if real_folder(folder, MAX_LINKS) != folder => Err(SaveError::Moved),
+        _ => target,
+    }
+}
+
+fn save_error(shown: &str, e: SaveError) -> Refusal {
+    let conflict = |what: &str| {
+        refusal(
+            ErrorCode::Conflict,
+            Some(reason::DISK_MODIFIED),
+            format!("{shown} {what}; pass force:true to overwrite"),
+        )
+    };
+    match e {
+        SaveError::Changed => conflict("changed on disk since it was loaded"),
+        SaveError::Gone => conflict("was deleted on disk since it was loaded"),
+        SaveError::Appeared => conflict("was created on disk before the save"),
+        SaveError::Moved => refusal(
+            ErrorCode::Conflict,
+            None,
+            format!(
+                "{shown} was not saved: a folder on its path now leads to another place; \
+                 use Save As to choose where it goes"
+            ),
+        ),
+        SaveError::NotRegular(what) => return not_regular(shown, what),
+        SaveError::DanglingLink => bad_path(format!(
+            "{shown} is a link to a file that does not exist; save under another name"
+        )),
+        SaveError::NeedsInPlace(why) => refusal(
+            ErrorCode::IoError,
+            None,
+            format!(
+                "{shown} was not saved: {}, and you may not write to the file itself",
+                why.why()
+            ),
+        ),
+        SaveError::Io(e) => io_error(&format!("writing {shown}"), &e),
+    }
+    .with("path", shown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
-    fn temp_names(dir: &Path) -> Vec<String> {
-        std::fs::read_dir(dir)
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(".editd-"))
-            .collect()
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn identity(path: &Path) -> DiskIdentity {
+        read(path).unwrap().0
     }
 
     #[test]
@@ -494,6 +385,81 @@ mod tests {
             resolve_path(link.to_str().unwrap()).unwrap(),
             canonical_dir.join("t.txt")
         );
+        // Folders still to be made, below a linked one.
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(dir.path().join("real"), &linked).unwrap();
+        let later = resolve_path(linked.join("a/b/n.txt").to_str().unwrap()).unwrap();
+        assert_eq!(later, canonical_dir.join("real/a/b/n.txt"));
+        std::fs::create_dir_all(linked.join("a/b")).unwrap();
+        save(&later, b"new", Expect::Absent).unwrap();
+        assert_eq!(std::fs::read(&later).unwrap(), b"new");
+        // `..` after a folder that is not there, and a link to nothing yet.
+        let odd = linked.join("none/../n.txt");
+        assert_eq!(
+            resolve_path(odd.to_str().unwrap()).unwrap(),
+            canonical_dir.join("real/n.txt")
+        );
+        let unplugged = dir.path().join("unplugged");
+        std::os::unix::fs::symlink("real/disk", &unplugged).unwrap();
+        let later = resolve_path(unplugged.join("a/n.txt").to_str().unwrap()).unwrap();
+        assert_eq!(later, canonical_dir.join("real/disk/a/n.txt"));
+        std::fs::create_dir_all(dir.path().join("real/disk/a")).unwrap();
+        save(&later, b"new", Expect::Absent).unwrap();
+        assert_eq!(std::fs::read(&later).unwrap(), b"new");
+        // A link to itself ends the search.
+        let round = dir.path().join("round");
+        std::os::unix::fs::symlink(&round, &round).unwrap();
+        resolve_path(round.join("n.txt").to_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_is_refused_forced_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for folder in ["up/box", "other/box"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("f"), "one").unwrap();
+        }
+        let dest = resolve_path(root.join("up/box/f").to_str().unwrap()).unwrap();
+        let new = root.join("up/box/new");
+        // The folder itself, then one above it.
+        for (folder, leads) in [("up/box", "other/box"), ("up", "other")] {
+            let (folder, was) = (root.join(folder), root.join("was"));
+            std::fs::rename(&folder, &was).unwrap();
+            std::os::unix::fs::symlink(root.join(leads), &folder).unwrap();
+            // The very version that is there now: the place alone refuses it.
+            let there = Expect::Base(identity(&dest));
+            for (to, expect) in [
+                (&dest, there),
+                (&dest, Expect::Anything),
+                (&new, Expect::Absent),
+            ] {
+                let err = save(to, b"mine", expect).unwrap_err();
+                assert_eq!(err.error_code, ErrorCode::Conflict);
+                assert_eq!(err.reason, None);
+                assert!(err.message.contains("another place"), "{}", err.message);
+            }
+            assert_eq!(names(&root.join("other/box")), ["f"]);
+            assert_eq!(std::fs::read(root.join("other/box/f")).unwrap(), b"one");
+            std::fs::remove_file(&folder).unwrap();
+            std::fs::rename(&was, &folder).unwrap();
+        }
+        // A link to nothing or to itself is a swap; no folder at all is not.
+        let (folder, was) = (root.join("up/box"), root.join("was"));
+        std::fs::rename(&folder, &was).unwrap();
+        for leads in [root.join("nowhere"), folder.clone()] {
+            std::os::unix::fs::symlink(&leads, &folder).unwrap();
+            let err = save(&dest, b"mine", Expect::Anything).unwrap_err();
+            assert!(err.message.contains("another place"), "{}", err.message);
+            std::fs::remove_file(&folder).unwrap();
+        }
+        let err = save(&dest, b"mine", Expect::Anything).unwrap_err();
+        assert_eq!(err.error_code, ErrorCode::IoError, "{}", err.message);
+        std::fs::rename(&was, &folder).unwrap();
+        // The folder is back: so is the save.
+        save(&dest, b"mine", Expect::Base(identity(&dest))).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
     }
 
     fn fifo(path: &Path) {
@@ -534,9 +500,9 @@ mod tests {
         let number = std::io::Error::from_raw_os_error(libc::EINVAL);
         // The same kind, and no error number: the path never got to the system.
         let nul = std::fs::metadata("/tmp/a\0b").unwrap_err();
-        assert_eq!(nul.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(nul.kind(), ErrorKind::InvalidInput);
         for e in [number, nul] {
-            let err = read_error("/proc/example", &e);
+            let err = read_error(Path::new("/proc/example"), e.into());
             assert_ne!(err.reason.as_deref(), Some("bad_path"));
             assert!(!err.context.contains_key("hint"));
         }
@@ -547,42 +513,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.txt");
         std::fs::write(&dest, "old").unwrap();
-        let base = identity(&dest).unwrap().unwrap();
+        let base = identity(&dest);
         std::fs::remove_file(&dest).unwrap();
         fifo(&dest);
+        for expect in [Expect::Base(base), Expect::Anything] {
+            let dest = dest.clone();
+            let err = within(move || save(&dest, b"new", expect)).unwrap_err();
+            assert_eq!(err.reason.as_deref(), Some("bad_path"));
+        }
         let probe = dest.clone();
-        let err = within(move || identity(&probe)).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        within(move || save(&dest, b"new", Expect::Identity(base), false)).unwrap_err();
-        assert!(temp_names(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn a_path_swapped_after_the_check_is_not_opened() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.txt");
-        std::fs::write(&path, "held").unwrap();
-        let held = hold(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        fifo(&path);
-        // An open by path would wait for the pipe's writer, or read nothing.
-        let (_, bytes) = within(move || read_held(&held)).unwrap();
-        assert_eq!(bytes, b"held");
-        let pipe = hold(&path).unwrap();
-        let err = within(move || read_held(&pipe)).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let err = within(move || save_as_expect(&probe, true)).unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("bad_path"));
+        assert_eq!(names(dir.path()), ["a.txt"]);
     }
 
     #[test]
     fn save_new_file_absent_precondition_and_no_temp_left() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.txt");
-        let saved = save(&dest, b"hello\n", Expect::Absent, false).unwrap();
+        let saved = save(&dest, b"hello\n", Expect::Absent).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello\n");
         assert_eq!(saved.file_bytes, 6);
         assert!(saved.durable);
-        assert_eq!(saved.base, identity(&dest).unwrap().unwrap());
-        assert!(temp_names(dir.path()).is_empty());
+        assert_eq!(saved.warning, None);
+        assert_eq!(saved.base, identity(&dest));
+        assert_eq!(names(dir.path()), ["a.txt"]);
     }
 
     #[test]
@@ -590,10 +545,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.txt");
         std::fs::write(&dest, "someone else").unwrap();
-        let err = save(&dest, b"mine", Expect::Absent, false).unwrap_err();
+        let err = save(&dest, b"mine", Expect::Absent).unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("disk_modified"));
         assert_eq!(std::fs::read(&dest).unwrap(), b"someone else");
-        assert!(temp_names(dir.path()).is_empty());
+        assert_eq!(names(dir.path()), ["a.txt"]);
     }
 
     #[test]
@@ -605,8 +560,8 @@ mod tests {
         let link = dir.path().join("link.sh");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let canonical = resolve_path(link.to_str().unwrap()).unwrap();
-        let base = identity(&canonical).unwrap().unwrap();
-        save(&canonical, b"new", Expect::Identity(base), false).unwrap();
+        let base = identity(&canonical);
+        save(&canonical, b"new", Expect::Base(base)).unwrap();
         assert_eq!(std::fs::read(&link).unwrap(), b"new");
         assert!(
             std::fs::symlink_metadata(&link)
@@ -620,48 +575,59 @@ mod tests {
         );
 
         // The old base no longer matches: refused, file untouched.
-        let err = save(&canonical, b"stale", Expect::Identity(base), false).unwrap_err();
+        let err = save(&canonical, b"stale", Expect::Base(base)).unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("disk_modified"));
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         // A plain forced save skips the comparison.
-        save(&canonical, b"forced", Expect::Identity(base), true).unwrap();
+        save(&canonical, b"forced", Expect::Anything).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"forced");
-        assert!(temp_names(dir.path()).is_empty());
+        assert_eq!(names(dir.path()), ["link.sh", "t.sh"]);
+
+        // The file became a link since it was opened: forcing follows it.
+        let moved = dir.path().join("moved.sh");
+        std::fs::rename(&target, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &target).unwrap();
+        save(&canonical, b"through", Expect::Anything).unwrap();
+        assert_eq!(std::fs::read(&moved).unwrap(), b"through");
+        // To nothing: refused, and the link stays.
+        std::fs::remove_file(&moved).unwrap();
+        let err = save(&canonical, b"lost", Expect::Anything).unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("bad_path"));
+        assert!(std::fs::symlink_metadata(&target).unwrap().is_symlink());
     }
 
     #[test]
-    fn save_base_is_the_written_inode_not_a_later_writer() {
+    fn a_hard_linked_file_keeps_its_links_and_the_reply_says_how() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.txt");
+        let other = dir.path().join("b.txt");
         std::fs::write(&dest, "old").unwrap();
-        let base = identity(&dest).unwrap().unwrap();
-        // Another writer replaces the file right after our rename.
-        let theirs = dir.path().join("theirs");
-        let saved = save_with(&dest, b"mine", Expect::Identity(base), false, || {
-            std::fs::write(&theirs, "their content").unwrap();
-            std::fs::rename(&theirs, &dest).unwrap();
-        })
-        .unwrap();
-        let now = stat(&dest).unwrap().unwrap();
-        assert_ne!(
-            saved.base.stat(),
-            now,
-            "the save adopted the other writer's identity"
-        );
-        assert_eq!(saved.base.size, 4);
-        assert_eq!(saved.base.blake3, *blake3::hash(b"mine").as_bytes());
+        std::fs::hard_link(&dest, &other).unwrap();
+        let saved = save(&dest, b"new", Expect::Base(identity(&dest))).unwrap();
+        assert!(saved.warning.unwrap().contains("hard links"));
+        assert!(saved.durable);
+        assert_eq!(std::fs::read(&other).unwrap(), b"new");
+        // The watcher compares with this, or it would see our save as another's.
+        assert_eq!(saved.base.stat, stat(&dest).unwrap().unwrap());
+        assert_eq!(names(dir.path()), ["a.txt", "b.txt"]);
+    }
 
-        // The path vanishing after the rename is still a completed save.
-        let saved = save_with(
-            &dest,
-            b"again",
-            Expect::Identity(identity(&dest).unwrap().unwrap()),
-            false,
-            || {
-                std::fs::remove_file(&dest).unwrap();
-            },
-        );
-        assert!(saved.is_ok(), "{saved:?}");
+    #[test]
+    fn a_save_as_expects_what_is_there_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.txt");
+        assert_eq!(save_as_expect(&dest, false).unwrap(), Expect::Absent);
+        std::fs::write(&dest, "theirs").unwrap();
+        let err = save_as_expect(&dest, false).unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("exists"));
+        let now = Expect::Base(identity(&dest));
+        assert_eq!(save_as_expect(&dest, true).unwrap(), now);
+        // Larger than the editor opens: still there, still replaceable.
+        let big = std::fs::File::create(&dest).unwrap();
+        big.set_len(MAX_FILE_BYTES + 1).unwrap();
+        let err = save_as_expect(&dest, false).unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("exists"));
+        assert_eq!(save_as_expect(&dest, true).unwrap(), Expect::Anything);
     }
 
     #[test]
@@ -679,7 +645,7 @@ mod tests {
     fn save_into_missing_directory_is_io_error() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("nope").join("a.txt");
-        let err = save(&dest, b"x", Expect::Absent, false).unwrap_err();
+        let err = save(&dest, b"x", Expect::Absent).unwrap_err();
         assert_eq!(err.error_code, ErrorCode::IoError);
         assert!(err.context.contains_key("errno"));
     }
@@ -695,7 +661,7 @@ mod tests {
         let err = load(dir.path()).err().unwrap();
         assert_eq!(err.reason.as_deref(), Some("bad_path"));
         let big = dir.path().join("big");
-        let file = File::create(&big).unwrap();
+        let file = std::fs::File::create(&big).unwrap();
         file.set_len(MAX_FILE_BYTES + 1).unwrap();
         let err = load(&big).err().unwrap();
         assert_eq!(

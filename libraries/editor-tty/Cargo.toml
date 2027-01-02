@@ -1,0 +1,27 @@
+[package]
+name = "editor-tty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The terminal text editor behind `mix edit FILE`: nano's keys over the shared document"
+
+[package.metadata.mixviu]
+component = "editor-tty"
+kind = "lib"
+layer = "core"
+contract = "none"
+
+[lints.clippy]
+mod_module_files = "deny"
+
+[dependencies]
+edit.workspace = true
+edit-disk.workspace = true
+editor-model.workspace = true
+tty.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
