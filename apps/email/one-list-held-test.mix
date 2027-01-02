@@ -69,3 +69,13 @@ for $reply in [{rc:0},{rc:10,body:{message:"Other account failed"}}]
   held_finished({command:"held.stop",account:"two"},$reply)
   equal([$status,len($wire_waiting)],["Current account",$count])
 end
+-- The open mail names its hour. After Stop it says so and offers nothing more.
+$open=$wire_data.one.open_item
+$line=require("kind-mail.mix").held_detail(merge($open,{list_now:0})).lines[0]
+equal(re_match($line,"^Waits until .+, [0-9]{1,2}:[0-9]{2}$"),true)
+equal(item_is_held("one",$wire_data.one.open_key),true)
+held_finished(merge($stop,{args:merge($stop.args,{submission:"another"})}),{rc:0,body:{}})
+equal(item_is_held("one",$wire_data.one.open_key),true)
+held_finished($stop,{rc:0,body:{}})
+equal(item_is_held("one",$wire_data.one.open_key),false)
+equal(require("kind-mail.mix").held_detail($wire_data.one.open_item).lines,["Stopped. It is in Drafts."])
