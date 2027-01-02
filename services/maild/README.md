@@ -278,19 +278,57 @@ Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
 `me` is the invited mailbox or sender alias, or null. Treat every string
 in the sender's `item` as plain text. Links and alarms are omitted.
 `event` identifies a matching saved event by `id`, `calendarId` and
-`answer`, or is null. `can` is empty. Reading never schedules or replies.
+`answer`, with `told` (the last answer queued here and its Unix time
+`at`, or null). Without a match, `event` is null. On REQUEST and CANCEL,
+`conflict` is `own`, `organiser` or null. Reading never schedules or replies.
+The PIM capability lists supported actions under `mailInvitation.can`.
+Use the card's `can` for the buttons. It also checks whether you may send
+to this organiser.
 
 `Item/query` includes just `method`, `state`, `start` and `title` under
 `invitation` on matching mail rows. A request you have not answered is
 `ask`; `unread` stays the Seen flag of the mail. `changed` is a request
-or cancellation newer than the event in your calendar: nothing has been
-applied. Other states are `yes`, `maybe`, `no`, `added` (held, and you
-are not on its guest list), `cancelled`, `old` (a lower `SEQUENCE`; a
-phone may rewrite the stored stamp) and `view`. `title` is the sender's
-text, cut at 200 characters. Refresh on
-changes to the returned calendar and mail states.
-For an event with an organiser, `CalendarEvent/get` reads the account's
-answer from its guest line and sets `item.organiser.me`.
+or cancellation awaiting a change to your calendar. Other states are
+`yes`, `maybe`, `no`, `added` (added quietly or outside the guest list),
+`cancelled`, `old` and `view`. A saved organiser version orders by
+`SEQUENCE`, then `DTSTAMP`. A date's first change compares stamps first.
+Without that history, or after a phone uploads a higher sequence, `old`
+needs a lower sequence and, for a first change, a stamp that isn't later.
+A phone may rewrite the document stamp. `title` is the sender's text,
+cut at 200 characters. Refresh on calendar and mail state changes.
+`CalendarEvent/get` reads `answer` from the guest line and sets
+`item.organiser.me`. It returns `told` for the series and
+`item.changes[occurrence].told` for a date answered separately.
+
+### Answering an invitation
+
+Send a `CalendarEvent/set` create with the mail ID and an event calendar.
+
+```json
+{"create":{"visit":{"invitation":"6cd90773-ba7a-4cac-a71a-9f1814097b83","calendarId":"f5a48211-b782-4f3f-84c3-4fd301ce89a3","answer":"yes"}}}
+```
+
+The result gives `id`, `uid` and `calendarId`, using the existing calendar
+if you already hold the event. Use `yes`, `maybe` or `no` to reply.
+Only create accepts `add`, which saves quietly. To change your answer,
+update the event ID with `answer`. Either call can name one `occurrence`
+by its original local start. Series answers skip dates answered separately.
+Keep item edits in a separate entry.
+
+A changed answer queues one reply from the invited address to the
+organiser. Repeating an answer, even one set on a phone, sends nothing.
+Use `{"resend":true}` on update to send the stored answer again. Replies
+stay out of Sent. Removing the event tells nobody. Answer `no` to decline.
+People sharing an alias each see `ask` and can answer as the same guest.
+The organiser keeps the last answer.
+
+A newer invitation gives `invitationChanged`. Apply the change first.
+An old one gives `invalidProperties`. Answer the event by ID instead.
+Conflicting organisers, cancellations, invalid dates and mixed fields
+also give `invalidProperties`. For `eventOver`, add quietly. Send
+restrictions give the same errors as EmailSubmission, including
+`forbiddenToSend` with `missingContacts` on contacts-only accounts.
+You can still add quietly. A refusal saves nothing.
 
 Only local delivery records invitations. It takes the first readable
 method document among the first 20 MIME parts, excluding attached mail.

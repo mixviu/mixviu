@@ -7,6 +7,7 @@ use anyhow::Result;
 use davproto::ical;
 use uuid::Uuid;
 
+use super::invitation::answer;
 use super::types::*;
 use crate::db::{self, Db};
 
@@ -275,7 +276,7 @@ pub async fn event_get(
             .filter_map(|id| id.as_str()?.parse::<Uuid>().ok())
             .collect::<Vec<_>>()
     });
-    let (events, has_more) =
+    let (events, has_more, histories) =
         db::calendar::get_readable_events(&db.conn, account_id, uuids.as_deref()).await?;
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
@@ -295,14 +296,18 @@ pub async fn event_get(
     )
     .await?;
     // Only an event with an organiser needs to know who the account is.
-    let organised = events.iter().any(|event| {
-        event.document().is_ok_and(|raw| {
-            raw.lines().any(|line| {
-                line.get(..9)
-                    .is_some_and(|name| name.eq_ignore_ascii_case("ORGANIZER"))
+    let (events, organised) = tokio::task::spawn_blocking(move || {
+        let organised = events.iter().any(|event| {
+            event.document().is_ok_and(|raw| {
+                raw.lines().any(|line| {
+                    line.get(..9)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("ORGANIZER"))
+                })
             })
-        })
-    });
+        });
+        (events, organised)
+    })
+    .await?;
     let addresses = if organised {
         super::invitation::account_addresses(db, account_id).await?
     } else {
@@ -315,7 +320,19 @@ pub async fn event_get(
             .filter_map(|event| {
                 let zone = zones.get(&event.calendar_id).and_then(Option::as_deref);
                 let status = statuses.get(&event.id).map(String::as_str);
-                event_response(event, zone, status, &addresses).ok()
+                let mut value = event_response(event, zone, status, &addresses).ok()?;
+                let history = histories.get(&event.id);
+                if value["kind"] == "event" {
+                    value["told"] = history.map(|h| h.public_told("")).unwrap_or_default();
+                    if let Some(changes) = value["item"]["changes"].as_object_mut() {
+                        for (key, change) in changes {
+                            if let Some(history) = history.filter(|h| h.told.contains_key(key)) {
+                                change["told"] = history.public_told(key);
+                            }
+                        }
+                    }
+                }
+                Some(value)
             })
             .collect()
     })
@@ -377,7 +394,7 @@ pub(super) fn event_item(
     let model = if invitation {
         ical::invitation::item(raw, zone)
     } else {
-        ical::item_model_in(raw, zone)
+        ical::item_model_in(raw, zone).or_else(|_| ical::invitation::stored_item(raw, zone))
     };
     let mut item = model.unwrap_or_else(
         |_| serde_json::json!({"kind": ical::read_kind(raw).unwrap_or("event"), "more": true}),
@@ -474,6 +491,25 @@ pub async fn event_set(
     account_id: i32,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    event_set_inner(db, None, account_id, args).await
+}
+
+pub async fn event_set_with_mail(
+    db: &Db,
+    store: &std::sync::Arc<crate::mailstore::SqliteMailStore>,
+    aliases: &std::sync::Arc<::props::Runtime>,
+    account_id: i32,
+    args: serde_json::Value,
+) -> Result<serde_json::Value> {
+    event_set_inner(db, Some(answer::Mail { store, aliases }), account_id, args).await
+}
+
+async fn event_set_inner(
+    db: &Db,
+    mail: Option<answer::Mail<'_>>,
+    account_id: i32,
+    args: serde_json::Value,
+) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
     let old_state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     // Each entry has its own transaction. Keep checking through skipped and
@@ -489,6 +525,18 @@ pub async fn event_set(
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
+            if answer::requested(obj) {
+                match answer::set(db, mail, account_id, None, obj, expected.clone()).await? {
+                    Ok(created) => {
+                        expected = None;
+                        created_map.insert(client_id.clone(), created);
+                    }
+                    Err(error) => {
+                        not_created.insert(client_id.clone(), error);
+                    }
+                }
+                continue;
+            }
             davproto::validate_raw_keys(obj)?;
             if let Err(error) = check_item_size(obj) {
                 not_created.insert(client_id.clone(), event_set_error(&error));
@@ -568,6 +616,20 @@ pub async fn event_set(
 
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
+            if answer::requested(patch) {
+                match answer::set(db, mail, account_id, Some(id_str), patch, expected.clone())
+                    .await?
+                {
+                    Ok(_) => {
+                        expected = None;
+                        updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                    }
+                    Err(error) => {
+                        not_updated.insert(id_str.clone(), error);
+                    }
+                }
+                continue;
+            }
             davproto::validate_raw_keys(patch)?;
             if let Err(error) = check_item_size(patch) {
                 not_updated.insert(id_str.clone(), event_set_error(&error));
@@ -703,7 +765,7 @@ pub async fn event_set(
     Ok(serde_json::to_value(resp)?)
 }
 
-fn state_mismatch() -> anyhow::Error {
+pub(super) fn state_mismatch() -> anyhow::Error {
     JmapMethodError {
         error_type: "stateMismatch".into(),
         description: None,

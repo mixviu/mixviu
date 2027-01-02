@@ -16,7 +16,7 @@ mod merge;
 mod write;
 
 pub use merge::{apply, compare};
-pub use write::{prepare, reply, set_answer};
+pub use write::{prepare, reply, set_answer, set_answer_except};
 
 #[cfg(test)]
 mod tests;
@@ -396,6 +396,30 @@ impl<'a> Calendar<'a> {
 pub fn item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
     let cal = Calendar::parse(raw, zone, true)?;
     Ok(model::project(&cal.doc, cal.main(), &cal.zones))
+}
+
+/// Project a saved invitation even when it consists only of detached dates.
+pub fn stored_item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
+    let cal = Calendar::parse(raw, zone, false)?;
+    Ok(model::project(&cal.doc, cal.main(), &cal.zones))
+}
+
+/// End of a stored event, with the same expansion rules as incoming mail.
+pub fn stored_end(raw: &str, zone: Option<&str>) -> Result<End> {
+    Ok(end::last(Calendar::parse(raw, zone, false)?))
+}
+
+/// Explicit dates count too. An unknown or timed out rule proves nothing.
+pub fn has_date(raw: &str, zone: Option<&str>, key: &str) -> Result<bool> {
+    let cal = Calendar::parse(raw, zone, false)?;
+    if let Some(date) = cal.find(Some(key)) {
+        return Ok(!cancelled(date));
+    }
+    let main = cal.main();
+    if main.property("RRULE").is_none() && main.property("RDATE").is_none() {
+        return Ok(false);
+    }
+    Ok(merge::recurring(&cal, zone, HashSet::from([key.to_owned()])).contains(key))
 }
 
 pub struct Stored {

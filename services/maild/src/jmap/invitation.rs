@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Read-only iTIP mail. Delivery owns the summary, calendars own the answer.
+//! iTIP mail. Delivery owns the summary, calendars own the answer.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -11,6 +11,10 @@ use davproto::ical::{self, WrittenTime, invitation as itip};
 use mail_parser::{Message, MessagePart, MimeHeaders, PartType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::db::calendar::invitation::History;
+
+pub(super) mod answer;
 
 use crate::{calendar_occurrence, db::Db, mailstore::SqliteMailStore};
 
@@ -174,6 +178,7 @@ struct Held {
     id: String,
     calendar: String,
     event: itip::Stored,
+    history: History,
 }
 
 type Events = HashMap<String, Option<Held>>;
@@ -243,18 +248,20 @@ fn same_start(mail: &Summary, held: &itip::Stored, event: &itip::Event) -> bool 
 /// | Ambiguous, unreadable, ours or different organiser       | view             |
 /// | One date, and only other dates of its series are held    | as if absent     |
 /// | Neither REQUEST nor CANCEL                               | view             |
-/// | Lower SEQUENCE, and not a later stamp for a first change | old              |
+/// | Older organiser version, or lower document SEQUENCE     | old              |
+/// | (first change also needs a stamp no later than series)  |                  |
 /// | Newer, or a CANCEL of what is not cancelled              | changed          |
+/// | Same version REQUEST, another start (except first change)| view             |
 /// | Cancelled series or matching date                        | cancelled        |
 /// | First change of one date, which the series lacks         | changed          |
-/// | Same version, another start                              | view             |
 /// | ACCEPTED / TENTATIVE / DECLINED on our guest line        | yes / maybe / no |
+/// | Open guest line after a quiet add                       | added            |
 /// | Our guest line is open                                   | ask              |
 /// | We are not on the guest list                             | added            |
 ///
 /// `ask` and `changed` become `view` once the mail's own event is over.
-/// The stored DTSTAMP may be a phone's, written when it answered: a stamp can
-/// show that a mail is newer, never that it is older.
+/// A document stamp can only prove newer mail. An organiser stamp counts both
+/// ways until a phone uploads a higher sequence.
 fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
     let over = mail.end.is_some_and(|end| end <= now);
     let open = mail.method == "REQUEST"
@@ -291,7 +298,9 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     };
     let guest = if event.guests.is_empty() { main } else { event }.guest(addresses);
     let answer = answer(guest);
-    let reference = json!({"id":held.id,"calendarId":held.calendar,"answer":answer});
+    let key = date_key(&held.event, event).unwrap_or_default();
+    let reference = json!({"id":held.id,"calendarId":held.calendar,"answer":answer,
+        "told":held.history.public_told(&key)});
     let cancel = mail.method == "CANCEL";
     if !cancel && mail.method != "REQUEST" {
         return ("view", reference);
@@ -300,26 +309,34 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
         sequence: mail.sequence,
         stamp: mail.stamp,
     };
-    let newer = if matched.first_change {
-        version.compare_to_series(event.version)
+    let known = held
+        .history
+        .versions
+        .get(&key)
+        .filter(|v| v.sequence >= event.version.sequence);
+    let prior = known.map_or(event.version, |v| itip::Version {
+        sequence: v.sequence,
+        stamp: v.stamp,
+    });
+    let order = if matched.first_change {
+        version.compare_to_series(prior)
     } else {
-        version.compare(event.version)
-    }
-    .is_gt();
+        version.compare(prior)
+    };
     let cancelled = main.cancelled || event.cancelled;
-    let state = if !newer && mail.sequence < event.version.sequence {
+    let state = if order.is_lt() && (known.is_some() || mail.sequence < prior.sequence) {
         "old"
-    } else if newer || cancel && !cancelled {
+    } else if order.is_gt() || cancel && !cancelled {
         "changed"
+    } else if !cancel && !matched.first_change && !same_start(mail, &held.event, event) {
+        "view"
     } else if cancelled {
         "cancelled"
     } else if matched.first_change {
         "changed"
-    } else if !same_start(mail, &held.event, event) {
-        "view"
     } else if let Some(answer) = answer {
         answer
-    } else if guest.is_some() {
+    } else if guest.is_some() && !held.history.added {
         "ask"
     } else {
         "added"
@@ -329,6 +346,11 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
         state => state,
     };
     (state, reference)
+}
+
+fn date_key(doc: &itip::Stored, event: &itip::Event) -> Option<String> {
+    let base = doc.main.original.as_ref().or(doc.main.start.as_ref())?;
+    doc.zones.original_key(event.original.as_ref()?, base)
 }
 
 fn summaries(
@@ -362,7 +384,10 @@ fn summaries(
     })?)
 }
 
+#[derive(Clone, PartialEq)]
 struct Row {
+    history: Option<String>,
+    metadata: [Option<String>; 5],
     uid: String,
     id: String,
     calendar: String,
@@ -370,6 +395,7 @@ struct Row {
     zone: Option<String>,
 }
 
+#[derive(PartialEq)]
 struct CalendarPage {
     email: String,
     zone: Option<String>,
@@ -395,6 +421,11 @@ fn held(rows: Vec<Row>) -> Events {
         let event = event.map(|event| Held {
             id: row.id,
             calendar: row.calendar,
+            history: row
+                .history
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default(),
             event,
         });
         events.insert(row.uid, event);
@@ -404,10 +435,13 @@ fn held(rows: Vec<Row>) -> Events {
 
 fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<CalendarPage> {
     let mut stmt = conn.prepare_cached(
-        "SELECT a.email,a.zone,e.uid,e.id,e.calendar_id,e.data,coalesce(c.timezone,a.zone)
+        "SELECT a.email,a.zone,e.uid,e.id,e.calendar_id,e.data,coalesce(c.timezone,a.zone),
+                h.data,e.title,e.start_dt,e.end_dt,e.updated_at,d.etag
          FROM accounts a LEFT JOIN calendar_events e ON e.account_id=a.id
              AND e.uid IN (SELECT value FROM json_each(?2))
          LEFT JOIN calendars c ON c.id=e.calendar_id AND c.account_id=a.id
+         LEFT JOIN calendar_invitations h ON h.event_id=e.id
+         LEFT JOIN calendar_dav_etag d ON d.event_id=e.id
          WHERE a.id=?1",
     )?;
     let mut rows = stmt.query(rusqlite::params![account, uids])?;
@@ -428,6 +462,14 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
             calendar: row.get(4)?,
             data: row.get_ref(5)?.as_str().ok().map(str::to_owned),
             zone: row.get(6)?,
+            history: row.get(7)?,
+            metadata: [
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+                row.get(12)?,
+            ],
         });
     }
     Ok(page)
@@ -435,6 +477,7 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
 
 #[derive(Clone)]
 pub(super) struct Card {
+    offer: answer::Offer,
     mail: Summary,
     state: &'static str,
     event: Value,
@@ -447,6 +490,7 @@ pub(super) async fn cards(
     account: i32,
     ids: Vec<String>,
     now: i64,
+    actions: bool,
 ) -> Result<HashMap<String, Card>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
@@ -475,9 +519,14 @@ pub(super) async fn cards(
     let mut cards = HashMap::new();
     for (id, mail) in mail {
         let (state, event) = state(&mail, &events, &addresses, now);
+        let mut offer = answer::offer(&mail, &events, &addresses, now);
+        if actions && offer.would_send() {
+            offer.allowed = answer::allowed(db, account, &mail, now).await?;
+        }
         cards.insert(
             id,
             Card {
+                offer,
                 mail,
                 state,
                 event,
@@ -506,7 +555,7 @@ pub(super) async fn decorate(
         .filter(|row| row["kind"] == "mail")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect();
-    let cards = cards(db, store, account, ids, now.div_euclid(1000)).await?;
+    let cards = cards(db, store, account, ids, now.div_euclid(1000), false).await?;
     for row in rows {
         if row["kind"] == "mail"
             && let Some(card) = row["id"].as_str().and_then(|id| cards.get(id))
@@ -550,9 +599,22 @@ fn text_only(value: &mut Value) {
     }
 }
 
+impl Summary {
+    fn document(
+        &self,
+        message: &Message<'_>,
+        zone: Option<&str>,
+    ) -> Option<(String, itip::Invitation)> {
+        let raw = decoded(message.parts.get(self.part)?)?;
+        let invite = itip::read(&raw, zone).ok()?;
+        (invite.uid == self.uid).then(|| (raw.into_owned(), invite))
+    }
+}
+
 impl Card {
     pub(super) fn project(self, message: &Message<'_>) -> Option<Value> {
-        let raw = decoded(message.parts.get(self.mail.part)?)?;
+        let (raw, invitation) = self.mail.document(message, self.zone.as_deref())?;
+        let can = self.offer.can(&invitation, &self.event);
         let mut item = super::calendar::event_item(&raw, self.zone.as_deref(), None, true).ok()?;
         if item["uid"] != self.mail.uid {
             return None;
@@ -572,7 +634,10 @@ impl Card {
         card["item"] = item;
         card["state"] = json!(self.state);
         card["event"] = self.event;
-        card["can"] = json!([]);
+        card["can"] = can;
+        if matches!(card["method"].as_str(), Some("REQUEST" | "CANCEL")) {
+            card["conflict"] = json!(self.offer.conflict);
+        }
         Some(card)
     }
 }

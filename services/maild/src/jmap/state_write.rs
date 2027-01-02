@@ -4,6 +4,7 @@ use super::{AppState, calendar, mutation::call, types::JmapMethodError};
 use crate::mailstore::MailStore;
 use anyhow::Result;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -13,6 +14,7 @@ const METHOD: &str = "CalendarEvent/set";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Point {
     BeforeWrite,
+    BeforeAnswer,
     InvalidEventId,
     BeforeEmailDestroy,
 }
@@ -20,13 +22,17 @@ pub(super) enum Point {
 // Scope the pause to the request under test. The intervening client's
 // request and other tests can run the same code without pausing.
 tokio::task_local! {
-    static PAUSE: (Point, Arc<Notify>, Arc<Notify>);
+    static PAUSE: (Cell<Option<Point>>, Arc<Notify>, Arc<Notify>);
 }
 
 pub(super) async fn pause(point: Point) {
-    if let Ok((at, reached, resume)) = PAUSE.try_with(Clone::clone)
-        && point == at
-    {
+    // A write may retry from a fresh snapshot. Pause only its first attempt.
+    if let Ok(Some((reached, resume))) = PAUSE.try_with(|(at, reached, resume)| {
+        (at.get() == Some(point)).then(|| {
+            at.set(None);
+            (reached.clone(), resume.clone())
+        })
+    }) {
         reached.notify_one();
         resume.notified().await;
     }
@@ -43,7 +49,7 @@ pub(super) async fn call_with_write(
     let resume = Arc::new(Notify::new());
     let mut ids = HashMap::new();
     let request = PAUSE.scope(
-        (point, reached.clone(), resume.clone()),
+        (Cell::new(Some(point)), reached.clone(), resume.clone()),
         call(state, 1, method, args, &mut ids),
     );
     tokio::pin!(request);
@@ -220,4 +226,36 @@ async fn two_updates_share_initial_state() {
     assert_eq!(reply["updated"], json!({&a:null,&b:null}));
     assert_eq!(read(state, &a).await["list"][0]["title"], "First");
     assert_eq!(read(state, &b).await["list"][0]["title"], "Second");
+}
+
+#[tokio::test]
+async fn answer_retries_after_dav_upload() -> Result<()> {
+    use crate::db::calendar::{conditional_upsert_event_by_uid, create_calendar};
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let conn = &state.db.conn;
+    let cal = create_calendar(conn, 1, "Visits", None, None, None, &["event"]).await?;
+    let doc = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART:20990101T120000Z\r\nORGANIZER:mailto:bob@example.com\r\nATTENDEE:mailto:alice@example.com\r\nSUMMARY:Before\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let data = davproto::ical::parse_dav_ics(doc, None)?.data;
+    conditional_upsert_event_by_uid(conn, 1, cal, "one", &data, &Default::default()).await?;
+    let id: String = conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT id FROM calendar_events", [], |r| r.get(0))?;
+    let request = json!({"update":{(id.as_str()):{"answer":"yes"}}});
+    let upload = async {
+        let data = davproto::ical::parse_dav_ics(&doc.replace("Before", "After"), None)
+            .unwrap()
+            .data;
+        conditional_upsert_event_by_uid(conn, 1, cal, "one", &data, &Default::default())
+            .await
+            .unwrap();
+    };
+    let (result, _) = call_with_write(state, METHOD, request, Point::BeforeAnswer, upload).await?;
+    assert!(result["updated"].get(&id).is_some(), "{result}");
+    let saved = &read(state, &id).await["list"][0];
+    assert_eq!(saved["answer"], "yes", "{saved}");
+    assert_eq!(saved["title"], "After");
+    assert_eq!(crate::smtp::queue::list(conn, 10).await?.len(), 1);
+    Ok(())
 }

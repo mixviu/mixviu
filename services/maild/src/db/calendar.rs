@@ -11,6 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod index;
+pub(crate) mod invitation;
 pub(crate) use index::alarm;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use index::item::fill_benchmark_events;
@@ -596,6 +597,7 @@ pub async fn conditional_upsert_event_by_uid(
         let (id, created) = match existing {
             Some((id_str, _, _)) => {
                 let id = id_str.parse::<Uuid>()?;
+                invitation::reconcile(&tx, &id_str, &raw, zone.as_deref())?;
                 clear_preserved_etag(&tx, &id_str)?;
                 tx.execute(
                     "UPDATE calendar_events SET data = ?4, title = ?5, start_dt = ?6, \
@@ -739,11 +741,13 @@ pub async fn get_events_by_ids(
     Ok(read_events(conn, account_id, Some(ids), false).await?.0)
 }
 
-pub async fn get_readable_events(
+type Histories = std::collections::HashMap<String, invitation::History>;
+
+pub(crate) async fn get_readable_events(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     ids: Option<&[Uuid]>,
-) -> Result<(Vec<CalendarEvent>, bool)> {
+) -> Result<(Vec<CalendarEvent>, bool, Histories)> {
     read_events(conn, account_id, ids, true).await
 }
 
@@ -752,7 +756,7 @@ async fn read_events(
     account_id: i32,
     ids: Option<&[Uuid]>,
     skip_unreadable: bool,
-) -> Result<(Vec<CalendarEvent>, bool)> {
+) -> Result<(Vec<CalendarEvent>, bool, Histories)> {
     const GET_LIMIT: usize = 100;
     const SCAN_LIMIT: i64 = 1000;
     let conn = conn.clone();
@@ -764,7 +768,7 @@ async fn read_events(
         let mut parameters: Vec<&dyn rusqlite::types::ToSql> = vec![&account_id];
         let filter = if let Some(ids) = &ids {
             if ids.is_empty() {
-                return Ok((Vec::new(), false));
+                return Ok((Vec::new(), false, Histories::new()));
             }
             parameters.extend(ids.iter().map(|id| id as &dyn rusqlite::types::ToSql));
             format!("AND id IN ({})", vec!["?"; ids.len()].join(", "))
@@ -772,8 +776,14 @@ async fn read_events(
             parameters.push(&SCAN_LIMIT);
             "ORDER BY start_dt, id LIMIT ?2".to_owned()
         };
+        let extra = if skip_unreadable {
+            ", (SELECT data FROM calendar_invitations WHERE event_id = calendar_events.id)"
+        } else {
+            ""
+        };
+        let mut histories = Histories::new();
         let sql =
-            format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
+            format!("SELECT {EVENT_COLUMNS}{extra} FROM calendar_events WHERE account_id = ?1 {filter}");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();
@@ -787,6 +797,9 @@ async fn read_events(
             examined += 1;
             match read_row(row) {
                 Ok(event) => {
+                    if skip_unreadable && let Some(data) = row.get::<_, Option<String>>(10)? {
+                        histories.insert(event.id.clone(), serde_json::from_str(&data)?);
+                    }
                     events.push(event);
                     if ids.is_none() && events.len() == GET_LIMIT {
                         break;
@@ -804,7 +817,7 @@ async fn read_events(
                 params![account_id, examined],
                 |row| row.get::<_, bool>(0),
             )?;
-        Ok((events, has_more))
+        Ok((events, has_more, histories))
     })
     .await?
 }
@@ -842,7 +855,7 @@ impl std::fmt::Display for EventStateMismatch {
 
 impl std::error::Error for EventStateMismatch {}
 
-fn check_event_state(
+pub(crate) fn check_event_state(
     tx: &rusqlite::Transaction<'_>,
     account_id: i32,
     expected: Option<String>,
@@ -1044,6 +1057,8 @@ pub(crate) async fn edit_event<T: Send + 'static>(
         if !changed {
             return Ok(Some(result));
         }
+        let raw = event.document()?;
+        invitation::reconcile(&tx, &id_str, &raw, zone.as_deref())?;
         clear_preserved_etag(&tx, &id_str)?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
@@ -1063,7 +1078,7 @@ pub(crate) async fn edit_event<T: Send + 'static>(
             account_id,
             &event.calendar_id,
             &id_str,
-            &event.document()?,
+            &raw,
             zone.as_deref(),
         )?;
         let event_state =
