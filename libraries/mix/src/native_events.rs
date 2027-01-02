@@ -831,6 +831,12 @@ pub(crate) fn is_connection_event(command: &str) -> bool {
     matches!(command, "bus.connected" | "bus.disconnected")
 }
 
+/// Whether this name is kept for events that the process running the script
+/// makes. A host that hands Bus messages to a script itself refuses them by it.
+pub fn is_own_event(command: &str) -> bool {
+    is_native_event(command) || is_connection_event(command)
+}
+
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
         caller: None,
