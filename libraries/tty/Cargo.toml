@@ -1,0 +1,22 @@
+[package]
+name = "tty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Terminal programs: the key table, an input decoder and a full-screen session"
+
+[package.metadata.mixviu]
+component = "tty"
+kind = "lib"
+layer = "core"
+contract = "none"
+
+[lints.clippy]
+mod_module_files = "deny"
+
+[dependencies]
+libc.workspace = true
+signal-hook = "0.3"
