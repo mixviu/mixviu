@@ -63,6 +63,27 @@ fn a_fresh_install_passes_and_a_broken_rc_file_does_not() {
     );
 }
 
+/// To Mix, `--all \` is a comment, so these files are valid Mix; the loader
+/// runs them as shell lines.
+#[test]
+fn a_shell_line_that_goes_on_is_checked_as_the_loader_reads_it() {
+    let home = tempfile::tempdir().unwrap();
+    let rc = home.path().join(".mixrc");
+    std::fs::write(&rc, "echo --all \\\nb\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("~/.mixrc: OK (mixed shell+Mix)\n"));
+
+    std::fs::write(&rc, "echo --all \\\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("line 1: the last line ends in a `\\`"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn an_rc_file_that_cannot_be_reached_is_not_a_missing_one() {
     let home = tempfile::tempdir().unwrap();

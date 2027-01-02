@@ -183,6 +183,8 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
         ("echo 'C:\\' 'x\\\ny'\n", "", "line 1: the quote `'`"),
         ("echo --a \\\nb\necho 'x\n", "--a b\n", "line 3: the quote"),
         ("echo 'C:\\' \\", "", "line 1: the last line ends in a `\\`"),
+        ("echo --all \\", "", "line 1: the last line ends in a `\\`"),
+        ("echo --all \\\r\n", "", "line 1: the last line ends in"),
     ] {
         let file = dir.write("lines.mix", source);
         let output = mix(&["-c", &format!("source {file:?}")]);

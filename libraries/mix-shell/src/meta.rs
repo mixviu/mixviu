@@ -1699,10 +1699,15 @@ fn check_mixrc(path: &str, label: &str) -> bool {
         }
     };
     // The loader stops here too when the last line ends in a `\`.
-    if let Err(e) = mix::continuation::splice_explicit_continuations(&source) {
-        eprintln!("{}: {}", label, e);
-        return false;
-    }
+    let logical = match mix::continuation::splice_with_metadata(&source) {
+        Ok(logical) => logical,
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
+        }
+    };
+    let handler = crate::shell_handler::ReplShellHandler::new();
+    let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     // Whole-file pure-Mix parse first — the cheap common case for a
     // `.mixrc` with no bareword shell lines. Authoritative: `check` was
@@ -1713,11 +1718,12 @@ fn check_mixrc(path: &str, label: &str) -> bool {
         .tokenize()
         .and_then(|tokens| mix::parser::Parser::new(tokens, &source).parse_program())
     {
-        Ok(_) => {
+        Ok(_) if mix::evaluator::joined_shell_lines(&handler, &aliases, &logical).is_empty() => {
             println!("{}: OK", label);
             return true;
         }
-        Err(e) => e,
+        Ok(_) => "the shell refuses a command in it".to_string(),
+        Err(e) => e.to_string(),
     };
 
     // Per-line shell-fallback validation (mirrors `exec_source_per_line`
@@ -1733,8 +1739,6 @@ fn check_mixrc(path: &str, label: &str) -> bool {
     // unterminated `function` block) would slip through here while
     // `exec_source_per_line` rejects it with the whole-file error —
     // making `mix self check` lie about loadability.
-    let handler = crate::shell_handler::ReplShellHandler::new();
-    let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
     let lines: Vec<&str> = source.lines().collect();
@@ -1759,7 +1763,7 @@ fn check_mixrc(path: &str, label: &str) -> bool {
         match &classified {
             Ok(ShellLineKind::Empty) | Ok(ShellLineKind::Mix) => {}
             Ok(ShellLineKind::Shell) => {
-                if parsed.is_err() {
+                if parsed.is_err() || taken > 1 || handler.joins_next_line(line) {
                     has_unambiguous_shell = true;
                 }
                 // Classify only checks the first word; some Shell

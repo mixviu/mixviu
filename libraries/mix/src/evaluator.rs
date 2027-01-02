@@ -2266,6 +2266,55 @@ pub fn logical_line(
     (text, taken)
 }
 
+/// The logical lines of a file that are shell commands joined by a `\`.
+///
+/// They are the only successful-Mix parses for which a file must still let the
+/// shell-first classifier win. Otherwise, `ls -d \` followed by `/tmp` parses
+/// as arithmetic, and `ls --all \` followed by `x` as a comment between two
+/// texts. Literal aliases are tracked on the way so the decision matches the
+/// view of the per-line walk.
+pub fn joined_shell_lines(
+    handler: &dyn ShellHandler,
+    aliases: &HashMap<String, String>,
+    logical: &crate::continuation::SplicedContinuations<'_>,
+) -> Vec<usize> {
+    if logical.continued_lines.is_empty() && logical.commented_lines.is_empty() {
+        return Vec::new();
+    }
+    let mut aliases = aliases.clone();
+    let mut shell_lines = Vec::new();
+    for (idx, raw) in logical.source.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed = crate::lexer::Lexer::new(line)
+            .tokenize()
+            .and_then(|tokens| {
+                crate::parser::Parser::new_speculative(tokens, line).parse_program()
+            });
+        let joined = logical.continued_lines.binary_search(&line_no).is_ok()
+            || (logical.commented_lines.binary_search(&line_no).is_ok()
+                && handler.joins_next_line(line));
+        if joined && matches!(handler.classify(line, &aliases), Ok(ShellLineKind::Shell)) {
+            shell_lines.push(line_no);
+        }
+        if let Ok(stmts) = parsed {
+            for stmt in stmts {
+                if let crate::ast::StmtKind::Alias {
+                    name: Some(crate::ast::Expr::StringLiteral(name)),
+                    command: Some(crate::ast::Expr::StringLiteral(command)),
+                } = stmt.kind
+                {
+                    aliases.insert(name, command);
+                }
+            }
+        }
+    }
+    shell_lines
+}
+
 /// `$rc` value for a delivered+accepted `send` (RPC reply in `$result`).
 pub const RC_OK: i32 = 0;
 /// `$rc` for a transport failure after a route/handler existed (a lost broker
@@ -6496,53 +6545,15 @@ impl Evaluator {
         }
     }
 
-    /// Lines joined by a `\` are the only successful-Mix parses for which a
-    /// script file must still let the shell-first classifier win. Otherwise,
-    /// `ls -d \` followed by `/tmp` parses as arithmetic, and `ls --all \`
-    /// followed by `x` as a comment between two texts. Track literal aliases
-    /// on the way so the decision matches the fallback's Phase 1 view.
     fn joined_lines_classified_as_shell(
         &self,
         logical: &crate::continuation::SplicedContinuations<'_>,
     ) -> Vec<usize> {
-        if logical.continued_lines.is_empty() && logical.commented_lines.is_empty() {
-            return Vec::new();
+        let globals = self.globals.borrow();
+        match &globals.shell_handler {
+            Some(handler) => joined_shell_lines(&**handler, &globals.aliases, logical),
+            None => Vec::new(),
         }
-        let Some(handler) = self.globals.borrow().shell_handler.clone() else {
-            return Vec::new();
-        };
-        let mut aliases = self.globals.borrow().aliases.clone();
-        let mut shell_lines = Vec::new();
-        for (idx, raw) in logical.source.lines().enumerate() {
-            let line_no = idx + 1;
-            let line = raw.trim_end_matches('\r');
-            if line.trim().is_empty() {
-                continue;
-            }
-            let parsed = crate::lexer::Lexer::new(line)
-                .tokenize()
-                .and_then(|tokens| {
-                    crate::parser::Parser::new_speculative(tokens, line).parse_program()
-                });
-            let joined = logical.continued_lines.binary_search(&line_no).is_ok()
-                || (logical.commented_lines.binary_search(&line_no).is_ok()
-                    && handler.joins_next_line(line));
-            if joined && matches!(handler.classify(line, &aliases), Ok(ShellLineKind::Shell)) {
-                shell_lines.push(line_no);
-            }
-            if let Ok(stmts) = parsed {
-                for stmt in stmts {
-                    if let crate::ast::StmtKind::Alias {
-                        name: Some(crate::ast::Expr::StringLiteral(name)),
-                        command: Some(crate::ast::Expr::StringLiteral(command)),
-                    } = stmt.kind
-                    {
-                        aliases.insert(name, command);
-                    }
-                }
-            }
-        }
-        shell_lines
     }
 
     /// Install the SPEC 18 WS4 runtime-reserved Ch07 L0+ surface.
@@ -19737,7 +19748,9 @@ impl Evaluator {
                 .and_then(|tokens| {
                     crate::parser::Parser::new_speculative(tokens, &line).parse_program()
                 });
-            if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || taken > 1) {
+            // The last line of a file may lack the line it is joined to.
+            let joined = taken > 1 || handler.joins_next_line(&line);
+            if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || joined) {
                 has_unambiguous_shell = true;
                 break;
             }

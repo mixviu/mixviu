@@ -228,11 +228,13 @@ fn scan(source: &str) -> MixResult<(Vec<ContinuationSite>, Vec<usize>)> {
                 }
             }
             State::LineComment => {
+                let last = chars[i] == '\\'
+                    && matches!(chars[i + 1..], [] | ['\n', ..] | ['\r'] | ['\r', '\n', ..]);
+                if last {
+                    // Each site so far took one line end out.
+                    commented_lines.push(line - sites.len());
+                }
                 if chars[i] == '\n' {
-                    if chars[..i].ends_with(&['\\']) || chars[..i].ends_with(&['\\', '\r']) {
-                        // Each site so far took one line end out.
-                        commented_lines.push(line - sites.len());
-                    }
                     state = State::Normal;
                     i += 1;
                     line += 1;
