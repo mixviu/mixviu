@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! How a text editor reads and saves a file. `edit` holds text and does no
+//! I/O; this crate holds the file half, once, for every editor.
+//!
+//! # Reading
+//! [`read`] opens regular files only (never a pipe or device, which could
+//! block), bounded, and returns the [`Base`] the text came from.
+//!
+//! # Saving
+//! [`save`] replaces the file atomically: a private temporary file beside it
+//! gets the bytes, then the original's owner, group, mode and extended
+//! attributes (ACLs included), is synced, and is renamed over it. A failure
+//! leaves the original as it was. Before the rename the file is compared, by
+//! content, with the [`Base`] the caller read; any difference refuses.
+//!
+//! When replacing would change something the caller did not ask for (the owner
+//! cannot be kept, the file has other hard links, the directory is not
+//! writable) the save refuses with [`SaveError::NeedsInPlace`] and writes
+//! nothing. [`save_in_place`] then does it the other way, only when the person
+//! has agreed: a crash or full disk during that write can damage the file, so
+//! the caller keeps its own copy of the text first.
+//!
+//! Replacing needs the directory's permission, not the file's: a caller that
+//! should respect a read-only file asks [`can_write`] first.
+//!
+//! Honest limit: this is a replacement with a checked precondition, not a
+//! file-system compare-and-swap. A writer landing between the last check and
+//! the rename is overwritten.
+
+mod attributes;
+
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What a file's `stat` says about which version of it this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: i128,
+}
+
+impl Stat {
+    pub fn of(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            mtime_ns: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        }
+    }
+}
+
+/// The version of a file some text was read from or saved as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base {
+    pub stat: Stat,
+    pub blake3: [u8; 32],
+}
+
+impl Base {
+    pub fn new(stat: Stat, bytes: &[u8]) -> Self {
+        Self {
+            stat,
+            blake3: *blake3::hash(bytes).as_bytes(),
+        }
+    }
+
+    /// The same file holding the same bytes. A changed time alone (`touch`,
+    /// a restored backup of the same content) is not a change.
+    fn same(&self, now: &Base) -> bool {
+        self.stat.dev == now.stat.dev
+            && self.stat.ino == now.stat.ino
+            && self.blake3 == now.blake3
+    }
+}
+
+/// What the caller believes is on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// Nothing: a new file, created without replacing one that appeared.
+    Absent,
+    /// The version the text came from.
+    Base(Base),
+    /// Whatever is there; the person chose to overwrite it.
+    Anything,
+}
+
+/// Why an atomic replacement would not leave the file as the person knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InPlace {
+    /// Its directory does not let this user replace it.
+    Directory,
+    /// It has other names, which would keep the old text.
+    HardLinks,
+    /// This user cannot give the new file the same owner or group.
+    Owner,
+    /// Its ACL or another extended attribute cannot be copied.
+    Attributes,
+    /// Something is mounted on it, so nothing can be renamed over it.
+    Mount,
+}
+
+impl InPlace {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Directory => "its folder is not writable",
+            Self::HardLinks => "it has other hard links",
+            Self::Owner => "its owner cannot be kept",
+            Self::Attributes => "its permissions list cannot be copied",
+            Self::Mount => "it is a mount point",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    /// The file is not the one the text came from.
+    Changed,
+    /// The file the text came from is gone.
+    Gone,
+    /// A file appeared where a new one was to be created.
+    Appeared,
+    /// Nothing was written; see [`save_in_place`].
+    NeedsInPlace(InPlace),
+    /// A symbolic link to a file that does not exist.
+    DanglingLink,
+    NotRegular(&'static str),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed => f.write_str("the file changed on disk since it was read"),
+            Self::Gone => f.write_str("the file was deleted since it was read"),
+            Self::Appeared => f.write_str("a file with that name was created meanwhile"),
+            Self::NeedsInPlace(why) => {
+                write!(f, "the file cannot be replaced safely: {}", why.why())
+            }
+            Self::DanglingLink => f.write_str("the link points to a file that does not exist"),
+            Self::NotRegular(what) => f.write_str(what),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+impl From<io::Error> for SaveError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// A committed save. `durable` is false when the directory could not be
+/// synced: the file is saved, but a power cut now might bring the old one back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    pub base: Base,
+    pub durable: bool,
+}
+
+/// Follow symbolic links to the file a save must replace. A missing file
+/// resolves through its directory; a link to nothing is refused.
+pub fn resolve(path: &Path) -> Result<PathBuf, SaveError> {
+    match std::fs::canonicalize(path) {
+        Ok(p) => return Ok(p),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        Err(_) => {}
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(SaveError::DanglingLink);
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Ok(std::fs::canonicalize(parent)?.join(name))
+}
+
+fn not_regular(meta: &Metadata) -> Option<&'static str> {
+    if meta.is_dir() {
+        Some("is a directory")
+    } else if !meta.is_file() {
+        Some("is a pipe, socket or device, not a regular file")
+    } else {
+        None
+    }
+}
+
+/// Read a whole regular file of at most `max` bytes, with the version read.
+///
+/// Opening a device can itself do something and opening a pipe waits for its
+/// writer, so the path is held first (`O_PATH`) and only then opened, through
+/// the held descriptor: whatever is put at the path meanwhile is not opened.
+pub fn read(path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    if let Some(what) = not_regular(&held.metadata()?) {
+        return Err(SaveError::NotRegular(what));
+    }
+    let file = match File::open(format!("/proc/self/fd/{}", held.as_raw_fd())) {
+        // The held file exists, so this is a missing /proc (a chroot). Open the
+        // path again and see that it is still the same regular file.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(path)?;
+            let (was, now) = (held.metadata()?, file.metadata()?);
+            if (was.dev(), was.ino()) != (now.dev(), now.ino()) {
+                return Err(SaveError::Changed);
+            }
+            file
+        }
+        opened => opened?,
+    };
+    read_open(&file, max)
+}
+
+fn read_open(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
+    let mut bytes = Vec::new();
+    // Positioned reads leave the descriptor's offset alone.
+    let mut from = At { file, offset: 0 };
+    (&mut from).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file is larger than {} MB", max / (1024 * 1024)),
+        )
+        .into());
+    }
+    // Taken after the bytes, so a write during the read shows as a change.
+    let stat = Stat::of(&file.metadata()?);
+    Ok((Base::new(stat, &bytes), bytes))
+}
+
+struct At<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl Read for At<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read_at(buf, self.offset)?;
+        self.offset += n as u64;
+        Ok(n)
+    }
+}
+
+/// A directory held open, so that every step of a save acts on the same one.
+struct Dir(File);
+
+impl Dir {
+    fn of(path: &Path) -> Result<(Self, OsString), SaveError> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(parent)?;
+        Ok((Self(dir), name.to_os_string()))
+    }
+
+    fn open(&self, name: &OsStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
+        let name = CString::new(name.as_bytes())?;
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+                mode,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor nobody else owns.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn remove(&self, name: &OsStr) {
+        if let Ok(name) = CString::new(name.as_bytes()) {
+            // SAFETY: as in `open`.
+            unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) };
+        }
+    }
+
+    /// `new` must not replace a file that appeared meanwhile.
+    fn rename(&self, from: &OsStr, to: &OsStr, new: bool) -> io::Result<()> {
+        let (from, to) = (CString::new(from.as_bytes())?, CString::new(to.as_bytes())?);
+        let fd = self.0.as_raw_fd();
+        let done = |rc: i64| {
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+        // SAFETY: both names are NUL-terminated and outlive the calls.
+        unsafe {
+            if !new {
+                return done(libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()).into());
+            }
+            let renamed = done(libc::syscall(
+                libc::SYS_renameat2,
+                fd,
+                from.as_ptr(),
+                fd,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            ));
+            match renamed {
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+                    ) =>
+                {
+                    // A link also refuses an existing name; then drop ours.
+                    done(libc::linkat(fd, from.as_ptr(), fd, to.as_ptr(), 0).into())?;
+                    libc::unlinkat(fd, from.as_ptr(), 0);
+                    Ok(())
+                }
+                other => other,
+            }
+        }
+    }
+}
+
+/// The temporary file, removed unless it became the real one.
+struct Temp<'a> {
+    dir: &'a Dir,
+    name: OsString,
+    armed: bool,
+}
+
+impl Drop for Temp<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.dir.remove(&self.name);
+        }
+    }
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Open what is at `name` now and check it against `expect`. `None`: nothing
+/// is there, as expected.
+fn current(
+    dir: &Dir,
+    name: &OsStr,
+    flags: libc::c_int,
+    expect: &Expect,
+) -> Result<Option<(File, Vec<u8>)>, SaveError> {
+    let file = match dir.open(name, flags, 0) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return match expect {
+                Expect::Base(_) => Err(SaveError::Gone),
+                Expect::Absent | Expect::Anything => Ok(None),
+            };
+        }
+        // `O_NOFOLLOW` on a link: the resolved file became one.
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(SaveError::Changed),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(what) = not_regular(&file.metadata()?) {
+        return Err(SaveError::NotRegular(what));
+    }
+    match expect {
+        Expect::Absent => Err(SaveError::Appeared),
+        Expect::Anything => Ok(Some((file, Vec::new()))),
+        Expect::Base(base) => {
+            let size = base.stat.size;
+            // One byte more is already a difference.
+            match read_open(&file, size) {
+                Ok((now, bytes)) if base.same(&now) => Ok(Some((file, bytes))),
+                Ok(_) => Err(SaveError::Changed),
+                Err(SaveError::Io(e)) if e.kind() == io::ErrorKind::FileTooLarge => {
+                    Err(SaveError::Changed)
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+/// Whether this process may write to `path`, as the system sees it: root may
+/// write a read-only file. [`save`] replaces the file and so never meets its
+/// write permission; an editor asks this first.
+pub fn can_write(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the path is NUL-terminated and outlives the call.
+    unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK, libc::AT_EACCESS) == 0 }
+}
+
+/// Keep `bytes` beside `path` as `NAME.save`, or the first free
+/// `NAME.save.N`: unsaved text when the terminal goes away, and the text during
+/// [`save_in_place`]. Readable by this user only, as the original may be.
+pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = path.file_name().unwrap_or(OsStr::new("mix-edit"));
+    for n in 0..1000 {
+        let mut copy = name.to_os_string();
+        copy.push(".save");
+        if n > 0 {
+            copy.push(format!(".{n}"));
+        }
+        let copy = path.with_file_name(copy);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&copy)
+        {
+            Ok(mut file) => {
+                let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                if let Err(e) = written {
+                    let _ = std::fs::remove_file(&copy);
+                    return Err(e);
+                }
+                return Ok(copy);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free name for a copy",
+    ))
+}
+
+/// Replace `path` (from [`resolve`]) with `bytes`, or create it. See the crate
+/// documentation for what is kept and when this refuses.
+pub fn save(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
+    save_with(path, bytes, expect, || {})
+}
+
+/// [`save`] with a hook run just before the last check (tests race it).
+fn save_with(
+    path: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+    before_check: impl FnOnce(),
+) -> Result<Saved, SaveError> {
+    let (dir, name) = Dir::of(path)?;
+    let original = current(&dir, &name, libc::O_RDONLY, expect)?;
+    let meta = match &original {
+        Some((file, _)) => {
+            let meta = file.metadata()?;
+            if meta.nlink() > 1 {
+                return Err(SaveError::NeedsInPlace(InPlace::HardLinks));
+            }
+            Some(meta)
+        }
+        None => None,
+    };
+
+    // Private until the original's own mode is put back; a new file gets the
+    // usual mode for this user from the kernel.
+    let mode = if original.is_some() { 0o600 } else { 0o666 };
+    let (mut file, mut temp) = loop {
+        let candidate = OsString::from(format!(
+            ".mix-edit-{}-{}.tmp",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        match dir.open(&candidate, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode) {
+            Ok(file) => {
+                break (
+                    file,
+                    Temp {
+                        dir: &dir,
+                        name: candidate,
+                        armed: true,
+                    },
+                );
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e)
+                if original.is_some()
+                    && matches!(
+                        e.raw_os_error(),
+                        Some(libc::EACCES | libc::EPERM | libc::EROFS)
+                    ) =>
+            {
+                return Err(SaveError::NeedsInPlace(InPlace::Directory));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    file.write_all(bytes)?;
+    if let (Some((from, _)), Some(meta)) = (&original, &meta) {
+        keep_identity(from, meta, &file)?;
+    }
+    file.sync_all()?;
+    // This inode's own metadata: a later look at the path could see another
+    // writer's file and take its version for ours.
+    let base = Base::new(Stat::of(&file.metadata()?), bytes);
+
+    before_check();
+    let now = current(&dir, &name, libc::O_RDONLY, expect)?;
+    if matches!(expect, Expect::Anything) && now.is_some() != original.is_some() {
+        return Err(SaveError::Changed);
+    }
+    dir.rename(&temp.name, &name, original.is_none())
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::EEXIST) => SaveError::Appeared,
+            Some(libc::EBUSY) => SaveError::NeedsInPlace(InPlace::Mount),
+            // A sticky directory: the file may be written but not replaced.
+            Some(libc::EPERM | libc::EACCES) if original.is_some() => {
+                SaveError::NeedsInPlace(InPlace::Directory)
+            }
+            _ => e.into(),
+        })?;
+    temp.armed = false;
+    Ok(Saved {
+        base,
+        durable: dir.0.sync_all().is_ok(),
+    })
+}
+
+/// Give `to` the owner, group, extended attributes and mode of `from`, or
+/// refuse. Order matters: changing the owner clears set-ID bits, and an ACL
+/// and the mode share bits.
+fn keep_identity(from: &File, meta: &Metadata, to: &File) -> Result<(), SaveError> {
+    let made = to.metadata()?;
+    if (made.uid(), made.gid()) != (meta.uid(), meta.gid()) {
+        // SAFETY: a plain call on a descriptor we own.
+        let rc = unsafe { libc::fchown(to.as_raw_fd(), meta.uid(), meta.gid()) };
+        if rc != 0 {
+            return Err(SaveError::NeedsInPlace(InPlace::Owner));
+        }
+    }
+    attributes::copy(from, to).map_err(|_| SaveError::NeedsInPlace(InPlace::Attributes))?;
+    let mode = meta.permissions().mode() & 0o7777;
+    if to.metadata()?.permissions().mode() & 0o7777 != mode {
+        // Some file systems (a FUSE configuration mount) refuse any chmod.
+        to.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(|_| SaveError::NeedsInPlace(InPlace::Attributes))?;
+    }
+    let made = to.metadata()?;
+    if (made.uid(), made.gid()) != (meta.uid(), meta.gid()) {
+        return Err(SaveError::NeedsInPlace(InPlace::Owner));
+    }
+    if made.permissions().mode() & 0o7777 != mode {
+        return Err(SaveError::NeedsInPlace(InPlace::Attributes));
+    }
+    Ok(())
+}
+
+/// Write over the existing file itself, keeping its inode and so its owner,
+/// links and attributes. Not atomic: only after [`SaveError::NeedsInPlace`],
+/// with the person's agreement and a copy of the text kept elsewhere. Space is
+/// reserved first, and a failed write puts the old bytes back if it can.
+pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
+    let (dir, name) = Dir::of(path)?;
+    let (file, _) = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
+    let (_, old) = read_open(&file, u64::MAX - 1)?;
+    if bytes.len() > old.len() {
+        // SAFETY: a plain call on a descriptor we own. Advisory: a file system
+        // without it reports so, and the write itself then decides.
+        let rc = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, bytes.len() as libc::off_t) };
+        if matches!(rc, libc::ENOSPC | libc::EDQUOT | libc::EFBIG) {
+            let _ = file.set_len(old.len() as u64);
+            return Err(io::Error::from_raw_os_error(rc).into());
+        }
+    }
+    let put = |bytes: &[u8]| -> io::Result<()> {
+        file.write_all_at(bytes, 0)?;
+        file.set_len(bytes.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(e) = put(bytes) {
+        return Err(match put(&old) {
+            Ok(()) => e.into(),
+            Err(again) => io::Error::other(format!(
+                "{e}; putting the old text back also failed ({again}), so the file is damaged"
+            ))
+            .into(),
+        });
+    }
+    Ok(Saved {
+        base: Base::new(Stat::of(&file.metadata()?), bytes),
+        durable: true,
+    })
+}
+
+#[cfg(test)]
+mod tests;
