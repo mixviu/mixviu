@@ -175,6 +175,9 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
             "alias sayit = 'echo \"'\nsayit # hi \\\nyou\" --x\n",
             " # hi you --x\n",
         ),
+        ("alias e = \"echo a\\\\\"\ne\nb --x\n", "ab --x\n"),
+        // In a substitution the single quotes keep their `\`, as in sh.
+        ("echo \"$(echo --a 'x\\\ny')\"\n", "--a x\\\ny\n"),
         // A last line end is enough of a next line.
         ("echo 'C:\\'\n$x = 1 \\\n", "C:\\\n"),
         ("echo 'C:\\' \\\n", "C:\\\n"),
@@ -197,7 +200,11 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
         ("echo --a \\\nb\necho 'x\n", "--a b\n", "line 3: the quote"),
         ("echo 'C:\\' \\", "", "line 1: the last line ends in a `\\`"),
         ("echo --all \\", "", "line 1: the last line ends in a `\\`"),
-        ("echo a --x\necho --all \\", "a --x\n", "line 2: the last line"),
+        (
+            "echo a --x\necho --all \\",
+            "a --x\n",
+            "line 2: the last line",
+        ),
     ] {
         let file = dir.write("lines.mix", source);
         let output = mix(&["-c", &format!("source {file:?}")]);
@@ -220,6 +227,10 @@ fn a_shell_command_that_ends_in_a_backslash_waits_for_its_next_line() {
     for wanted in ["--all b\n", "C:\\\nok\n", "1\n"] {
         assert!(stdout.contains(wanted), "missing {wanted:?}: {output:?}");
     }
+
+    let output = mix(&["-c", "false;#c\\\necho b"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "b\n");
 
     for source in ["echo --all \\", "echo 'C:\\' \\"] {
         let output = mix(&["-c", source]);

@@ -128,7 +128,10 @@ pub(crate) fn shell_text(line: &str, aliases: &HashMap<String, String>) -> Strin
                     break;
                 }
             }
-            b'\'' | b'"' | b'\\' => break,
+            // Not in a name; behind an operator a `#` may begin a comment.
+            b'\'' | b'"' | b'\\' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' => {
+                break;
+            }
             b'#' if !in_word => break,
             _ => in_word = true,
         }
@@ -1543,6 +1546,7 @@ mod prop_tests {
             ("'l\\\nl' a", "'l\\\nl' a"),
             ("#c\\\nll a", "#c\\\nll a"),
             ("é\\\né a", "éé a"),
+            ("a;#c\\\nll", "a;#c\\\nll"),
             ("\\\n", ""),
         ] {
             assert_eq!(super::shell_text(line, &aliases), text, "{line:?}");

@@ -2252,7 +2252,8 @@ pub fn logical_line(
 ) -> (String, usize) {
     let mut text = lines[0].trim_end_matches('\r').to_string();
     let mut taken = 1;
-    while text.ends_with('\\')
+    // An alias may end in a `\` too.
+    while (text.ends_with('\\') || aliases.contains_key(text.trim_start()))
         && let Some(next) = lines.get(taken)
     {
         let joins = match handler.classify(&text, aliases) {
