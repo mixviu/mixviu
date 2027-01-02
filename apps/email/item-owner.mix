@@ -51,6 +51,7 @@ fn item_summary($account,$key)
 end
 fn item_is_held($account,$key)
   $data=$wire_data[$account] ?? {}
+  if $data.open_key==$key and $data.open_item?.held?.stopped==true then return false end
   $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
   if $known!=nil then return $known end
   if $data.waiting?.key==$key and $key!=nil and $data.waiting.summary.at>time()*1000 then return true end
