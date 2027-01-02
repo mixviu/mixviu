@@ -3,6 +3,7 @@
 use super::*;
 use editor_model::{
     diag::{DiagItem, Severity},
+    find::{Kind, Query},
     highlight::ResultTag,
 };
 use sha2::{Digest, Sha256};
@@ -13,88 +14,29 @@ fn contents(d: &Document) -> String {
 }
 pub(super) fn find(d: &mut Document, a: &Value, ids: &mut OpIdGen) -> Result<Value, String> {
     let pattern = text_arg(a, "pattern")?;
-    if pattern.is_empty() {
-        return Err("pattern must not be empty".into());
-    }
-    let pattern = if a["regex"] == true {
-        pattern.to_owned()
-    } else {
-        regex::escape(pattern)
+    let kind = match a["kind"].as_str().unwrap_or("next") {
+        "prev" => Kind::Prev,
+        "replace" => Kind::Replace,
+        "replace-all" => Kind::ReplaceAll,
+        _ => Kind::Next,
     };
-    let regex = regex::RegexBuilder::new(&pattern)
-        .multi_line(true)
-        .case_insensitive(a["case"] == false)
-        .size_limit(edit::limits::REGEX_SIZE_LIMIT)
-        .build()
-        .map_err(|e| format!("bad_regex: {e}"))?;
-    let text = contents(d);
-    let kind = a["kind"].as_str().unwrap_or("next");
-    let lo = d.model.sel.anchor.min(d.model.sel.head);
-    let hi = d.model.sel.anchor.max(d.model.sel.head);
-    let replacing = matches!(kind, "replace" | "replace-all");
-    let mut matches = Vec::new();
-    let mut count = 0;
-    let mut first = None;
-    let mut last = None;
-    let mut selected = None;
-    d.matches.clear();
-    for m in regex.find_iter(&text) {
-        let r = m.range();
-        count += 1;
-        if first.is_none() {
-            first = Some(r.clone());
-        }
-        last = Some(r.clone());
-        if d.matches.len() < 1000 {
-            d.matches.push(r.clone());
-        }
-        if replacing && (kind == "replace-all" || r == (lo..hi)) {
-            matches.push(r.clone());
-            if kind == "replace-all" && matches.len() > edit::limits::MAX_OPS_PER_TXN {
-                return Err("Too large for one undoable transaction (over 10000 matches)".into());
-            }
-        }
-        if kind == "prev" {
-            if r.end <= lo && r != (lo..hi) {
-                selected = Some(r);
-            }
-        } else if selected.is_none() && r.start >= hi && r != (lo..hi) {
-            selected = Some(r);
-        }
-    }
-    let selected = selected.or(if kind == "prev" { last } else { first });
-    let mut items = Vec::new();
-    if kind == "replace-all" || (kind == "replace" && hi > lo && matches.contains(&(lo..hi))) {
-        if !d.mirror.is_idle() {
-            return Err("Wait for pending edits before replacing".into());
-        }
-        if matches.len() > edit::limits::MAX_OPS_PER_TXN {
-            return Err("Too large for one undoable transaction (over 10000 matches)".into());
-        }
-        let replacement = text_arg(a, "replacement")?;
-        let mut bytes = 0;
-        for r in &matches {
-            if kind == "replace" && *r != (lo..hi) {
-                continue;
-            }
-            let replacement = if a["expand"] == true {
-                let capture = regex
-                    .captures_at(&text, r.start)
-                    .ok_or("capture disappeared")?;
-                let mut s = String::new();
-                capture.expand(replacement, &mut s);
-                s
-            } else {
-                replacement.to_owned()
-            };
-            bytes += replacement.len();
-            if bytes > edit::limits::MAX_REQUEST_TEXT_BYTES {
-                return Err(
-                    "Too large for one undoable transaction (over 1 MiB replacement text)".into(),
-                );
-            }
-            items.push((r.clone(), replacement));
-        }
+    let sel = d.model.sel.anchor.min(d.model.sel.head)..d.model.sel.anchor.max(d.model.sel.head);
+    let plan = editor_model::find::plan(
+        &contents(d),
+        &sel,
+        &Query {
+            pattern,
+            regex: a["regex"] == true,
+            case: a["case"] != false,
+            kind,
+            replacement: a["replacement"].as_str(),
+            expand: a["expand"] == true,
+        },
+    )?;
+    let (count, items) = (plan.count, plan.items);
+    d.matches = plan.shown;
+    if (kind == Kind::ReplaceAll || !items.is_empty()) && !d.mirror.is_idle() {
+        return Err("Wait for pending edits before replacing".into());
     }
     let n = items.len();
     let mut op_id = None;
@@ -112,7 +54,7 @@ pub(super) fn find(d: &mut Document, a: &Value, ids: &mut OpIdGen) -> Result<Val
         );
         d.step(step);
         op_id = Some(id);
-    } else if let Some(range) = selected {
+    } else if let Some(range) = plan.next {
         d.model.sel = Selection {
             anchor: range.start,
             head: range.end,

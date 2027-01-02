@@ -1328,9 +1328,12 @@ impl Actor {
         let saved = match &save_as {
             None => {
                 let dest = self.path.clone().unwrap_or_default();
-                let expect = self.base.map(Expect::Identity).unwrap_or(Expect::Absent);
-                let force = r.force;
-                blocking(move || files::save(&dest, &bytes, expect, force))
+                let expect = match self.base {
+                    _ if r.force => Expect::Anything,
+                    Some(base) => Expect::Base(base),
+                    None => Expect::Absent,
+                };
+                blocking(move || files::save(&dest, &bytes, expect))
                     .await?
                     .map_err(|e| self.with_ctx(e))?
             }
@@ -1350,32 +1353,16 @@ impl Actor {
                         .send(ToRouter::ReleaseSaveAs { path: dest.clone() });
                 };
                 let probe = dest.clone();
-                let observed = match blocking(move || files::identity(&probe)).await? {
-                    Ok(o) => o,
+                let force = r.force;
+                let expect = match blocking(move || files::save_as_expect(&probe, force)).await? {
+                    Ok(expect) => expect,
                     Err(e) => {
                         release(self);
-                        let shown = dest.display().to_string();
-                        return Err(self.with_ctx(files::read_error(&shown, &e)));
+                        return Err(self.with_ctx(e));
                     }
-                };
-                let expect = match observed {
-                    None => Expect::Absent,
-                    Some(_) if !r.force => {
-                        release(self);
-                        let shown = dest.display().to_string();
-                        return Err(refusal(
-                            ErrorCode::Conflict,
-                            Some(reason::EXISTS),
-                            format!("{shown} exists; pass force:true to overwrite it"),
-                        )
-                        .with("path", shown)
-                        .buffer(&self.bid)
-                        .rev(self.buffer.rev()));
-                    }
-                    Some(id) => Expect::Identity(id),
                 };
                 let d = dest.clone();
-                match blocking(move || files::save(&d, &bytes, expect, false)).await? {
+                match blocking(move || files::save(&d, &bytes, expect)).await? {
                     Ok(saved) => {
                         let (tx, rx) = oneshot::channel();
                         let _ = self.to_router.send(ToRouter::CommitSaveAs {
@@ -1397,7 +1384,7 @@ impl Actor {
             }
         };
         self.base = Some(saved.base);
-        self.observed = Some(saved.base.stat());
+        self.observed = Some(saved.base.stat);
         self.buffer.mark_saved();
         if saved.durable {
             // Clean through a durable save: the recovery files go. After a
@@ -1661,16 +1648,7 @@ async fn read_disk(
         let shown = path.display().to_string();
         let read = blocking(
             move || -> Result<(DiskIdentity, String, FileMeta), Refusal> {
-                let (stat, bytes) = match files::read_bounded(&path) {
-                    Ok(read) => read,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(files::file_not_found(&shown));
-                    }
-                    Err(e) => {
-                        return Err(files::read_error(&shown, &e));
-                    }
-                };
-                let id = DiskIdentity::from_parts(stat, &bytes);
+                let (id, bytes) = files::read(&path).map_err(|e| files::read_error(&path, e))?;
                 let (tmp, meta) = Buffer::from_bytes(&bytes)
                     .map_err(|e| from_core(e, None).with("path", shown.clone()))?;
                 let mut text = String::with_capacity(tmp.len());
@@ -1725,7 +1703,7 @@ impl Actor {
         self.reconcile();
         let applied = applied.map_err(|e| self.core(e))?;
         self.base = Some(id);
-        self.observed = Some(id.stat());
+        self.observed = Some(id.stat);
         self.meta = meta;
         self.buffer.mark_saved();
         self.rec_discard(); // a clean reload
@@ -1771,7 +1749,7 @@ impl Actor {
                 }
                 self.observed = None;
             }
-            Some(s) if self.base.map(|b| b.stat()) == Some(s) => {
+            Some(s) if self.base.map(|b| b.stat) == Some(s) => {
                 disk = DiskState::Clean;
                 self.observed = Some(s);
             }
@@ -1976,7 +1954,7 @@ async fn init(a: &ActorInit) -> Result<(Actor, bool), Refusal> {
         path,
         opened_as,
         language,
-        observed: base.map(|b| b.stat()),
+        observed: base.map(|b| b.stat),
         base,
         disk,
         dedup: DedupCache::default(),

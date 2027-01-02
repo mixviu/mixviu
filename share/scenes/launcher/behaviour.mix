@@ -1,4 +1,4 @@
--- version: 0.4.2
+-- version: 0.4.4
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -10,7 +10,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", asked: 0, asks: 0, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
+  listed: false, shown: false, unread: "reading", open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
@@ -36,9 +36,13 @@ fn new_series()
   $state.retry = {series: $state.retry.series + 1, tries: 0, waiting: false}
 end
 
+-- However an opening is found, the panel may still show an older text.
 fn set_open($open)
-  if $open != $state.open then new_series() end
+  if $open == $state.open then return end
+  new_series()
   $state.open = $open
+  $state.unread = "reading"
+  if $open and not $state.shown then publish_view() end
 end
 
 -- What was lost before a gap can be a new icon theme, a program or the opening
@@ -95,7 +99,8 @@ fn collect()
   $good = $rel.ok and type($rel.value) == "list"
   if $good then $state.catalogue = $rel.value end
   $catalogue = $state.catalogue
-  $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
+  -- No answer in time (20) is what an install by any other program looks like.
+  $note = if $good then "" elif $rel.rc == 20 then "No answer from releasesd: it may be busy, for example with an install" else "App catalogue unavailable: no usable list from releasesd" end
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   $missed = false
@@ -145,6 +150,14 @@ fn listed_entries()
   return concat(filter($state.entries, fn($e) = $e.update != nil), filter($state.entries, fn($e) = $e.update == nil))
 end
 
+-- Until a list has arrived, no app in it is no news of what is installed.
+-- `unread` is what came of the last read, so it holds while the next one runs.
+fn unread_text()
+  if $state.unread == "again" then return "Could not read the list of apps. Trying again…" end
+  if $state.unread == "over" then return "Could not read the list of apps. Close this panel and open it to try again." end
+  return "Reading the list of apps…"
+end
+
 fn model()
   $rows = []
   for $e in listed_entries()
@@ -181,13 +194,17 @@ fn model()
   elif $state.note != "" then $state.note
   elif $state.result != "" then $state.result
   else unchecked_text() end
-  $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
+  $empty_text = if not $state.listed then unread_text() elif $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
+  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: $state.listed ? to_string(len($rows)) .. " apps" : "", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
+-- `shown`: the loader has taken a model of the newest list.
 fn publish_view()
-  return $r.publish_model($ctx, model())
+  $listed = $state.listed
+  $out = $r.publish_model($ctx, model())
+  $state.shown = $listed and $out.ok
+  return $out
 end
 
 -- Any caller can be the first to find the loader ready, and the panel can be
@@ -239,8 +256,16 @@ fn refresh()
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   read_again(not $got.ok or $got.value.missed)
-  if not $got.ok then return $got end
+  if not $got.ok then
+    -- A closed panel gets its text when it opens.
+    if $state.open then
+      $state.unread = if $state.retry.waiting then "again" else "over" end
+      if not $state.shown then publish_view() end
+    end
+    return $got
+  end
   $state.entries = $got.value.entries
+  $state.listed = true
   -- An app that is gone was not missed, also when it is installed again.
   $here = checkable()
   $state.unchecked = filter($state.unchecked, fn($app) = contains($here, $app))

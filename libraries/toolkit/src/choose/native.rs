@@ -44,6 +44,15 @@ pub(super) async fn attempt_at(
     result
 }
 
+/// Any program can write the `topic` header of a message it sends straight to
+/// this client. Only the broker writes `broker_service`: the owner of a topic,
+/// or the sender on another node, which it then names in `broker_peer`.
+pub(super) fn from_files(event: &bus::IncomingCommand) -> bool {
+    event.topic() == Some("files.chosen")
+        && event.header("broker_service") == Some("files")
+        && event.header("broker_peer").is_none()
+}
+
 /// A bad accepted answer is final; only explicit provider failure advances.
 fn outcome(request: &Request, value: &Value) -> Option<Outcome> {
     if value["response"] == 2 {
@@ -166,7 +175,7 @@ async fn session(
             }
             event = incoming.recv(), if incoming_live => {
                 match event {
-                    Some(BoundedIncomingEvent::Command(event)) if event.topic() == Some("files.chosen") => {
+                    Some(BoundedIncomingEvent::Command(event)) if from_files(&event) => {
                         if let Ok(value) = serde_json::from_str::<Value>(&event.body)
                             && value["request"].as_str() == Some(&id) {
                             return outcome(request, &value);

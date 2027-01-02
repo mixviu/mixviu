@@ -1,7 +1,28 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $work=require("work.mix");$model=require("model.mix")
-fn begin($s,$reply)
+-- A program came or went on this node: read the list, and ask only programs
+-- not met before. Other nodes and known programs keep what they answered.
+fn begin_local($s)
+  $old=$s.snapshot;$s.discovery.known={identities:$old.identities,services:$old.services}
+  $s.discovery.peers_done=true;$s.discovery.data.peers=$old.peers;$s.discovery.data.peer_error=$old.peer_error
+  for $node in $old.nodes
+    if $node.local then
+      $s.discovery.nodes["@local"].info_done=true
+      $s.discovery.nodes["@local"].node=merge($node,{services:[],error:nil,refused:nil})
+      if $old.identities.noded!=nil then $s.discovery.data.identities.noded=$old.identities.noded end
+      continue
+    end
+    $s.discovery.nodes[$node.name]={local:false,info_done:true,list_done:true,descriptions:0,node:$node}
+    for $route in concat($node.services,["noded."..$node.name..".bus"])
+      if $old.identities[$route]!=nil then $s.discovery.data.identities[$route]=$old.identities[$route] end
+      if $old.services[$route]!=nil then $s.discovery.data.services[$route]=$old.services[$route] end
+    end
+  end
+  $s=$work.enqueue($s,{owner:"discovery",op:"list",node:"@local",service:"noded",command:"noded.list",lane:"local"})
+  return $work.launch($s)
+end
+fn begin($s,$reply,$local_only=false)
   if $s.discovery!=nil then
     if $reply!=nil then $work.answer($reply,10,{error_code:"BUSY",message:"An operation is already running"}) end
     return $s
@@ -11,6 +32,7 @@ fn begin($s,$reply)
   $s.discovery={generation:$s.generation,remaining:2045,deadline:monotonic()+15,reply:$reply,peers_done:false,nodes:{"@local":{local:true,info_done:false,list_done:false,descriptions:0,node:{name:"local",local:true,services:[],info:nil,error:nil}}}}
   $s.discovery.data={progress:nil,nodes:[],identities:{},services:{},peers:[],peer_error:nil,error:nil};$s.discovery.open_local=not any($s.snapshot.nodes,fn($n)=$n.local)
   $s.discovery.lists={}
+  if $local_only and $s.snapshot.error==nil and any($s.snapshot.nodes,fn($n)=$n.local and $n.error==nil) then return begin_local($s) end
   $s.status="Discovering services and commands…"
   for $item in [["info","noded.info"],["list","noded.list"],["peers","noded.peers"]]
     $s=$work.enqueue($s,{owner:"discovery",op:$item[0],node:"@local",service:"noded",command:$item[1],lane:"local"})
@@ -36,7 +58,9 @@ fn snapshot($s)
   $s.discovery.data.nodes=$nodes;$s.discovery.data.progress={total:len($nodes),completed:$completed,finished:$finished}
   if $s.discovery.data.error!=nil then $s.snapshot.error=$s.discovery.data.error;$s.snapshot.peer_error=$s.discovery.data.peer_error
   else $s.snapshot=$s.discovery.data end
-  $s.status=to_string($completed).." of "..to_string(len($nodes)).." nodes"..(if $finished then "" else "…" end)..", "..to_string(len(filter($nodes,fn($n)=$n.error!=nil))).." unreachable"
+  $s.status=to_string($completed).." of "..to_string(len($nodes)).." nodes"..(if $finished then "" else "…" end)..", "..to_string(len(filter($nodes,fn($n)=$n.error!=nil and $n.refused!=true))).." unreachable"
+  $closed=len(filter($nodes,fn($n)=$n.refused==true))
+  if $closed>0 then $s.status=$s.status..", "..to_string($closed).." refusing" end
   if $s.snapshot.error!=nil then $s.status="Discovery failed: "..$s.snapshot.error end
   if $s.snapshot.peer_error!=nil then $s.status=$s.status.." · noded.peers: "..$s.snapshot.peer_error end
   if $finished then
@@ -46,7 +70,7 @@ fn snapshot($s)
       $existing=$s.snapshot.services[$s.selection.service] ?? {}
       if $existing.Err==nil and $s.snapshot.error==nil then $s.selection=nil;$s.row_key=nil end
     end
-    $work.answer($d.reply,if $s.snapshot.error!=nil then 10 else 0 end,$model.info($s,viu_context()))
+    if $d.reply!=nil then $work.answer($d.reply,if $s.snapshot.error!=nil then 10 else 0 end,$model.info($s,viu_context())) end
   end
   return $s
 end
@@ -57,6 +81,7 @@ fn received($s,$task,$d)
     $value=if $task.op=="describe" then $d.body else decoded($d) end
     if $task.op=="describe" and $d.rc!=0 then raise("DESCRIPTION",$d.body.transport_error ?? json_encode($d.body)) end
   catch $message $error=$message end
+  if $error!=nil and contains(["info","list"],$task.op) and $d.rc==0 and $d.body.rc>=10 and contains($error,"remote_not_allowed") then $s.discovery.nodes[$task.node].node.refused=true end
   if $task.op=="peers" then
     $s.discovery.peers_done=true
     if $error!=nil then $s.discovery.data.peer_error=$error
@@ -134,6 +159,11 @@ fn advance($s)
       $route=if $batch.local then $identity.name else $identity.name.."."..$node..".bus" end
       $services=$s.discovery.nodes[$node].node.services;push($services,$route);$s.discovery.nodes[$node].node.services=$services
       if $batch.index<=$batch.original_count then $s.discovery.data.identities[$route]=$identity end
+      $known=$s.discovery.known
+      if $known!=nil and $known.services[$route]?.Ok!=nil and ($route==$identity.name and deep_eq($known.identities[$route],$identity)) then
+        $s.discovery.data.services[$route]=$known.services[$route]
+        continue
+      end
       $s.discovery.data.services[$route]={Err:"description phase deadline exceeded"}
       $s.discovery.nodes[$node].descriptions=$s.discovery.nodes[$node].descriptions+1
       $s=$work.enqueue($s,{owner:"discovery",op:"describe",node:$node,service:$route,phase_deadline:$s.discovery.deadline,lane:if $batch.local then "local" else "remote" end})
