@@ -127,7 +127,7 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
         ("keyed column", keyed, 900, Primary),
     ] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[wide], height:240, on_click:card, on_context:card, motion:false}}\nwide: {{widget:column, children:[pane], min_width:400, height:240}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:300, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[wide], height:240, on_click:card, on_context:card, motion:false}}\nwide: {{widget:column, children:[pane], min_width:400, height:240}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:400, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
