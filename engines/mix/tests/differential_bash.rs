@@ -194,7 +194,7 @@ fn differential_fixed_cases() {
         "'C:\\' \\\n&& printf ok",
         "'C:\\' | \\\ncat",
         "'C:\\'; \\\nprintf ok",
-        "'C:\\' $\\\n(echo a; echo b)",
+        "'C:\\' $\\\n(printf a; printf b)",
         "'C:\\' 2\\\n>&1",
         "'C:\\' \\\n# note\nprintf ok",
         "'C:\\'a\\\n#b",
