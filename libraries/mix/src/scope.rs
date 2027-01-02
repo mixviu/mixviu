@@ -67,6 +67,8 @@ pub fn param_arity(params: &[Param]) -> (usize, usize) {
 pub(crate) type SharedGlobals = Rc<RefCell<FxHashMap<String, Value>>>;
 pub(crate) type SharedFunctions = Rc<RefCell<HashMap<String, Rc<MixFunction>>>>;
 
+pub(crate) const HANDLER_GLOBALS: [&str; 4] = ["event", "rc", "result", "reply"];
+
 /// Bytecode opcodes for self-recursive numeric functions (fib-like).
 /// Compiled once at function-definition time when the body shape and
 /// content match — see `Evaluator::compile_fib_bytecode`. The bytecode
@@ -398,6 +400,40 @@ impl Scope {
         self.declarations.pop();
     }
 
+    /// Each dispatch owns its root. Reset these bindings for each entry
+    /// in a chain, leaving any script values untouched. Historically an
+    /// absent binding reads nil at top level after dispatch.
+    pub(crate) fn bind_handler_globals(&mut self, event: &Value) {
+        let shared = self.shared_globals.as_ref().expect("dispatch activation");
+        let mut globals = shared.borrow_mut();
+        for name in HANDLER_GLOBALS {
+            if !globals.contains_key(name) {
+                globals.insert(name.to_owned(), Value::Nil);
+            }
+            let value = if name == "event" {
+                event.clone()
+            } else {
+                Value::Nil
+            };
+            self.frames[0].insert(name.to_owned(), value);
+        }
+    }
+
+    /// Functions skip the caller's locals. For runtime bindings installed
+    /// by dispatch, fall through to the invocation root instead of the
+    /// shared script frame. A fresh activation can still read script globals.
+    #[inline]
+    fn shared_for(&self, name: &str) -> Option<&SharedGlobals> {
+        let shared = self.shared_globals.as_ref()?;
+        if !self.root_is_global
+            && HANDLER_GLOBALS.contains(&name)
+            && self.frames[0].contains_key(name)
+        {
+            return None;
+        }
+        Some(shared)
+    }
+
     pub fn validate_global(&self, name: &str) -> Result<(), &'static str> {
         let Some(scope) = self.declarations.last() else {
             return Ok(());
@@ -571,10 +607,8 @@ impl Scope {
                 return Some(val);
             }
         }
-        // Standalone-mode globals fallback when inside a function.
-        // Shared-mode global fallback is `Self::get_value`'s job (it
-        // can clone-out of the `RefCell`).
-        if self.shared_globals.is_none()
+        // Owned root bindings can be borrowed even inside a function.
+        if self.shared_for(name).is_none()
             && floor > 0
             && let Some(val) = self.frames[0].get(name)
         {
@@ -599,13 +633,10 @@ impl Scope {
             }
         }
         // Globals fallback.
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             return shared.borrow().get(name).cloned().map(ScopeValue::Owned);
         }
-        // Standalone with an active function: try the owned global
-        // frame at `frames[0]`. (When `floor == 0` standalone, the
-        // loop above already covered `frames[0]` and would have
-        // returned.)
+        // At floor zero the loop already covered the owned root.
         if floor > 0
             && let Some(val) = self.frames[0].get(name)
         {
@@ -636,7 +667,7 @@ impl Scope {
         // frame lives behind a `RefCell` and cannot hand out a
         // `&mut Value` that outlives a `borrow_mut()`; caller uses
         // `with_mut_value` instead.
-        if self.shared_globals.is_none() && floor > 0 && self.frames[0].contains_key(name) {
+        if self.shared_for(name).is_none() && floor > 0 && self.frames[0].contains_key(name) {
             return self.frames[0].get_mut(name);
         }
         None
@@ -660,7 +691,7 @@ impl Scope {
                 return self.frames[i].get_mut(name).map(f);
             }
         }
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             let mut globals = shared.borrow_mut();
             return globals.get_mut(name).map(f);
         }
@@ -687,7 +718,7 @@ impl Scope {
                 return Some(f(v));
             }
         }
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             let globals = shared.borrow();
             return globals.get(name).map(f);
         }
@@ -880,13 +911,9 @@ impl Scope {
     }
 
     #[inline]
-    /// Bind `name` in the GLOBAL frame — the shared handle when present,
-    /// else the owned `frames[0]`. Safe sibling of `global_slot_ptr` (no
-    /// raw pointers, no γ restriction): `dispatch_event` uses it for the
-    /// dynamic-extent `$event` binding (0.63.0), which must land in the
-    /// frame function bodies fall through to.
+    /// Bind `name` in the frame function bodies fall through to.
     pub fn set_global(&mut self, name: &str, value: Value) {
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             shared.borrow_mut().insert(name.to_string(), value);
         } else {
             self.frames[0].insert(name.to_string(), value);
@@ -896,7 +923,7 @@ impl Scope {
     /// Read `name` from the GLOBAL frame ONLY (no local-frame walk) —
     /// the save half of a global save/restore bracket.
     pub fn get_global_only(&self, name: &str) -> Option<Value> {
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             shared.borrow().get(name).cloned()
         } else {
             self.frames[0].get(name).cloned()
@@ -974,7 +1001,7 @@ impl Scope {
         // silently leak per-invocation `$rc` writes into other
         // invocations' visibility (or vice versa), the plan §4 WS3
         // "Scope resolution semantics — preserved verbatim" hazard.
-        if let Some(shared) = self.shared_globals.as_ref() {
+        if let Some(shared) = self.shared_for(name) {
             let mut globals = shared.borrow_mut();
             if let Some(slot) = globals.get_mut(name) {
                 *slot = value;
@@ -1338,7 +1365,12 @@ impl Scope {
         if let Some(shared) = self.shared_globals.as_ref() {
             for (k, v) in shared.borrow().iter() {
                 if seen.insert(k.clone()) {
-                    result.push((k.clone(), v.clone()));
+                    let value = if self.shared_for(k).is_some() {
+                        v
+                    } else {
+                        &self.frames[0][k]
+                    };
+                    result.push((k.clone(), value.clone()));
                 }
             }
         } else if floor > 0 {
