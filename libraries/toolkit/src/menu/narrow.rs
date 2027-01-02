@@ -121,6 +121,7 @@ pub(super) fn key(nav: &mut Nav, key: NavKey, menus: &[Menu], accordion: bool) -
         nav.close_below(*level);
         nav.depth = *level;
         nav.highlight[*level] = Some(*index);
+        nav.state[*level].preview = false;
         Outcome::Stay
     } else {
         nav.depth = nav.levels().saturating_sub(1);
@@ -307,13 +308,21 @@ pub(super) fn show(
         } else {
             let (level, index, _) = &visible[i - usize::from(back)];
             let expanded = nav.highlight[*level] == Some(*index) && nav.submenu_open(*level);
+            let origin = pointer_origin(ctx);
+            let preview = nav.preview(*level, *index, origin);
             nav.close_below(*level);
             nav.highlight[*level] = Some(*index);
             nav.depth = *level;
+            nav.state[*level].preview = false;
             if !(accordion && expanded)
                 && let Outcome::Run(id) = nav.key_vertical(NavKey::Enter, menus)
             {
                 fired = Some(id);
+            } else {
+                nav.state[*level].preview = preview;
+                if nav.depth > *level {
+                    nav.state[nav.depth].preview = origin != PointerOrigin::Personal;
+                }
             }
         }
         ctx.request_repaint();
