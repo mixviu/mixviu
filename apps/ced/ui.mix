@@ -100,6 +100,13 @@ fn ced_status($s,$t)
   end
   $errors=[]
   if starts_with($s.status,"Failed:") then push($errors,$s.status) end
+  for $tab in $s.tabs
+    $words=($s.save_refused ?? {})[$tab.document]
+    if $words!=nil then
+      $name=$tab.path ?? "untitled-"..$tab.document
+      push($errors,"Failed: "..if contains($words,$name) then $words else $name..": "..$words end)
+    end
+  end
   $warned=filter($s.tabs,fn($tab)=$tab.reattach_needed and $s.reattach_told[$tab.document]!=nil)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
