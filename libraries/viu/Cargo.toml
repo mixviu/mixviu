@@ -37,6 +37,7 @@ settings = { path = "../settings", default-features = false }
 editor = { workspace = true, features = ["mix"] }
 editor-model.workspace = true
 edit.workspace = true
+tty.workspace = true
 blake3.workspace = true
 base64.workspace = true
 sha2.workspace = true

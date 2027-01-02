@@ -1160,7 +1160,7 @@ fn temps(dir: &Path) -> usize {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .contains(".editd-")
+                .ends_with(".tmp")
         })
         .count()
 }

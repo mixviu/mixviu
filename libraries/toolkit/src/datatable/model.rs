@@ -256,6 +256,8 @@ pub enum TableEvent {
     SelectionChanged {
         keys: Vec<String>,
         focus: Option<usize>,
+        /// Where the next range starts. Select all leaves it unchanged.
+        anchor: Option<String>,
     },
     /// Select every row of the whole set, every page (the footer's "Select
     /// all N" link): the app finds the keys, the page shows them selected.
@@ -264,6 +266,18 @@ pub enum TableEvent {
     Action { id: String },
     /// The last loaded rows are approaching the viewport.
     NearEnd,
+}
+
+impl TableEvent {
+    /// Only a pick, a range or a collapse supplies a range start. Opening
+    /// a menu can move focus without picking a row.
+    fn range_anchor(&self) -> Option<&String> {
+        match self {
+            Self::Selected { key, .. } => Some(key),
+            Self::SelectionChanged { anchor, .. } => anchor.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// The page size a fresh state uses.
@@ -291,7 +305,10 @@ pub struct TableState {
     /// Columns the person hid, by id.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<String>,
-    /// Where a Shift range starts: the row last clicked or picked alone.
+    /// The last row picked without Shift, even if Ctrl toggled it off,
+    /// or the focused row after Escape. Clear this when replacing the
+    /// page's selection, including when restoring saved state.
+    /// Changes to the selection outside this page do not end the range.
     #[serde(skip)]
     pub anchor: Option<String>,
     pub density: Density,
@@ -471,6 +488,7 @@ impl TableState {
         (!keys.is_empty()).then(|| TableEvent::SelectionChanged {
             keys: keys.to_vec(),
             focus: self.focus.filter(|f| *f < keys.len()).or(Some(0)),
+            anchor: None,
         })
     }
 
@@ -490,6 +508,7 @@ impl TableState {
         Some(TableEvent::SelectionChanged {
             keys: keys[low..=high].to_vec(),
             focus: Some(index),
+            anchor: Some(keys[from].clone()),
         })
     }
 
@@ -506,9 +525,12 @@ impl TableState {
             return None;
         }
         let focus = self.focus.filter(|f| *f < keys.len())?;
+        // Escape ends the old range. The focused row is the only one
+        // left selected, so the next Shift gesture starts there.
         Some(TableEvent::SelectionChanged {
             keys: vec![keys[focus].clone()],
             focus: Some(focus),
+            anchor: Some(keys[focus].clone()),
         })
     }
 
@@ -583,7 +605,11 @@ impl TableState {
     /// Apply `event` to the table's own fields under `mode`. A new sort or
     /// page keeps the selection (the app's rows decide what is still
     /// shown, through [`TableState::rows_changed`]) and drops the focus.
+    /// The app applies each pass's events in order before the next pass.
     pub fn apply(&mut self, event: &TableEvent, mode: SelectionMode) {
+        if let Some(anchor) = event.range_anchor() {
+            self.anchor = Some(anchor.clone());
+        }
         match event {
             TableEvent::SortChanged(sort) => {
                 self.sort = sort.clone();
@@ -599,23 +625,13 @@ impl TableState {
                 self.page = 0;
                 self.focus = None;
             }
-            TableEvent::SelectionChanged { keys, focus } => {
-                // A range holds its anchor. Without one (none yet, its row
-                // gone, Escape) it started at the end the focus came from.
-                if !self.anchor.as_ref().is_some_and(|a| keys.contains(a)) {
-                    self.anchor = if *focus < self.focus {
-                        keys.last().cloned()
-                    } else {
-                        keys.first().cloned()
-                    };
-                }
+            TableEvent::SelectionChanged { keys, focus, .. } => {
                 self.selection = keys.clone();
                 self.focus = *focus;
             }
             TableEvent::SelectEverything | TableEvent::Action { .. } | TableEvent::NearEnd => {}
             TableEvent::Selected { index, key, pick } => {
                 self.focus = Some(*index);
-                self.anchor = Some(key.clone());
                 match (mode, pick) {
                     (SelectionMode::Multi, Pick::Toggle) => {
                         if self.is_selected(key) {

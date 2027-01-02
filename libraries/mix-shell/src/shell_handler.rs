@@ -47,11 +47,22 @@ const SUPPORTED_BUILTINS: &[&str] = &["cd", "exit"];
 const SOURCE_EXEC_ERROR: &str =
     "shell exec is not supported in sourced files; use exec_argv([...]) in Mix code";
 
+/// A file's shell lines run one by one, so a quote can't go on in the next line.
+fn refuse_open_quote(command: &str) -> Result<(), String> {
+    exec::refuse_bash_heredoc(command)?;
+    exec::refuse_open_quote(command).map_err(|refusal| {
+        format!(
+            "{refusal} A shell line in a file ends where its line ends: pass a text of several \
+             lines with `run_argv([\"PROGRAM\", $text])`."
+        )
+    })
+}
+
 /// Outcome of probing a sourced line against the Mix parser.
 enum MixProbe {
     /// Incomplete Mix input seen on a single line (must live in a pure-Mix
     /// file taking the whole-file parse path).
-    Incomplete,
+    Incomplete(MixError),
     /// A definitive Mix lex/parse failure, carrying the real error message.
     Error(MixError),
 }
@@ -90,7 +101,7 @@ impl ReplShellHandler {
                     Ok(_) => Ok(()),
                     Err(e) => {
                         if shell::is_incomplete_error(&e) {
-                            Err(MixProbe::Incomplete)
+                            Err(MixProbe::Incomplete(e))
                         } else {
                             Err(MixProbe::Error(e))
                         }
@@ -109,10 +120,18 @@ impl ReplShellHandler {
     fn mix_or_chain(work: &str, command: &str, trimmed: &str) -> Result<ShellLineKind, String> {
         match Self::try_parse_as_mix(work) {
             Ok(()) => Ok(ShellLineKind::Mix),
-            Err(MixProbe::Incomplete) => Err(format!(
-                "incomplete Mix input on a single line: `{}` — multi-line Mix input must live in a pure-Mix file",
-                trimmed
-            )),
+            Err(MixProbe::Incomplete(error)) => {
+                // The evaluator prefixes the file line. The probe only saw line 1.
+                let detail = match error {
+                    MixError::IncompleteInput { msg, .. } => {
+                        format!(" ({})", msg.replace(" opened on line 1", ""))
+                    }
+                    _ => String::new(),
+                };
+                Err(format!(
+                    "incomplete Mix input on a single line: `{trimmed}`{detail} — multi-line Mix input must live in a pure-Mix file"
+                ))
+            }
             Err(MixProbe::Error(error)) => {
                 let msg = error.to_string();
                 if error.is_assignment_chain_parse_error() {
@@ -148,6 +167,7 @@ impl ReplShellHandler {
         let command = exec::strip_shell_comments(&aliased);
         // Split the command list only after alias expansion. Each selected
         // branch reports the same expanded command head as the `-c` path.
+        refuse_open_quote(&command)?;
         let items = exec::split_command_list(&command)?;
 
         if items.len() == 1 {
@@ -356,6 +376,7 @@ impl ShellHandler for ReplShellHandler {
         // `exec::parse_pipeline` rejects.
         let aliased = shell::expand_alias(line, aliases);
         let command = exec::strip_shell_comments(&aliased);
+        refuse_open_quote(&command)?;
         let items = exec::parse_command_list(&command, &exec::NoVars)?;
         if items.iter().any(|(_, pipeline)| pipeline.has_exec()) {
             return Err(SOURCE_EXEC_ERROR.to_string());
