@@ -483,6 +483,7 @@ pub async fn event_set(
                         SetError {
                             error_type: "invalidProperties".into(),
                             description: Some(reason.into()),
+                            ..Default::default()
                         },
                     );
                     continue;
