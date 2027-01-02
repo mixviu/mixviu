@@ -66,8 +66,9 @@ fn bad_path(message: impl Into<String>) -> Refusal {
 ///
 /// An existing path resolves to its canonical target (symlinks followed). A
 /// missing file resolves through the nearest folder that exists, so
-/// `create: true` and save-as bind the same spelling a later open of the created file will. A
-/// DANGLING symlink resolves to the link's own path, where a save is refused.
+/// `create: true` and save-as bind the same spelling a later open of the
+/// created file will. A DANGLING symlink resolves to the link's own path, where
+/// a save is refused.
 ///
 /// Both the given spelling and the result must JSON-encode within
 /// `PATH_MAX_ENCODED_BYTES` (they are repeated in replies, props and events).
