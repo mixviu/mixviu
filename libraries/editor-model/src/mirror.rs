@@ -624,8 +624,9 @@ fn meta_of(open: &wire::OpenReply) -> BufferMeta {
         dirty: open.recovered,
         // E0's open reply carries no saved_rev: a freshly opened, unrecovered
         // buffer is taken as saved at its rev until the controller refreshes
-        // it from `edit.list` ([`Mirror::note_saved`]).
-        saved_rev: (!open.recovered).then_some(open.rev),
+        // it from `edit.list` ([`Mirror::note_saved`]). Not one without a path:
+        // that was never saved.
+        saved_rev: (open.path.is_some() && !open.recovered).then_some(open.rev),
         recovered: open.recovered,
         recovery_id: open.recovery_id.clone(),
     }
@@ -649,6 +650,8 @@ pub struct Mirror {
     /// `meta.saved_rev` came from the service (a save reply, a reload, an
     /// `edit.list` row), not the open-time guess.
     saved_known: bool,
+    /// The open reply had no text: what is known until the first snapshot.
+    opened_empty: bool,
     last_remote: Option<RemoteMark>,
     phase: Phase,
     completed: Completed,
@@ -690,6 +693,7 @@ impl Mirror {
             detached_copy: None,
             meta: meta_of(open),
             saved_known: false,
+            opened_empty: open.bytes == 0,
             last_remote: None,
             phase: Phase::Bootstrapping {
                 buffered: Vec::new(),
@@ -709,6 +713,7 @@ impl Mirror {
             keep_count: 0,
             cursors: Vec::new(),
         };
+        m.meta.dirty = m.is_dirty();
         let mut step = Step::default();
         m.start_pages(&mut step);
         Ok((m, step))
@@ -1289,12 +1294,14 @@ impl Mirror {
         self.rev = open.rev;
         self.meta = meta_of(open);
         self.saved_known = false;
+        self.opened_empty = open.bytes == 0;
         self.abandon_pipeline();
         self.completed = Completed::default();
         self.cursors.clear();
         self.phase = Phase::Bootstrapping {
             buffered: Vec::new(),
         };
+        self.meta.dirty = self.is_dirty();
         self.start_pages(&mut step);
         step
     }
@@ -1338,7 +1345,7 @@ impl Mirror {
             (p, t.len() - s, mine[p..m.len() - s].to_string())
         };
         if a == b && ins.is_empty() {
-            self.detached_copy = None;
+            self.drop_detached_copy();
             return step;
         }
         self.keep_count += 1;
@@ -1385,7 +1392,7 @@ impl Mirror {
 
     /// "Take the service's": drop the detached copy.
     pub fn take_theirs(&mut self) -> Step {
-        self.detached_copy = None;
+        self.drop_detached_copy();
         Step::default()
     }
 
@@ -1394,6 +1401,7 @@ impl Mirror {
     pub fn dismiss_conflict(&mut self, rev: u64) -> bool {
         let before = self.conflicts.len();
         self.conflicts.retain(|c| c.rev != rev);
+        self.kept_text_gone();
         self.conflicts.len() != before
     }
 
@@ -1410,8 +1418,7 @@ impl Mirror {
         self.saved_known = true;
         self.meta.saved_rev = saved_rev;
         self.meta.recovered = recovered;
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
     }
 
     // ── internals ────────────────────────────────────────────────────────────
@@ -2034,8 +2041,36 @@ impl Mirror {
     /// After `rev` moved: the Server completion barrier and the dirty flag.
     fn after_rev(&mut self, step: &mut Step) {
         self.check_barrier(step);
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
+    }
+
+    fn drop_detached_copy(&mut self) {
+        self.detached_copy = None;
+        self.kept_text_gone();
+    }
+
+    /// A scratch that was never written is clean again without its kept text.
+    /// Elsewhere the mark stays as it is: the view may hold text of its own.
+    fn kept_text_gone(&mut self) {
+        if self.meta.saved_rev.is_none() && self.rev == 0 {
+            self.meta.dirty = self.is_dirty();
+        }
+    }
+
+    /// The service's own rule: a scratch that nobody has typed in or saved is
+    /// clean. Seeded text and recovered contents are not. Nor is an empty one
+    /// while text that the service never got is kept here: in the view until the
+    /// first snapshot, as a detached copy, or as a conflict.
+    fn is_dirty(&self) -> bool {
+        let untouched = self.text.is_empty()
+            && (self.opened_empty || matches!(self.phase, Phase::Live))
+            && self.rev == 0
+            && self.meta.saved_rev.is_none()
+            && self.detached_copy.is_none()
+            && self.conflicts.is_empty();
+        self.pending() > 0
+            || self.meta.recovered
+            || (self.meta.saved_rev != Some(self.rev) && !untouched)
     }
 
     fn check_barrier(&mut self, step: &mut Step) {
@@ -2080,7 +2115,7 @@ impl Mirror {
                 k.done.push((wire.op_id, rev));
                 if k.stages.is_empty() {
                     self.keep = None;
-                    self.detached_copy = None;
+                    self.drop_detached_copy();
                 } else {
                     self.keep_next_stage(rev);
                 }
