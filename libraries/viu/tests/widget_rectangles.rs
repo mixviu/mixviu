@@ -115,6 +115,32 @@ fn parts_are_opt_in_and_use_painted_galleys() {
 }
 
 #[test]
+fn a_side_list_reports_its_header_and_content() {
+    let source = scene(json!({
+        "root":{"widget":"section","frame":"sidebar","titles":["Places"],"children":["save"]},
+        "save":{"widget":"button","label":"Save"}
+    }));
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
+    viu::icons::install(&ctx);
+    for _ in 0..3 {
+        view.request_widget_parts();
+        draw_capture(&mut view, &ctx, 300., 500., false);
+    }
+    view.request_widget_parts();
+    let output = paint(&mut view, &ctx, 300., 500., Vec::new());
+    let parts = view
+        .widget_rectangles(&json!({"parts":true,"ids":["root"]}))
+        .unwrap()[0]["parts"]
+        .clone();
+    assert_eq!(parts[0]["part"], "header", "{parts}");
+    check_galley(&output, &parts[0], "Places");
+    assert_eq!(parts[1]["part"], "content", "{parts}");
+    output.drop_without_applying_deltas();
+}
+
+#[test]
 fn status_notice_keeps_its_origin_without_a_connection_mark() {
     let origin = |icon: Option<&str>| {
         let source = scene(json!({

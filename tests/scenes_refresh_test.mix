@@ -6,7 +6,7 @@ $mix = env("MIX_TEST_MIX_EXE", which("mix"))
 $root = dirname(dirname(realpath(script_path())))
 $cases = ["launcher", "panel", "refresh", "launcher.refresh", "lost", "volume", "network",
   "notes", "toast", "hide", "hide-twice", "panel-read", "show", "notes-race", "toast-race",
-  "handshake", "handshake-twice", "late-ready", "toast-reconnect"]
+  "handshake", "handshake-twice", "late-ready", "toast-reconnect", "feature"]
 if len(args()) == 0 then
   $runs = run_parallel(map($cases, fn($c) = [$mix, realpath(script_path()), $c]), {max: 4, timeout: 20})
   $failed = false
@@ -21,7 +21,7 @@ $case = $1
 $name = if contains(["refresh","launcher.refresh","lost","late-ready"], $case) then "launcher"
   elif $case == "notes-race" then "notes"
   elif starts_with($case, "handshake") then "volume"
-  elif contains(["hide","hide-twice","panel-read","show","toast-race","toast-reconnect"], $case) then "toast" else $case end
+  elif contains(["hide","hide-twice","panel-read","show","toast-race","toast-reconnect","feature"], $case) then "toast" else $case end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-refresh.XXXXXXXX"]))
 $log = $tmp .. "/log"
 $listener = tcp_listen("127.0.0.1", 0)
@@ -175,6 +175,19 @@ end
     reconnect_peer()
     check(hits("scenes.ready") == 1 and hits("scenes.list") == 1 and observed().owed == false,
       "Volume reconnect replaces the failed snapshot once")
+  elif $case == "feature" then
+    check(observed().id == 1, "initial card is on screen")
+    $test.open = true
+    $test.hold = "shell.toast.hide"
+    change("shell.panel.changed","shell.panel.changed")
+    drain("hiding")
+    check($test.held != nil and hits("notes.feature") == 0, "the hide is under way")
+    change("shell.panel.changed","shell.panel.changed")
+    drain("newer")
+    $peer.respond_to($socket, $test.held, {})
+    drain("after")
+    check(hits("notes.feature") == 1, "a newer event during the hide must not lose the clicked card")
+    check(observed().visible == false, "the toast is gone")
   elif $case == "toast-reconnect" then
     check(len(observed().actions) == 1, "initial card has a button")
     $test.hold = "shell.panel.state"

@@ -195,12 +195,13 @@ fn paint_name(ui: &Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>, ink: Co
 }
 
 /// A static heading adds no Tab stop or collapse gesture to a side list.
-pub fn heading(ui: &mut Ui, name: &str, ink: Color32) {
+pub fn heading(ui: &mut Ui, name: &str, ink: Color32) -> Rect {
     let (rect, response) = header_band(ui);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), name));
     if paint_title(ui, rect, name, heading_font(ui), ink) {
         response.with_tooltip(name);
     }
+    rect
 }
 
 /// A group as a plain section on the pane's own background: no card, no
@@ -225,9 +226,9 @@ fn section<R>(
     let tokens = &chrome.style;
     let mut margin = Margin::symmetric(inset(ui), 0);
     margin.bottom = if state.collapsed {
-        tokens.space_snug as i8
+        tokens.space_snug.round() as i8
     } else {
-        tokens.space_mid as i8
+        tokens.space_mid.round() as i8
     };
     let shown = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());

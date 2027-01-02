@@ -1665,9 +1665,14 @@ impl SceneView {
                         if text(node,"frame")=="sidebar" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             if titles.len()==1 && text(node,"leading").is_empty() && !node.ports.get("actions").is_some_and(Value::is_array) {
-                                crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
+                                let heading=crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
                                     for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
                                 });
+                                if let Some(c)=&mut capture {
+                                    if let Some(r)=heading { c.add("header",r,None); }
+                                    let content=children(node).filter_map(|id| self.widgets.geometry.get(id).or_else(||self.geometry.get(id))).copied().filter(|r|r.is_positive()).reduce(egui::Rect::union);
+                                    if let Some(r)=content { c.add("content",r,None); }
+                                }
                             }else{
                                 crate::settings_browser::sidebar_section(ui,&key,focused,None,draw);
                             }

@@ -189,11 +189,10 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 fn number(v: &Value, key: &str, default: f32) -> f32 {
     v[key].as_f64().unwrap_or(default as f64) as f32
 }
-/// A cell's padding on both sides, at the wider of the two densities: a table
-/// may choose its own density, which is not known here.
+/// A cell's padding on both sides, the same in both of a table's densities.
 fn cell_room(ui: &Ui) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-    2.0 * style.space_md.max(style.space_md) as f32
+    2.0 * style.space_md as f32
 }
 
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
