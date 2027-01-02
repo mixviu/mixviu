@@ -156,3 +156,51 @@ fn what_with_extra_args_keeps_exact_name_unless_phrase_matches() {
         "mix what file delete should search the joined phrase:\n{multi}"
     );
 }
+
+#[test]
+fn what_knows_the_names_of_other_languages() {
+    for (other, line) in [
+        ("list_dir", "  ls  (io)"),
+        ("readdir", "  ls  (io)"),
+        ("readdir()", "  ls  (io)"),
+        ("os.listdir", "  ls  (io)"),
+        ("os.rename", "  rename  (io)"),
+        ("os.path.join", "  path_join  (io)"),
+        ("trim_end", "  rtrim  (string)"),
+        ("JSON.parse", "  json_parse  (json)"),
+        ("startsWith", "  starts_with  (string)"),
+    ] {
+        let out = stdout(&["what", other]);
+        assert!(
+            out.starts_with(&format!("'{other}' is not a name in Mix: did you mean"))
+                && out.contains(line)
+                && !out.contains("no builtins"),
+            "mix what {other}:\n{out}"
+        );
+    }
+    // An answer doesn't hide what the search finds.
+    let find = stdout(&["what", "find"]);
+    assert!(
+        find.starts_with("'find' is not a name in Mix: ") && find.contains("match(es)"),
+        "{find}"
+    );
+    // `apropos` gives the answer when its own search has none.
+    let apropos = stdout(&["apropos", "trim_end"]);
+    assert!(apropos.contains("  rtrim  (string)"), "{apropos}");
+}
+
+#[test]
+fn what_leaves_out_a_word_that_only_ends_like_the_request() {
+    let what = stdout(&["what", "pty"]);
+    assert!(
+        !what.contains("  before  (string)") && what.contains("more have it inside a longer word"),
+        "mix what pty must not list every \"empty\":\n{what}"
+    );
+    // The full search still has them, after the closer ones.
+    let all = stdout(&["apropos", "pty"]);
+    let at = |line: &str| {
+        all.find(line)
+            .unwrap_or_else(|| panic!("no {line}:\n{all}"))
+    };
+    assert!(at("  is_empty  (") < at("  before  ("), "{all}");
+}

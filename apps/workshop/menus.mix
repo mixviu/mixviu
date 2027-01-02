@@ -7,7 +7,7 @@ fn menus($s)
   $actions=registry($s)
   try $last=$workshop_menus_projection catch $uninitialised $last=nil end
   if $last!=nil and deep_eq($last.actions,$actions) then return $last.value end
-  $group=fn($a)=if contains(["file.quit","edit.copy","mesh.ping","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
+  $group=fn($a)=if contains(["file.quit","edit.copy","mesh.ping","mesh.replay","mesh.programs","bus.health","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
   $traffic=filter($actions,fn($a)=$a.menu=="View" and starts_with($a.id,"view.traffic."))
   $main=filter($actions,fn($a)=not ($a.menu=="View" and starts_with($a.id,"view.traffic.")))
   $out=$frame.menus([

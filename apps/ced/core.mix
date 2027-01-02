@@ -160,20 +160,53 @@ fn quit_pending($s)
   $wait=$s.placeholder_exit_wait==true
   return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish","light-apply"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
-fn begin_exit($s)
-  $ced_session=require("session.mix")
-  $s=refresh_tabs($s)
+fn begin_exit($s,$bus=false,$anyway=false)
+  -- A late Save first belongs to the previous close.
+  $s.exit_save_op=nil;$s.exit_save_as=false
   $s.exit_after_save=true
-  $s=$ced_session.save_session($ced_session.session_changed($s))
+  $s.exit_dialog=false
+  $s.exit_bus=$bus
+  $s.exit_anyway=$anyway
+  $s.exit_skip_write=false
+  return $s
+end
+fn prepare_exit($s)
   -- After a late key the tab is an ordinary one while its close is still running.
   $closing=any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="close" and $j.payload.placeholder==true)
-  if $s.exit_after_save and ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
+  if ($s.placeholder!=nil or $closing) and $s.placeholder_exit_wait==nil then
     -- Give editd a brief chance to clean up, even if its open is in flight.
     $s.placeholder_exit_wait=true
     viu_timer("placeholder-exit",500,{kind:"placeholder-exit"})
     $s.queue=filter($s.queue,fn($j)=not ($j.kind=="open" and $j.payload.document==$s.placeholder))
     $s=close_placeholder($s)
   end
+  return $s
+end
+fn finish_exit($s)
+  if not $s.exit_after_save or $s.window_close then return $s end
+  if $s.session_dirty and $s.session_error!=nil then
+    if not $s.exit_anyway or len($session.unsaved($s))>0 then
+      $s.exit_dialog=not $s.exit_bus
+      $s.exit_after_save=$s.exit_dialog
+      $s.exit_anyway=false
+      $s.exit_skip_write=false
+      return $s
+    end
+    if quit_pending($s) then return $s end
+    eprint("Ced closed without saving open files and positions: "..json_encode($s.session_error))
+  elif $s.session_dirty then return $s end
+  $s.exit_dialog=false
+  if quit_pending($s) then return $s end
+  -- A draft may have changed or started sending while the close waited.
+  $drafts=filter($session.unsaved($s),fn($r)=$s.mail[$r.document]!=nil)
+  if len($drafts)>0 then
+    $s.exit_after_save=false
+    if $s.exit_bus then return $s end
+    $draft=$drafts[0];$mail=$s.mail[$draft.document]
+    $why=if $mail.sending then "Wait for "..$draft.name.." to finish sending" elif $mail.saving then "Wait for "..$draft.name.." to finish saving" else "Save "..$draft.name.." before closing Ced" end
+    return require("actions.mix").failed($s,"file.exit",$why,{})
+  end
+  $s.window_close=true
   return $s
 end
 fn finish_restore($s)
@@ -219,10 +252,25 @@ fn locate_open($s,$key,$position)
   end
   return $s
 end
+-- During reattach the new buffer is already open, but the first snapshot
+-- has yet to tell us whether editd received the last keys.
+fn close_reason($t)
+  $name=basename($t.path ?? "untitled-"..$t.document)
+  if $t.detached_copy then return "Your copy of "..$name.." is kept aside. Choose Keep Mine or Take the Service's, then close" end
+  if $t.phase=="bootstrapping" then return "Wait for "..$name.." to finish loading, then close" end
+  return nil
+end
+fn close_warning($s,$document,$why)
+  $s.status="Failed: "..$why
+  $s.status_failure="draft_close"
+  $s.close_warning={document:$document,line:$s.status}
+  return $s
+end
 fn refresh_tabs($s)
   for $i=0 to len($s.tabs)-1
     $old=$s.tabs[$i];$s.tabs[$i]=viu_document("state",$old.document,{});$t=$s.tabs[$i]
     if $t.document==$s.placeholder and not $session.pristine($t) then $s.placeholder=nil end
+    if $old.dirty and not $t.dirty and $s.save_refused!=nil then $s.save_refused=delete($s.save_refused,$t.document) end
     if $t.phase=="live" and $s.locations[$t.document]!=nil then $s=locate_open($s,$t.document,$s.locations[$t.document]);$s.locations=delete($s.locations,$t.document);$s.tabs[$i]=viu_document("state",$t.document,{}) end
     $m=$s.mail[$t.document]
     if $m!=nil then
@@ -257,7 +305,21 @@ fn refresh_tabs($s)
     end
     if $s.restore[$t.document]!=nil and $t.phase=="live" then
       $v=viu_document("restore-view",$t.document,$s.restore[$t.document]);$s.restore=delete($s.restore,$t.document)
+      -- This pump can write the session and close: give it the restored place.
+      for $i=0 to len($s.tabs)-1
+        if $s.tabs[$i].document==$t.document then $s.tabs[$i].selection=$v.selection;$s.tabs[$i].first_line=$v.first_line end
+      end
     end
+  end
+  -- Keep Mine is asynchronous and may fail. Only the mirror can tell us
+  -- when the copy has gone, even if another tab is now in front.
+  if $s.status_failure=="draft_close" then
+    $owner=filter($s.tabs,fn($t)=$t.document==$s.close_warning.document)
+    $why=if len($owner)>0 then close_reason($owner[0]) else nil end
+    if $why==nil or $s.status!=$s.close_warning.line then
+      if $s.status==$s.close_warning.line then $s.status="" end
+      $s.status_failure=nil;$s.close_warning=nil
+    else $s=close_warning($s,$owner[0].document,$why) end
   end
   $s=finish_restore($s)
   $s.busy=any($s.tabs,fn($t)=$t.phase!="live" or not $t.idle) or len($s.running)>0 or len($s.queue)>0
@@ -285,16 +347,32 @@ fn pump($s)
       if not $outcome.ok and $outcome.error.reason=="disk_modified" then
         if $s.save_prompts[$outcome.op_id] ?? true then $s.disk_dialog=$t.document
         else $s=notify_ced($s,$t,"An agent's save was refused: the file changed on disk","warning") end
-      end
+      elif $s.save_prompts[$outcome.op_id]!=nil then $s=save_told($s,$t,$outcome,$s.save_prompts[$outcome.op_id]) end
       $s.save_prompts=delete($s.save_prompts,$outcome.op_id)
     end
   end
   for $id in keys($s.close_after ?? {})
     if $s.outcomes[$id]!=nil then
       $key=$s.close_after[$id];$s.close_after=delete($s.close_after,$id)
-      if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then $tab=viu_document("state",$key,{});$s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
+      if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then
+        $tab=viu_document("state",$key,{});$why=close_reason($tab)
+        if $why!=nil then $s=close_warning($s,$key,$why)
+        else $s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
+      end
     end
   end
+  if $s.exit_save_op!=nil and $s.outcomes[$s.exit_save_op]!=nil then
+    if $s.outcomes[$s.exit_save_op].ok then $s=begin_exit($s) end
+    $s.exit_save_op=nil
+  end
+  -- Nested actions can pump more than once for one intent. Leave a failed
+  -- write for the next event, including when the action is Close anyway.
+  if not $s.intent_pumped and not $s.exit_skip_write then
+    $s=$ced_session.session_changed($s,true)
+    if $s.exit_anyway and $s.session_error!=nil then $s.exit_skip_write=true end
+  end
+  if $s.intent_pumped!=nil then $s.intent_pumped=true end
+  if $s.exit_after_save and not $s.session_dirty then $s=prepare_exit($s) end
   $s=front_first($s)
   while len($s.queue)>0 and len(keys($s.running))<4
     $job=$s.queue[0];$s.queue=slice($s.queue,1)
@@ -304,8 +382,17 @@ fn pump($s)
     if $rc!=0 then $s.queue=concat([$job],$s.queue);viu_timer("drain",25,{kind:"drain"});break end
     $s.running[$job.id]=$job
   end
-  $s=$ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
-  if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
+  $s=refresh_tabs($s)
+  return $ced_bus.check_calls(finish_exit($s))
+end
+-- Why a save that the person asked for was refused. The status line says it
+-- (ui.mix) until that document is saved or closed. A program has its own answer.
+fn save_told($s,$t,$outcome,$asked)
+  if $outcome.ok then $s.save_refused=delete($s.save_refused ?? {},$t.document)
+  elif $asked then
+    $s.save_refused=$s.save_refused ?? {}
+    $s.save_refused[$t.document]=$outcome.error.message ?? "the file was not saved"
+  end
   return $s
 end
 fn notify_ced($s,$tab,$text,$level)
@@ -336,12 +423,18 @@ fn operation($s,$op,$a)
   if $op=="apply" then return pump($s) end
   if $op=="refresh" then $v=viu_document("suspect",$t.document,{})
   elif $op=="close" then
-    if lone_placeholder($s) and $session.pristine(viu_document("state",$t.document,{})) then return $s end
+    $t=viu_document("state",$t.document,{})
+    $why=close_reason($t)
+    if $why!=nil and $a.force!=true then raise("CONFLICT",$why) end
+    if lone_placeholder($s) and $session.pristine($t) then return $s end
     return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true}))
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
     $v=viu_document("command",$t.document,{name:$op,path:$a.path,force:$a.force ?? false})
-    if $v.op_id!=nil then $s.last_op=$v.op_id end
+    if $v.op_id!=nil then
+      $s.last_op=$v.op_id
+      if $op=="save" then $s.save_prompts[$v.op_id]=true end
+    end
   else raise("OP","Unknown edit operation") end
   return pump($s)
 end

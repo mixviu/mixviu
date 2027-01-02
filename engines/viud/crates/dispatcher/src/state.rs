@@ -3701,6 +3701,7 @@ pub mod xwm_impls {
             {
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                 self.focus_keyboard(&keyboard, Some(surface.clone()), serial);
+                self.hover.dialog_associated(window.window_id(), serial);
             }
             xwayland_focus::index(&surface, window);
             self.schedule_redraw(RedrawReason::Map);

@@ -200,7 +200,22 @@ MANUAL SECTIONS
 
 `mix what NAME` also falls through to this search when `NAME` is not an exact
 builtin or keyword, so a near-miss surfaces the candidates instead of printing
-`unknown` (v0.80.0).
+`unknown` (v0.80.0). It leaves out matches inside a longer word, such as `pty`
+in "empty", and says how many; `mix apropos` lists those too, last.
+
+For the name of a function in another language it says what Mix calls it, as an
+error in a script does. So it does for a Mix name spelled another way, such as
+`startsWith`:
+
+```mix
+mix what os.listdir
+```
+
+```text
+'os.listdir' is not a name in Mix: did you mean 'ls'? (names, without the directory)
+
+  ls  (io)  — List directory entries
+```
 
 `mix keywords` is the canonical reserved-word list — the names you cannot use
 as function or variable *names* (`function step(...)` is an error). Since 0.21
@@ -525,7 +540,41 @@ $ mix peers msg mix-1 "I'm landing next; hold main"
 delivered to mix-1 as mix-2@host1
 ```
 
-## Files — `mix edit`, the one-line edit that refuses to guess
+## Files — `mix edit FILE`, the terminal editor
+
+```
+mix edit [+LINE[,COLUMN]] [FILE]
+```
+
+With one file (or none) and a terminal, `mix edit` opens an editor with nano's
+keys, set up like `nano -t -x -c`: **Ctrl+X saves and leaves** without asking,
+no key list takes up rows, and the position always shows. It draws the same
+document the desktop editor does, so an improvement to one reaches both.
+
+| key | does |
+|---|---|
+| `^X` / `^S` / `^O` | save and leave / save / save under a name |
+| `^W` `^Q`, `M-W` `M-Q` | search forwards, backwards; next, previous match |
+| `^\` or `M-R` | replace, asking for each match |
+| `^K` `^U` `M-6` | cut, paste, copy; repeated cuts gather lines |
+| `M-A` or `^6`, Shift+arrows | mark text |
+| `M-U` `M-E` | undo, redo |
+| `^_` or `M-G` | go to `line` or `line,column` |
+| `^R` / `^L` / `^G` | insert a file / redraw / the full key list |
+
+- A save keeps the file's owner, group, mode and attributes, under `sudo` too.
+- It asks, and the default is No, when the file changed on disk since it was
+  opened, or when it can only be written over in place (another hard link, an
+  owner this user cannot give back).
+- If a save fails the editor stays open. If the terminal goes away, unsaved
+  text is kept in `FILE.save`, readable by its owner only.
+- A lone Esc waits for the next key, as in nano.
+- Without a terminal on both standard input and output this form is a usage
+  error (rc 3), so a script never hangs in it.
+
+At the Mix prompt the editor runs as a child process.
+
+## Files — `mix edit FILE OLD NEW`, the one-line edit that refuses to guess
 
 ```
 mix edit [--all] [-n|--dry-run] FILE OLD NEW
@@ -594,10 +643,13 @@ Other properties worth knowing:
   occurrence, because that is what the edit will actually replace — counting
   overlaps would refuse an edit that was never ambiguous.
 - **The write is atomic.** A sibling temp file is created `O_EXCL` at 0600,
-  written, fsynced, given the original's permission bits and renamed over it.
-  An interrupted run leaves the old file intact, an edited script keeps its
-  executable bit, and a pre-placed file or symlink at the temp path is refused
-  rather than followed.
+  written, given the original's owner, group, mode and attributes, fsynced and
+  renamed over it. An interrupted run leaves the old file intact, an edited
+  script keeps its executable bit, and a pre-placed file or symlink at the temp
+  path is refused rather than followed.
+- **Where replacing would change what the file is, it is written in place** and
+  stderr says why: it has other hard links, or this user cannot give a new file
+  the same owner.
 - **A symlinked FILE is followed.** The edit lands on the target and the link
   survives as a link — renaming over the link itself would silently replace it
   with a regular file and leave the real target stale.
