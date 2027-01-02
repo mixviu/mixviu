@@ -104,6 +104,15 @@ dptest_assert(dptest_refuses(fn()=$dp.dp_pick($p,"missing",false,false)),"missin
 dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+for $open in [true,false]
+  $probe=merge($started,{places_open:$open,properties_open:not $open})
+  $m=$view.dp_project($probe,$contract,[{rows:[]},{rows:[]}])
+  for $side in ["places","properties"]
+    $item=$m.values[$side.."-toggle"][0]
+    dptest_assert($item.checked==not $m[$side.."_hidden"] and $item.id=="view.toggle-"..$side,$side.." lit only while open")
+    dptest_assert(deep_eq($m[$side.."_toggle"].initial,[$item]),$side.." button mirrors the command")
+  end
+end
 $paths=map($p.entries,fn($r)=$r.path)
 $unfocused=$app.dp_action($started,$contract,"selection.all",{pane:"left"}).panes[0]
 dptest_assert($unfocused.selected==$unfocused.selected_paths[0],"select all on a fresh listing gives file actions a focused row")

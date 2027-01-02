@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+$actions=require("actions.mix")
+$view=require("view.mix")
+fn check($v,$why) if not $v then raise("FRAME",$why) end end
+$s=$core.initial()
+$m=$view.project($s)
+check(deep_eq(map($m.values["gold-toolbar"],fn($a)=$a.id),["view.search","help.shortcuts","view.mode"]),"toolbar follows the registry")
+check(deep_eq(map($m.values["gold-menu"][2].children,fn($a)=$a.id),["help.shortcuts","help.about"]),"Help commands")
+check($m.values["gold-status-text"].icon=="unplug","no observer")
+$s.connected=true;$s.subscription_id="active"
+check($view.project($s).values["gold-status-text"].icon=="plug","active observer")
+$before=$view.signature($s)
+$s=$actions.execute($s,"view.search")
+$palette=$view.project($s).native_overlays[0].definition
+check(not deep_eq($before,$view.signature($s)) and $palette.kind=="command-palette","search opens while quiet")
+check(any($palette.initial.commands,fn($a)=$a.id=="view.pause"),"searchable actions")
+$s=$actions.intent($s,{id:$palette.id,action:"choose",value:{command:"view.pause"}})
+check($s.paused and $s.dialog==nil,"palette executes and closes")
+for $kind in ["shortcuts","about"]
+  $s=$actions.execute($s,"help."..$kind)
+  $dialog=$view.project($s).native_overlays[0].definition
+  check($dialog.initial.open and $dialog.kind=="dialog-form","Help opens")
+  if $kind=="shortcuts" then check(any($dialog.initial.grid,fn($a)=$a.id=="view.pause" and $a.keys[0]=="Ctrl+P"),"shortcut grid") end
+  $s=$actions.intent($s,{id:$dialog.id,value:{choice:"close"}})
+  check($s.dialog==nil,"Help closes")
+end
+for $mode in ["light","dark"]
+  $s=$actions.execute($s,"view.mode")
+  $m=$view.project($s)
+  check($m.theme_choice.mode==$mode and $m.values["gold-toolbar"][2].icon==(if $mode=="light" then "moon" else "sun" end),"switch mode")
+end
+print("Bus Tap frame passes")

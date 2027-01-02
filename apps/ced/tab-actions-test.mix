@@ -7,6 +7,7 @@ $s={active:0,tabs:[],recent:[],actions:json_parse(read_file(path_join(dirname(sc
 $rows=$actions.action_rows($s)
 $buttons=$ui.tab_actions($rows,false,"source")
 check(deep_eq(map($buttons,fn($b)=$b.id),["view.text_light","file.new"]),"Empty and plain text tabs have no preview shortcut")
+check($buttons[0].icon=="palette" and contains($buttons[0].label,"text area"),"Distinct text area icon and tooltip")
 check($buttons[1].enabled and $buttons[1].shortcut=="Ctrl+N","New tab stays enabled and shows its shortcut")
 $ids=map($rows,fn($r)=$r.id)
 for $id in $actions.repeating check(contains($ids,$id),"A held key repeats a command Ced does not have: "..$id) end
