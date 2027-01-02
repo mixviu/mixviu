@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- verify-icons.mix names every fault in one run. Each is made on a small copy,
 -- so the tree never holds a broken file.
-$mix=env("MIX_TEST_MIX_EXE",which("mix"))
+$mix=env("MIX_TEST_MIX_EXE",realpath("/proc/self/exe"))
 $repo=dirname(dirname(script_path()))
 $temp=trim(run_argv_must(["mktemp","-d"]))
 $assets=$temp.."/libraries/icons/assets/"
