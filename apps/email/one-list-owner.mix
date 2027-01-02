@@ -95,7 +95,10 @@ fn wire_store_list($account,$body,$ticket)
   if $open!=nil and $body.one_list!=nil then
     $key=$wire_data[$account].open_key
     $fresh=$one_list_items.summary($account,$body.items,$key)
-    if $fresh!=nil and ($open.kind=="event" or $fresh.held!=nil) then $open=$fresh
+    if $fresh!=nil and $open.kind=="event" then
+      -- The list omits the full description and contacts from a save.
+      $open=merge({description:$open.description,contacts:$open.contacts},$fresh)
+    elif $fresh?.held!=nil then $open=$fresh
     else $open.list_now=$body.one_list.now end
     $wire_data[$account].open_item=$open
   end

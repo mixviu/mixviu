@@ -343,6 +343,7 @@ fn wire_pump()
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
       if contains(["message-send","event-save"],$job.purpose) then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},false) end
+      if $job.purpose=="event-edit" then event_moved($job,wire_refuse("STALE","Couldn’t change the time.")) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
       if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
@@ -389,6 +390,7 @@ fn wire_pump()
       wire_boxes_lost($job,"Mail worker unavailable")
       if contains(["message-send","event-save"],$job.purpose) then message_sent($job.args,{rc:10,body:{message:"Couldn’t start the job."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},true) end
+      if $job.purpose=="event-edit" then event_moved($job,wire_refuse("STALE","Couldn’t change the time.")) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
       if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
@@ -612,7 +614,8 @@ fn wire_apply_completed($d)
     end
     if $job.purpose=="events" and $job.args.calendar==$wire_data[$job.account].calendar then
       $wire_data[$job.account].events=$answer.body.events
-      $wire_data[$job.account].open_event=nil
+      $open=$wire_data[$job.account].open_event
+      if not any($answer.body.events ?? [],fn($row)=$row.id==$open) then $wire_data[$job.account].open_event=nil end
     end
   end
   if $answer.rc==0 and $job.purpose=="compose-open" then
