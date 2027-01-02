@@ -115,7 +115,11 @@ try
   $tail=$flow.turn($flow.turn($tail,$now),$now)
   check($tail.mesh_history.cursor.offset==stat($file).size and $tail.mesh_history.totals.messages==$s.mesh_history.totals.messages+1,"live history resumes after an oversized row")
   run_argv_must(["mkdir",$dir.."/large"]);$file=$dir.."/large/bus.jsonl"
-  write_file($file,line(30,"a","b",{command:lpad("",$h.BACKLOG,"x")})..line(61,"a","b"))
+  -- The row must exceed 1 MiB, but each Viu string must fit in 1 MiB.
+  $template=line(30,"a","b",{command:"PADDING"})
+  write_file($file,before($template,"PADDING"))
+  for $i=1 to 4 append_file($file,lpad("",$h.BACKLOG/4,"x")) end
+  append_file($file,after($template,"PADDING")..line(61,"a","b"))
   $counted=$h.count_since($file,$t0+30000,nil)
   check($counted.cursor.offset==stat($file).size and $counted.totals.messages==1,"a recount advances past a row bigger than its read buffer")
   $gone=merge($play,{row_key:nil});check($flow.turn($gone,$now).mesh_history.totals==nil,"leaving the page reads no more")
