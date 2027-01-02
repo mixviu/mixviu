@@ -450,12 +450,10 @@ fn follow_window(
             };
             runtime.block_on(async move {
                 let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
-                let client = SupervisedClient::connect_options(
+                let client = follower_client(
                     &format!("csd-{}-{sequence}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
-                )
-                .bounded_incoming(32)
-                .start();
+                );
                 let Some(mut incoming) = client.incoming_bounded() else {
                     drop(owner);
                     client.close().await;
@@ -474,6 +472,15 @@ fn follow_window(
         })
         .ok()?;
     Some(Box::new(live))
+}
+
+/// Declares that it serves no commands, so `HELP` is answered at once with an
+/// empty list and a health check does not take each open window for a fault.
+fn follower_client(name: &str, url: &str) -> SupervisedClient {
+    SupervisedClient::connect_options(name, url)
+        .with_commands(Vec::new())
+        .bounded_incoming(32)
+        .start()
 }
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -806,6 +813,33 @@ mod tests {
             .await;
     }
 
+    #[tokio::test]
+    async fn a_follower_answers_help_with_an_empty_list() {
+        let broker = test_broker::Broker::start();
+        let _follower = follower_client("csd-1-0", &broker.url);
+        let asker = SupervisedClient::connect_options("asker", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        // Until the follower has registered, the broker refuses with its own rc.
+        let body = tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let limit = Duration::from_secs(1);
+                let none = BTreeMap::new();
+                if let Ok((0, body, _)) = asker
+                    .call_with_headers_raw_within("csd-1-0", "HELP", &none, "", limit)
+                    .await
+                {
+                    return body;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("HELP is answered");
+        assert_eq!(body, "[]");
+    }
+
     async fn check_live_followers() {
         let broker = test_broker::Broker::start();
         let comp = Arc::new(
@@ -857,9 +891,7 @@ mod tests {
             let ctx = ctx.clone();
             tokio::task::spawn_local(async move {
                 let name = format!("follower-{surface}");
-                let client = SupervisedClient::connect_options(&name, &url)
-                    .bounded_incoming(32)
-                    .start();
+                let client = follower_client(&name, &url);
                 let mut incoming = client.incoming_bounded().unwrap();
                 follow(
                     &client,
