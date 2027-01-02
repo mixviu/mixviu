@@ -327,6 +327,39 @@ fn pointer_origin(ctx: &Context) -> PointerOrigin {
     })
 }
 
+// Compare only the person's positions. egui's delta mixes seats and is
+// zero both on entry and when another pointer leaves in the same pass.
+fn hover_origin(ctx: &Context, id: Id, standalone: bool) -> Option<PointerOrigin> {
+    use egui::Event::{PointerGone, PointerMoved};
+    let (motion, gone) = ctx.input(|i| {
+        let motion = i.events.iter().rposition(|e| matches!(e, PointerMoved(_)));
+        let before = motion.map_or(i.events.as_slice(), |n| &i.events[..n]);
+        let gone = before.contains(&PointerGone);
+        (motion.and(i.pointer.interact_pos()), gone)
+    });
+    if gone {
+        ctx.data_mut(|d| d.remove::<Option<Pos2>>(id));
+    }
+    let pos = motion?;
+    let origin = pointer_origin(ctx);
+    let ppp = ctx.pixels_per_point();
+    let latest = ctx.pointer_latest_pos();
+    match origin {
+        PointerOrigin::Other => None,
+        PointerOrigin::Unknown => {
+            (standalone || ctx.input(|i| i.pointer.delta() != Vec2::ZERO)).then_some(origin)
+        }
+        PointerOrigin::Personal => ctx.data_mut(|d| {
+            let last = d.get_temp_mut_or_default::<Option<Pos2>>(id);
+            let moved = last.is_none_or(|p| p.distance(pos) * ppp >= 1.0);
+            if moved || latest.is_none() {
+                *last = latest;
+            }
+            moved.then_some(origin)
+        }),
+    }
+}
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -1129,12 +1162,11 @@ pub fn anchored(
             &mut nav,
             &menus,
             View {
-                scroll_strips: false,
                 max_height: (rect.height() - margin.y).max(0.0),
                 max_width: Some((rect.width() - margin.x).max(0.0)),
-                moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+                hover: hover_origin(&ctx, id, false),
                 keyed,
-                deeper: None,
+                ..Default::default()
             },
             None,
         );
@@ -1692,7 +1724,10 @@ fn draw_context(
             ..Default::default()
         };
         state.nav.open(0);
-        ctx.data_mut(|data| data.insert_temp(state_key, state));
+        ctx.data_mut(|data| {
+            data.remove::<Option<Pos2>>(state_key);
+            data.insert_temp(state_key, state);
+        });
     } else {
         let events = ctx.data_mut(|data| {
             let state = data.get_temp_mut_or_default::<State>(state_key);
@@ -1815,7 +1850,7 @@ pub(crate) fn window_commands(
             scroll_strips: true,
             max_height: content.y,
             max_width: Some(content.x),
-            moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+            hover: hover_origin(ctx, state_id(ctx).with("window-commands"), false),
             keyed: true,
             deeper: None,
         },
@@ -2184,15 +2219,11 @@ fn render_picked(
         keep_content_focus(&ctx);
     }
 
-    let (pressed, released, moved, pointer) = ui.input(|i| {
+    let hover = hover_origin(&ctx, state_key, standalone.is_some());
+    let (pressed, released, pointer) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
-            i.pointer.delta() != Vec2::ZERO
-                || (standalone.is_some()
-                    && i.events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::PointerMoved(_)))),
             i.pointer.interact_pos(),
         )
     });
@@ -2233,12 +2264,7 @@ fn render_picked(
             } else {
                 st.nav.open(index)
             }
-        } else if !open
-            && st.nav.open.is_some()
-            && moved
-            && response.contains_pointer()
-            && pointer_origin(&ctx) != PointerOrigin::Other
-        {
+        } else if !open && st.nav.open.is_some() && hover.is_some() && response.contains_pointer() {
             // Only while moving, and only when the title is top-most, so a
             // resting pointer or an overlapping submenu never switches.
             st.nav.open(index);
@@ -2449,7 +2475,7 @@ fn render_picked(
                 scroll_strips,
                 max_height,
                 max_width,
-                moved,
+                hover,
                 keyed: keyed && level <= st.nav.depth(),
                 deeper,
             };
@@ -2797,6 +2823,7 @@ struct Shown {
 }
 
 /// How one level is viewed this frame.
+#[derive(Default)]
 struct View {
     /// A horizontal app menu uses scroll arrows when its rows fit across.
     scroll_strips: bool,
@@ -2804,8 +2831,7 @@ struct View {
     max_height: f32,
     /// Anchored menus constrain oversized content to the native window.
     max_width: Option<f32>,
-    /// The pointer moved this frame.
-    moved: bool,
+    hover: Option<PointerOrigin>,
     /// A key moved this level's highlight this frame: scroll it into view.
     keyed: bool,
     /// The open submenu's frame, last frame.
@@ -2828,14 +2854,7 @@ fn show_level(
     view: View,
     header: Option<(&Search, &mut String)>,
 ) -> Shown {
-    let View {
-        scroll_strips,
-        max_height,
-        max_width,
-        moved,
-        keyed,
-        deeper,
-    } = view;
+    let max_width = view.max_width;
     let id = state_id(ctx).with(level);
     let area = Area::new(id)
         .kind(UiKind::Menu)
@@ -2878,7 +2897,7 @@ fn show_level(
                 // The search field, as drawn, takes its height out of the
                 // level, not out of rows that have room below it.
                 let header = ui.cursor().top() - ui.min_rect().top();
-                let max_height = (max_height - header).max(0.0);
+                let max_height = (view.max_height - header).max(0.0);
                 if max_width.is_some() {
                     ui.set_min_height(max_height.min(layout.size.y));
                 }
@@ -2888,7 +2907,7 @@ fn show_level(
                 // a long level would scroll in a 400 pt box however tall
                 // the window. Asking for the rows makes the area grow.
                 configure_scroll(ui, chrome);
-                let strip_height = if scroll_strips && layout.size.y > max_height {
+                let strip_height = if view.scroll_strips && layout.size.y > max_height {
                     design::geometry::MENU_SCROLL_STRIP.min(max_height.max(0.0) / 3.0)
                 } else {
                     0.0
@@ -2903,7 +2922,7 @@ fn show_level(
                         .0;
                 }
                 let forward = back.translate(vec2(0.0, strip_height + rows_height));
-                let direction = if !strips || keyed {
+                let direction = if !strips || view.keyed {
                     0.0
                 } else if ui.rect_contains_pointer(back) {
                     1.0
@@ -2945,10 +2964,7 @@ fn show_level(
                                 egui::style::ScrollAnimation::none(),
                             );
                         }
-                        level_rows(
-                            ui, chrome, level, entries, layout, nav, menus, moved, keyed, deeper,
-                            id,
-                        )
+                        level_rows(ui, chrome, level, entries, layout, nav, menus, &view, id)
                     });
                 let view = out.inner_rect;
                 let bar = (out.content_size.y > view.height() + 0.5).then(|| {
@@ -3098,9 +3114,7 @@ fn level_rows(
     layout: &Layout,
     nav: &mut Nav,
     menus: &[Menu],
-    moved: bool,
-    keyed: bool,
-    deeper: Option<Rect>,
+    view: &View,
     id: Id,
 ) -> (Vec<Rect>, Option<usize>, Option<usize>) {
     let viewport = ui.ctx().viewport_id();
@@ -3159,20 +3173,11 @@ fn level_rows(
     }
     // A moving pointer highlights the row under it, unless it is heading
     // for the open submenu.
-    let heading = deeper.is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)));
-    // Another seat leaving can zero the delta. Keep the compact menu's
-    // first click in its original layout unless the pointer disappeared.
-    let zero_delta_move = |i: &egui::InputState| {
-        (!nav.vertical_root || i.pointer.latest_pos().is_none())
-            && i.events
-                .iter()
-                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
-    };
-    if let Some(index) = under
+    let heading = view
+        .deeper
+        .is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)));
+    if let (Some(index), Some(origin)) = (under, view.hover)
         && !heading
-        && let origin @ (PointerOrigin::Personal | PointerOrigin::Unknown) =
-            pointer_origin(ui.ctx())
-        && (moved || (origin == PointerOrigin::Personal && ui.input(zero_delta_move)))
     {
         let preview = nav.preview(level, index, origin);
         if nav.vertical_root
@@ -3187,7 +3192,7 @@ fn level_rows(
         }
         nav.state[level].preview = preview;
     }
-    if keyed
+    if view.keyed
         && let Some(row) = nav
             .highlight()
             .get(level)
@@ -3658,12 +3663,9 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
-                            scroll_strips: false,
                             max_height: 210.0,
                             max_width: Some(180.0),
-                            moved: false,
-                            keyed: false,
-                            deeper: None,
+                            ..Default::default()
                         },
                         None,
                     );
@@ -3762,12 +3764,9 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
-                            scroll_strips: false,
                             max_height: (frame.height() - margin.y).max(0.0),
                             max_width: Some((frame.width() - margin.x).max(0.0)),
-                            moved: false,
-                            keyed: false,
-                            deeper: None,
+                            ..Default::default()
                         },
                         None,
                     );

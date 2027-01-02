@@ -242,6 +242,38 @@ fn other_seat(ctx: &egui::Context, other: bool) {
 }
 
 #[test]
+fn seat_choice_only_reentry_overrides_the_arrow_at_the_same_position() {
+    for (reenter, dx, expected) in [
+        (false, 0.0, "file.new"),
+        (false, 0.25, "file.new"),
+        (true, 0.0, "file.open"),
+    ] {
+        let mut h = window();
+        other_seat(&h.ctx, false);
+        open_file(&mut h);
+        if reenter {
+            menu::popup(&h.ctx, None, None).unwrap();
+            menu::open_path(&h.ctx, &["File".into()]).unwrap();
+            h.run();
+        }
+        let open = h.get_by_label("Open…").rect().center();
+        h.hover_at(open);
+        h.run();
+        assert_eq!(path(&h), labels("File", &[Some("Open…")]));
+        press(&mut h, Key::ArrowUp);
+        assert_eq!(path(&h), labels("File", &[Some("New…")]));
+        if reenter {
+            h.event(Event::PointerGone);
+            h.run();
+        }
+        h.event(Event::PointerMoved(open + egui::vec2(dx, 0.0)));
+        h.run();
+        press(&mut h, Key::Enter);
+        assert_eq!(h.state().ran, [expected]);
+    }
+}
+
+#[test]
 fn foreign_hover_cannot_choose_an_app_command() {
     for key in [Key::Enter, Key::Space] {
         let mut h = window();
