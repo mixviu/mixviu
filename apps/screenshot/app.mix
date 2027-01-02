@@ -91,7 +91,7 @@ on viu.theme.changed
   $state.effective=$theme.apply_theme_changed($event.args,{mode:$state.look.mode});$state=publish_model($state)
 end
 on files.chosen
-  if $state.chooser!=nil and $event.args?.request==$state.chooser.id then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end
+  if $chooser.answers($state,$event) then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end
 end
 on viu.timer
   if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state)

@@ -1160,7 +1160,7 @@ fn temps(dir: &Path) -> usize {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .contains(".editd-")
+                .ends_with(".tmp")
         })
         .count()
 }
@@ -1224,6 +1224,50 @@ async fn save_semantics() {
     h.event(|e| e["event"] == "edit" && e["buffer"] == b.as_str() && e["kind"] == "reload")
         .await;
     assert_eq!(h.text(&b).await, "external\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_swapped_folder_is_refused_until_saved_as() {
+    let h = start();
+    for folder in ["box", "other"] {
+        std::fs::create_dir(h.path(folder)).unwrap();
+        h.file(&format!("{folder}/f"), "one\n");
+    }
+    let path = h.path("box/f");
+    let b = h.open(&path).await;
+    h.ok(
+        "edit.replace",
+        json!({"buffer": b, "range": "all", "text": "mine\n"}),
+    )
+    .await;
+    std::fs::rename(h.path("box"), h.path("was")).unwrap();
+    std::os::unix::fs::symlink(h.path("other"), h.path("box")).unwrap();
+    for force in [false, true] {
+        let (rc, v) = h
+            .call("edit.save", json!({"buffer": b, "force": force}))
+            .await;
+        assert_ne!(rc, 0, "force {force}: {v}");
+        assert!(v["message"].as_str().unwrap().contains("Save As"), "{v}");
+    }
+    for place in ["other/f", "was/f"] {
+        assert_eq!(std::fs::read_to_string(h.path(place)).unwrap(), "one\n");
+    }
+    // Choosing the name again chooses where it leads now.
+    let (rc, v) = h
+        .call("edit.save", json!({"buffer": b, "path": path}))
+        .await;
+    assert_ne!(rc, 0);
+    assert_eq!(v["reason"], "exists", "{v}");
+    h.ok(
+        "edit.save",
+        json!({"buffer": b, "path": path, "force": true}),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(h.path("other/f")).unwrap(),
+        "mine\n"
+    );
+    h.ok("edit.save", json!({"buffer": b})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -148,6 +148,18 @@ Missing system libraries block activation and name the required sonames and
 known Arch packages. Install those packages yourself, then retry; automatic
 system package installation through hostd is planned.
 
+The `firefox` and `thunderbird` commands and their desktop entries start the
+same small Mix script, so they need the `mix` that MixViu installs. It keeps one profile
+across updates. Before this, the command on its own could open a different
+profile from the desktop entry. To open that one, run `firefox -P` and choose
+it.
+
+"Make default" in an older Firefox or Thunderbird could write its own desktop
+entry, `userapp-Firefox-*.desktop` or `userapp-Thunderbird-*.desktop`, naming one
+installed version. Releasesd points such an entry at the same script when it
+links the app. It leaves alone an entry for a copy it did not install, and one
+that is read-only.
+
 To let AI agents use an app, each user opts in from a terminal inside their
 desktop session:
 

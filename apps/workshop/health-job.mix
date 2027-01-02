@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Asks one program on this node what it is. Three commands at most, and each
+-- of them only reads: HELP, app.describe, and NAME.actions where HELP lists it.
+$health=require("health.mix")
+fn ask($service,$command)
+  $t=monotonic()
+  send $service $command body={} timeout=2 reply_mode="raw"
+  $ms=round((monotonic()-$t)*1000)
+  if type($reply)!="map" or $reply.transport_error!=nil then return {ok:false,transport:true,silent:$ms>=1900,error:if type($reply)=="map" then $reply.transport_error else "no reply" end,ms:$ms} end
+  if $reply.rc>=10 then
+    $why=trim($reply.error ?? "")
+    if $why=="" then
+      try $body=json_parse($reply.body);$why=$body.message ?? $body.error ?? "" catch $bad $why="" end
+    end
+    return {ok:false,silent:false,error:if $why=="" then "rc "..to_string($reply.rc) else substr($why,0,200) end,ms:$ms}
+  end
+  $value=nil
+  try $value=json_parse($reply.body) catch $bad $value=nil end
+  return {ok:true,silent:false,error:nil,ms:$ms,value:$value}
+end
+fn listed($answer)
+  $rows=if $answer.ok then $health.commands($answer.value) else nil end
+  $answer=delete($answer,"value");$answer.summary=if $rows==nil then nil else $health.summary($rows) end
+  return $answer
+end
+on job.run
+  $name=$event.args.service
+  try
+    $help=ask($name,"HELP");$out={help:listed($help),describe:nil,actions:nil}
+    -- One wait for a program that says nothing at all.
+    if not $help.silent then
+      $describe=ask($name,"app.describe");$out.describe=listed($describe)
+      $command=$health.actions_command($name,$health.commands(if $help.ok then $help.value else $describe.value end))
+      if $command!=nil then
+        $got=ask($name,$command);$rows=if type($got.value)=="map" then $got.value.actions else $got.value end
+        $out.actions={ok:$got.ok and type($rows)=="list",silent:$got.silent,error:$got.error ?? (if type($rows)=="list" then nil else "no list of actions" end),ms:$got.ms,count:if type($rows)=="list" then len($rows) else nil end}
+      end
+    end
+    reply(0,json_encode($out))
+  catch $message reply(10,json_encode({error_code:"UNAVAILABLE",message:$message})) end
+end

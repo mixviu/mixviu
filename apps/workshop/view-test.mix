@@ -1,6 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$registry=require("actions.mix")
+fn picture_checked($s) return filter($registry.registry($s),fn($a)=$a.id=="mesh.programs")[0].checked end
 $m=require("model.mix");$view=require("presentation.mix");$agent=require("agent-ui.mix");$a=require("agent-view.mix")
 fn check($v,$why) if not $v then raise("VIEW_TEST",$why) end end
+$toggle=$m.initial();$toggle.row_key="nodes:mesh";$before=picture_checked($toggle)
+$toggle.picture.on=not $toggle.picture.on
+check(picture_checked($toggle)!=$before,"picture toggle changes the menu checkmark")
 $s=$m.initial();$p=$view.project($s)
 check($p.show_command and not $p.show_macro and not $p.show_agents,"initial inspector")
 $s.catalogues={global:{macros:[{id:"example",title:"Example",tier:"user-global",targets:["echo"]}]},echo:{macros:[],running:true}}

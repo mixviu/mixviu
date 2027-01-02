@@ -68,8 +68,9 @@ impl PopupGrabInternal {
         !self.active_grabs.is_empty() || !self.dismissed_grabs.is_empty()
     }
 
+    // viud patch: see PATCHES.md, "Popup grab end".
     fn has_active_grabs(&self) -> bool {
-        !self.active_grabs.is_empty()
+        self.active_grabs.iter().any(|p| p.alive())
     }
 
     fn current_grab(&self) -> Option<&WlSurface> {
