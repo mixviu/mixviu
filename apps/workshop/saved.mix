@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Passive arrangement restore, matching pinned gold saved::Pending.
 $tree=require("tree.mix")
-fn defaults() return {selected:nil,row_key:nil,expanded:["nodes"],nodes_layout:true,filter:"",macros_open:false,dock_side:"auto",dock_open:true,paused:false,traffic_filter:""} end
+fn defaults() return {selected:nil,row_key:nil,expanded:["nodes"],nodes_layout:true,services_open:true,filter:"",macros_open:false,dock_side:"auto",dock_open:true,paused:false,traffic_filter:""} end
 fn envelope()
   return {schema_version:1,writable:true,window:{size:nil,maximised:false,theme:{scheme:nil,style:nil,mode:nil,decorations:nil,captions:nil},placement:nil},widgets:{panels:{services:0.3400000035762787,"traffic-right":0.30000001192092896,"traffic-bottom":0.2800000011920929},scrolls:{},groups:{},open:{}},windows:{},app:{version:1,value:defaults()}}
 end
 fn valid($a)
   if type($a)!="map" then return false end
   for $key in ["filter","traffic_filter"] if has_key($a,$key) and type($a[$key])!="string" then return false end end
-  for $key in ["nodes_layout","macros_open","dock_open","paused"] if has_key($a,$key) and type($a[$key])!="bool" then return false end end
+  for $key in ["nodes_layout","services_open","macros_open","dock_open","paused"] if has_key($a,$key) and type($a[$key])!="bool" then return false end end
   if has_key($a,"dock_side") and not contains(["auto","bottom","right"],$a.dock_side) then return false end
   if has_key($a,"expanded") and (type($a.expanded)!="list" or any($a.expanded,fn($k)=type($k)!="string")) then return false end
   if $a.row_key!=nil and type($a.row_key)!="string" then return false end
@@ -21,7 +21,7 @@ fn load($s,$notice)
   $a=defaults()
   if $notice.app_loaded and $ok then for $key in keys($a) if has_key($raw,$key) then $a[$key]=$raw[$key] end end end
   if $notice.app_loaded and $ok and not ($raw.nodes_layout ?? false) and not any($a.expanded,fn($k)=starts_with($k,"nodes")) then $a.expanded=push($a.expanded,"nodes") end
-  $s.expanded=$a.expanded;$s.filter=$a.filter;$s.macros_open=$a.macros_open;$s.dock_side=$a.dock_side;$s.dock_open=$a.dock_open;$s.traffic_paused=$a.paused;$s.traffic_filter=$a.traffic_filter
+  $s.services_open=$a.services_open;$s.expanded=$a.expanded;$s.filter=$a.filter;$s.macros_open=$a.macros_open;$s.dock_side=$a.dock_side;$s.dock_open=$a.dock_open;$s.traffic_paused=$a.paused;$s.traffic_filter=$a.traffic_filter
   $panels=$notice.state.widgets.panels
   if type($panels)=="map" then
     if type($panels.services)=="number" then $s.split=clamp($panels.services,0.1,0.8) end
@@ -65,7 +65,7 @@ fn reconcile($s)
   $s.saved_restore=$p;return $s
 end
 fn capture($s)
-  $a={selected:$s.selection,row_key:$s.row_key,expanded:sort(unique($s.expanded)),nodes_layout:true,filter:$s.filter,macros_open:$s.macros_open,dock_side:$s.dock_side,dock_open:$s.dock_open,paused:$s.traffic_paused,traffic_filter:$s.traffic_filter}
+  $a={selected:$s.selection,row_key:$s.row_key,expanded:sort(unique($s.expanded)),nodes_layout:true,services_open:$s.services_open,filter:$s.filter,macros_open:$s.macros_open,dock_side:$s.dock_side,dock_open:$s.dock_open,paused:$s.traffic_paused,traffic_filter:$s.traffic_filter}
   if not $s.saved_restore.done and $s.saved_restore.row_key!=nil and $a.row_key==nil then $a.row_key=$s.saved_restore.row_key;$a.selected=$s.saved_restore.selected end
   return $a
 end

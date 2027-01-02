@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scene source. The host reads the generated document before app.mix runs.
+$l=require("../../libraries/viu/mix/layout.mix")
+$parts=[{
+  "center-pane":{"background":"design.dock","children":["panes"],"padding":0,"widget":"column"},
+  "form":{"definition":{"id":"form","initial":{"body":"","choices":[],"field":nil,"open":false,"title":""},"kind":"dialog-form","label":"","properties":{"style":"gold"}},"on_intent":"dopus.intent","widget":"control"},
+  "left-flow":{"children":["left-location-row","left-tree","left-summary-row"],"clip":false,"gap":"design.space_snug","padding":0,"widget":"column"},
+  "left-location":{"definition":"= $model.location_controls.left","grow":1,"on_intent":"dopus.intent","widget":"control"},
+  "left-pane":{"children":["left-flow"],"clip":false,"clip_below":640,"focused":"= $model.active==0","placements":{"left-flow":{"edge":"fill"}},"widget":"dock"},
+  "left-summary":{"definition":{"id":"left-summary","initial":"","kind":"label","label":"","properties":{"small":true,"truncate":true}},"on_intent":"dopus.intent","widget":"control"},
+  "left-summary-row":{"children":["left-summary"],"gap":"design.space_md","padding_left":"design.space_md","padding_right":"design.space_md","widget":"row"},
+  "left-tree":{"basis":0,"definition":{"id":"left-tree","initial":{"columns":[{"align":"left","id":"name","label":"Name","min_width":140},{"align":"right","id":"size","label":"Size","min_width":0},{"align":"right","id":"modified","label":"Modified","min_width":0}],"key":"left","rows":[]},"kind":"tree-table","label":"","properties":{}},"grow":1,"on_intent":"dopus.intent","widget":"control"},
+  "open-viewer":{"definition":{"id":"open-viewer","initial":"","kind":"button","label":"Open in viewer","properties":{"text":"Open in viewer"}},"hidden":"= $model.viewer_hidden","on_intent":"dopus.intent","widget":"control"},
+  "panes":{"children":["left-pane","right-pane"],"divider":12,"maximum":0.8,"minimum":0.2,"on_change":"dopus.intent","ratio":"= $model.split","widget":"split"},
+  "places":{"definition":"= $model.places_control","hidden":"= $model.places_hidden","on_intent":"dopus.intent","widget":"control"},
+  "properties":{"definition":"= $model.properties_control","hidden":"= $model.properties_hidden","on_intent":"dopus.intent","widget":"control"},
+  "right-flow":{"children":["right-location-row","right-tree","right-summary-row"],"clip":false,"gap":"design.space_snug","padding":0,"widget":"column"},
+  "right-location":{"definition":"= $model.location_controls.right","grow":1,"on_intent":"dopus.intent","widget":"control"},
+  "right-pane":{"children":["right-flow"],"clip":false,"clip_below":640,"focused":"= $model.active==1","placements":{"right-flow":{"edge":"fill"}},"widget":"dock"},
+  "right-summary":{"definition":{"id":"right-summary","initial":"","kind":"label","label":"","properties":{"small":true,"truncate":true}},"on_intent":"dopus.intent","widget":"control"},
+  "right-summary-row":{"children":["right-summary"],"gap":"design.space_md","padding_left":"design.space_md","padding_right":"design.space_md","widget":"row"},
+  "right-tree":{"basis":0,"definition":{"id":"right-tree","initial":{"columns":[{"align":"left","id":"name","label":"Name","min_width":140},{"align":"right","id":"size","label":"Size","min_width":0},{"align":"right","id":"modified","label":"Modified","min_width":0}],"key":"right","rows":[]},"kind":"tree-table","label":"","properties":{}},"grow":1,"on_intent":"dopus.intent","widget":"control"},
+  "root":{"children":["form","places-pane","properties-pane","center-pane"],"on_change":"dopus.intent","placements":"= $model.layout","widget":"dock"}
+}]
+push($parts,$l.side_list("places-pane","Places","places",{hidden:"= $model.places_hidden"}))
+push($parts,$l.side_list("properties-pane","Properties",["open-viewer","properties"],{hidden:"= $model.properties_hidden"}))
+push($parts,$l.tool_row("left-location-row",["places-toggle","left-location"],{header:true}))
+push($parts,$l.tool_row("right-location-row",["right-location","properties-toggle"],{header:true}))
+for $side in ["places","properties"]
+  push($parts,$l.part($side.."-toggle",{widget:"control",definition:"= $model."..$side.."_toggle",on_intent:"dopus.intent"}))
+end
+$source=$l.document("dopus","dopus",$parts)
+$path=path_join(dirname(script_path()),"scene.mix")
+if deep_eq(args(),["--write"]) then write_file($path,$source) end
+if read_file($path)!=$source then raise("STALE","Run mix apps/dopus/layout-test.mix --write") end
+print("dopus scene matches shared layout")
