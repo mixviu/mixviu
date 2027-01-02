@@ -15,9 +15,10 @@ pub(super) struct Viewport {
 }
 
 impl Viewport {
-    /// Where to open so that `row`, in view before, stays in view in a shorter
-    /// body. `offset` is what [`Self::restore`] chose. A row that was out of
-    /// view stays out: the person scrolled away from it.
+    /// Where to open so that `row` stays in view in a shorter body. `offset`
+    /// is what [`Self::restore`] chose. Only a row whose lower edge was in
+    /// view is followed, so a turn of the wheel that moves it out is the
+    /// person's, also while the body is still getting shorter.
     pub fn keep_in_view(
         &self,
         key: &str,
@@ -35,7 +36,7 @@ impl Viewport {
             Some((tops[at], tops[at + 1]))
         };
         let seen = span(&self.keys, &self.tops)
-            .is_some_and(|(top, end)| top < self.offset + self.height && end > self.offset);
+            .is_some_and(|(_, end)| end > self.offset && end <= self.offset + self.body + 0.5);
         match span(keys, tops) {
             Some((top, end)) if seen && end > offset.unwrap_or(self.offset) + body => {
                 Some((end - body).min(top))
@@ -160,6 +161,15 @@ mod tests {
         ] {
             assert_eq!(keep(row, body), None, "{row:?} {body}");
         }
+        // The wheel moved its lower edge out of view.
+        let scrolled = Viewport {
+            offset: 25.0,
+            ..view.clone()
+        };
+        assert_eq!(
+            scrolled.keep_in_view("inbox", Some("r10"), 258.0, None, &keys, &tops),
+            None
+        );
         assert_eq!(
             view.keep_in_view("sent", Some("r10"), 258.0, Some(0.0), &keys, &tops),
             Some(0.0)
