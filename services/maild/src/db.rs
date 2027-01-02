@@ -127,6 +127,7 @@ pub struct Db {
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
     pub sieve_hostname: Arc<String>,
+    pub(crate) aliases: Arc<std::sync::OnceLock<Arc<dyn ::props::store::PropertyStore>>>,
     pub inbound_filter: Option<String>,
 }
 
@@ -157,6 +158,7 @@ impl Db {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
         })
     }
@@ -167,10 +169,14 @@ impl Db {
             let mut conn = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            let had_pim_index = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='calendar_item_pim')",
+                [], |row| row.get::<_, bool>(0),
+            )?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
-            calendar::migrate_item_index(&mut conn)?;
+            calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             {
@@ -673,6 +679,12 @@ CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
     calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
     kinds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_default_item_list (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    PRIMARY KEY(account_id, kind)
+) WITHOUT ROWID;
 
 -- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
 CREATE TABLE IF NOT EXISTS calendar_item_window (
@@ -691,7 +703,9 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     expansion TEXT NOT NULL,
     first_end INTEGER,
     last_end INTEGER,
-    span INTEGER NOT NULL DEFAULT 0
+    span INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    retries INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -723,6 +737,20 @@ CREATE TABLE IF NOT EXISTS calendar_item_person (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_person
     ON calendar_item_person(account_id, address, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_pim (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ahead INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    original TEXT,
+    written_due TEXT,
+    limited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(event_id, ahead)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_pim_page
+    ON calendar_item_pim(account_id, generation, ahead, at, kind, event_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks

@@ -60,7 +60,7 @@ The image integration uses the same revision and licence for `craft-cms`,
 - `UCSLabs/mailcraft@0760c222e23b53719bd7f42e4425f16519ae74f3` (MIT OR Apache-2.0) is maild’s dev-only JMAP and CardDAV test oracle.
 - MailCraft `crates/ical/src/{patch,lines}.rs@93d33b410953a9b64277beb4c0181b31cc4b64a7` → `libraries/davproto/src/ical/document.rs`: logical lines and component-scoped edits that preserve the original bytes (MIT OR Apache-2.0, copyright 2026 the MailCraft contributors).
 - MailCraft `crates/ical/src/{zones,zone_tests}.rs@93d33b410953a9b64277beb4c0181b31cc4b64a7` → `libraries/davproto/src/ical/{zones,zone_tests}.rs`: file-provided offsets and yearly observances, adapted to written local times and Jiff (MIT OR Apache-2.0, copyright 2026 the MailCraft contributors).
-- MailCraft `crates/ical/src/{rrule,repeat_tests}.rs@93d33b410953a9b64277beb4c0181b31cc4b64a7` → `services/maild/src/calendar_occurrence/{rule,tests}.rs`: recurrence fields and cases adapted to bounded server-side civil dates (MIT OR Apache-2.0, copyright 2026 the MailCraft contributors).
+- MailCraft `crates/ical/src/{rrule,repeat_tests}.rs@93d33b410953a9b64277beb4c0181b31cc4b64a7` → `libraries/davproto/src/ical/rule.rs` and `services/maild/src/calendar_occurrence/tests.rs`: recurrence fields and cases adapted to bounded server-side civil dates (MIT OR Apache-2.0, copyright 2026 the MailCraft contributors).
 
 MIT License
 

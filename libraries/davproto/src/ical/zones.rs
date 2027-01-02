@@ -161,6 +161,28 @@ impl Zones {
         let start = self.instant(&time.at(local), generated && days == 0)?;
         start.checked_add(super::model::span_seconds(span)?.checked_sub(days * 86_400)?)
     }
+
+    /// Days on the clock on the wall, then exact seconds, from a moment; both may be negative.
+    pub fn moved(
+        &self,
+        instant: i64,
+        template: &WrittenTime,
+        days: i64,
+        seconds: i64,
+    ) -> Option<i64> {
+        let from = if days == 0 {
+            instant
+        } else {
+            let local = self.local_at(instant, template)?.local();
+            let days = SignedDuration::from_secs(days * 86_400);
+            self.instant(&template.at(local.checked_add(days).ok()?), false)?
+        };
+        from.checked_add(seconds)
+    }
+}
+
+pub(super) fn utc_seconds(time: &WrittenTime) -> Option<i64> {
+    epoch(time.local())
 }
 
 fn epoch(wall: CivilDateTime) -> Option<i64> {

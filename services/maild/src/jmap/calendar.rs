@@ -281,12 +281,10 @@ pub async fn event_get(
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
     let account_zone = super::account_settings::read_zone(db, account_id).await?;
     let zones: std::collections::HashMap<_, _> = calendars
-        .iter()
+        .into_iter()
         .map(|calendar| {
-            (
-                calendar.id.as_str(),
-                calendar.timezone.as_deref().or(account_zone.as_deref()),
-            )
+            let zone = calendar.timezone.or_else(|| account_zone.clone());
+            (calendar.id, zone)
         })
         .collect();
     let statuses = db::calendar::recurrence_statuses(
@@ -295,17 +293,32 @@ pub async fn event_get(
         events.iter().map(|event| event.id.clone()).collect(),
     )
     .await?;
-    let list: Vec<_> = events
-        .iter()
-        .filter_map(|event| {
-            event_response(
-                event,
-                zones.get(event.calendar_id.as_str()).copied().flatten(),
-                statuses.get(&event.id).map(String::as_str),
-            )
-            .ok()
+    // Only an event with an organiser needs to know who the account is.
+    let organised = events.iter().any(|event| {
+        event.document().is_ok_and(|raw| {
+            raw.lines().any(|line| {
+                line.get(..9)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("ORGANIZER"))
+            })
         })
-        .collect();
+    });
+    let addresses = if organised {
+        super::invitation::account_addresses(db, account_id).await?
+    } else {
+        Vec::new()
+    };
+    // Reading up to a page of calendar documents is no work for the async thread.
+    let list: Vec<_> = tokio::task::spawn_blocking(move || {
+        events
+            .iter()
+            .filter_map(|event| {
+                let zone = zones.get(&event.calendar_id).and_then(Option::as_deref);
+                let status = statuses.get(&event.id).map(String::as_str);
+                event_response(event, zone, status, &addresses).ok()
+            })
+            .collect()
+    })
+    .await?;
     let found: std::collections::HashSet<Uuid> = list
         .iter()
         .filter_map(|event| event["id"].as_str()?.parse().ok())
@@ -334,30 +347,50 @@ fn event_response(
     event: &db::calendar::CalendarEvent,
     zone: Option<&str>,
     status: Option<&str>,
+    addresses: &[String],
 ) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(event)?;
     if let Some(data) = value["data"].as_object_mut() {
         data.remove("@type");
     }
     let raw = event.document()?;
-    let mut item = ical::item_model_in(&raw, zone).unwrap_or_else(
-        |_| serde_json::json!({"kind": ical::read_kind(&raw).unwrap_or("event"), "more": true}),
+    let mut item = event_item(&raw, zone, status, false)?;
+    if item["uid"].is_null() {
+        item["uid"] = serde_json::json!(event.uid);
+    }
+    if item["kind"] == "event" {
+        super::invitation::annotate(&mut item, &raw, zone, addresses);
+        value["answer"] = item["answer"].clone();
+    }
+    value["kind"] = item["kind"].clone();
+    value["item"] = item;
+    Ok(value)
+}
+
+pub(super) fn event_item(
+    raw: &str,
+    zone: Option<&str>,
+    status: Option<&str>,
+    invitation: bool,
+) -> Result<serde_json::Value> {
+    let model = if invitation {
+        ical::invitation::item(raw, zone)
+    } else {
+        ical::item_model_in(raw, zone)
+    };
+    let mut item = model.unwrap_or_else(
+        |_| serde_json::json!({"kind": ical::read_kind(raw).unwrap_or("event"), "more": true}),
     );
     if let Some(status) = status {
         item["recurrenceStatus"] = serde_json::json!(status);
     } else {
         use crate::calendar_occurrence::{ExpansionStatus, status};
-        let expansion = ical::Schedule::read(&raw, zone)
+        let expansion = ical::Schedule::read(raw, zone)
             .as_ref()
             .map_or(ExpansionStatus::UnsupportedRule, status);
         item["recurrenceStatus"] = serde_json::to_value(expansion)?;
     }
-    if item["uid"].is_null() {
-        item["uid"] = serde_json::json!(event.uid);
-    }
-    value["kind"] = item["kind"].clone();
-    value["item"] = item;
-    Ok(value)
+    Ok(item)
 }
 
 /// CalendarEvent/query
@@ -460,9 +493,29 @@ pub async fn event_set(
                 .get("calendarId")
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<Uuid>().ok());
-            let Some(calendar_id) = calendar_id else {
-                continue;
-            };
+            if calendar_id.is_none() {
+                let kind = obj["item"]["kind"].as_str().or_else(|| {
+                    ical::raw_ical(obj)
+                        .ok()
+                        .flatten()
+                        .and_then(|raw| ical::read_kind(raw).ok())
+                });
+                if !obj["calendarId"].is_null() || !matches!(kind, Some("todo" | "note")) {
+                    let reason = if obj["calendarId"].is_null() {
+                        "calendarId is required for events"
+                    } else {
+                        "calendarId must be a valid calendar ID"
+                    };
+                    not_created.insert(
+                        client_id.clone(),
+                        SetError {
+                            error_type: "invalidProperties".into(),
+                            description: Some(reason.into()),
+                        },
+                    );
+                    continue;
+                }
+            }
 
             let uid = obj
                 .get("uid")
@@ -488,11 +541,12 @@ pub async fn event_set(
             )
             .await
             {
-                Ok(id) => {
-                    created_map.insert(
-                        client_id.clone(),
-                        serde_json::json!({ "id": id.to_string(), "uid": uid }),
-                    );
+                Ok((id, calendar)) => {
+                    let mut result = serde_json::json!({ "id": id.to_string(), "uid": uid });
+                    if calendar_id.is_none() {
+                        result["calendarId"] = calendar.into();
+                    }
+                    created_map.insert(client_id.clone(), result);
                 }
                 Err(error) => {
                     not_created.insert(client_id.clone(), event_set_error(&error));
@@ -532,11 +586,12 @@ pub async fn event_set(
                         {
                             ical::patch_item_in(&raw, &fields, zone)?
                         } else {
-                            raw
+                            raw.clone()
                         };
                         let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
                         ical::patch_item_in(&raw, &fields, zone)?
                     };
+                    let patched = ical::stamp_item_edit(&raw, patched, datetime::Utc::now())?;
                     let parsed = ical::parse_ics_in(&patched, zone)?;
                     for key in [
                         "title",

@@ -18,6 +18,7 @@ use mds::{BlobHash, ContainerId, Flags, ItemId, Mds, Tags};
 use uuid::Uuid;
 
 use self::header_property::{HeaderProperty, clean_name, project_headers};
+use super::invitation::{self, PROPERTY as INVITATION};
 use super::types::*;
 use crate::attachments::{MAX_HEADER_PROJECTION_BYTES, MAX_HEADER_PROPERTIES};
 use crate::db::{self, Db};
@@ -27,6 +28,17 @@ use crate::mailstore::{
 };
 
 const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
+
+fn delivery_property(entry: &serde_json::Value) -> Option<&'static str> {
+    let fields = entry.as_object()?;
+    [VERIFIED_FROM, INVITATION].into_iter().find(|property| {
+        fields.keys().any(|key| {
+            key.replace("~1", "/")
+                .strip_prefix(*property)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    })
+}
 
 /// Project [`EmailRecord`] onto the JMAP `Email/get` wire shape (RFC
 /// 8621 §4.1).
@@ -559,7 +571,7 @@ pub(super) const MIME_LIMITS_MEMBER: &str = "maildMimeLimits";
 
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
-    _db: &Db,
+    db: &Db,
     mailstore: &Arc<SqliteMailStore>,
     account_id: i32,
     args: serde_json::Value,
@@ -649,6 +661,7 @@ pub async fn get(
                         | "spamScore"
                         | "spamVerdict"
                         | VERIFIED_FROM
+                        | INVITATION
                 ) {
                     return Err(JmapMethodError {
                         error_type: "invalidArguments".into(),
@@ -833,9 +846,26 @@ pub async fn get(
     } else {
         Default::default()
     };
+    let cards = if properties
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|key| key == INVITATION))
+    {
+        let ids = records.iter().map(|r| r.id.0.to_string()).collect();
+        invitation::cards(
+            db,
+            mailstore,
+            account_id,
+            ids,
+            datetime::Utc::now().timestamp(),
+        )
+        .await?
+    } else {
+        Default::default()
+    };
     let mut remaining_header_bytes = MAX_HEADER_PROJECTION_BYTES;
     for record in records {
-        let inspection = if inspect_mime {
+        let card = cards.get(&record.id.0.to_string()).cloned();
+        let inspection = if inspect_mime || card.is_some() {
             // One message at a time bounds raw-buffer residency even for a
             // large Email/get. Parsing and file reads stay off the async loop.
             let ms = mailstore.clone();
@@ -857,6 +887,9 @@ pub async fn get(
                         ) else {
                             return Ok(None);
                         };
+                        if let Some(card) = card.and_then(|c| c.project(message)) {
+                            projection[INVITATION] = card;
+                        }
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -1760,10 +1793,10 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
-            if entry.get(VERIFIED_FROM).is_some() {
+            if let Some(property) = delivery_property(entry) {
                 not_created.insert(
                     client_id.clone(),
-                    classify_create_error(&invalid_property(VERIFIED_FROM)),
+                    classify_create_error(&invalid_property(property)),
                 );
                 continue;
             }
@@ -1801,18 +1834,12 @@ pub async fn set(
     // ---- update ----
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            if patch.as_object().is_some_and(|obj| {
-                obj.keys().any(|key| {
-                    let path = key.replace("~1", "/");
-                    path.strip_prefix(VERIFIED_FROM)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
-            }) {
+            if let Some(property) = delivery_property(patch) {
                 not_updated.insert(
                     id_str.clone(),
                     SetError {
                         error_type: "invalidProperties".into(),
-                        description: Some(format!("{VERIFIED_FROM} is set by the server")),
+                        description: Some(format!("{property} is set by the server")),
                     },
                 );
                 continue;
@@ -3197,10 +3224,10 @@ pub async fn import(
     let mut created = serde_json::Map::new();
     let mut not_created = serde_json::Map::new();
     for (creation_id, entry) in emails {
-        if entry.get(VERIFIED_FROM).is_some() {
+        if let Some(property) = delivery_property(entry) {
             not_created.insert(
                 creation_id.clone(),
-                classify_create_error(&invalid_property(VERIFIED_FROM)),
+                classify_create_error(&invalid_property(property)),
             );
             continue;
         }
@@ -4603,6 +4630,7 @@ mod tests {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
             blob_dir: tmp_blob.path().to_path_buf(),
         };
