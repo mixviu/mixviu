@@ -306,9 +306,9 @@ pub trait Mds: Send + Sync {
         self.gc_keeping(dry_run, &|| Ok(HashSet::new()))
     }
     /// [`Mds::gc`] for a store whose blobs are also named outside it, such as
-    /// by a mail queue in another database. `held` is asked once, after the
-    /// quiescence wait and without a store lock. If it fails, nothing is
-    /// deleted. A blob must be named within the wait after `put_blob`.
+    /// by a mail queue in another database: `held` names those that must
+    /// outlive their last item. It is asked once, after the quiescence wait
+    /// and without a store lock. If it fails, nothing is deleted.
     fn gc_keeping(
         &self,
         dry_run: bool,

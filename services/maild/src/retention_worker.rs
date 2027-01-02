@@ -471,13 +471,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sweep_keeps_the_body_of_a_queued_mail() {
+    async fn a_deleted_mail_that_is_still_queued_keeps_its_body() {
         let fx = fixture().await;
         let junk = mk_junk(&fx.mds);
         add_aged(&fx.mds, junk, 30);
+        add_aged(&fx.mds, junk, 31);
         arm(&fx.runtime, 7, false, &["u@example.com"]).await;
-        let queued = fx.mds.put_blob(b"waits for a slow server").unwrap();
-        let unused = fx.mds.put_blob(b"named by nothing").unwrap();
+        // The bodies of the two mails above.
+        let queued = fx.mds.put_blob(b"p30").unwrap();
+        let unused = fx.mds.put_blob(b"p31").unwrap();
         crate::smtp::queue::enqueue(
             fx.worker.db(),
             "u@example.com",
@@ -487,11 +489,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(fx.worker.sweep(None, None).await.unwrap().gc_ran);
-        assert_eq!(
-            fx.mds.get_blob(&queued).unwrap(),
-            b"waits for a slow server"
-        );
+        let report = fx.worker.sweep(None, None).await.unwrap();
+        assert_eq!(report.junk_removed, 2);
+        assert!(report.gc_ran);
+        assert_eq!(fx.mds.get_blob(&queued).unwrap(), b"p30");
         assert!(fx.mds.get_blob(&unused).is_err());
     }
 
@@ -501,7 +502,7 @@ mod tests {
         let junk = mk_junk(&fx.mds);
         add_aged(&fx.mds, junk, 30);
         arm(&fx.runtime, 7, false, &["u@example.com"]).await;
-        let unused = fx.mds.put_blob(b"named by nothing").unwrap();
+        let unused = fx.mds.put_blob(b"p30").unwrap();
         fx.worker
             .db()
             .conn

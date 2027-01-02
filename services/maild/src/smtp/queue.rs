@@ -348,8 +348,9 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
     .await?
 }
 
-/// The stored bodies that queued mails still need. The store doesn't count
-/// them as references, so its sweep has to be told.
+/// The stored bodies that queued mails still need. A sent mail shares its body
+/// with the copy in Sent; when that copy is deleted for good while the mail
+/// waits for another server, only the queue still names the body.
 pub(crate) fn held_blobs(db: &Db) -> Result<std::collections::HashSet<BlobHash>> {
     let conn = db
         .conn
