@@ -52,12 +52,21 @@ fn matches_change($value,$change)
   return ($item.kind=="event" and $item.account==$change.account and $item.id==$change.id and
     ($change.occurrence==nil or $item.occurrence==$change.occurrence))
 end
+fn timed_label($summary,$start)
+  $now=floor(($summary.list_now ?? time()*1000)/1000)
+  $at=floor($summary.at/1000)
+  $near=if starts_with($start,"Today ") then "Today " elif starts_with($start,"Tomorrow ") then "Tomorrow " else "" end
+  $span=0
+  try $span=require("event-item.mix").seconds($summary.duration) catch $unknown nil end
+  if $span<=0 then return $near!="" ? $start : $when.send_label($at,$now,$clock.settings()).label end
+  $label=$when.event_label($when.wall($at),$when.wall($now),$span,false,$clock.settings())
+  return $near=="" ? $label : $near..after($label,", ")
+end
 fn detail($summary,$calendars)
   $lines=[]
   $start=date_label($summary,$summary.start)
-  if (type($summary.start)=="map" and $summary.start.date==nil and type($summary.at)=="number" and
-      not starts_with($start,"Today ") and not starts_with($start,"Tomorrow ")) then
-    $start=$when.send_label(floor($summary.at/1000),floor(($summary.list_now ?? time()*1000)/1000),$clock.settings()).label
+  if type($summary.start)=="map" and $summary.start.date==nil and type($summary.at)=="number" then
+    $start=timed_label($summary,$start)
   end
   if type($summary.start)=="map" and $summary.start.date!=nil then
     try $start=require("event-item.mix").days_label($summary.start.date,$summary.duration) catch $invalid nil end

@@ -50,17 +50,24 @@ same(starts_with($view.title,"**Heading**[site](https://example.org)雪"),true)
 same(len($view.title),1023)
 same(byte_length($view.where)<=4096,true)
 same($view.organiser,"From host@example.org, sent by assistant@example.org")
-for $pair in [["DAILY","Every day"],["WEEKLY;BYDAY=MO","Every Monday"],["MONTHLY","Every month"],["YEARLY","Every year"],["DAILY;INTERVAL=2","Repeats"]]
-  same($v.repeat_line({rule:"FREQ="..$pair[0]}),$pair[1])
+for $pair in [["DAILY","Every day"],["WEEKLY;BYDAY=MO","Every Monday"],["WEEKLY","Every Friday"],["MONTHLY","Every month"],["YEARLY","Every year"],["DAILY;INTERVAL=2","Repeats"]]
+  same($v.repeat_line({rule:"FREQ="..$pair[0],start:{date:"2027-01-08"}}),$pair[1])
 end
 for $zone in ["UTC","America/New_York"]
   $at=date_parse($zone=="UTC" ? "2027-02-01T10:00:00Z" : "2027-02-01T15:00:00Z")
   $view=show({at:$at*1000,item:{start:{local:"2027-02-01T10:00:00",zone:$zone}}})
   $clock=require("one-list-clock.mix")
   same($view.when,"When: "..require("when.mix").send_label($at,floor(time()),$clock.settings()).label)
-  same(contains($view.written,$zone),$zone!=require("one-list-clock.mix").desk_zone())
+  same(contains($view.written,$zone),$zone!="UTC" and $zone!=require("one-list-clock.mix").desk_zone())
   same(starts_with($view.when,"When: "),true)
 end
+-- The start here, with its length, and the weekday here whatever the desk's zone is.
+$at=date_parse("2027-01-11T23:00:00Z")
+$series={start:{local:"2027-01-11T18:00:00",zone:"America/New_York"},rule:"FREQ=WEEKLY;BYDAY=MO;COUNT=6",duration:"PT1H30M"}
+$view=show({at:$at*1000,item:$series})
+same($view.repeat,"Every "..date_format($at,"%A"))
+same(ends_with($view.when," · 90 min"),true)
+same($v.repeat_line(delete($series,"start"),$at*1000),"Repeats")
 $row={id:"series",title:"Lunch",answer:"maybe",rule:"FREQ=DAILY",organiser:{me:false,address:"Pat"},at:0}
 same($events.row($row).cells[0],"Maybe · Lunch")
 $series=$v.event_card($row,$can)

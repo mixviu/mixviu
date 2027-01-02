@@ -13,18 +13,24 @@ fn plain($s)
 end
 fn mailbox_address($s)=re_replace(plain($s),"(?i)^mailto:","")
 fn calendars($rows)=filter($rows ?? [],fn($r)=contains($r.allowedKinds ?? ["event"],"event"))
-fn repeat_line($i)
+-- Monday evening in New York is Tuesday morning in Brisbane.
+fn weekday($i,$at,$byday)
+  $utc={utc:true}
+  $written=date_parse(($i.start.date ?? substr($i.start.local,0,10)).."T00:00:00Z")
+  $shift=if $i.start.date==nil and $at!=nil then floor($when.wall(floor($at/1000))/86400)-floor($written/86400) else 0 end
+  $codes=["SU","MO","TU","WE","TH","FR","SA"]
+  $number=if $byday=="" then to_number(date_format($written,"%w",$utc)) else index_of($codes,$byday) end
+  -- 4 January 1970 was a Sunday.
+  return date_format((3+($number+$shift+7)%7)*86400,"%A",$utc)
+end
+fn repeat_line($i,$at=nil)
   if not $item.repeats($i) then return "" end
   $rule=upper($i.rule ?? "")
   if not re_match($rule,"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;INTERVAL=1)?(;BYDAY=(MO|TU|WE|TH|FR|SA|SU))?(;COUNT=[0-9]+|;UNTIL=[0-9TZ]+)?$") then return "Repeats" end
   $freq=split($rule,";")[0]
   if $freq=="FREQ=WEEKLY" then
-    $days={MO:"Monday",TU:"Tuesday",WE:"Wednesday",TH:"Thursday",FR:"Friday",SA:"Saturday",SU:"Sunday"}
-    if contains($rule,"BYDAY=") then return "Every "..$days[substr(after($rule,"BYDAY="),0,2)] end
-    try
-      $date=$i.start.date ?? substr($i.start.local,0,10)
-      return "Every "..date_format(date_parse($date.."T00:00:00Z"),"%A",{utc:true})
-    catch $invalid return "Repeats" end
+    $byday=contains($rule,"BYDAY=") ? substr(after($rule,"BYDAY="),0,2) : ""
+    try return "Every "..weekday($i,$at,$byday) catch $invalid return "Repeats" end
   end
   if contains($rule,"BYDAY=") then return "Repeats" end
   return ({"FREQ=DAILY":"Every day","FREQ=MONTHLY":"Every month","FREQ=YEARLY":"Every year"})[$freq]
@@ -102,7 +108,7 @@ fn card($c,$mail,$can,$calendars,$edit={},$now=floor(time()))
       catch $invalid nil end
       if $v.when=="" and $v.written=="" then $v.when=plain($start.local ?? $start.date) end
     end
-    $v.repeat=repeat_line($i)
+    $v.repeat=repeat_line(merge($i,{start:$start}),$c.at)
     $place=plain($i.place)
     if $place!="" then $v.where=plain("Where: "..$place) end
     $sender=mailbox_address($mail.verifiedFrom?.address ?? ($mail.from ?? [])[0]?.email)

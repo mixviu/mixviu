@@ -22,5 +22,10 @@ fn verify_clock()
   $row=$event.row($timed)
   check([$row.cells,$row.markers[0],$row.weak_cells[1],$row.strong],[["Planning","Office","Today 9:00"],["calendar","repeat"],true,false])
   check($event.detail($timed,[]).lines,["When: Today 9:00","As written: 2026-03-09 00:00:00 Australia/Sydney","Where: Office"])
+  $timed.duration="PT45M"
+  check($event.detail($timed,[]).lines[0],"When: Today 9:00 – 9:45 · 45 min")
+  $timed.list_now=$timed.list_now-7*86400*1000
+  check($event.detail($timed,[]).lines[0],"When: Sun 8 Mar, 9:00 – 9:45 · 45 min")
+  check($clock.written({local:"2026-03-08T13:00:00",zone:"UTC"}),"")
 end
 verify_clock()
