@@ -535,14 +535,17 @@ fn row_return_other_release_does_not_end_the_persons_hold() {
 #[test]
 fn row_return_bare_keys_from_another_seat_cannot_steer_the_menu() {
     use egui::Key::*;
-    let mut bar = pressed_menu();
-    let mut paint = menu_painter(&bar);
     // Origin::queued marks both bits for a foreign key, even with no buttons.
-    toolkit::layer::set_other_seat_input(&bar.ctx, true);
-    bar.pointer_pass(None, None, true);
-    assert!(bar.draw(keys(&[ArrowDown, Enter])).is_empty());
-    assert_eq!(paint().unwrap().path, [None]);
-    assert!(bar.receive.try_recv().is_err());
+    // Also exercise other_action alone so the second flag cannot mask it.
+    for other_seat_input in [true, false] {
+        let mut bar = pressed_menu();
+        let mut paint = menu_painter(&bar);
+        toolkit::layer::set_other_seat_input(&bar.ctx, other_seat_input);
+        bar.pointer_pass(None, None, true);
+        assert!(bar.draw(keys(&[ArrowDown, Enter])).is_empty());
+        assert_eq!(paint().unwrap().path, [None]);
+        assert!(bar.receive.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -562,7 +565,34 @@ fn row_return_swallowed_press_stays_filtered_after_escape() {
     check_menu_repeat(&mut bar, egui::Key::ArrowDown);
 }
 
-fn check_menu_repeat(bar: &mut Bar, key: egui::Key) {
+#[test]
+fn row_return_mixed_pass_keeps_the_swallowed_press_until_release() {
+    use egui::Key::{ArrowDown, ArrowUp};
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    bar.calendar_hold(true);
+    row_menu(&bar);
+    let mut paint = menu_painter(&bar);
+    // The person presses Down and the other seat presses Up in the same pass.
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.pointer_pass(None, None, true);
+    assert!(bar.draw(keys(&[ArrowDown, ArrowUp])).is_empty());
+    assert_eq!(paint().unwrap().path, [None]);
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    press_escape(&mut bar, 48);
+    paint();
+    assert!(!bar.menu_open());
+    check_menu_repeat(&mut bar, ArrowDown);
+
+    // The other seat never released Up. The person's whole keystroke passes.
+    bar.draw(keys(&[ArrowUp]));
+    assert!(bar.ctx.input(|i| i.key_pressed(ArrowUp)));
+    let events = repeat_and_release(ArrowUp);
+    bar.draw(events.clone());
+    bar.ctx.input(|i| assert_eq!(i.events, events));
+}
+
+fn repeat_and_release(key: egui::Key) -> Vec<egui::Event> {
     let event = |pressed| egui::Event::Key {
         key,
         physical_key: None,
@@ -575,7 +605,11 @@ fn check_menu_repeat(bar: &mut Bar, key: egui::Key) {
         repeated.push(egui::Event::Text(" ".into()));
     }
     repeated.push(event(false));
-    assert!(bar.draw(repeated).is_empty());
+    repeated
+}
+
+fn check_menu_repeat(bar: &mut Bar, key: egui::Key) {
+    assert!(bar.draw(repeat_and_release(key)).is_empty());
     assert!(
         !bar.ctx
             .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
