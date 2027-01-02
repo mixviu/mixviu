@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+include "action-owner.mix"
+connect_mail_fixture()
+check(deep_eq(email_scene_model().native_table.properties.two_line,["from","date","subject"]),"compact column roles")
+$wire_running={a:true,b:true,c:true,d:true}
+for $column in ["from","date","subject"]
+  for $order in ["ascending","descending"]
+    $id="view.sort."..$column
+    $s=action_context()
+    $view_menu=filter($actions.menus($s),fn($item)=$item.id=="View")[0]
+    $item=filter($view_menu.children,fn($item)=$item.id==$id)[0]
+    $bus=filter($actions.for_agents($s),fn($item)=$item.id==$id)[0]
+    check($item.enabled and $bus.enabled and $item.label==$bus.label and contains($item.label,$order),"View and Bus agree on "..$id)
+    check(apply_email($id,"bus").rc==0,"execute "..$id)
+    $job=$wire_pending[$wire_list_targets.a]
+    check($job.args.sort==(if $column=="date" then "receivedAt" else $column end) and $job.args.ascending==($order=="ascending"),"server sort "..$id)
+  end
+end
