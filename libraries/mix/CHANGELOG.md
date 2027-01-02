@@ -4,6 +4,11 @@
 
 ### Runtime behaviour
 
+- `mix what` knows what other languages call a builtin or keyword: `list_dir`
+  leads to `ls`, `trimEnd` to `rtrim`, `switch` to `select`. It leaves out
+  matches inside a longer word, so `mix what pty` no longer lists every builtin
+  with "empty" in its text. `mix apropos` still lists all of them.
+
 - A Bus message named like an event of the process itself (`timer.tick`,
   `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
   of `proc.*`) no longer runs that event's handler. Any client could start a

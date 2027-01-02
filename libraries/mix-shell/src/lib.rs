@@ -38,6 +38,7 @@ mod lint;
 mod meta;
 mod native_session;
 mod node_config;
+mod other_names;
 #[cfg(target_os = "linux")]
 mod parent_death;
 mod paths;

@@ -3241,6 +3241,11 @@ fn cmd_what(name: &str) {
         }
     }
 
+    // Not a name here, but one that another language has for the same thing.
+    if print_other_names(name) {
+        return;
+    }
+
     // Not an exact name — fall through to a substring search rather than the
     // old bare "unknown" (the apropos-when-not-exact behaviour the discovery
     // backlog asked for: `mix what pad` now finds lpad/rpad/…). An
@@ -3249,7 +3254,28 @@ fn cmd_what(name: &str) {
     if !name.trim().is_empty() {
         println!("'{name}' is not an exact builtin/keyword name — searching…\n");
     }
-    cmd_apropos(name);
+    search(name, false);
+}
+
+/// Says what Mix calls `name`, when another language's name was asked for.
+fn print_other_names(name: &str) -> bool {
+    let names: Vec<&'static str> = all_builtin_entries()
+        .map(|(n, _, _)| n)
+        .chain(KEYWORD_DESCRIPTIONS.iter().map(|(n, _)| *n))
+        .collect();
+    let found = crate::other_names::in_mix(name, &names);
+    if found.is_empty() {
+        return false;
+    }
+    println!("'{name}' has another name in Mix:\n");
+    for &known in &found {
+        if let Some((_, cat, desc)) = all_builtin_entries().find(|(n, _, _)| *n == known) {
+            println!("  {known}  ({cat})  — {}", first_line(desc));
+        } else if let Some((_, desc)) = KEYWORD_DESCRIPTIONS.iter().find(|(n, _)| *n == known) {
+            println!("  {known}  (keyword)  — {}", first_line(desc));
+        }
+    }
+    true
 }
 
 /// First line of a (possibly multi-line) description, trimmed — the one-liner
@@ -3315,6 +3341,22 @@ fn matches_apropos_terms(terms: &[&str], primary: &str, secondary: &str) -> bool
         .all(|t| primary_lc.contains(t) || secondary_lc.contains(t))
 }
 
+/// Whether `term` stands at the start of a word in `text` (both small letters):
+/// `pad` does in "left-pad" and "padding", `pty` does not in "empty".
+fn starts_a_word(text: &str, term: &str) -> bool {
+    text.match_indices(term)
+        .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
+}
+
+/// A match that is probably meant: each term is part of the name, or starts a
+/// word of the text. The others have it only inside a longer word.
+fn is_close_match(terms: &[&str], name: &str, text: &str) -> bool {
+    let (name, text) = (name.to_lowercase(), text.to_lowercase());
+    terms
+        .iter()
+        .all(|t| name.contains(t) || starts_a_word(&text, t))
+}
+
 struct AproposMatches<'a> {
     builtins: Vec<(&'a str, &'a str, &'a str)>,
     keywords: Vec<(&'a str, &'a str)>,
@@ -3323,7 +3365,33 @@ struct AproposMatches<'a> {
 
 impl AproposMatches<'_> {
     fn is_empty(&self) -> bool {
-        self.builtins.is_empty() && self.keywords.is_empty() && self.sections.is_empty()
+        self.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        self.builtins.len() + self.keywords.len() + self.sections.len()
+    }
+
+    /// Puts the close matches first. With `only` the others go, unless there is
+    /// no close match at all; returns how many went.
+    fn close_first(&mut self, terms: &[&str], only: bool) -> usize {
+        let before = self.len();
+        let builtin = |m: &(&str, &str, &str)| is_close_match(terms, m.0, m.2);
+        let keyword = |m: &(&str, &str)| is_close_match(terms, m.0, m.1);
+        let section = |m: &(String, String)| is_close_match(terms, "", &m.1);
+        let any_close = self.builtins.iter().any(builtin)
+            || self.keywords.iter().any(keyword)
+            || self.sections.iter().any(section);
+        if only && any_close {
+            self.builtins.retain(builtin);
+            self.keywords.retain(keyword);
+            self.sections.retain(section);
+        } else {
+            self.builtins.sort_by_key(|m| !builtin(m));
+            self.keywords.sort_by_key(|m| !keyword(m));
+            self.sections.sort_by_key(|m| !section(m));
+        }
+        before - self.len()
     }
 }
 
@@ -3437,6 +3505,12 @@ fn apropos_phrase_has_hits(term: &str) -> bool {
 /// `"in place"`), and splits into significant words only when the whole
 /// phrase finds nothing.
 fn cmd_apropos(term: &str) {
+    search(term, true);
+}
+
+/// The search behind `mix apropos`, which shows every match (`all`), and
+/// behind `mix what`, which leaves out those inside a longer word.
+fn search(term: &str, all: bool) {
     let needle = term.trim().to_lowercase();
     if needle.is_empty() {
         eprintln!("mix apropos: empty search term");
@@ -3444,10 +3518,12 @@ fn cmd_apropos(term: &str) {
     }
     let pages = apropos_manual_pages();
     let mut matches = collect_apropos_matches(&[needle.as_str()], &pages);
+    let mut terms = vec![needle.as_str()];
     if matches.is_empty() && needle.split_whitespace().count() > 1 {
-        let terms = apropos_terms(&needle);
+        terms = apropos_terms(&needle);
         matches = collect_apropos_matches(&terms, &pages);
     }
+    let left_out = matches.close_first(&terms, !all);
 
     let mut hits = 0;
 
@@ -3479,9 +3555,14 @@ fn cmd_apropos(term: &str) {
     }
 
     if hits == 0 {
-        println!("no builtins, keywords, or manual sections match '{term}'");
+        if !print_other_names(term) {
+            println!("no builtins, keywords, or manual sections match '{term}'");
+        }
     } else {
         println!("\n{hits} match(es). Read more: mix what NAME · mix man TOPIC");
+    }
+    if left_out > 0 {
+        println!("{left_out} more have it inside a longer word: mix apropos {term}");
     }
 }
 
@@ -3963,6 +4044,19 @@ mod man_resolver_tests {
 #[cfg(test)]
 mod builtins_introspection_tests {
     use super::*;
+
+    #[test]
+    fn every_other_name_leads_to_a_mix_name_and_hides_none() {
+        let mut seen = std::collections::HashSet::new();
+        for (other, found) in crate::other_names::entries() {
+            assert!(seen.insert(other), "{other} stands twice");
+            assert!(!is_exact_what_name(other), "{other} is a Mix name");
+            assert!(!found.is_empty(), "{other} leads nowhere");
+            for name in *found {
+                assert!(is_exact_what_name(name), "{other}: Mix has no {name}");
+            }
+        }
+    }
 
     #[test]
     fn json_is_valid_and_complete() {

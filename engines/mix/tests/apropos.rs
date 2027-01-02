@@ -156,3 +156,45 @@ fn what_with_extra_args_keeps_exact_name_unless_phrase_matches() {
         "mix what file delete should search the joined phrase:\n{multi}"
     );
 }
+
+#[test]
+fn what_knows_the_names_of_other_languages() {
+    for (other, names) in [
+        ("list_dir", vec!["  ls  (io)", "  glob  (io)"]),
+        ("trim_end", vec!["  rtrim  (string)"]),
+        ("os.listdir", vec!["  ls  (io)"]),
+        ("startsWith", vec!["  starts_with  (string)"]),
+        ("switch", vec!["  select  (keyword)"]),
+    ] {
+        for command in ["what", "apropos"] {
+            let out = stdout(&[command, other]);
+            // `apropos` searches first, and only an empty search ends here.
+            if command == "apropos" && out.contains("match(es)") {
+                continue;
+            }
+            assert!(
+                out.starts_with(&format!("'{other}' has another name in Mix:")),
+                "mix {command} {other}:\n{out}"
+            );
+            for name in &names {
+                assert!(out.contains(name), "mix {command} {other}:\n{out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_leaves_out_a_word_that_only_ends_like_the_request() {
+    let what = stdout(&["what", "pty"]);
+    assert!(
+        !what.contains("  before  (string)") && what.contains("more have it inside a longer word"),
+        "mix what pty must not list every \"empty\":\n{what}"
+    );
+    // The full search still has them, after the closer ones.
+    let all = stdout(&["apropos", "pty"]);
+    assert!(all.contains("  before  (string)"), "{all}");
+    assert!(
+        all.find("  is_empty  (") < all.find("  before  ("),
+        "{all}"
+    );
+}
