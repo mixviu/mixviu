@@ -526,6 +526,10 @@ impl<'a> DataTable<'a> {
             let footer = if self.pager || noted { height } else { 0.0 };
             let body = (ui.available_height() - footer - height).max(height);
             let visible = (body / height).floor().max(1.0) as usize;
+            let scroll_offset = self.viewport.and_then(|(key, _, _)| {
+                let row = self.state.focus.and_then(|row| keys.get(row)).or(self.state.selection.first());
+                previous.keep_in_view(key, row.map(String::as_str), body, scroll_offset, &keys, &tops)
+            });
             let mut scroll_to = None;
             if focused {
                 let multi = self.selection == SelectionMode::Multi;
@@ -677,7 +681,7 @@ impl<'a> DataTable<'a> {
             }
             if let Some((key, end_sent)) = viewport {
                 ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
-                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
+                    key: key.to_owned(), keys, tops, offset, height: view_height, body, end_sent,
                 }));
             }
         });
