@@ -619,6 +619,51 @@ fn newer_master_brings_a_date_moved_before_ours() {
 }
 
 #[test]
+fn first_change_of_a_date_goes_by_its_stamp() {
+    let mail = request(&format!("{STAMP}SEQUENCE:4\r\n{FIRST}{RULE}{HOST}{GUEST}"));
+    let stored = prepare(&mail, None).unwrap();
+    let moved = |stamp: &str| request(&format!("{SECOND}{MOVED}{stamp}SEQUENCE:1\r\n{GUEST}"));
+    let saved = apply(&stored, &moved(LATER), Some(ME), None).unwrap();
+    assert!(saved.contains(MOVED));
+    assert_eq!(compare(&stored, &moved(LATER), None).unwrap(), Ordering::Greater);
+    let early = "DTSTAMP:20251130T000000Z\r\n";
+    assert_eq!(apply(&stored, &moved(early), Some(ME), None).unwrap(), stored);
+    let gone = calendar("CANCEL", &component(&format!("{SECOND}{LATER}SEQUENCE:1\r\n")));
+    let saved = apply(&stored, &gone, Some(ME), None).unwrap();
+    assert_eq!(saved.matches("STATUS:CANCELLED").count(), 1);
+}
+
+#[test]
+fn an_answer_to_one_date_never_answers_the_series() {
+    let no = YES.replace("ACCEPTED", "DECLINED");
+    let other = SECOND.replace("0102", "0103");
+    let stored = calendar(
+        "REQUEST",
+        &format!(
+            "{}{}",
+            component(&format!("{SECOND}{MOVED}SEQUENCE:5\r\n{no}")),
+            component(&format!("{other}{MOVED}SEQUENCE:0\r\n{GUEST}"))
+        ),
+    )
+    .replace("METHOD:REQUEST\r\n", "");
+    let saved = apply(&stored, &full(1), Some(ME), None).unwrap();
+    let main = Calendar::parse(&saved, None, false).unwrap();
+    let guest = main.event(main.find(None).unwrap()).unwrap();
+    assert_eq!(guest.guest(&[ME]).unwrap().answer, Some(Answer::Unanswered));
+    assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+}
+
+#[test]
+fn a_cancellation_without_a_stamp_keeps_the_stored_one() {
+    let mail = request(&format!("{STAMP}SEQUENCE:1\r\n{FIRST}{RULE}{HOST}{GUEST}"));
+    let stored = prepare(&mail, None).unwrap();
+    let cancel = calendar("CANCEL", &component("SEQUENCE:2\r\n"));
+    let saved = apply(&stored, &cancel, Some(ME), None).unwrap();
+    assert!(saved.contains("STATUS:CANCELLED\r\n") && saved.contains("SEQUENCE:2\r\n"));
+    assert!(saved.contains(STAMP));
+}
+
+#[test]
 fn equal_master_still_delivers_newer_date() {
     let stored = with_date(&series(), &format!("{SECOND}{FIRST}SEQUENCE:1\r\n"));
     let date = format!("{SECOND}{MOVED}SEQUENCE:2\r\n");
@@ -691,7 +736,7 @@ fn unstamped_series_cancel_cannot_win_a_date_tie() {
     assert_eq!(saved.matches("STATUS:CANCELLED").count(), 1);
     assert!(saved.contains(&component(&date)));
     assert_eq!(apply(&saved, &cancel, None, None).unwrap(), saved);
-    let late = request(&format!("{FIRST}{RULE}{LATER}SEQUENCE:2\r\n"));
+    let late = request(&format!("{FIRST}{RULE}{STAMP}SEQUENCE:2\r\n"));
     assert_eq!(apply(&saved, &late, None, None).unwrap(), saved);
 }
 

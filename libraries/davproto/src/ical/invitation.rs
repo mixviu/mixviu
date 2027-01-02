@@ -87,6 +87,14 @@ impl Version {
                 .map_or(Ordering::Equal, |(a, b)| a.cmp(&b))
         })
     }
+
+    /// Order the first change of one date against its series. Some programs
+    /// count SEQUENCE for each date on its own, so the stamps decide.
+    pub fn compare_to_series(self, series: Self) -> Ordering {
+        self.stamp
+            .zip(series.stamp)
+            .map_or_else(|| self.compare(series), |(a, b)| a.cmp(&b))
+    }
 }
 
 #[derive(Debug)]
