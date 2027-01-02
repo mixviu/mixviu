@@ -52,7 +52,7 @@ fn project($s,$registry=nil)
   if $s.paused then push($left,{id:"paused",kind:"label",label:"",initial:"Paused",properties:{tone:"warning"}}) end
   $right=[]
   if $s.tab=="Processes" then
-    $right=[$model.end_button,{id:"tree",kind:"toggle",label:"Tree",initial:$s.tree,properties:{text:"Show as tree",style:"selectable"}},{id:"filter",kind:"field",label:"Filter processes",initial:$s.filter,properties:{placeholder:"Filter processes",search:true,width:220}}]
+    $right=[$model.end_button,{id:"tree",kind:"toggle",label:"Tree",initial:$s.tree,properties:{text:"Show as tree"}},{id:"filter",kind:"field",label:"Filter processes",initial:$s.filter,properties:{placeholder:"Filter processes",search:true,width:220}}]
   end
   $model.options_row={id:"options",kind:"widget-row",label:"Options",initial:{left:$left,right:$right},properties:{chrome:"options",scroll_below:640,scroll_width:1040}}
   return $model
