@@ -2141,11 +2141,18 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         keyboard: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
         if !self.select_keyboard(keyboard) {
             return;
+        }
+        if let Some(focus) = self.input.keyboard_focus.clone()
+            && self.input_allowed(&focus)
+            && let Some(surface) = self.by_wl(&focus)
+        {
+            let key = input::key(event.keysym.raw(), event.utf8.as_deref());
+            surface.origin.key_pressed(key, serial);
         }
         self.key(&event, true, false);
         if self.input.keyboard_focus.is_some() {

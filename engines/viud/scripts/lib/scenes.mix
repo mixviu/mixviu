@@ -2174,6 +2174,9 @@ end
 
 fn hold_command($s, $edge, $held, $page, $anchor = nil, $successor = false)
   $args = {edge:$edge,owner:$s.me,held:$held}
+  if not $held and $s.holds[$edge].release_serial != nil then
+    $args.release_serial = $s.holds[$edge].release_serial
+  end
   if not $held and $successor then $args.successor = true end
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
@@ -4181,6 +4184,12 @@ fn request_inner($s, $command, $args)
         return $s
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
+      -- Keep the cause with the outgoing hold across a transient retry.
+      if $s.open != nil and ($opening or $s.open == $name) then
+        for $edge in keys($s.holds)
+          if $s.holds[$edge].name == $s.open then $s.holds[$edge].release_serial = $args.release_serial end
+        end
+      end
       -- Explicit output changes are resolved before claiming a hold.
       if $args.output != nil and $args.output != $s.panel_output then
         if $s.open != nil then

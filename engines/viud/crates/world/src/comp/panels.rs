@@ -72,6 +72,9 @@ pub struct Panels {
     pub keyboard_openings: BTreeMap<SurfaceId, u64>,
     /// Opening number at the time the release was accepted.
     pub released_returns: BTreeMap<SurfaceId, u64>,
+    /// Independent of one-shot grant authority. Typing and pointer motion
+    /// cannot supersede a close, even if they consume that authority.
+    pub(super) button_presses: BTreeMap<SurfaceId, Serial>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
     /// An opened layer and the layer that supplied its press.
@@ -259,10 +262,10 @@ pub fn note_key_press(comp: &mut super::CompState, surface: &WlSurface, serial: 
 /// Confirm an ungrabbed button press or touch down delivered to a layer.
 pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_panel_input(comp, surface, serial, true);
-    if !comp.panels.released_returns.is_empty()
-        && let Some(id) = comp.id_for_surface(surface)
+    if let Some(id) = comp.id_for_surface(surface)
         && comp.panels.input_authority.get(&id).and_then(|a| a.press) == Some(serial)
     {
+        comp.panels.button_presses.insert(id, serial);
         comp.panels.note_click(id, comp.focused() == Some(id));
     }
 }
@@ -354,6 +357,17 @@ fn grant_supersedes_only_an_earlier_release() {
         comp.panels.released_returns.contains_key(&a),
         "grant cancelled later release"
     );
+}
+
+#[test]
+fn a_release_compares_only_its_layer_across_serial_wrap() {
+    let mut panels = Panels::default();
+    let (top, bottom) = (SurfaceId(1), SurfaceId(2));
+    panels.button_presses.insert(top, u32::MAX.into());
+    panels.button_presses.insert(bottom, 1.into());
+    assert!(!panels.pressed_after(top, u32::MAX));
+    assert!(!panels.pressed_after(top, 1));
+    assert!(panels.pressed_after(bottom, u32::MAX));
 }
 
 #[test]
@@ -647,16 +661,23 @@ fn motion_preserves_a_corner_pin_and_typing_elsewhere_invalidates_it() {
 }
 
 impl Panels {
+    pub fn pressed_after(&self, id: SurfaceId, serial: u32) -> bool {
+        self.button_presses
+            .get(&id)
+            .is_some_and(|press| *press > Serial::from(serial))
+    }
+
     fn begin_opening(&mut self, id: SurfaceId) {
         let opening = self.keyboard_openings.entry(id).or_default();
         *opening = opening.wrapping_add(1);
     }
 
     fn note_click(&mut self, id: SurfaceId, focused: bool) {
-        if let Some(opening) = self.released_returns.get(&id)
-            && self.keyboard_openings.get(&id) == Some(opening)
+        if let Some(opening) = self.released_returns.remove(&id)
+            && self.keyboard_openings.get(&id) == Some(&opening)
         {
             self.begin_opening(id);
+            self.protected_returns.remove(&id);
             if !focused {
                 self.keyboard_returns.remove(&id);
             }

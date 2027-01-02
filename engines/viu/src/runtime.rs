@@ -261,8 +261,8 @@ struct State {
     autofocus_events: AutofocusEvents,
     autofocus: BTreeMap<Key, PanelAutofocus>,
     keyboard_requested: BTreeSet<Key>,
-    keyboard_releases: BTreeSet<Key>,
-    page_keyboard_returns: BTreeSet<Key>,
+    keyboard_releases: BTreeMap<Key, Option<u32>>,
+    page_keyboard_returns: BTreeMap<Key, Option<u32>>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
     visible_toast_cards: BTreeSet<String>,
@@ -342,6 +342,7 @@ async fn panel_keyboard(
     comp: &str,
     key: Key,
     ticket: Option<u64>,
+    release_serial: Option<u32>,
 ) {
     if let Some(ticket) = ticket {
         let mut state = state.lock().unwrap();
@@ -354,9 +355,12 @@ async fn panel_keyboard(
     }
     let (output, edge) = &key;
     let generation = client.connection_generation();
-    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
-        "acquire":ticket.is_some(),"generation":generation})
-    .to_string();
+    let mut args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
+        "acquire":ticket.is_some(),"generation":generation});
+    if let Some(serial) = release_serial {
+        args["release_serial"] = json!(serial);
+    }
+    let args = args.to_string();
     loop {
         let reply = client
             .call_with_headers_raw_within(
@@ -418,7 +422,7 @@ fn is_bar(edge: &str) -> bool {
 impl State {
     fn release_panel_keyboard(&mut self, key: &Key) {
         if self.keyboard_requested.remove(key) {
-            self.keyboard_releases.insert(key.clone());
+            self.keyboard_releases.entry(key.clone()).or_default();
         }
     }
 
@@ -536,8 +540,8 @@ impl State {
             autofocus_events: AutofocusEvents::default(),
             autofocus: BTreeMap::new(),
             keyboard_requested: BTreeSet::new(),
-            keyboard_releases: BTreeSet::new(),
-            page_keyboard_returns: BTreeSet::new(),
+            keyboard_releases: BTreeMap::new(),
+            page_keyboard_returns: BTreeMap::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
             visible_toast_cards: BTreeSet::new(),
@@ -1053,7 +1057,8 @@ enum Outgoing {
     Fire(String, String, Value),
     SceneInput(String, String, Value, &'static str, Option<PressedEdge>),
     Register(String, String),
-    PanelKeyboard(Key, Option<u64>),
+    PanelAcquire(Key, u64),
+    PanelRelease(Key, Option<u32>),
     #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
@@ -1068,7 +1073,7 @@ fn scene_input(
     ctx: &egui::Context,
     to: &str,
     command: &str,
-    body: Value,
+    mut body: Value,
     panel: Option<(&str, &str)>,
 ) -> Outgoing {
     let input =
@@ -1077,6 +1082,13 @@ fn scene_input(
         } else {
             "physical"
         };
+    if input == "physical"
+        && panel.is_some()
+        && matches!(body["kind"].as_str(), Some("click" | "submit"))
+        && let Some(serial) = toolkit::layer::activation_serial(ctx, body["activation"] == "pointer")
+    {
+        body["release_serial"] = json!(serial);
+    }
     Outgoing::SceneInput(
         to.into(),
         command.into(),
@@ -1568,16 +1580,16 @@ impl LayerProgram for Program {
                 acquire = Some(request.ticket);
             }
         }
-        let return_page_keyboard =
-            state.page_keyboard_returns.remove(&key) && toolkit::layer::has_human_keyboard(ctx);
-        if state.keyboard_releases.remove(&key) || return_page_keyboard {
-            let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), None));
+        let page_return = state
+            .page_keyboard_returns
+            .remove(&key)
+            .filter(|_| toolkit::layer::has_human_keyboard(ctx));
+        if let Some(serial) = state.keyboard_releases.remove(&key).or(page_return) {
+            let _ = self.send.send(Outgoing::PanelRelease(key.clone(), serial));
         }
         if let Some(ticket) = acquire {
             state.keyboard_requested.insert(key.clone());
-            let _ = self
-                .send
-                .send(Outgoing::PanelKeyboard(key.clone(), Some(ticket)));
+            let _ = self.send.send(Outgoing::PanelAcquire(key.clone(), ticket));
         }
         if !has_content || !snap.mapped {
             state.clear_panel_tip(output, &self.edge);
@@ -1805,7 +1817,10 @@ impl LayerProgram for Program {
                     .unwrap()
                     .escape_edge(&output, &self.edge, &name);
                 if let Some(scene) = close {
-                    let (command, body) = popup_close(&scene);
+                    let (command, mut body) = popup_close(&scene);
+                    if let Some(serial) = toolkit::layer::escape_serial(ui.ctx()) {
+                        body["release_serial"] = json!(serial);
+                    }
                     let _ = self.send.send(Outgoing::Fire(
                         crate::dev_loop::scenes_service(),
                         command.into(),
@@ -2861,13 +2876,14 @@ async fn worker_connected(
     let (keyboard_state, keyboard_client, keyboard_comp) =
         (state.clone(), client.clone(), comp.clone());
     keyboard_worker.spawn(async move {
-        while let Some((key, ticket)) = keyboard_receive.recv().await {
+        while let Some((key, ticket, serial)) = keyboard_receive.recv().await {
             panel_keyboard(
                 &keyboard_state,
                 &keyboard_client,
                 &keyboard_comp,
                 key,
                 ticket,
+                serial,
             )
             .await;
         }
@@ -3243,7 +3259,8 @@ async fn worker_connected(
                         }
                     }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
-                    Outgoing::PanelKeyboard(key,ticket)=>{ let _ = keyboard_send.send((key,ticket)); }
+                    Outgoing::PanelAcquire(key,ticket)=>{ let _ = keyboard_send.send((key,Some(ticket),None)); }
+                    Outgoing::PanelRelease(key,serial)=>{ let _ = keyboard_send.send((key,None,serial)); }
                     #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
@@ -3803,7 +3820,7 @@ fn dispatch_inner(
                 if page.is_some() {
                     shared
                         .page_keyboard_returns
-                        .retain(|(target_output, _)| target_output != &output);
+                        .retain(|(target_output, _), _| target_output != &output);
                 }
                 let new_page = !shared
                     .holds
@@ -3862,6 +3879,9 @@ fn dispatch_inner(
                     },
                 );
             } else {
+                let serial = args["release_serial"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok());
                 if shared.keyboard_requested.remove(&key)
                     || shared
                         .holds
@@ -3871,7 +3891,7 @@ fn dispatch_inner(
                             .content(&output, edge)
                             .is_some_and(|(_, content)| view::autofocus(&content.tree).is_some())
                 {
-                    shared.keyboard_releases.insert(key.clone());
+                    shared.keyboard_releases.insert(key.clone(), serial);
                 }
                 shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
@@ -3885,9 +3905,9 @@ fn dispatch_inner(
                         })
                     {
                         shared.page_keyboard_returns.extend([
-                            key,
-                            (output.clone(), "top".into()),
-                            (output.clone(), "bottom".into()),
+                            (key, serial),
+                            ((output.clone(), "top".into()), serial),
+                            ((output.clone(), "bottom".into()), serial),
                         ]);
                     }
                     let now = shared.started.elapsed();
@@ -4897,13 +4917,13 @@ mod idle_tests {
         let top = ("example".into(), "top".into());
         {
             let mut state = bar.state.lock().unwrap();
-            page_hold(&mut state, json!({"held":false}));
+            page_hold(&mut state, json!({"held":false,"release_serial":18}));
             assert_eq!(
                 state.page_keyboard_returns,
-                BTreeSet::from([
-                    top.clone(),
-                    ("example".into(), "bottom".into()),
-                    ("example".into(), "right".into()),
+                BTreeMap::from([
+                    (top.clone(), Some(18)),
+                    (("example".into(), "bottom".into()), Some(18)),
+                    (("example".into(), "right".into()), Some(18)),
                 ])
             );
         }
@@ -4915,7 +4935,7 @@ mod idle_tests {
         ));
         assert!(matches!(
             receive.try_recv().unwrap(),
-            Outgoing::PanelKeyboard(key, None) if key == top
+            Outgoing::PanelRelease(key, Some(18)) if key == top
         ));
         paint_bar(&mut bar, true, false);
         assert!(receive.try_recv().is_err());
