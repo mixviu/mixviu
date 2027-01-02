@@ -100,6 +100,17 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
       end
     end
   end
+  -- editd has never seen a copy that is kept aside, so its own check lets the
+  -- tab go, and a save would store the service's text.
+  if $id=="file.close" and $has and $a.force!=true then
+    $live=viu_document("state",$t.document,{})
+    $live.path=$t.path
+    $why=$ced_core.close_reason($live)
+    if $why!=nil then
+      if $who!=nil and not $a.prompt then raise("CONFLICT",$why.." (force: true closes without it)") end
+      return {state:$ced_core.close_warning($s,$t.document,$why),kind:"close-refused",message:$why}
+    end
+  end
   if contains(["file.send","mail.headers"],$id) and (not $has or $s.mail[$t.document]==nil) then raise("INVALID_ARGUMENT","Not a mail document") end
   if $has and $s.mail[$t.document]!=nil and (contains(["file.save","file.send","mail.headers"],$id) or ($id=="file.save_as" and $a.path!=nil) or ($id=="file.close" and ($a.save ?? false))) then
     $out=$ced_mail.mail_action($s,$id,$a,$t.document,$call)

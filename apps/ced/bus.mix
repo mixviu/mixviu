@@ -110,7 +110,16 @@ fn check_calls($s)
     elif $w.kind=="outcome" and $s.outcomes[$w.op_id]!=nil then
       $o=$s.outcomes[$w.op_id]
       if $o.ok and $w.close_after then
-        $i=tab_index($s,{tab:$w.tab});$old=$s.active;$s.active=$i;$s=$ced_core.operation($s,"close",{});$s.active=min($old,max(0,len($s.tabs)-1));$s.waits[$token].kind="close"
+        -- operation pumps and checks calls again. Consume this outcome first.
+        $s.waits[$token].kind="close"
+        if $i<0 then $s=finish_call($s,$token,10,{error_code:"CONFLICT",message:"The tab closed"});continue end
+        $old=$s.active;$s.active=$i
+        try $s=$ced_core.operation($s,"close",{})
+        catch $message,$error
+          if $error.code!="CONFLICT" then raise($error.code,$message) end
+          $s=finish_call($s,$token,10,{error_code:"CONFLICT",message:$message})
+        end
+        $s.active=$old
       elif $o.ok then $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil})
       else $s=finish_call($s,$token,10,{error_code:$o.error.error_code,message:$o.error.message,reason:$o.error.reason}) end
     elif $w.kind=="close" and $i<0 then
@@ -249,6 +258,7 @@ fn bus_command($s,$e)
       if $out.kind=="chooser" then $s.chooser.call=nil end
       reply(0,json_encode({id:$a.id,ok:true,result:nil}));return $s
     end
+    if $out.kind=="close-refused" then return refused($s,"CONFLICT",$out.message) end
     if $out.kind=="chooser" then return hold_call($s,$e,{kind:"chooser",action:$a.id,timeout_ms:90000}) end
     if $out.kind=="dialog" then
       $s=hold_call($s,$e,{kind:"dialog",action:$a.id,timeout_ms:10000})
