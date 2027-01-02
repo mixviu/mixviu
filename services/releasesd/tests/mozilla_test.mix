@@ -46,7 +46,7 @@ try
     check(not $r.row($ctx,$app).system, "own desktop entry remains managed " .. $v)
     check(json_parse(read_file($ctx.opt_dir .. "/firefox/current/distribution/policies.json")).policies.DisableAppUpdate, "fixed update policy " .. $v)
     $desktop = read_file($ctx.share_dir .. "/applications/firefox.desktop")
-    check(contains($desktop, "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "absolute wrapped desktop " .. $v)
+    check(contains(split($desktop, "\n"), "Exec=" .. $ctx.view_opt .. "/firefox/current/bin/firefox %U"), "desktop entry starts the launcher " .. $v)
     -- GLib hands a launched app the activation token only when its entry says so.
     check(contains(split($desktop, "\n"), "StartupNotify=true"), "desktop entry asks for the activation token " .. $v)
   end
@@ -91,6 +91,32 @@ try
   run_argv_must(["xz", "--keep", $tmp .. "/satisfied.tar"])
   $r.install_tarball($ctx,$app,"163.0",$tmp .. "/satisfied.tar.xz",{})
   check($r.current_version($ctx,$app) == "163.0", "satisfied ELF fixture activates")
+  -- The launcher, run with this test's own Mix in place of the one it names.
+  -- The stand-in for Firefox reports what reached it.
+  $mix = realpath("/proc/self/exe")
+  $launcher = $ctx.view_opt .. "/firefox/current/bin/firefox"
+  check(starts_with(read_file($launcher), "#!" .. mix_path("prefix", "bin/mix") .. "\n"), "launcher names the installation's Mix")
+  check(band(stat($launcher).perm, 0o777) == 0o755, "launcher is executable")
+  write_file($ctx.opt_dir .. "/firefox/163.0/firefox", "#!" .. $mix .. "\n-- version-flag: script\nprint(json_encode({args: args(), legacy: env(\"MOZ_LEGACY_PROFILES\"), launcher: env(\"MOZ_APP_LAUNCHER\"), token: env(\"XDG_ACTIVATION_TOKEN\"), said: [\"--help\", \"-h\"]}))\n")
+  chmod($ctx.opt_dir .. "/firefox/163.0/firefox", 0o755)
+  for $way in [$launcher, $ctx.bin_dir .. "/firefox"]
+    for $given in [[], ["--version"], ["--help"], ["-P", "a b", "https://example.org/?a=b&c=%20d", ""]]
+      $ran = run_argv(concat([$mix, $way], $given), {env: {XDG_ACTIVATION_TOKEN: "token-1"}})
+      check($ran.exit_code == 0 and $ran.stderr == "", "launcher runs quietly " .. json_encode($given) .. " " .. $ran.stderr)
+      $saw = json_parse($ran.stdout)
+      check(deep_eq($saw.args, $given), "launcher passes " .. json_encode($given))
+      check($saw.legacy == "1" and $saw.token == "token-1", "launcher keeps the profile choice and the activation token")
+      -- Firefox looks for this exact text as the first word of an Exec.
+      check($saw.launcher == $launcher, "launcher names itself as the desktop entry does")
+    end
+  end
+  -- A version installed before there was a launcher keeps the wrapper.
+  $old = $ctx.opt_dir .. "/firefox/163.0"
+  remove($old .. "/bin/firefox")
+  symlink("../firefox", $old .. "/bin/firefox")
+  write_file($old .. "/share/applications/firefox.desktop", "[Desktop Entry]\nType=Application\nName=Firefox\nExec=@{prefix}/current/firefox %U\n")
+  $r.relink($ctx, $app)
+  check(contains(read_file($ctx.share_dir .. "/applications/firefox.desktop"), "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "a version without the launcher stays wrapped")
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
