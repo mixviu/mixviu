@@ -37,7 +37,7 @@ use crate::schema;
 use crate::types::*;
 use parking_lot::{FairMutex, FairMutexGuard, Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -302,7 +302,18 @@ pub trait Mds: Send + Sync {
     // ---- Operational ----
     fn rebuild_index(&self) -> Result<RebuildReport>;
     fn verify_blobs(&self, scope: VerifyScope) -> Result<VerifyReport>;
-    fn gc(&self, dry_run: bool) -> Result<GcReport>;
+    fn gc(&self, dry_run: bool) -> Result<GcReport> {
+        self.gc_keeping(dry_run, &|| Ok(HashSet::new()))
+    }
+    /// [`Mds::gc`] for a store whose blobs are also named outside it, such as
+    /// by a mail queue in another database. `held` is asked once, after the
+    /// quiescence wait and without a store lock. If it fails, nothing is
+    /// deleted. A blob must be named within the wait after `put_blob`.
+    fn gc_keeping(
+        &self,
+        dry_run: bool,
+        held: &dyn Fn() -> Result<HashSet<BlobHash>>,
+    ) -> Result<GcReport>;
     /// Trim the named per-set changelog stream to its newest `keep_n`
     /// entries, advancing the durable per-stream retention floor to the
     /// highest deleted seq. Changelog reads use `seq > since`, so after
@@ -1870,7 +1881,11 @@ impl Mds for SqliteCasMds {
             }));
         Ok(report)
     }
-    fn gc(&self, dry_run: bool) -> Result<GcReport> {
+    fn gc_keeping(
+        &self,
+        dry_run: bool,
+        held: &dyn Fn() -> Result<HashSet<BlobHash>>,
+    ) -> Result<GcReport> {
         // Two-pass GC orchestration. The blobs.sqlite lock is held
         // *only* across each individual database operation — never
         // across the quiescence wait — so an ongoing `delete_set` is
@@ -1901,13 +1916,19 @@ impl Mds for SqliteCasMds {
             std::thread::sleep(self.gc_quiescence);
         }
 
+        let held: HashSet<String> = held()?.iter().map(crate::blob::hex).collect();
+        let mut candidates = pass1.candidates;
+        let found = candidates.len();
+        candidates.retain(|candidate| !held.contains(&candidate.hash));
+        report.skipped_held = (found - candidates.len()) as u64;
+
         {
             let _write_guard = self.lock_write_gate()?;
             let mut bg = self.blobs.lock();
             crate::blob_index::gc_pass2_apply(
                 &mut bg,
                 &blobs_root,
-                &pass1.candidates,
+                &candidates,
                 dry_run,
                 &mut report,
             )?;

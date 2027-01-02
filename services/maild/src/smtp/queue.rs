@@ -348,6 +348,24 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
     .await?
 }
 
+/// The stored bodies that queued mails still need. The store doesn't count
+/// them as references, so its sweep has to be told.
+pub(crate) fn held_blobs(db: &Db) -> Result<std::collections::HashSet<BlobHash>> {
+    let conn = db
+        .conn
+        .lock()
+        .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+    let mut query =
+        conn.prepare("SELECT DISTINCT blob_hash FROM smtp_queue WHERE blob_hash IS NOT NULL")?;
+    let hashes = query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(hashes
+        .iter()
+        .filter_map(|hash| mds::blob::from_hex(hash))
+        .collect())
+}
+
 pub(crate) fn enqueue_entry(
     tx: &rusqlite::Transaction<'_>,
     from_addr: &str,

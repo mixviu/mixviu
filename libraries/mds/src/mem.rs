@@ -229,7 +229,11 @@ impl Mds for MemMds {
     fn verify_blobs(&self, _scope: VerifyScope) -> Result<VerifyReport> {
         unimplemented!()
     }
-    fn gc(&self, _dry_run: bool) -> Result<GcReport> {
+    fn gc_keeping(
+        &self,
+        _dry_run: bool,
+        _held: &dyn Fn() -> Result<std::collections::HashSet<BlobHash>>,
+    ) -> Result<GcReport> {
         unimplemented!()
     }
     fn prune_changelog(

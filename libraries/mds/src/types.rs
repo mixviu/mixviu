@@ -481,6 +481,8 @@ pub struct GcReport {
     /// the quiescence wait. The "thank god the wait was there"
     /// signal.
     pub skipped_re_referenced: u64,
+    /// Pass 1 candidates that the caller of `gc_keeping` still names.
+    pub skipped_held: u64,
     /// Pass 1 candidates whose `last_seen` advanced between
     /// enumeration and Pass 2 (the blob was touched during the
     /// quiescence wait but refcount didn't move). Conservative skip;
