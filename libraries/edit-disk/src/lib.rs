@@ -613,11 +613,7 @@ pub fn save_copy(path: &Path, bytes: &[u8]) -> Result<SpareCopy, SaveError> {
             Err(e) => return Err(e.into()),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no free name for a copy",
-    )
-    .into())
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name for a copy").into())
 }
 
 /// A copy of the text from [`save_copy`]. It stays unless removed.
