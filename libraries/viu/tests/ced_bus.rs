@@ -1054,6 +1054,63 @@ fn a_close_during_the_session_load_leaves_only_the_restored_tab() {
     }
 }
 
+/// Answer the save that is running: with this refusal, or as done.
+fn answer_save(app: &mut App, refusal: Option<&Value>) {
+    let io = app.job("io");
+    let request = &io["payload"]["request"];
+    assert_eq!(request["command"], "edit.save");
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    let asked: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    let done = json!({"buffer":asked["buffer"],"epoch":"12345678","path":tabs["tabs"][0]["path"],"rev":0,"saved_rev":0,
+        "file_bytes":11,"disk":"clean","durable":true,"warning":null});
+    let (rc, body) = refusal.map_or((0, &done), |r| (10, r));
+    app.docs
+        .call(
+            "reply",
+            io["payload"]["document"].as_str().unwrap(),
+            json!({"op_id":request["op_id"],"rc":rc,"body":body}),
+        )
+        .unwrap();
+    app.complete_job(&io, 0, json!({}));
+}
+
+#[test]
+fn a_refused_save_says_why_until_the_document_is_saved_or_closed() {
+    let refusal = json!({"error_code":"CONFLICT","message":"/tmp/contract.rs was not saved: a folder on its path now leads to another place"});
+    let why = "a folder on its path now leads to another place";
+    // The key, the toolbar and Save All.
+    for (name, body) in [
+        ("ced.key", json!({"id":"file.save"})),
+        (
+            "viu.frame.intent",
+            json!({"id":"toolbar","value":{"command":"save"}}),
+        ),
+        ("ced.key", json!({"id":"file.save_all"})),
+    ] {
+        let mut app = App::new();
+        app.event(name, body.clone());
+        answer_save(&mut app, Some(&refusal));
+        assert!(app.status_line().contains(why), "{}", app.status_line());
+        app.event(name, body);
+        answer_save(&mut app, None);
+        assert_eq!(app.status_line(), "");
+    }
+    // Closed instead.
+    let mut app = App::new();
+    app.event("ced.key", json!({"id":"file.save"}));
+    answer_save(&mut app, Some(&refusal));
+    assert!(app.status_line().contains(why));
+    app.event("ced.key", json!({"id":"file.close"}));
+    let close = app.job("close");
+    app.complete_job(&close, 0, json!({}));
+    assert!(!app.status_line().contains(why), "{}", app.status_line());
+    // A program's save: the program has the answer.
+    let mut app = App::new();
+    let _call = app.command("ced.execute", json!({"id":"file.save"}));
+    answer_save(&mut app, Some(&refusal));
+    assert_eq!(app.status_line(), "");
+}
+
 #[test]
 fn an_unused_document_saved_while_empty_can_be_closed() {
     let root = tempfile::tempdir().unwrap();
