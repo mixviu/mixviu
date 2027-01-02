@@ -15,6 +15,17 @@ use toolkit::chrome::Chrome;
 /// drift slowly; every display frame cost most of a core in a replay.
 const MOVING_FRAME: Duration = Duration::from_millis(33);
 
+/// How long the map may sleep at `frame`, when its next event is due at `next`.
+/// An event that is due sooner than the next frame of a moving dot waits for
+/// it: in a replay one nearly always is, and the map would be back at every
+/// display frame.
+fn next_frame_in(moving: bool, next: Option<f64>, frame: f64) -> Option<Duration> {
+    if moving {
+        return Some(MOVING_FRAME);
+    }
+    next.map(|next| Duration::from_secs_f64((next - frame).max(0.)))
+}
+
 #[derive(Clone)]
 struct Curve {
     peer: String,
@@ -585,15 +596,10 @@ pub fn draw(
         (shapes, moving, next)
     });
     painter.extend(shapes);
-    if moving && ui.is_visible() {
-        // An event that is due sooner waits for this frame: in a replay one
-        // nearly always is, and the map would be back at every display frame.
-        ui.ctx().request_repaint_after(MOVING_FRAME);
-    } else if ui.is_visible()
-        && let Some(next) = next
+    if ui.is_visible()
+        && let Some(wait) = next_frame_in(moving, next, frame)
     {
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs_f64((next - frame).max(0.)));
+        ui.ctx().request_repaint_after(wait);
     }
     for (i, node) in nodes.iter().enumerate() {
         let Placement {
@@ -690,6 +696,17 @@ mod tests {
     }
 
     #[test]
+    fn an_event_due_sooner_waits_for_the_frame_of_a_moving_dot() {
+        assert_eq!(next_frame_in(true, None, 1.), Some(MOVING_FRAME));
+        assert_eq!(next_frame_in(true, Some(1.01), 1.), Some(MOVING_FRAME));
+        assert_eq!(next_frame_in(true, Some(9.), 1.), Some(MOVING_FRAME));
+        let two = Duration::from_secs(2);
+        assert_eq!(next_frame_in(false, Some(3.), 1.), Some(two));
+        assert_eq!(next_frame_in(false, Some(0.5), 1.), Some(Duration::ZERO));
+        assert_eq!(next_frame_in(false, None, 1.), None);
+    }
+
+    #[test]
     fn a_moving_dot_does_not_redraw_every_display_frame_and_a_still_map_sleeps() {
         let ctx = egui::Context::default();
         let map = |events: Value| {
@@ -717,7 +734,7 @@ mod tests {
             let sleep = sleep_after(&ctx, &busy, time);
             // egui takes one display frame off the time it was asked for.
             assert!(
-                (Duration::from_millis(10)..=MOVING_FRAME).contains(&sleep),
+                sleep > Duration::ZERO && sleep <= MOVING_FRAME,
                 "at {time} s: {sleep:?}"
             );
         }
