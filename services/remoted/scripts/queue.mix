@@ -213,6 +213,22 @@ fn save_control($state, $saved, $patch, $children, $command)
   end
 end
 
+-- After the control commits, an accepted overwrite can still own a
+-- connection between workers. Release it just like an unanswered question.
+fn finish_idle_transfer($state, $row, $next)
+  $state = forget_question($state, $row)
+  $state = release($state, $row)
+  $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
+  $transfer = $state.ops[$row.op_id]
+  if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
+    if $next == "paused" then
+      $state = $s.phase($state, $transfer, "paused")
+    end
+    $state = $s.finish($state, $transfer, nil, if $next == "needs_review" then $row.error_code else "CANCELLED" end)
+  end
+  return $state
+end
+
 fn control($state, $action, $p)
   $saved = $store.get($state.db, $p.item_id)
   $row = $saved.row
@@ -251,14 +267,12 @@ fn control($state, $action, $p)
   if contains(["pause", "cancel"], $command) then
     for $child in $children
       $child_row = $child.row
+      if not contains(["running", "waiting"], $child_row.state) then continue end
       $job = $state.queue_active[$child_row.item_id]
-      if $job != nil and contains(["running", "waiting"], $child_row.state) then
+      if $job != nil then
         remote_queue_cancel($job.worker)
-      elif $child_row.state == "waiting" then
-        $state = forget_question($state, $child_row)
-        $state = release($state, $child_row)
-        $transfer = $state.ops[$child_row.op_id]
-        if $transfer != nil then $state = $s.finish($state, $transfer, nil, "CANCELLED") end
+      else
+        $state = finish_idle_transfer($state, $child_row, if $command == "pause" then "paused" else "cancelled" end)
       end
     end
   end
@@ -269,16 +283,7 @@ fn control($state, $action, $p)
     $state.queue_work[$row.item_id] = {action: $command, op_id: $op.op_id}
   else
     if contains(["paused", "cancelled", "needs_review"], $next) then
-      $state = forget_question($state, $row)
-      $state = release($state, $row)
-      $state.queue_deferred = delete($state.queue_deferred, $row.item_id)
-      $transfer = $state.ops[$row.op_id]
-      if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
-        if $next == "paused" then
-          $state = $s.phase($state, $transfer, "paused")
-        end
-        $state = $s.finish($state, $transfer, nil, if $next == "needs_review" then $row.error_code else "CANCELLED" end)
-      end
+      $state = finish_idle_transfer($state, $row, $next)
     end
     $state = $s.finish($state, $op, result($row))
   end

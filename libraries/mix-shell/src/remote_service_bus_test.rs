@@ -200,6 +200,7 @@ on remote.fixture
     elif $cmd == "connection" then $event.headers.broker_connection
     elif $cmd == "run" then $state.run
     elif $cmd == "queue_handles" then {connections: len($state.queue_connections), workers: len($state.queue_active)}
+    elif $cmd == "queue_offset" then {offset: $fixture_store.get($state.db, $arg).row.partial.offset}
     elif $cmd == "record_interrupt" then {}
     elif $cmd == "receipt_limit" or $cmd == "age_receipt" then {}
     else remote_fixture($cmd, $arg) end
@@ -1538,22 +1539,27 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
     assert!(saw_queue);
 }
 
-#[tokio::test]
-async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
-    let mut fixture = Fixture::new();
+fn seed_video_file(fixture: &mut Fixture, path: &str, bytes: &[u8]) -> PathBuf {
     fixture.persistent = true;
-    fixture.fault = Some("before_rename");
     let fake = fixture.dir.path().join("fake");
     fs::create_dir(&fake).unwrap();
-    let mut bytes = vec![42u8; 131072];
     fs::write(
         fake.join("files.json"),
         json!([
-            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/source"},bytes]
+            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":path},bytes]
         ])
         .to_string(),
     )
     .unwrap();
+    fake
+}
+
+#[tokio::test]
+async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
+    let mut fixture = Fixture::new();
+    fixture.fault = Some("before_rename");
+    let mut bytes = vec![42u8; 131072];
+    let fake = seed_video_file(&mut fixture, "/video/source", &bytes);
     let desktop = fixture.client("dopus").await;
     let client = desktop.client();
     fixture.start(client, false, false).await;
@@ -1579,6 +1585,10 @@ async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
     }
     let resumed = wait_queue(client, id, "waiting").await;
     assert_eq!(resumed["attempt"], 2);
+    assert_eq!(
+        control(client, "queue_offset", id.clone()).await["offset"],
+        "131072"
+    );
     let approval = question(client, &resumed).await;
     let part = fs::read_dir(fixture.dir.path())
         .unwrap()
@@ -1594,6 +1604,10 @@ async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
     let op = wait_op(client, &resumed, false).await;
     let row = queue_row(client, id).await;
     assert_eq!(op["error_code"], "INTEGRITY", "{row}");
+    assert_eq!(
+        control(client, "queue_offset", id.clone()).await["offset"],
+        "0"
+    );
     assert_eq!(row["state"], "failed");
     assert_eq!(row["source_deleted"], false);
     assert_eq!(fs::read(&target).unwrap(), b"keep");
@@ -1824,23 +1838,13 @@ async fn queue_direct_control_releases_accepted_item() {
 
 async fn check_accepted_control(folder: bool, action: &str, expected: &str) {
     let mut fixture = Fixture::new();
-    fixture.persistent = true;
     // Hold the tick that would start the next probe after overwrite.answer.
     let runtime = fixture.dir.path().join("queue_runtime.mix");
     let script = fs::read_to_string(&runtime).unwrap();
     let probe = "    $state = probe($state, $row)";
     assert!(script.contains(probe));
     fs::write(runtime, script.replace(probe, "    return $state")).unwrap();
-    let fake = fixture.dir.path().join("fake");
-    fs::create_dir(&fake).unwrap();
-    fs::write(
-        fake.join("files.json"),
-        json!([
-            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/target"},[1]]
-        ])
-        .to_string(),
-    )
-    .unwrap();
+    let fake = seed_video_file(&mut fixture, "/video/target", &[1]);
     let desktop = fixture.client("dopus").await;
     let client = desktop.client();
     fixture.start(client, false, false).await;
@@ -1855,9 +1859,14 @@ async fn check_accepted_control(folder: bool, action: &str, expected: &str) {
     } else {
         (&file, "/video/target")
     };
-    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"copy","entries":[{
-        "source":local_operand(source),"destination":location(&site,json!({"utf8":path}))
-    }]})).await;
+    let ticket = execute(
+        client,
+        "queue.add",
+        json!({"request_id":req(),"kind":"copy","entries":[{
+            "source":local_operand(source),"destination":location(&site,json!({"utf8":path}))
+        }]}),
+    )
+    .await;
     let id = &ticket["item_ids"][0];
     let deadline = Instant::now() + Duration::from_secs(12);
     let waiting = loop {
@@ -2082,19 +2091,9 @@ fn crash_points(root: &Path) {
 
 async fn start_replacement(fault: &'static str) -> (Fixture, VerifiedConnection, Value, Value) {
     let mut fixture = Fixture::new();
-    fixture.persistent = true;
     fixture.plain = true;
     fixture.fault = Some(fault);
-    let fake = fixture.dir.path().join("fake");
-    fs::create_dir(&fake).unwrap();
-    fs::write(
-        fake.join("files.json"),
-        json!([
-            [{"utf8":"/"},null], [{"utf8":"/video"},null], [{"utf8":"/video/target"},[1]]
-        ])
-        .to_string(),
-    )
-    .unwrap();
+    let fake = seed_video_file(&mut fixture, "/video/target", &[1]);
     if fault == "replacement_refused" {
         fs::write(fake.join("refuse-after-delete"), "").unwrap();
     }
@@ -2282,9 +2281,14 @@ async fn queue_kept_remote_part_is_stale_after_endpoint_edit() {
     let calls = fs::read(fake.join("calls")).unwrap();
     let params = || json!({"request_id":req(),"item_id":id,"if_attempt":1});
     execute(client, "queue.cancel", params()).await;
-    let edit = || json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,
-        "changes":{"host":"other.example.org"}});
-    assert_eq!(call(client, "sites.edit", edit()).await.1["error_code"], "BUSY");
+    let edit = || {
+        json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,
+        "changes":{"host":"other.example.org"}})
+    };
+    assert_eq!(
+        call(client, "sites.edit", edit()).await.1["error_code"],
+        "BUSY"
+    );
     let kept = resolve_replacement(client, &id, "keep").await;
     assert_eq!(kept["state"], "done");
     assert_eq!(execute(client, "sites.edit", edit()).await["rev"], 2);

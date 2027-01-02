@@ -729,8 +729,9 @@ fn terminal_row($state, $saved, $job, $data)
     if $same then
       return start_publication($state, $saved, $body.temporary, $row.partial.size)
     end
-    if $local and $body.temporary.present and $body.temporary.size == $row.partial.size then
-      -- A matching tail on resume cannot prove the rest of a rewritten part.
+    if $local then
+      -- No verified prefix survives an evidence mismatch. Even a resized
+      -- part can still match the overlap at the old checkpoint.
       return failed($state, $saved, "INTEGRITY", false, {partial: merge($row.partial, {offset: "0"})})
     end
     $saved = $store.save($state.db, $saved, {resume_verified: false}, [])
