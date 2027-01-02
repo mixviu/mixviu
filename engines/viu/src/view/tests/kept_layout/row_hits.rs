@@ -133,7 +133,18 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
             frame(vec![]).0.drop_without_applying_deltas();
-            let bar = ctx.global_style().spacing.scroll;
+            let (out, _) = frame(vec![]);
+            let width = ctx.global_style().spacing.scroll.bar_width;
+            let shapes: Vec<_> = out
+                .shapes
+                .iter()
+                .map(|s| s.shape.visual_bounding_rect())
+                .collect();
+            out.drop_without_applying_deltas();
+            let bar = shapes
+                .iter()
+                .find(|r| (r.width() - width).abs() <= 1. && r.height() > width)
+                .unwrap_or_else(|| panic!("{name} app={app}: no bar {width} in {shapes:?}"));
             let mut press = |x: f32| {
                 let pos = egui::pos2(x, 40.);
                 let edge = |pressed| egui::Event::PointerButton {
@@ -151,8 +162,7 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
                 events
             };
             assert_eq!(press(100.).len(), 1, "{name} app={app}: the card");
-            let x = 400. - bar.bar_outer_margin - bar.bar_width / 2.;
-            assert_eq!(press(x), [], "{name} app={app}: the bar");
+            assert_eq!(press(bar.center().x), [], "{name} app={app}: {bar:?}");
         }
     }
 }
