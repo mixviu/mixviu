@@ -92,6 +92,91 @@ fn system_copy($ctx, $app)
   return false
 end
 
+-- bin/<product>: what the desktop entry and the terminal both start. Mozilla
+-- finds its own desktop entry by comparing MOZ_APP_LAUNCHER (or else its
+-- binary) with the first word of Exec, so that word must be a program of its
+-- own, not /usr/bin/env. Unmatched, "Make default" writes a second entry that
+-- names this version's directory and lacks our settings.
+-- MOZ_LEGACY_PROFILES keeps one profile across the versioned directories.
+fn mozilla_launcher($product)
+  return "#!" .. mix_path("prefix", "bin/mix") .. "\n" .. replace_must('-- version: 1.0.0
+-- version-flag: script
+-- Written by releasesd: starts @PRODUCT@ with its profile kept across updates.
+-- $0 keeps "current" in the path; script_path() would name the version.
+$self = $0
+-- With the working directory gone there is no absolute path to give.
+if not starts_with($self, "/") and cwd() != "" then $self = cwd() .. "/" .. $self end
+-- The command in the bin directory links to the path in the desktop entry.
+for $i = 1 to 8
+  if not stat($self, {follow_symlinks: false}).is_symlink then break end
+  $to = read_link($self)
+  $self = if starts_with($to, "/") then $to else dirname($self) .. "/" .. $to end
+end
+-- Firefox compares text, so leave out any "./".
+while contains($self, "/./")
+  $self = replace($self, "/./", "/")
+end
+-- Every option is for the program. Mix warns about these two unless the code names them.
+$theirs = ["--help", "-h"]
+exec_argv(concat([dirname(dirname($self)) .. "/@PRODUCT@"], args()),
+  {env: {MOZ_LEGACY_PROFILES: "1", MOZ_APP_LAUNCHER: if starts_with($self, "/") then $self else nil end}})
+', "@PRODUCT@", $product)
+end
+
+-- The wrapper a version's entries need. A Mozilla version with the launcher
+-- needs none; one installed before there was a launcher still does.
+fn entry_wrapper($app, $prefix)
+  if $app.source == "mozilla" then
+    $p = $prefix .. "/bin/" .. $app.product
+    if is_file($p) and not stat($p, {follow_symlinks: false}).is_symlink and access($p, "x") then return nil end
+  end
+  return $app.exec_wrapper
+end
+
+-- A regular file this user may run, not a link to one.
+fn _program($path)
+  return is_file($path) and not stat($path, {follow_symlinks: false}).is_symlink and access($path, "x")
+end
+
+-- Ready a Mozilla version on disk to become current, or refuse with LAYOUT.
+-- A version installed before there was a launcher gets one first. Otherwise a
+-- rollback turns current/bin/<product> back into a bare link to the program,
+-- and every desktop entry and command not yet relinked (another target sharing
+-- this opt, a cached entry) starts it without our profile setting. The entry
+-- changes before the link: the old link with the new entry is still wrapped,
+-- so stopping between the two steps is safe.
+-- Somebody may have changed the version by hand. Options added to an Exec are
+-- kept; anything that would not start the launcher is refused.
+fn mozilla_ready($app, $prefix)
+  $p = $app.product
+  $refuse = fn($why) = raise("LAYOUT", $p .. " " .. basename($prefix) .. " was changed after it was installed: " .. $why)
+  -- Nothing below may write through a link that leads out of the version.
+  for $rel in ["", "/bin", "/share", "/share/applications"]
+    $dir = $prefix .. $rel
+    if not is_dir($dir) or stat($dir, {follow_symlinks: false}).is_symlink then $refuse("not a directory of its own: " .. $dir) end
+  end
+  if not _program($prefix .. "/" .. $p) then $refuse("no program " .. $p) end
+  $bin = $prefix .. "/bin/" .. $p
+  $linked = exists($bin, {follow_symlinks: false}) and stat($bin, {follow_symlinks: false}).is_symlink and read_link($bin) == "../" .. $p
+  if not $linked and not _program($bin) then $refuse("no launcher bin/" .. $p) end
+  $entry = $prefix .. "/share/applications/" .. $app.desktop_ids[0]
+  if not is_file($entry) or stat($entry, {follow_symlinks: false}).is_symlink then $refuse("no desktop entry " .. basename($entry)) end
+  $old = "@{prefix}/current/" .. $p
+  $new = "@{prefix}/current/bin/" .. $p
+  $text = read_file($entry)
+  $moved = join(map(split($text, "\n"), fn($l) = if $l == "Exec=" .. $old or starts_with($l, "Exec=" .. $old .. " ") then "Exec=" .. $new .. slice($l, len("Exec=" .. $old)) else $l end), "\n")
+  $exec = (ini_parse($moved)["Desktop Entry"] ?? {}).Exec ?? ""
+  if split($exec, " ")[0] != $new then $refuse("its desktop entry does not start bin/" .. $p) end
+  if $moved != $text then write_atomic($entry, $moved) end
+  if not $linked then return end
+  -- rename, not write_atomic: that would follow the link and replace the
+  -- program. Staged outside bin, where a relink would publish a leftover;
+  -- here it is harmless and goes with the version.
+  $tmp = $prefix .. "/.launcher." .. uuid()
+  write_new($tmp, mozilla_launcher($p), 0o755)
+  rename($tmp, $bin)
+end
+
 fn mozilla_prefix($app, $top)
   $p = $app.product
   $exe = $top .. "/" .. $p
@@ -105,13 +190,15 @@ fn mozilla_prefix($app, $top)
     if exists($path, {follow_symlinks:false}) and stat($path, {follow_symlinks:false}).is_symlink then raise("LAYOUT", "Mozilla generated path is a symlink: " .. $rel) end
   end
   mkdir($top .. "/bin", {parents: true})
-  symlink("../" .. $p, $top .. "/bin/" .. $p)
+  write_new($top .. "/bin/" .. $p, mozilla_launcher($p), 0o755)
   mkdir($top .. "/distribution", {parents: true})
   write_file($top .. "/distribution/policies.json", "{\"policies\":{\"DisableAppUpdate\":true}}\n")
   mkdir($top .. "/share/applications", {parents: true})
   mkdir($top .. "/share/icons/hicolor/128x128/apps", {parents: true})
   copy($top .. "/" .. $icon, $top .. "/share/icons/hicolor/128x128/apps/" .. $p .. ".png")
-  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nCategories=Network;\n")
+  -- Only what each is for: a wider list would offer it for pictures and text.
+  $mime = if $p == "firefox" then "text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;" else "message/rfc822;x-scheme-handler/mailto;x-scheme-handler/mid;" end
+  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/bin/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nStartupNotify=true\nCategories=Network;\nMimeType=" .. $mime .. "\n")
 end
 
 fn _env_or($name, $default)
@@ -725,17 +812,24 @@ end
 -- entry it ships must be wrappable, so a refusal never strands an activated
 -- version (LAYOUT, nothing changed).
 fn check_entries($app, $prefix)
-  if $app.exec_wrapper == nil then return end
+  $wrapper = entry_wrapper($app, $prefix)
+  if $wrapper == nil then return end
   for $f in glob($prefix .. "/share/applications/*.desktop")
     $st = stat($f, {follow_symlinks: false})
     if $st.is_file and not $st.is_symlink then
       try
-        rewrite_entry(read_file($f), $prefix, $prefix, $app.exec_wrapper)
+        rewrite_entry(read_file($f), $prefix, $prefix, $wrapper)
       catch $msg, $err
         raise($err.code ?? "LAYOUT", basename($f) .. ": " .. $msg)
       end
     end
   end
+end
+
+-- Ready a version already on disk to become current.
+fn prepare_version($app, $prefix)
+  if $app.source == "mozilla" then mozilla_ready($app, $prefix) end
+  check_entries($app, $prefix)
 end
 
 -- Link the current version into this target, replacing only what is still
@@ -756,7 +850,7 @@ fn relink($ctx, $app)
     for $f in glob($cur .. "/share/applications/*.desktop")
       $st = stat($f, {follow_symlinks: false})
       if $st.is_file and not $st.is_symlink then
-        push($want, {path: $ctx.share_dir .. "/applications/" .. basename($f), text: rewrite_entry(read_file($f), $appdir, $viewdir, $app.exec_wrapper)})
+        push($want, {path: $ctx.share_dir .. "/applications/" .. basename($f), text: rewrite_entry(read_file($f), $appdir, $viewdir, entry_wrapper($app, $cur))})
       else
         push($skipped, $ctx.share_dir .. "/applications/" .. basename($f))
       end
@@ -1047,7 +1141,7 @@ fn _settle($ctx, $app, $mode)
     -- (refused with LAYOUT, nothing changed, when it does not).
     $why = nil
     try
-      check_entries($app, $appdir .. "/" .. $p.target)
+      prepare_version($app, $appdir .. "/" .. $p.target)
     catch $msg
       $why = $msg
     end
@@ -1057,7 +1151,7 @@ fn _settle($ctx, $app, $mode)
       if not valid_version($back) or not contains($managed, $back) then
         raise("LAYOUT", $app.name .. ": the interrupted " .. to_string($p.op) .. " to " .. $p.target .. " cannot be finished (" .. $why .. ") and there is no other version to return to")
       end
-      check_entries($app, $appdir .. "/" .. $back)
+      prepare_version($app, $appdir .. "/" .. $back)
       if current_version($ctx, $app) != $back then _flip_current($appdir, $back) end
       relink($ctx, $app)
       $meta = merge(delete($meta, "pending"), {version: $back, previous: nil, abandoned: {op: $p.op, target: $p.target, reason: $why}})
@@ -1074,7 +1168,7 @@ end
 
 fn _activate($ctx, $app, $version, $previous, $proof)
   $appdir = $ctx.opt_dir .. "/" .. $app.name
-  check_entries($app, $appdir .. "/" .. $version)
+  prepare_version($app, $appdir .. "/" .. $version)
   $meta = {name: $app.name, repo: $app.repo, version: $version,
     previous: $previous, verified: $proof, installed_at: now_iso()}
   _write_meta($appdir, merge($meta, {pending: {op: "install", target: $version, origin: target_id($ctx, true)}}))
@@ -1167,7 +1261,7 @@ fn rollback($ctx, $app)
   end
   $prev = $meta.previous
   if $prev == nil or not contains(_managed_versions($appdir), $prev) then raise("NO_PREVIOUS", $app.name .. " has no previous version to roll back to") end
-  check_entries($app, $appdir .. "/" .. $prev)
+  prepare_version($app, $appdir .. "/" .. $prev)
   $now = current_version($ctx, $app)
   $meta.version = $prev
   $meta.previous = $now
