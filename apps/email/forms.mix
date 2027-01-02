@@ -6,7 +6,7 @@
 $forms_layout=require("../../libraries/viu/mix/layout.mix")
 $form_addresses=require("addresses.mix")
 $form_item_key=require("item-key.mix")
-$mail_form=nil;$form_serial=0;$form_pim=require("pim.mix")
+$mail_form=nil;$form_serial=0
 fn form_info()
   if $mail_form==nil then return nil end
   $f=delete(delete($mail_form,"generation"),"instance")
@@ -16,12 +16,7 @@ fn form_open($kind,$ids=nil,$account=nil,$contact=nil)
   global $mail_form,$form_serial
   $account=$account ?? (if $kind=="contact" then contacts_home() else $active end) ?? $active;$d=$wire_data[$account] ?? {};$form_serial=$form_serial+1
   $f={kind:$kind,account:$account,generation:$wire_generations[$account] ?? 0,instance:$form_serial,busy:false,error:nil}
-  if $kind=="event" then
-    $f.calendar=$d.calendar ?? ($d.calendars ?? [])[0].id
-    if $f.calendar==nil then return wire_refuse("DISABLED","That command cannot run now") end
-    $hour=floor(time()/3600)*3600+3600
-    $f.title="";$f.start=date_format($hour,"%Y-%m-%dT%H:%M:%S%:z");$f.end=date_format($hour+3600,"%Y-%m-%dT%H:%M:%S%:z");$f.location=""
-  elif $kind=="contact" then
+  if $kind=="contact" then
     $f.book=$d.book ?? (($d.books ?? [])[0] ?? {}).id
     if $f.book==nil then return wire_refuse("DISABLED","That command cannot run now") end
     $f.contact=($contact ?? {}).key
@@ -45,11 +40,7 @@ fn form_submit($choice)
   end
   try
     $a={account:$f.account}
-    if $f.kind=="event" then
-      if trim($f.title)=="" then raise("INVALID_ARGUMENT","A title is needed") end
-      $a=merge($a,{calendar:$f.calendar,title:trim($f.title),start:trim($f.start),end:trim($f.end),location:trim($f.location)})
-      $form_pim.event_patch($a,true);$command="email.event.create"
-    elif $f.kind=="contact" then
+    if $f.kind=="contact" then
       if trim($f.name)=="" then raise("INVALID_ARGUMENT","A name is needed") end
       $emails=map($form_addresses.decode($f.email),fn($email)=$email.email)
       $a=merge($a,{name:trim($f.name),emails:$emails,key:$f.contact})
@@ -75,7 +66,7 @@ fn form_intent($a)
   if $mail_form==nil then return wire_refuse("NOT_FOUND","No form is open") end
   if $a.action=="answer" and $a.value.choice!="cancel" and type($a.value.fields)=="map" then
     if $mail_form.busy then return wire_refuse("BUSY","Saving…") end
-    for $field in keys($a.value.fields) if contains(["title","start","end","location","name","email","phone","organization"],$field) then $mail_form[$field]=$a.value.fields[$field] end end
+    for $field in keys($a.value.fields) if contains(["name","email","phone","organization"],$field) then $mail_form[$field]=$a.value.fields[$field] end end
   end
   if $a.value.choice=="cancel" then $mail_form=nil;return {rc:0,body:{}} end
   return form_submit($a.value.choice)
@@ -85,10 +76,7 @@ fn form_model($m)
   $f=$mail_form
   if $f==nil then return $m end
   $v={instance:$f.instance,title:"",body:"",choices:[{id:"save",label:"Save",enabled:not $f.busy,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}],fields:[],error:$f.error}
-  if $f.kind=="event" then
-    $v.title="New Event"
-    for $r in [["title","Title",""],["start","Starts","2026-10-17T09:00:00+10:00"],["end","Ends","2026-10-17T09:00:00+10:00"],["location","Location","optional"]] $v.fields=push($v.fields,{id:$r[0],label:$r[1],hint:$r[2],value:$f[$r[0]],enabled:not $f.busy}) end
-  elif $f.kind=="contact" then
+  if $f.kind=="contact" then
     $v.title=if $f.contact==nil then "New Contact" else "Edit Contact" end
     $fields=[["name","Full name",""],["email","Email addresses","Separate with commas"]]
     if $f.contact==nil then $fields=concat($fields,[["phone","Phone","optional"],["organization","Company","optional"]]) end

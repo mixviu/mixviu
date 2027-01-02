@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$item=require("event-item.mix")
+$pim=require("pim.mix")
+fn check($ok,$why)
+  if not $ok then raise("TEST",$why) end
+end
+$calendar="00000000-0000-4000-8000-000000000001"
+$a={calendar:$calendar,title:"Plan",description:"Notes",location:"Room",start:"2027-01-02T10:00:00+10:00",
+  end:"2027-01-02T01:30:00Z",with:["A <a@example.org>"],_event_uid:"fixed"}
+$utc=$item.patch($a,true,"")
+check(deep_eq($utc.start,{local:"2027-01-02T00:00:00",zone:"UTC"}) and $utc.duration=="PT90M","offset and UTC fallback")
+$local=$item.patch($a,true,"Example/Zone")
+check($local.start.zone=="Example/Zone" and $local.start.local==date_format(date_parse($a.start),"%Y-%m-%dT%H:%M:%S"),"desk time")
+$day=$item.patch({start:"2027-02-01",title:"Break",with:[]},true)
+check(deep_eq($day,{kind:"event",start:{date:"2027-02-01"},duration:"P1D",title:"Break"}),"self")
+check(deep_eq($item.patch({with:[]},false).contacts,[]),"clear people")
+for $bad in [{title:""},{start:"tomorrow"},{start:"2027-01-02T12:00:00"},{with:map(range(0,128),fn($n)=to_string($n).."@example.org")}]
+  $error=nil
+  try $item.patch(merge($a,$bad),true) catch $m,$e $error=$e.code end
+  check($error=="INVALID_ARGUMENT","invalid "..json_encode($bad))
+end
+$calls=[]
+$answers=[]
+fn answer($packet)
+  global $calls,$answers
+  $call=$packet.methodCalls[0]
+  push($calls,$call)
+  $body=$answers[0]
+  $answers=slice($answers,1)
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,"c0"]]})}
+end
+fn save($args,$verb="create")
+  return $pim.dispatch({},{account:"a",using:[]},"email.event."..$verb,$args,fn($packet)=answer($packet))
+end
+$answers=[{created:{c0:{id:"ok"}}}]
+check(save($a).id=="ok","create")
+$v=$calls[0][1].create.c0
+check($v.calendarId==$calendar and deep_eq($v.item.contacts,["a@example.org"]) and $v.item.guests==nil,"contacts")
+check($v.item.uid=="fixed" and $v.item.text=="Notes" and $v.item.place=="Room","fields")
+$answers=[{notCreated:{c0:{type:"invalidProperties",description:"unknown calendar item property contacts"}}}]
+$error=nil
+try save($a) catch $m $error=$m end
+check($error=="This server can't keep who an event is with. Clear With to save it." and len($calls)==2,"no silent retry")
+$calls=[]
+$row={calendarId:$calendar,id:"ok",uid:"fixed",item:$v.item}
+$answers=[{ids:["other"],total:2},{list:[{id:"other",uid:"another",calendarId:$calendar}]},{ids:["ok"],total:2},{list:[$row]},{updated:{ok:nil}}]
+$edited=merge($a,{_event_retry:true,title:"Plan B",description:"",with:["c@example.org"]})
+check(save($edited).id=="ok" and len($calls)==5 and $calls[2][1].position==1,"recover across pages")
+$v=$calls[4][1].update.ok
+check($calls[4][1].create==nil and $v.calendarId==$calendar and $v.item.uid==nil,"write over the first try")
+check($v.item.title=="Plan B" and $v.item.text=="" and deep_eq($v.item.contacts,["c@example.org"]),"keep what was typed since")
+for $case in [[["a@example.org"],[]],[nil,nil]]
+  $calls=[]
+  $kept=merge($row,{item:merge($row.item,{contacts:$case[0]})})
+  $answers=[{ids:["ok"],total:1},{list:[$kept]},{updated:{ok:nil}}]
+  save(merge($a,{_event_retry:true,with:[]}))
+  check(deep_eq($calls[2][1].update.ok.item.contacts,$case[1]),"people cleared since")
+end
+$calls=[]
+$answers=[{ids:["ok"],total:1},{list:[$row]},{notUpdated:{ok:{type:"invalidProperties",description:"no"}}}]
+$error=nil
+try save($edited) catch $m,$e $error=$e.code end
+check($error=="REFUSED" and len($calls)==3,"a refused second version is not called saved")
+$calls=[]
+$answers=[{notCreated:{c0:{type:"serverFail"}}}]
+$error=nil
+try save($a) catch $m,$e $error=$e.code end
+check($error=="OUTCOME_UNKNOWN","a server fault may hide a saved event")
+$calls=[]
+$answers=[{ids:["other"],total:1},{list:[]}]
+$error=nil
+try save(merge($a,{_event_retry:true})) catch $m,$e $error=$e.code end
+check($error=="OUTCOME_UNKNOWN" and len($calls)==2,"no create after an incomplete check")
+$calls=[]
+$answers=[{ids:[],total:0},{created:{c0:{id:"ok"}}}]
+check(save(merge($a,{_event_retry:true})).id=="ok" and $calls[1][1].create.c0.item.uid=="fixed","retry with same UID")
+$calls=[]
+$answers=[{list:[$row]},{updated:{ok:nil}}]
+check(save({id:"ok",with:["b@example.org"]},"update").id=="ok","update")
+check(deep_eq($calls[1][1].update.ok.item,{kind:"event",contacts:["b@example.org"]}),"patch only the people")
+$row.item.rule="FREQ=DAILY"
+$answers=[{list:[$row]}]
+$error=nil
+try save({id:"ok",start:"2027-01-01"},"update") catch $m $error=$m end
+check($error!=nil and len($calls)==3,"no series edit")

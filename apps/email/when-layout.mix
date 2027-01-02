@@ -13,6 +13,8 @@ fn controls($prefix,$path,$command)
 end
 fn workspace($source)
   $base=nodes_from($source)
+  $base["held-actions"].hidden="= !$model.held_controls and !$model.event_time"
+  $base["held-stop"].hidden="= !$model.held_controls"
   $children=$base["pim-reader"].children
   $at=index_of($children,"held-actions")+1
   $base["pim-reader"].children=concat(slice($children,0,$at),["held-edit"],slice($children,$at))

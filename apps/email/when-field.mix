@@ -9,19 +9,19 @@ $view=require("message-view.mix")
 fn options($session,$clock)
   return merge($clock ?? {},{limit:$schedule.limit($session)})
 end
-fn line($text,$now,$opts,$old=nil)
-  $read=$when.read($text,$now,"send",$old,$opts)
-  return merge($read,{text:$text,base:$now,old:$old,cursor:0,focus:uuid(),
-    choices:trim($text)=="" ? $when.presets($now,"send",$opts) : []})
+fn line($text,$now,$opts,$old=nil,$mode="send")
+  $read=$when.read($text,$now,$mode,$old,$opts)
+  return merge($read,{mode:$mode,text:$text,base:$now,old:$old,cursor:0,focus:uuid(),
+    choices:trim($text)=="" ? $when.presets($now,$mode,$opts) : []})
 end
 fn info($line)
   return {text:$line?.text ?? "",reading:$line?.reading ?? "",error:$line?.error}
 end
 fn refresh($line,$opts)
   if $line==nil then return nil end
-  $new=line($line.text,$line.base,$opts,$line.old)
+  $new=line($line.text,$line.base,$opts,$line.old,$line.mode ?? "send")
   -- Do not retarget a draft on a different desk or after a clock change.
-  if $line.at!=nil and $line.at!=$new.at then
+  if $line.mode!="event" and $line.at!=nil and $line.at!=$new.at then
     $new=$when.send_label($line.at,$line.base,$opts)
     return merge($line,merge($new,{choices:[],cursor:0,focus:$line.focus ?? uuid()}))
   end
@@ -32,7 +32,7 @@ fn change($line,$a,$now,$opts)
   if $line==nil then return nil end
   if $a.action=="completion_close" then return nil end
   if $a.action=="edit" and type($a.value.when)=="string" then
-    $next=line($a.value.when,$now,$opts,$line.old)
+    $next=line($a.value.when,$now,$opts,$line.old,$line.mode ?? "send")
     $next.focus=$line.focus
     return $next
   end
@@ -43,7 +43,7 @@ fn change($line,$a,$now,$opts)
     if $n>0 then
       $pick=$line.choices[$a.value.index]
       if $pick==nil then return $line end
-      $line=line($pick.text,$line.base,$opts,$line.old)
+      $line=line($pick.text,$line.base,$opts,$line.old,$line.mode ?? "send")
     end
     if $line.at!=nil then $line.accepted=uuid() end
   end
@@ -77,7 +77,7 @@ fn model($prefix,$line,$busy,$context)
   if $text!="" then $suggestions=[{email:$text}] end
   $focus=$line!=nil and $line.accepted==nil
   $field={id:"when",label:"When",value:$v.text,visible:true,focus:$focus,
-    actions:[],hint:"tomorrow 9",suggestions:$suggestions,cursor:$line?.cursor ?? 0}
+    actions:[],hint:$line?.mode=="event" ? "fri 14:30 1h @ place" : "tomorrow 9",suggestions:$suggestions,cursor:$line?.cursor ?? 0}
   $header={enabled:not $busy,identity:$context,native_spacing:true,focus_instance:$line?.focus,
     fields:[$field],attachments:[],attachment_label:"",attach_label:"",remove_label:"Remove",
     chooser:{open:false,title:"",directory:"/"}}

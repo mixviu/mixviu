@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+$wire_running={a:true,b:true,c:true,d:true}
+connect_mail_fixture()
+$mail_settings.clock={h24:true}
+$now=$held_when.resolve(date_parse("2027-01-02T16:05:00Z")).at
+$at=$held_when.resolve(date_parse("2027-01-08T14:30:00Z")).at
+$key=$surface_key.make("a","event","one")
+$row={kind:"event",id:"one",title:"Plan",at:$at*1000,list_now:$now*1000,duration:"PT1H",
+  start:{local:"2027-01-08T14:30:00"},place:"Room",contacts:["person@example.org"],description:"Notes"}
+item_open_local($key,$row)
+check(email_scene_model().event_time and not email_scene_model().held_controls,"time only")
+check(held_intent("held-time",$now).rc==0,"open time")
+verify_scene("event change time")
+$edit=email_scene_model().held_edit
+check($edit.visible and $edit.send.label=="Save, nobody is told","save caption")
+check($held_edit.when.text=="fri 8 jan 14:30 1h @ Room","prefill "..$held_edit.when.text)
+$context=$held_edit.context
+held_finished({command:"email.list",account:"a",args:{}},{rc:0,body:{}})
+check($held_edit!=nil,"unrelated jobs leave edit open")
+held_input({id:"held-when",context:$context,action:"edit",value:{when:"10"}},$now)
+check($held_edit.when.start=="2027-01-08T10:00:00","day kept")
+held_input({id:"held-when",context:$context,action:"complete",value:{index:0}},$now)
+check(email_scene_model().native_focus.id=="held-timed-send" and len($wire_waiting)==0,"Enter only moves focus")
+check(held_input({id:"held-timed-send",context:$context},$now).rc==0,"change")
+$job=$wire_pending[$wire_waiting[-1]]
+check($job.command=="email.event.update" and $job.args.id=="one" and $job.args.duration=="PT1H","event update")
+for $key in ["description","title","with","location"]
+  check(not contains(keys($job.args),$key),"unchanged "..$key)
+end
+held_finished($job,{rc:0,body:{id:"one"}})
+$open=$wire_data.a.open_item
+check($held_edit==nil and $open.title=="Plan" and $open.description=="Notes" and deep_eq($open.contacts,$row.contacts),"keep details")
+$wire_data.a.open_item.repeats=true
+check(not email_scene_model().event_time and held_intent("held-time").rc!=0,"no repeating edit")
+$mode="calendar"
+$wire_data.a.events=[{id:"day",calendarId:"cal",title:"Break",item:{kind:"event",start:{date:"2027-01-08"},duration:"P2D",text:"Away"}}]
+$wire_data.a.open_event="day"
+check(email_scene_model().event_time and held_intent("held-time",$now).rc==0,"calendar reader")
+check(email_scene_model().values["pim-body"]=="Away","calendar item text")
+check($held_edit.when.all_day and $held_edit.when.duration==172800,"all day")
+$wire_data.a.events[0].item.added=[{date:"2027-02-01"}]
+check(not email_scene_model().event_time and not held_current(),"added dates repeat")

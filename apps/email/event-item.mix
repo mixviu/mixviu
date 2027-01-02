@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CalendarEvent/set writes only supplied properties. In particular a time
+-- change never replaces the document, its description or its contacts.
+$arg=require("arguments.mix")
+$addresses=require("addresses.mix")
+$clock=require("one-list-clock.mix")
+$when=require("when.mix")
+
+fn repeats($item)
+  return ($item.repeats==true or $item.occurrence!=nil or $item.rule!=nil or
+    len($item.added ?? [])>0 or len(keys($item.changes ?? {}))>0)
+end
+fn people($a)
+  $list=map($addresses.field($a,"with"),fn($p)=$p.email)
+  if len($list)==0 and trim(join($arg.list($a,"with") ?? [],""))!="" then
+    raise("INVALID_ARGUMENT","Enter a complete address.")
+  end
+  if len($list)>128 then raise("INVALID_ARGUMENT","An event can have up to 128 people.") end
+  return $list
+end
+fn instant($value)
+  try
+    if re_match($value,"^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then
+      return {at:date_parse($value.."T00:00:00Z"),date:$value}
+    end
+    return {at:date_parse($arg.instant($value))}
+  catch $invalid
+    raise("INVALID_ARGUMENT","Give a date or an RFC 3339 time with an offset.")
+  end
+end
+fn written($start,$zone)
+  if $start.date!=nil then return {date:$start.date} end
+  if $zone==nil or $zone=="" then return {local:substr($when.stamp($start.at),0,19),zone:"UTC"} end
+  return {local:date_format($start.at,"%Y-%m-%dT%H:%M:%S"),zone:$zone}
+end
+fn duration($seconds,$all=false)
+  if $seconds<0 then raise("INVALID_ARGUMENT","The end is before the start.") end
+  if $all then
+    if $seconds%86400!=0 then raise("INVALID_ARGUMENT","Use whole days for an all-day event.") end
+    return "P"..to_string(max(1,$seconds/86400)).."D"
+  end
+  if $seconds%3600==0 then return "PT"..to_string($seconds/3600).."H" end
+  if $seconds%60==0 then return "PT"..to_string($seconds/60).."M" end
+  return "PT"..to_string($seconds).."S"
+end
+fn seconds($duration)
+  return date_parse($arg.end_after("1970-01-01T00:00:00Z",$duration))
+end
+fn timing($a,$create,$zone)
+  $start=$arg.text($a,"start")
+  $end=$arg.text($a,"end")
+  $duration=$arg.text($a,"duration")
+  $all=$arg.flag($a,"all_day")
+  $out={}
+  if $start==nil then
+    if $create or $all!=nil then raise("INVALID_ARGUMENT","Give a start date or time.") end
+    if $end!=nil then instant($end) end
+    if $duration!=nil then seconds($duration);$out.duration=$duration end
+    return $out
+  end
+  $from=instant($start)
+  if $all and $from.date==nil then $from.date=substr($start,0,10) end
+  $out.start=written($from,$zone)
+  $all=$from.date!=nil
+  if $end!=nil then
+    $until=instant($end)
+    $out.duration=duration($until.at-$from.at,$all)
+  elif $duration!=nil then
+    $span=seconds($duration)
+    $out.duration=$all ? duration($span,true) : $duration
+  elif $create then $out.duration=$all ? "P1D" : "PT1H" end
+  return $out
+end
+fn patch($a,$create,$zone=$clock.desk_zone())
+  $out={}
+  if $create or $a.title!=nil then
+    $title=trim($arg.text($a,"title") ?? "")
+    if $title=="" then raise("INVALID_ARGUMENT","Give it a title.") end
+    $out.title=$title
+  end
+  if $a.description!=nil then $out.text=$arg.text($a,"description") end
+  if $a.location!=nil then $out.place=$arg.text($a,"location") end
+  if $a.with!=nil then
+    $list=people($a)
+    if not $create or len($list)>0 then $out.contacts=$list end
+  end
+  $out=merge($out,timing($a,$create,$zone))
+  if not $create and len(keys($out))==0 and $a.end==nil then raise("INVALID_ARGUMENT","nothing to change") end
+  $out.kind="event"
+  return $out
+end
+fn arguments($line)
+  return {start:$line.all_day ? $line.start : $when.stamp($line.at),
+    duration:duration($line.duration,$line.all_day),location:$line.place}
+end
+fn hint($message)
+  if contains($message,"Clear With") then return "Clear With or use a server that supports contacts." end
+  if $message=="Give it a title." then return "Supply a non-empty title." end
+  return "Check the calendar, addresses and time. Use a date or an RFC 3339 time with an offset."
+end

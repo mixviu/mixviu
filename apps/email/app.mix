@@ -113,7 +113,7 @@ on email.info
     if $chat_view.availability($wire_sessions[$active]).read then $email_info.chat=chat_owner_info() end
     if $chat_state.form!=nil and chat_owner_visible() then
       $email_info.chat_form={state:$chat_state.form.ticket!=nil ? "looking-up" : "address",
-        message:$chat_state.form.note,when:$message_when.info($chat_state.form.when)}
+        way:$chat_state.form.way,message:$chat_state.form.note,when:$message_when.info($chat_state.form.when)}
     end
     reply(0,json_encode(composer_snapshot($email_info,$event.args.window)));return
   end

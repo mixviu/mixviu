@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The calendar supplies a full item and an RFC 3339 instant. Item/query
+-- supplies a summary and milliseconds. Both edit in the desk clock.
+$item=require("event-item.mix")
+$key=require("item-key.mix")
+$when=require("when.mix")
+$field=require("when-field.mix")
+
+fn target($account,$data,$mode)
+  if $mode=="calendar" and $data.open_event!=nil then
+    $row=filter($data.events ?? [],fn($v)=$v.id==$data.open_event)[0]
+    if $row?.item?.kind!="event" then return nil end
+    $summary=merge($row.item,{id:$row.id})
+    if $summary.start?.date==nil then
+      try $summary.at=date_parse($row.start)*1000 catch $invalid return nil end
+    end
+  elif $mode=="mail" and $data.open_item?.kind=="event" then
+    $summary=$data.open_item
+  else return nil end
+  if $item.repeats($summary) or $summary.start==nil then return nil end
+  $date=if type($summary.start)=="map" then $summary.start.date
+    elif $summary.all_day then substr($summary.start,0,10) else nil end
+  try
+    $at=if $date!=nil then $when.resolve(date_parse($date.."T00:00:00Z")).at
+      elif $summary.at!=nil then floor($summary.at/1000) else date_parse($summary.start) end
+    $span=$item.seconds($summary.duration ?? ($date!=nil ? "P1D" : "PT1H"))
+    if $at==nil then return nil end
+    return {key:$key.make($account,"event",$summary.id),id:$summary.id,
+      old:{at:$at,all_day:$date!=nil,duration:$span,place:$summary.place ?? ""}}
+  catch $invalid return nil end
+end
+fn line($old,$now,$opts)
+  $w=$when.wall($old.at)
+  $day=$when.day_label($w,$when.wall($now))
+  if $old.at<$now then $day=date_format($w,"%a %-d %b %Y",{utc:true}) end
+  $text=lower($day)
+  $span=$old.duration
+  if $old.all_day then
+    if $span>86400 then $text=$text.." "..to_string($span/86400).."d" end
+  else
+    $clock=$when.clock($w,$opts)
+    if $opts.h24!=false and to_number(date_format($old.at,"%H"))<7 then $clock=date_format($old.at,"%H:%M") end
+    $text=$text.." "..$clock
+    if $span>0 and $span%3600==0 then $text=$text.." "..to_string($span/3600).."h"
+    elif $span%60==0 and $span>0 and $span/60<100000 then $text=$text.." "..to_string($span/60).."m" end
+  end
+  if $old.place!="" then $text=$text.." @ "..$old.place end
+  $line=$field.line($text,$now,$opts,$old,"event")
+  -- A label only shows minutes. Opening it must not round the original.
+  $line.at=$old.at
+  return $line
+end
+fn arguments($edit)
+  $line=$edit.when
+  $args=$item.arguments($line)
+  if $line.place==$line.old.place then $args=delete($args,"location") end
+  return merge($args,{id:$edit.target.id,account:$key.read($edit.key).account})
+end
+fn moved($summary,$args)
+  $patch=$item.patch($args,false)
+  $at=if $patch.start.date!=nil then $when.resolve(date_parse($patch.start.date.."T00:00:00Z")).at
+    else date_parse($args.start) end
+  return merge($summary,merge($patch,{at:$at*1000,end:nil}))
+end

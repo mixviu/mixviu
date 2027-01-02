@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p=require("protocol.mix")
+$item=require("event-item.mix")
+$identity=require("identity.mix")
+$arg=require("arguments.mix")
+
+-- CalendarEvent/query has no UID filter. Only a retry does this scan.
+-- Keep the calendar and UID fixed so a late write meets the same unique key.
+fn recover($e,$s,$calendar,$uid,$transport)
+  $query={filter:{calendarId:$calendar},limit:min(100,$p.object_limit($s,"maxObjectsInGet")),position:0}
+  $state=nil
+  while true
+    $page=$p.call($e,$s,"CalendarEvent/query",$query,$transport)
+    if type($page.ids)!="list" or type($page.total)!="number" or ($state!=nil and $page.queryState!=$state) then break end
+    $state=$page.queryState
+    if len($page.ids)==0 then
+      if $page.total==0 and $query.position==0 then return nil end
+      break
+    end
+    $rows=$p.call($e,$s,"CalendarEvent/get",{ids:$page.ids},$transport).list
+    if not deep_eq(sort(map($rows,fn($r)=$r.id)),sort($page.ids)) then break end
+    for $row in $rows
+      $identity=$row.uid ?? $row.item?.uid
+      if type($identity)!="string" or $identity=="" or $row.calendarId!=$calendar then
+        raise("OUTCOME_UNKNOWN","Couldn’t check the calendar. Try again.")
+      end
+      if $identity==$uid then return $row end
+    end
+    $query.position=$query.position+len($page.ids)
+    if $query.position==$page.total then return nil end
+    if $query.position>$page.total then break end
+  end
+  raise("OUTCOME_UNKNOWN","Couldn’t check the calendar. Try again.")
+end
+fn update($e,$s,$a,$transport)
+  $id=$arg.required($a,"id")
+  $row=$p.call($e,$s,"CalendarEvent/get",{ids:[$id]},$transport).list[0]
+  if $row?.id!=$id then raise("NOT_FOUND","Event unavailable.") end
+  if $row.item?.kind!="event" or $item.repeats($row.item) then
+    raise("REFUSED","Choose an event that doesn’t repeat.")
+  end
+  if $a.start==nil and $a.end!=nil then
+    $a.start=$row.item.start?.date ?? $row.start
+    if $a.start==nil then raise("INVALID_ARGUMENT","Give a start date or time.") end
+    $patch=delete($item.patch($a,false),"start")
+  else $patch=$item.patch($a,false) end
+  $changes={}
+  $changes[$id]={calendarId:$row.calendarId,item:$patch}
+  return {update:$changes}
+end
+-- The first try was kept, but the form may have changed since: write it as it is now.
+fn again($found,$a)
+  $patch=$item.patch($a,false)
+  -- An older server refuses the property even when it is empty.
+  if len($patch.contacts ?? [])==0 and len($found.item?.contacts ?? [])==0 then $patch=delete($patch,"contacts") end
+  $changes={}
+  $changes[$found.id]={calendarId:$found.calendarId,item:$patch}
+  return {update:$changes}
+end
+fn save($e,$s,$a,$create,$transport)
+  $target=$a.id
+  if $create then
+    $calendar=$arg.required($a,"calendar")
+    $patch=$item.patch($a,true)
+    $patch.uid=$a._event_uid ?? $identity.mint()
+    if $a._event_retry==true then
+      $found=recover($e,$s,$calendar,$patch.uid,$transport)
+      if $found!=nil then
+        $create=false
+        $target=$found.id
+      end
+    end
+    $request=if $create then {create:{c0:{calendarId:$calendar,item:$patch}}} else again($found,$a) end
+  else $request=update($e,$s,$a,$transport) end
+  $r=$p.call($e,$s,"CalendarEvent/set",$request,$transport)
+  $error=$create ? $r.notCreated?.c0 : ($r.notUpdated ?? {})[$target]
+  if $error!=nil then
+    -- The server says no more than this when the event is already there.
+    if $error.type=="serverFail" then raise("OUTCOME_UNKNOWN","The server couldn’t confirm the save. Try again.") end
+    $message=$error.description ?? $error.type
+    if contains($message,"unknown calendar item property contacts") then
+      raise("REFUSED","This server can't keep who an event is with. Clear With to save it.")
+    end
+    raise($error.type=="notFound" ? "NOT_FOUND" : "REFUSED",$message)
+  end
+  if $create then
+    $id=$r.created?.c0?.id
+    if type($id)=="string" and $id!="" then return {id:$id} end
+  elif contains(keys($r.updated ?? {}),$target) then return {id:$target} end
+  raise("OUTCOME_UNKNOWN","The server didn’t confirm the save.")
+end

@@ -32,7 +32,7 @@ fn group_card_signature($raw)
   return if $raw.kind=="group" then {id:$raw.id,uid:$raw.uid,kind:$raw.kind,name:$raw.name,members:$raw.members ?? {}}
     else {id:$raw.id,uid:$raw.uid,kind:$raw.kind,name:$raw.name,emails:$contact_cache.address_list($raw)} end
 end
-fn group_plan($key,$entry)
+fn group_plan($key,$entry,$event_way=false)
   $group=group_find($key)
   if $group==nil then return {error:"This group is no longer available.",members:[],emails:[],missing:[]} end
   $own=map($group_sending.senders($entry),fn($s)=lower($s.address))
@@ -57,7 +57,8 @@ fn group_plan($key,$entry)
     end
   end
   if $error==nil and len($emails)==0 then $error="The group has no recipients." end
-  if len($emails)>50 then $error="A group can send to up to 50 addresses." end
+  if $event_way and len($emails)>128 then $error="An event can have up to 128 people."
+  elif not $event_way and len($emails)>50 then $error="A group can send to up to 50 addresses." end
   return {key:$group.key,name:group_name($group),members:$members,missing:$missing,emails:$emails,error:$error,expected:$expected,
     stamp:hash_blake3(json_encode([$group.key,$expected,$emails]))}
 end
@@ -88,7 +89,7 @@ fn group_completions()
 end
 fn group_display_form($f)
   if ($f ?? {}).group==nil then return $f end
-  $plan=group_plan($f.group,wire_entry($f.account))
+  $plan=group_plan($f.group,wire_entry($f.account),$f.way=="event")
   return merge($f,{group_stamp:$plan.stamp,group_count:len($plan.emails),group_error:$plan.error,
     group_line:join(map($plan.members,fn($m)=$m.emails[0] ?? "No address"),", "),
     group_ready:$plan.error==nil and ($f.way!="chat" or $f.group_route==$plan.stamp),
@@ -158,7 +159,7 @@ end
 -- held by other accounts and catches a change before its event is delivered.
 fn group_prepare($form,$full)
   global $chat_state
-  $plan=group_plan($form.group,wire_entry($form.account))
+  $plan=group_plan($form.group,wire_entry($form.account),$form.way=="event")
   if $plan.error!=nil then return wire_refuse("DISABLED",$plan.error) end
   $ticket=uuid()
   $chat_state.form.busy=true
@@ -183,7 +184,7 @@ fn group_verified($job,$answer)
   if $check==nil or $check.ticket!=$job.args.ticket or not contains($check.waiting,$job.account) then return end
   $valid=$here and group_check_matches($job,$answer,$check.plan,$f.account)
   if not $valid then
-    $f=merge($f,{busy:false,group_send:nil,group_route:nil,route:nil,note:"The group changed or could not be checked. Check its contacts before sending."})
+    $f=merge($f,{busy:false,group_send:nil,group_route:nil,route:nil,note:"The group changed or could not be checked. Check its contacts."})
   else
     $check.waiting=filter($check.waiting,fn($id)=$id!=$job.account)
     $f.group_send=$check

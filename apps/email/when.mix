@@ -244,7 +244,7 @@ end
 fn presets($now,$mode,$opts={})
   $w=wall($now)
   $today=floor($w/$day)*$day
-  $morning=$today+32400+($w>=$today+32400 ? $day : 0)
+  $morning=$today+32400+($mode=="event" or $w>=$today+32400 ? $day : 0)
   $mon=$today+(8-to_number(date_format($today,"%u",$utc)))*$day+32400
   $send=$mode=="send"
   $first=$send ? wall($now+3600) : (floor($w/3600)+1)*3600
@@ -253,7 +253,7 @@ fn presets($now,$mode,$opts={})
   if $send and $w<$today+61200 then push($times,$today+64800) end
   for $time in concat($times,[$morning,$mon])
     $name=if $time<$today+$day then "Today" elif $time==$mon then "Mon" else "Tomorrow" end
-    if $time==$morning and $time>=$today+$day then $name="Tomorrow" end
+    if $time>=$today+$day and $time<$today+2*$day then $name="Tomorrow" end
     $label=$name.." "..clock($time,$opts)
     if $send and $time==$first then $label="In 1 hour ("..clock($time,$opts)..")" end
     $format=if $opts.h24==false then clock($time,$opts)

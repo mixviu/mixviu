@@ -10,6 +10,7 @@ fn event_title($e)
   return $e.title ?? ($e.data ?? {}).title ?? ""
 end
 fn event_range($e)
+  if $e.item?.start?.date!=nil then return $e.item.start.date.." · all day" end
   $out=[]
   for $stamp in [$e.start,$e.end]
     try
@@ -72,7 +73,9 @@ fn pim_model($m)
     push($lines,"When: "..event_range($item))
     $found=filter($parents,fn($p)=$p.id==$item.calendarId)
     if len($found)>0 then push($lines,"Calendar: "..$found[0].name) end
-    push($body,($item.data ?? {}).description ?? "No description.")
+    if ($item.item?.place ?? "")!="" then push($lines,"Where: "..$item.item.place) end
+    if len($item.item?.contacts ?? [])>0 then push($lines,"With: "..join($item.item.contacts,", ")) end
+    push($body,$item.item?.text ?? ($item.data ?? {}).description ?? "No description.")
   end
   for $i=0 to 3
     $m.values["pim-line-"..to_string($i)]=$lines[$i] ?? ""

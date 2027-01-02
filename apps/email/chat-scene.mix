@@ -209,10 +209,11 @@ end
 fn recipient_context($f)
   return hash_blake3(json_encode([form_context($f),($f.suggest ?? {}).ticket,($f.suggest ?? {}).items]))
 end
+fn recipient_label($f)=$f.way=="event" ? "With" : "To"
 fn recipient_header($f)
   $s=$f.suggest ?? {}
   return {enabled:not $f.busy,identity:form_context($f),native_spacing:true,
-    focus_instance:$f.instance,fields:[merge($message_view.recipient_field("to","",$f.to ?? "",$s),{focus:$f.focus=="chat-address",hint:"To"})],
+    focus_instance:$f.instance,fields:[merge($message_view.recipient_field("to","",$f.to ?? "",$s),{focus:$f.focus=="chat-address",hint:recipient_label($f)})],
     attachments:[],attachment_label:"",attach_label:"",remove_label:"Remove",
     chooser:{open:false,title:"",directory:"/"}}
 end
@@ -286,6 +287,9 @@ fn model($state)
   $hint=if $state.groups then "Addresses, separated by commas" else "Address" end
   $message=$f.key!=nil
   $chat=$f.way=="chat"
+  $event_way=$f.way=="event"
+  $ways=($f.chat==true or $chat) ? ["chat","email"] : ["email"]
+  if $f.calendar!=nil or $event_way then push($ways,"event") end
   $group=$f.group!=nil
   $recipient_count=$f.group_count ?? 0
   $private=$group and $f.private!=false
@@ -298,6 +302,13 @@ fn model($state)
   if $line!=nil then $send_label=$time_field.caption($send_label,$line,$f.to) end
   $subject=if $message and not $chat then "Subject" else "Topic (optional)" end
   $ready=$line?.error==nil and not $f.busy and not $f.unknown and trim($f.to ?? "")!=""
+  $note=$f.group_error ?? $f.note ?? ""
+  if $event_way then
+    $subject="Title"
+    $send_label=$group or trim($f.to)!="" ? "Save, nobody is told" : "Save"
+    $ready=$f.calendar!=nil and not $f.busy and $line?.at!=nil and $line.error==nil
+    if $note=="" and $line?.at!=nil and trim($f.topic)=="" then $note="Give it a title." end
+  end
   $suggestions=[]
   for $item in ($f.suggest ?? {}).items ?? []
     $n=len($suggestions)
@@ -343,21 +354,21 @@ fn model($state)
       attachment_label:"Files",attach_label:"Add",remove_label:"Remove",
       chooser:{open:$state.picking!=nil,title:"Add files",confirm:"Add",directory:env("HOME") ?? "/",instance:($state.picking ?? {}).instance ?? 0}}),
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
-    address_headers:control("chat-address-headers","header-form","To",recipient_header($f),{}),has_address_headers:$message and $f.complete==true,
-    address:control("chat-address","field",if $message then "To" else $hint end,$f.to ?? "",{placeholder:if $message then "To" else $hint end,enabled:not $f.busy}),
+    address_headers:control("chat-address-headers","header-form",recipient_label($f),recipient_header($f),{}),has_address_headers:$message and $f.complete==true,
+    address:control("chat-address","field",if $message then recipient_label($f) else $hint end,$f.to ?? "",{placeholder:if $message then recipient_label($f) else $hint end,enabled:not $f.busy}),
     suggestions:control("chat-suggestions","block-list","Suggestions",$suggestions,{max_height:$draft_max}),has_suggestions:len($suggestions)>0 and $f.complete!=true,
-    way:control("chat-way","tabs","Send by",$f.way ?? "email",{choices:["chat","email"],labels:{chat:"Chat",email:"Email"},enabled:not $f.busy}),
-    has_way:$message and ($f.chat==true or $chat),has_text:$message,
+    way:control("chat-way","tabs","Message",$f.way ?? "email",{choices:$ways,labels:{chat:"Chat",email:"Email",event:"Event"},enabled:not $f.busy}),
+    has_way:$message and len($ways)>1,has_text:$message,
     new_topic:control("chat-new-topic","field",$subject,$f.topic ?? "",{placeholder:$subject,enabled:not $f.busy}),
     new_text:control("chat-new-text","editor","Message",$f.text ?? "",{enabled:not $f.busy,plain:true,rows:4,max_rows:10,placeholder:"Message"}),
     group_line:heading("chat-group-line",grapheme_substr($f.group_line ?? "",0,1000)),has_group_line:$group,
-    privacy:control("chat-group-privacy","tabs","Email recipients",if $private then "private" else "open" end,{choices:["private","open"],labels:{private:"Private (Bcc)",open:"Open (To)"},enabled:not $f.busy}),has_privacy:$group and not $chat,
+    privacy:control("chat-group-privacy","tabs","Email recipients",if $private then "private" else "open" end,{choices:["private","open"],labels:{private:"Private (Bcc)",open:"Open (To)"},enabled:not $f.busy}),has_privacy:$group and not $chat and not $event_way,
     clock:toolbar_button("chat-clock","Send later","clock",not $f.busy),
-    has_clock:$message and not $chat and $f.can_hold==true,
+    has_clock:$message and not $event_way and not $chat and $f.can_hold==true,
     when:$time_field.model("chat",$line,$f.busy,form_context($f)),
     start:$message_view.button($form_send.send),
-    new_note:heading("chat-new-note",$f.group_error ?? $f.note ?? ""),show_new_note:($f.group_error ?? $f.note ?? "")!="",
-    new_email:$message_view.button($form_send.alternate),show_new_email:($message and ($f.chat==true or $group or $f.can_hold==true)) or $unreachable or contains(lower($f.note ?? ""),"write an email")
+    new_note:heading("chat-new-note",$note),show_new_note:$note!="",
+    new_email:$message_view.button($form_send.alternate),show_new_email:not $event_way and (($message and ($f.chat==true or $group or $f.can_hold==true)) or $unreachable or contains(lower($f.note ?? ""),"write an email"))
   }
   for $item in ["parent","mail_icon","add_contact","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
@@ -368,7 +379,7 @@ fn model($state)
   end
   $model.clock.properties.context=$context
   $model.clock.properties.selected=$line!=nil
-  if $line?.short!=nil then $model.start=button("chat-start",$send_label,$form_send.send.enabled) end
+  if $event_way or $line?.short!=nil then $model.start=button("chat-start",$send_label,$form_send.send.enabled) end
   $model.start.properties.context=send_context($f)
   $model.start.properties.button_size="toolbar"
   $model.new_email.properties.button_size="toolbar"
@@ -401,7 +412,7 @@ fn intent($state,$input,$line_id=nil)
     if $id=="chat-suggestions" and $action=="choose" and $value.choice=="complete" then return {kind:"complete",value:$value.value} end
     if $action=="set" and type($value)=="string" then
       if $id=="chat-group-privacy" and contains(["private","open"],$value) then return {kind:"privacy",private:$value=="private"} end
-      if $id=="chat-way" and contains(["chat","email"],$value) then return {kind:"way",way:$value} end
+      if $id=="chat-way" and contains(["chat","email","event"],$value) then return {kind:"way",way:$value} end
       if $id=="chat-new-text" then return {kind:"new_input",text:$value} end
       if $id=="chat-address" then return {kind:"new_input",to:$value} end
       if $id=="chat-new-topic" then return {kind:"new_input",topic:$value} end

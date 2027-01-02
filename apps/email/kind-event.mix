@@ -2,6 +2,7 @@
 $view=require("message-view.mix")
 $dates=require("dates.mix")
 $key=require("item-key.mix")
+$when=require("when.mix")
 $clock=require("one-list-clock.mix")
 $groups=require("chat-groups.mix")
 
@@ -48,6 +49,10 @@ end
 fn detail($summary,$calendars)
   $lines=[]
   $start=date_label($summary,$summary.start)
+  if (type($summary.start)=="map" and $summary.start.date==nil and type($summary.at)=="number" and
+      not starts_with($start,"Today ") and not starts_with($start,"Tomorrow ")) then
+    $start=$when.send_label(floor($summary.at/1000),floor(($summary.list_now ?? time()*1000)/1000),$clock.settings()).label
+  end
   $end=date_label($summary,$summary.end)
   if $start!="" then push($lines,"When: "..$start..(if $end!="" then " – "..$end else "" end)) end
   if type($summary.start)=="map" then
@@ -60,5 +65,6 @@ fn detail($summary,$calendars)
   $place=$summary.place ?? $summary.location
   if type($place)=="string" then $place=$groups.clean($place) end
   if type($place)=="string" and $place!="" then push($lines,"Where: "..$place) end
-  return {title:title($summary),lines:$lines,body:$summary.description ?? ($summary.data ?? {}).description ?? "No description."}
+  if len($summary.contacts ?? [])>0 then push($lines,"With: "..join($summary.contacts,", ")) end
+  return {title:title($summary),lines:$lines,body:$summary.text ?? $summary.description ?? ($summary.data ?? {}).description ?? "No description."}
 end

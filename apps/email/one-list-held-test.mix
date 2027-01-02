@@ -105,3 +105,28 @@ beyond_rows()
 held_finished($stop,{rc:10,body:{error_code:"REFUSED",message:"No."}})
 equal([$wire_data.one.waiting.key,$wire_data.one.open_item.held.unknown],[$key,nil])
 equal(item_held_controls("one",$key),true)
+-- A list from before the answer is still on show, or comes in after it: the actions use the answer.
+fn listed_again()
+  global $wire_data
+  $wire_data.one.held_news={}
+  $wire_data.one.items=[merge($open,{kind:"mail",id:"waiting"})]
+  $wire_data.one.open_item=$open
+end
+listed_again()
+held_finished(merge($change,{purpose:"held"}),{rc:0,body:{emailId:"waiting",submission:"new",sendAt:"2027-01-03T05:00:00Z"}})
+equal(item_summary("one",$key).held.id,"new")
+equal(held_intent("held-stop").rc,0)
+equal(last_job().args.submission,"new")
+item_open_local($key,item_summary("one",$key))
+equal($wire_data.one.open_item.held.id,"new")
+$asked=len($wire_waiting)
+for $case in [[$stop,{rc:0,body:{}},"Stopped"],[$stop,$lost,"didn’t answer"]]
+  listed_again()
+  held_finished($case[0],$case[1])
+  item_open_local($key,item_summary("one",$key))
+  equal(contains(require("kind-mail.mix").held_detail($wire_data.one.open_item).lines[0],$case[2]),true)
+  equal(item_held_controls("one",$key),false)
+  $asked=len($wire_waiting)
+  equal(held_request("held.stop",{key:$key}).body.error_code,"STALE")
+  equal(len($wire_waiting),$asked)
+end

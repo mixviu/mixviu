@@ -12,6 +12,7 @@ $owned_chat_files=require("chat-files.mix")
 -- lint: ignore MIX-W2401
 include "contacts-owner.mix"
 include "contact-groups.mix"
+include "event-form.mix"
 include "message.mix"
 include "chat-contact-owner.mix"
 $chat_state=$owned_chat.new()
@@ -390,7 +391,10 @@ fn chat_owner_view()
   $offered=if $p.group then filter($meta.members ?? [],fn($member)=$member.me!=true) else [$meta.peer ?? {email:$p.to}] end
   $pending_contacts=filter($offered,fn($person)=contacts_can_add($person.email))
   $form=group_display_form($chat_state.form)
-  if $form?.key!=nil then $form.can_hold=message_options($active).limit!=nil end
+  if $form?.key!=nil then
+    $form.can_hold=message_options($active).limit!=nil
+    $form.calendar=message_calendar($active)
+  end
   return merge($chat_state,{form:$form,contact_choices:$pending_contacts})
 end
 fn chat_owner_intent($input)
@@ -402,7 +406,7 @@ fn chat_owner_intent($input)
   $act=$owned_chat_scene.intent($view,$input)
   if $act==nil then
     if ($form ?? {}).group!=nil and $input.id=="chat-start" and not $form.busy then
-      $chat_state.form.note="The group or send choice changed. Check before sending."
+      $chat_state.form.note="The group changed. Check its contacts."
       return wire_refuse("STALE",$chat_state.form.note)
     end
     return wire_refuse("INVALID_ARGUMENT","Unknown chat action.")
