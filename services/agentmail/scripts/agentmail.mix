@@ -507,7 +507,7 @@ fn taken($address, $await, $out)
     check_anew($address)
   end
   $marks = $R.marks($out.lines)
-  if $S.box[$address].chat_walk != nil then
+  if ($S.box[$address] ?? {}).chat_walk != nil then
     $S.box[$address].chat_walk.ready = $R.after_marks($S.box[$address].chat_walk.ready ?? [],$marks)
   end
   $S.a[$address].given = $R.include_marks($S.a[$address].given, $marks)
@@ -1072,10 +1072,12 @@ on agentmail.close async
     refuse("NOT_ALLOWED", "agentmail does this itself")
     return
   end
-  $close = json_encode({session: body().session})
+  -- Read once: after a send the event may be gone.
+  $id = body().session
+  $close = json_encode({session: $id})
   send agent agent.session.close body=$close timeout=20
-  $S.out["close " .. body().session] = $rc == 0
-  if $rc != 0 then eprint("agentmail: session " .. body().session .. " was not closed; it may have ended") end
+  $S.out["close " .. $id] = $rc == 0
+  if $rc != 0 then eprint("agentmail: session " .. $id .. " was not closed; it may have ended") end
 end
 on agentmail.close
   if not is_task() then return end
@@ -1127,7 +1129,7 @@ on agentmail.resume desc "{address}: offer what is unread again"
   note("resumed", $address)
   schedule_submissions($address)
   reply(0, json_encode({ok: true}))
-  check($address)
+  check_anew($address)
 end
 
 on agentmail.status desc "each mailbox: whether it is paused, the wakes it has left, and its session for a local operator"
