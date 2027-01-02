@@ -819,7 +819,7 @@ fn foreign_hover_cannot_supply_a_physical_bar_pick() {
         height: 720,
         ..bar.info.clone()
     };
-    let [last] = window_menu::tests::painted_rows(&mut menu, &ctx, &info, 0, ["Last"]);
+    let [last] = window_menu::painted_rows(&mut menu, &ctx, &info, 0, ["Last"]);
     let pos = (last.center().to_vec2() / ctx.zoom_factor()).to_pos2();
     let mut paint = |other, events| {
         toolkit::layer::set_other_seat_input(&ctx, other);
@@ -833,7 +833,9 @@ fn foreign_hover_cannot_supply_a_physical_bar_pick() {
     paint(true, vec![egui::Event::PointerMoved(pos)]);
     bar.draw(keys(&[egui::Key::Enter]));
     paint(false, vec![]);
-    assert!(bar.receive.try_recv().is_err(), "Return ran the other seat's row");
+    if let Ok(Outgoing::BarPick(pick)) = bar.receive.try_recv() {
+        panic!("Return ran the other seat's row (physical={})", pick.physical());
+    }
     assert!(bar.menu_open());
 
     for pressed in [true, false] {
@@ -847,7 +849,7 @@ fn foreign_hover_cannot_supply_a_physical_bar_pick() {
             }],
         );
     }
-    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::BarPick(_))));
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::BarPick(pick)) if !pick.physical()));
 }
 
 #[test]

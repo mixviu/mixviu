@@ -237,6 +237,10 @@ fn right_and_left_move_between_menus_and_submenus() {
     );
 }
 
+fn other_seat(ctx: &egui::Context, other: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit-other-seat-input"), other));
+}
+
 #[test]
 fn foreign_hover_cannot_choose_an_app_command() {
     for key in [Key::Enter, Key::Space] {
@@ -244,17 +248,30 @@ fn foreign_hover_cannot_choose_an_app_command() {
         open_file(&mut h);
         press(&mut h, Key::Home);
         let open = h.get_by_label("Open…").rect().center();
-        let ctx = h.ctx.clone();
-        let other = |value| {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit-other-seat-input"), value));
-        };
-        other(true);
+        other_seat(&h.ctx, true);
         h.hover_at(open);
         h.run();
-        other(false);
+        other_seat(&h.ctx, false);
         press(&mut h, key);
         assert_eq!(h.state().ran, ["file.new"]);
     }
+}
+
+#[test]
+fn foreign_hover_and_click_can_expand_but_cannot_choose_the_first_child() {
+    let mut h = window();
+    open_file(&mut h);
+    other_seat(&h.ctx, true);
+    h.get_by_label("Open Recent").click();
+    h.run();
+    assert_eq!(current(&h).unwrap().depth, 1);
+    other_seat(&h.ctx, false);
+    press(&mut h, Key::Enter);
+    assert!(h.state().ran.is_empty());
+    h.hover_at(h.get_by_label("Clear Recent Files").rect().center());
+    h.run();
+    press(&mut h, Key::Space);
+    assert_eq!(h.state().ran, ["file.clear-recent"]);
 }
 
 #[test]
@@ -264,6 +281,8 @@ fn foreign_hover_without_seat_information_cannot_authorise_return() {
     h.hover_at(h.get_by_label("Open…").rect().center());
     h.run();
     assert_eq!(path(&h), labels("File", &[Some("Open…")]));
+    h.event(Event::Text("z".into()));
+    h.run();
     press(&mut h, Key::Enter);
     assert!(h.state().ran.is_empty());
     h.event(Event::Text("n".into()));

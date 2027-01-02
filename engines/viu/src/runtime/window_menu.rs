@@ -576,6 +576,11 @@ pub(super) struct BarPick {
 }
 
 impl BarPick {
+    #[cfg(test)]
+    pub(super) fn physical(&self) -> bool {
+        self.physical
+    }
+
     // The citizen may call the loader, which calls back into this shell.
     // Only a person's pick may borrow focus while the handler opens a page.
     pub(super) async fn run(self, state: Shared, client: Arc<bus::SupervisedClient>) {
@@ -1097,7 +1102,10 @@ pub(super) fn test_program(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) use tests::painted_rows;
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     #[test]
