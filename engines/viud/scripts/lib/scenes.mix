@@ -2098,6 +2098,14 @@ fn drive_popups($s)
   end
 end
 
+-- Keep the cause with the outgoing hold across a transient retry.
+fn closing_press($s, $serial)
+  for $edge in keys($s.holds)
+    if $s.holds[$edge].name == $s.open then $s.holds[$edge].release_serial = $serial end
+  end
+  return $s
+end
+
 fn drive_popups_inner($s)
   for each $edge in keys($s.holds)
     $h = $s.holds[$edge]
@@ -2174,6 +2182,9 @@ end
 
 fn hold_command($s, $edge, $held, $page, $anchor = nil, $successor = false)
   $args = {edge:$edge,owner:$s.me,held:$held}
+  if not $held and $s.holds[$edge].release_serial != nil then
+    $args.release_serial = $s.holds[$edge].release_serial
+  end
   if not $held and $successor then $args.successor = true end
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
@@ -2964,7 +2975,7 @@ fn editor_mount($s, $pick, $fallback)
   fail("SCENES_EDITOR_UNAVAILABLE", "the shipped Scene Editor cannot be mounted", {shipped:$failure, user:$fallback})
 end
 
-fn editor_hide($s)
+fn editor_hide($s, $serial = nil)
   $e = $s.scenes.editor
   if $e.kind == "dialog" then
     if $e.mounted and $s.host_live then $s.io.rpc($s.host, "shell.dialog.hide", {scene:"editor"}) end
@@ -2972,6 +2983,7 @@ fn editor_hide($s)
     $s.scenes.editor.pending = false
     $s.scenes.editor.hide_requested = true
   elif $s.open == "editor" then
+    $s = closing_press($s, $serial)
     $s.open = nil
     $s.scenes.editor.pending = false
     $s = drive_popups($s)
@@ -3058,7 +3070,7 @@ end
 fn editor_close($s, $args)
   if $args.unload != nil and type($args.unload) != "bool" then fail("SCENES_ARGUMENT", "unload must be a bool", {unload:$args.unload}) end
   if $s.editor_app == true then return $s.editor_frontend.close($s, $args) end
-  $s = editor_hide($s)
+  $s = editor_hide($s, $args.release_serial)
   if $s.rc != 0 then return $s end
   if $args.unload == true then
     $s.scenes.editor.summoned = false
@@ -4181,6 +4193,9 @@ fn request_inner($s, $command, $args)
         return $s
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
+      if $s.open != nil and ($opening or $s.open == $name) then
+        $s = closing_press($s, $args.release_serial)
+      end
       -- Explicit output changes are resolved before claiming a hold.
       if $args.output != nil and $args.output != $s.panel_output then
         if $s.open != nil then

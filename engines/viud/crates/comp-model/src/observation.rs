@@ -99,6 +99,7 @@ pub const PANEL_ARGS: &[&str] = &[
     "acquire",
     "mode",
     "generation",
+    "release_serial",
 ];
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -121,8 +122,7 @@ pub struct PanelRequest {
     /// report from another generation is a new Bus incarnation of the
     /// holder, whose predecessor's explicit holds must not survive.
     pub generation: Option<u64>,
-    /// `comp.launch.token` only: the press that asked for the launch. If it is
-    /// still the newest one, the mint gives the panel's keyboard back.
+    /// The press behind a launch or panel keyboard release.
     pub release_serial: Option<u32>,
     /// The broker-stamped sender (the registered service, or empty for an
     /// anonymous caller). Set by the dispatch boundary, never by the body.
@@ -232,6 +232,12 @@ impl PanelRequest {
                 },
             ),
             ("generation", !hold || request.generation.is_none()),
+            (
+                "release_serial",
+                launch
+                    || (request.keyboard && request.acquire == Some(false))
+                    || !object.contains_key("release_serial"),
+            ),
         ];
         match checks.into_iter().find(|(_, ok)| !ok) {
             Some((field, _)) => Err(invalid(field)),

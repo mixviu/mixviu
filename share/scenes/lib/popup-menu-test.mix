@@ -23,6 +23,8 @@ fn visit_rpc($t,$c,$a)
 end
 $pointer={node:"apps_btn",activation:"pointer"}
 $rpc=fn($t,$c,$a)=visit_rpc($t,$c,$a)
+$clock=press_popup("calendar",{node:"clock",activation:"pointer",release_serial:42},fn($t,$c,$a)={command:$c,args:$a})
+check($clock.command=="scenes.toggle" and $clock.args.release_serial==42)
 for $early in [false,true]
  $left=leave_popup("apps_btn")
  write_file($path,json_encode({open:"calendar",early:$early}))

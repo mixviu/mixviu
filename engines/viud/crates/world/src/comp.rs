@@ -759,6 +759,7 @@ impl CompState {
         self.panels.revoke_corner_focus(id);
         self.panels.forget_focus_endpoint(id);
         self.panels.keyboard_openings.remove(&id);
+        self.panels.button_presses.remove(&id);
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);

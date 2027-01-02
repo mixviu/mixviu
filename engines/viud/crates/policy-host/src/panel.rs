@@ -705,6 +705,17 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     };
     let generation = lp.inner.comp.registry.get(id).unwrap().generation();
     if request.acquire == Some(false) {
+        // An autofocus page may also return via its opener. Neither release
+        // may spend a newer click there, even on a retry after a busy reply.
+        if let Some(serial) = request.release_serial {
+            let comp = &lp.inner.comp;
+            if comp.panels.pressed_after(id, serial)
+                || world::comp::panels::sibling_close_source(comp, id)
+                    .is_some_and(|source| comp.panels.pressed_after(source, serial))
+            {
+                return ControlReply::refused("panel_input_superseded", json!({}));
+            }
+        }
         give_keyboard_back(lp, &key, id);
         return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
     }
