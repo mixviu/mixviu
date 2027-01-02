@@ -119,15 +119,19 @@ fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
     let list = format!(
         "root: {{widget:list, rows:[{rows}], row:tile, row_height:32, on_click:pick, fill:true}}"
     );
-    let column = "root: {widget:column, scroll:true, scroll_key:page, children:[card]}
-card: {widget:row, children:[caption], min_width:400, height:900, on_click:pick, motion:false}";
-    for (name, root) in [("list", list.as_str()), ("column", column)] {
+    let column = "root: {widget:column, scroll:true, scroll_key:page, children:[tile]}";
+    for (name, root, height) in [("list", list.as_str(), "32"), ("column", column, "900, on_click:pick")] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[caption], min_width:400, height:32, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[caption], min_width:400, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
+            // A thin bar over the rows; the solid one has a column of its own.
+            ctx.global_style_mut(|style| {
+                style.spacing.scroll.floating = true;
+                style.spacing.scroll.floating_allocated_width = 0.0;
+            });
             frame(vec![]).0.drop_without_applying_deltas();
             let mut press = |x: f32| {
                 let pos = egui::pos2(x, 40.);
