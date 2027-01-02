@@ -952,6 +952,10 @@ impl<P: LayerProgram + 'static> State<P> {
     }
 
     fn push_to(&mut self, wl: &ObjectId, event: egui::Event) {
+        self.push_input(wl, event, None);
+    }
+
+    fn push_input(&mut self, wl: &ObjectId, event: egui::Event, button: Option<u32>) {
         if kinetic::Kinetic::interrupts(&event) {
             self.cancel_kinetic();
         }
@@ -966,7 +970,7 @@ impl<P: LayerProgram + 'static> State<P> {
             .and_then(|seat| self.seat.info(seat))
             .and_then(|info| info.name);
         if let Some(s) = self.by_wl(wl) {
-            s.origin.queued(seat.as_deref());
+            s.origin.queued(seat.as_deref(), &event, button);
             s.events.push(event);
             s.dirty = true;
         }
@@ -2075,14 +2079,12 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 let id = s.id;
                 self.arm_timer(id);
             }
-            if let Some(s) = self.by_wl(&wl) {
-                match event.kind {
-                    PointerEventKind::Press { serial, .. } => s.origin.pressed(serial),
-                    PointerEventKind::Release { .. } => s.origin.released(),
-                    _ => {}
-                }
-            }
-            self.push_to(&wl, input);
+            let button = match event.kind {
+                PointerEventKind::Press { serial, .. }
+                | PointerEventKind::Release { serial, .. } => Some(serial),
+                _ => None,
+            };
+            self.push_input(&wl, input, button);
         }
     }
 }
