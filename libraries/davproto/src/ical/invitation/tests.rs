@@ -604,6 +604,17 @@ fn newer_master_with_older_explicit_date_keeps_move() {
 }
 
 #[test]
+fn newer_master_brings_a_date_moved_before_ours() {
+    // Moved at sequence 1, never sent to us. Our copy of the series is at 2.
+    let stored = prepare(&full(2), None).unwrap();
+    let date = format!("{SECOND}{MOVED}SEQUENCE:1\r\n{GUEST}");
+    let saved = apply(&stored, &with_date(&full(3), &date), Some(ME), None).unwrap();
+    assert!(saved.contains("SEQUENCE:3\r\n"));
+    assert!(saved.contains(MOVED));
+    assert_eq!(saved.matches(SECOND).count(), 1);
+}
+
+#[test]
 fn equal_master_still_delivers_newer_date() {
     let stored = with_date(&series(), &format!("{SECOND}{FIRST}SEQUENCE:1\r\n"));
     let date = format!("{SECOND}{MOVED}SEQUENCE:2\r\n");
