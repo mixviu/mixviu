@@ -383,6 +383,7 @@ impl Document {
         json!({"document":key,"buffer":m.buffer(),"epoch":m.epoch(),"rev":m.rev(),"view_gen":m.view_gen(),
             "phase":match m.phase(){Phase::Live=>"live",Phase::Bootstrapping{..}=>"bootstrapping",Phase::Recovering{..}=>"recovering",Phase::Detached{..}=>"detached"},
             "reattach_needed":matches!(m.phase(),Phase::Detached{reason:editor_model::mirror::DetachReason::EpochChanged}),
+            "reattaching":m.reattaching(),
             "bytes":m.text().len(),"lines":m.text().line_count(),"path":m.meta().path,"language":m.meta().language,
             "dirty":m.meta().dirty,"pending":m.pending(),"inflight":m.inflight().is_some(),"idle":m.is_idle(),"resyncs":self.resyncs,"has_remote":m.last_remote().is_some(),
             "recovered":m.meta().recovered,"recovery_id":m.meta().recovery_id,"saved_rev":m.meta().saved_rev,"disk":m.meta().disk,"bom":m.meta().bom,"eol":m.meta().eol,

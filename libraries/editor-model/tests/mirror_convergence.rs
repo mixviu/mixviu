@@ -1046,6 +1046,29 @@ fn before_the_first_snapshot_the_open_reply_says_whether_a_scratch_is_empty() {
 }
 
 #[test]
+fn reattach_keeps_the_latest_view_when_the_service_text_changed() {
+    let mut net = Net::new("", None, 1, None);
+    let _ = net.mirror.epoch_changed();
+    let first = type_x(&mut net);
+    net.process(first);
+    net.fake = FakeEditd::new("0000e2e2");
+    let open = scratch(&mut net.fake, json!({"text":"theirs"}));
+    let snapshot = net.mirror.reattach(&open);
+    let second = type_x(&mut net);
+    net.process(second);
+    assert!(net.outbox.is_empty());
+    net.process(snapshot);
+    assert_eq!(text_of(net.mirror.text()), "theirs");
+    assert_eq!(net.mirror.detached_copy().unwrap().text, "xx");
+    assert!(matches!(
+        net.notices.last(),
+        Some(Notice::DetachedCopy { bytes: 2 })
+    ));
+    assert!(net.mirror.is_idle());
+    assert!(net.outbox.is_empty());
+}
+
+#[test]
 fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     let mut net = Net::new("", None, 1, None);
     let step = type_x(&mut net);

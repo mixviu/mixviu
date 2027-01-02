@@ -1502,8 +1502,9 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     let probe = app.job("probe");
     app.complete_job(&probe, 0, json!({"epoch":"87654321"}));
     let reattach = app.job("reattach");
-    let state = || app.docs.call("state", "0", json!({})).unwrap();
-    assert_eq!(state()["phase"], "detached");
+    let state = app.docs.call("state", "0", json!({})).unwrap();
+    assert_eq!(state["phase"], "detached");
+    assert_eq!(state["dirty"], false);
     view.apply_model(app.model.clone()).unwrap();
     ced_frame(&ctx, &mut view, vec![egui::Event::Text("dr".into())]);
 
