@@ -141,7 +141,10 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="file.save_all" then
     for $tab in $s.tabs
       if $s.mail[$tab.document]!=nil then $out=$ced_mail.mail_action($s,"file.save",{},$tab.document);$s=$out.state
-      else $v=viu_document("command",$tab.document,{name:"save",caller:$who}) end
+      else
+        $v=viu_document("command",$tab.document,{name:"save",caller:$who})
+        if $v.op_id!=nil then $s.save_prompts[$v.op_id]=$who==nil end
+      end
     end
   elif contains(["file.save","file.save_as","file.reload","file.close","edit.undo","edit.redo","edit.undo_any","edit.undo_other"],$id) then
     if not $has then raise("NOT_FOUND","No tab is open") end
