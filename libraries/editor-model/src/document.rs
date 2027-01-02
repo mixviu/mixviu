@@ -129,7 +129,7 @@ impl SaveSnapshot {
     pub fn write(self) -> Result<Saved, Error> {
         let target = edit_disk::resolve(&self.path)?;
         refuse_read_only(&target)?;
-        let done = edit_disk::save(&target, &self.bytes, &self.disk)?;
+        let (done, _) = edit_disk::save_or_write_over(&target, &self.bytes, &self.disk)?;
         Ok(Saved {
             identity: self.identity,
             revision: self.revision,
@@ -474,11 +474,13 @@ impl Document {
     }
 
     /// Write the document to its path. Refuses when the file is not the one
-    /// that was opened.
+    /// that was opened. A file that cannot be replaced without changing its
+    /// owner, links or attributes is written over, as these callers have nobody
+    /// to ask.
     pub fn save(&mut self) -> Result<(), Error> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
         refuse_read_only(&path)?;
-        self.save_to(&path, self.disk, false).map(drop)
+        self.save_unasked(&path, self.disk)
     }
 
     /// Write the document to `path`, which becomes its path. A symbolic link
@@ -492,32 +494,49 @@ impl Document {
         } else {
             Expect::Anything
         };
-        self.save_to(path, expect, false).map(drop)
+        self.save_unasked(path, expect)
     }
 
-    /// [`Self::save_as`] with the expectation spelled out. `in_place` writes
+    fn save_unasked(&mut self, path: &Path, expect: Expect) -> Result<(), Error> {
+        let target = writable_target(path)?;
+        let (saved, _) = edit_disk::save_or_write_over(&target, &self.bytes(), &expect)?;
+        self.saved_as(path, &saved);
+        Ok(())
+    }
+
+    fn saved_as(&mut self, path: &Path, saved: &edit_disk::Saved) {
+        self.buffer.mark_saved();
+        self.disk = Expect::Base(saved.base);
+        if self.path.as_deref() != Some(path) {
+            self.path = Some(path.to_path_buf());
+        }
+    }
+
+    /// A save for a caller that can ask. `in_place` writes
     /// over the file itself, after [`SaveError::NeedsInPlace`] and the
     /// person's agreement. A read-only file is refused only when the system
     /// would refuse this user. `false`: saved, but not yet safe from a power cut.
     pub fn save_to(&mut self, path: &Path, expect: Expect, in_place: bool) -> Result<bool, Error> {
-        let target = edit_disk::resolve(path)?;
-        // A save replaces the file, which its write permission would not stop.
-        if target.exists() && !edit_disk::can_write(&target) {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
+        let target = writable_target(path)?;
         let bytes = self.bytes();
         let saved = if in_place {
             edit_disk::save_in_place(&target, &bytes, &expect)?
         } else {
             edit_disk::save(&target, &bytes, &expect)?
         };
-        self.buffer.mark_saved();
-        self.disk = Expect::Base(saved.base);
-        if self.path.as_deref() != Some(path) {
-            self.path = Some(path.to_path_buf());
-        }
+        self.saved_as(path, &saved);
         Ok(saved.durable)
     }
+}
+
+/// The file a save to `path` writes. A save replaces it, which its write
+/// permission would not stop, so that is asked here.
+fn writable_target(path: &Path) -> Result<PathBuf, Error> {
+    let target = edit_disk::resolve(path)?;
+    if target.exists() && !edit_disk::can_write(&target) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    Ok(target)
 }
 
 /// The desktop's saves refuse a file marked read-only whoever runs them. Only

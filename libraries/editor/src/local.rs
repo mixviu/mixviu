@@ -334,6 +334,25 @@ mod tests {
         assert_eq!(doc.path(), Some(link.as_path()));
     }
 
+    /// Nobody can be asked here, and a refusal would leave no way to save.
+    #[test]
+    fn a_file_with_two_names_is_saved_under_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        fs::write(&path, "one").unwrap();
+        fs::hard_link(&path, &other).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        typed(&mut doc, "1 ");
+        doc.save().unwrap();
+        assert!(!doc.is_dirty());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "1 one");
+        typed(&mut doc, "2 ");
+        let saved = doc.save_snapshot().unwrap().write().unwrap();
+        assert!(doc.complete_save(&saved));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "1 2 one");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn a_new_document_needs_a_path_to_save() {
         let mut doc = Document::new("x", "text").unwrap();
