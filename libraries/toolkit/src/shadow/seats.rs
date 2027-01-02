@@ -10,7 +10,6 @@ use wayland_client::protocol::{wl_pointer, wl_seat};
 pub(super) struct Seats {
     bindings: HashMap<u32, Seat>,
     shared: bool,
-    by_surface: HashMap<u32, Activity>,
 }
 
 struct Seat {
@@ -19,6 +18,7 @@ struct Seat {
     pointer: Option<wl_pointer::WlPointer>,
     focus: Option<u32>,
     position: egui::Pos2,
+    pending: bool,
 }
 
 impl Seat {
@@ -58,6 +58,7 @@ impl Seats {
                 pointer: None,
                 focus: None,
                 position: egui::Pos2::ZERO,
+                pending: false,
             },
         );
     }
@@ -67,43 +68,12 @@ impl Seats {
     }
 }
 
-#[derive(Default)]
-struct Activity {
-    other: bool,
-    moves: usize,
-    buttons: usize,
-    position: egui::Pos2,
-}
-
-impl Activity {
-    // Winit dispatches pointer frames before redraw. A socket read can
-    // still split a frame, or either queue can get ahead. Require a match
-    // for this batch, including the position egui will actually hit-test.
-    fn matches(&self, input: &egui::RawInput, zoom: f32) -> bool {
-        if self.other {
-            return false;
-        }
-        let mut moves = 0;
-        let mut buttons = 0;
-        let mut last = None;
-        for event in &input.events {
-            match event {
-                egui::Event::PointerMoved(pos) => {
-                    moves += 1;
-                    last = Some(*pos);
-                }
-                egui::Event::PointerButton { pos, .. } => {
-                    buttons += 1;
-                    last = Some(*pos);
-                }
-                _ => {}
-            }
-        }
-        moves == self.moves
-            && buttons == self.buttons
-            && last
-                .is_some_and(|pos| (pos.to_vec2() * zoom - self.position.to_vec2()).length() < 0.01)
-    }
+fn last_position(input: &egui::RawInput) -> Option<egui::Pos2> {
+    use egui::Event::{PointerButton, PointerMoved};
+    input.events.iter().rev().find_map(|event| match event {
+        PointerMoved(pos) | PointerButton { pos, .. } => Some(*pos),
+        _ => None,
+    })
 }
 
 impl Globals {
@@ -123,11 +93,19 @@ impl Globals {
             let key = crate::window_id(viewport, "toolkit.wayland-surface");
             ctx.data(|d| d.get_temp::<u32>(key))
         };
-        let batch = surface.and_then(|id| self.seats.by_surface.remove(&id));
         // A single-seat compositor need not use viud's seat name.
         let personal = ready
             && if self.seats.shared {
-                batch.is_some_and(|b| b.matches(input, ctx.zoom_factor()))
+                // A split frame can reach this queue first. Keep the event
+                // until winit catches up, but never reuse a confirmed match.
+                surface.zip(last_position(input)).is_some_and(|(id, pos)| {
+                    let pos = pos.to_vec2() * ctx.zoom_factor();
+                    self.seats.bindings.values_mut().any(|seat| {
+                        seat.focus == Some(id)
+                            && (seat.position.to_vec2() - pos).length() < 0.01
+                            && std::mem::take(&mut seat.pending)
+                    })
+                })
             } else {
                 self.seats.bindings.len() == 1
             };
@@ -182,7 +160,7 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Globals {
         else {
             return;
         };
-        let button = match event {
+        match event {
             wl_pointer::Event::Enter {
                 surface,
                 surface_x,
@@ -191,7 +169,6 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Globals {
             } => {
                 seat.focus = Some(surface.id().protocol_id());
                 seat.position = egui::pos2(surface_x as f32, surface_y as f32);
-                false
             }
             wl_pointer::Event::Motion {
                 surface_x,
@@ -199,48 +176,21 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Globals {
                 ..
             } => {
                 seat.position = egui::pos2(surface_x as f32, surface_y as f32);
-                false
             }
-            wl_pointer::Event::Button { .. } => true,
-            wl_pointer::Event::Leave { surface, .. } => {
+            wl_pointer::Event::Button { .. } => {}
+            wl_pointer::Event::Leave { .. } => {
                 seat.focus = None;
-                state.seats.by_surface.remove(&surface.id().protocol_id());
                 return;
             }
             _ => return,
-        };
+        }
         if let Some(surface) = seat.focus {
-            let batch = state.seats.by_surface.entry(surface).or_default();
-            batch.other |= !seat.personal;
-            batch.position = seat.position;
-            batch.buttons += usize::from(button);
-            batch.moves += usize::from(!button);
+            // Only the last pointer on this surface can confirm a hover.
+            for (name, seat) in &mut state.seats.bindings {
+                if seat.focus == Some(surface) {
+                    seat.pending = name == id && seat.personal;
+                }
+            }
         }
     }
-}
-
-#[test]
-fn seat_choice_rejects_split_batches_and_matches_in_surface_coordinates() {
-    let mut batch = Activity {
-        moves: 1,
-        position: egui::pos2(90.0, 60.0),
-        ..Default::default()
-    };
-    let mut raw = egui::RawInput::default();
-    let pos = egui::pos2(60.0, 40.0);
-    assert!(!batch.matches(&raw, 1.5));
-    raw.events.push(egui::Event::PointerMoved(pos));
-    assert!(batch.matches(&raw, 1.5));
-    assert!(!batch.matches(&raw, 1.0));
-    raw.events.push(egui::Event::PointerButton {
-        pos,
-        pressed: true,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    });
-    assert!(!batch.matches(&raw, 1.5));
-    batch.buttons = 1;
-    assert!(batch.matches(&raw, 1.5));
-    batch.other = true;
-    assert!(!batch.matches(&raw, 1.5));
 }

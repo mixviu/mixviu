@@ -302,16 +302,12 @@ fn seat_choice_stays_with_its_level_after_left() {
 #[test]
 #[cfg(target_os = "linux")]
 fn seat_choice_x11_hover_then_return() {
-    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
+    use raw_window_handle::{
+        RawDisplayHandle as Display, RawWindowHandle as Window, XlibDisplayHandle, XlibWindowHandle,
+    };
+    type Owner = Option<Box<dyn Send + Sync>>;
     type Hook = std::sync::Arc<
-        dyn Fn(
-                &egui::Context,
-                egui::ViewportId,
-                RawWindowHandle,
-                RawDisplayHandle,
-            ) -> Option<Box<dyn Send + Sync>>
-            + Send
-            + Sync,
+        dyn Fn(&egui::Context, egui::ViewportId, Window, Display) -> Owner + Send + Sync,
     >;
     let mut h = window();
     toolkit::decorations::initialise_frame(&h.ctx);

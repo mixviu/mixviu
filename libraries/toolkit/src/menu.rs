@@ -327,6 +327,16 @@ fn pointer_origin(ctx: &Context) -> PointerOrigin {
     })
 }
 
+// A second seat leaving can zero egui's delta in the same pass as a
+// genuine move. The interaction position still identifies the row.
+fn pointer_moved(input: &egui::InputState) -> bool {
+    input.pointer.delta() != Vec2::ZERO
+        || input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+}
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -1132,7 +1142,6 @@ pub fn anchored(
                 scroll_strips: false,
                 max_height: (rect.height() - margin.y).max(0.0),
                 max_width: Some((rect.width() - margin.x).max(0.0)),
-                moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
                 keyed,
                 deeper: None,
             },
@@ -1815,7 +1824,6 @@ pub(crate) fn window_commands(
             scroll_strips: true,
             max_height: content.y,
             max_width: Some(content.x),
-            moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
             keyed: true,
             deeper: None,
         },
@@ -2188,11 +2196,7 @@ fn render_picked(
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
-            i.pointer.delta() != Vec2::ZERO
-                || (standalone.is_some()
-                    && i.events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::PointerMoved(_)))),
+            pointer_moved(i),
             i.pointer.interact_pos(),
         )
     });
@@ -2449,7 +2453,6 @@ fn render_picked(
                 scroll_strips,
                 max_height,
                 max_width,
-                moved,
                 keyed: keyed && level <= st.nav.depth(),
                 deeper,
             };
@@ -2804,8 +2807,6 @@ struct View {
     max_height: f32,
     /// Anchored menus constrain oversized content to the native window.
     max_width: Option<f32>,
-    /// The pointer moved this frame.
-    moved: bool,
     /// A key moved this level's highlight this frame: scroll it into view.
     keyed: bool,
     /// The open submenu's frame, last frame.
@@ -2832,7 +2833,6 @@ fn show_level(
         scroll_strips,
         max_height,
         max_width,
-        moved,
         keyed,
         deeper,
     } = view;
@@ -2946,8 +2946,7 @@ fn show_level(
                             );
                         }
                         level_rows(
-                            ui, chrome, level, entries, layout, nav, menus, moved, keyed, deeper,
-                            id,
+                            ui, chrome, level, entries, layout, nav, menus, keyed, deeper, id,
                         )
                     });
                 let view = out.inner_rect;
@@ -3098,7 +3097,6 @@ fn level_rows(
     layout: &Layout,
     nav: &mut Nav,
     menus: &[Menu],
-    moved: bool,
     keyed: bool,
     deeper: Option<Rect>,
     id: Id,
@@ -3161,7 +3159,7 @@ fn level_rows(
     // for the open submenu.
     let heading = deeper.is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)));
     if let Some(index) = under
-        && moved
+        && ui.input(pointer_moved)
         && !heading
         && let origin @ (PointerOrigin::Personal | PointerOrigin::Unknown) =
             pointer_origin(ui.ctx())
@@ -3653,7 +3651,6 @@ mod tests {
                             scroll_strips: false,
                             max_height: 210.0,
                             max_width: Some(180.0),
-                            moved: false,
                             keyed: false,
                             deeper: None,
                         },
@@ -3757,7 +3754,6 @@ mod tests {
                             scroll_strips: false,
                             max_height: (frame.height() - margin.y).max(0.0),
                             max_width: Some((frame.width() - margin.x).max(0.0)),
-                            moved: false,
                             keyed: false,
                             deeper: None,
                         },
