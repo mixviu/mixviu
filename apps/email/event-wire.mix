@@ -14,13 +14,17 @@ fn recover($e,$s,$calendar,$uid,$transport)
     if type($page.ids)!="list" or type($page.total)!="number" or ($state!=nil and $page.queryState!=$state) then break end
     $state=$page.queryState
     if len($page.ids)==0 then
-      if $page.total==0 then return nil end
+      if $page.total==0 and $query.position==0 then return nil end
       break
     end
     $rows=$p.call($e,$s,"CalendarEvent/get",{ids:$page.ids},$transport).list
     if not deep_eq(sort(map($rows,fn($r)=$r.id)),sort($page.ids)) then break end
     for $row in $rows
-      if ($row.uid ?? $row.item?.uid)==$uid and $row.calendarId==$calendar then return $row end
+      $identity=$row.uid ?? $row.item?.uid
+      if type($identity)!="string" or $identity=="" or $row.calendarId!=$calendar then
+        raise("OUTCOME_UNKNOWN","Couldn’t check the calendar. Try again.")
+      end
+      if $identity==$uid then return $row end
     end
     $query.position=$query.position+len($page.ids)
     if $query.position==$page.total then return nil end

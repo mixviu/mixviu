@@ -47,6 +47,12 @@ edit_event("start",nil,"activate")
 $job=$wire_pending[$wire_waiting[-1]]
 check($job.command=="email.event.create" and $job.args.title=="Plan" and $job.args.description=="Notes","save event")
 check(deep_eq($job.args.with,["a@example.org"]) and $job.args.location=="Room","people and place")
+$warning="This server can't keep who an event is with. Clear With to save it."
+message_sent($job.args,wire_refuse("REFUSED",$warning))
+check(email_scene_model().chat.new_note.initial==$warning and $chat_state.form.to=="a@example.org","retain With")
+check($chat_state.form.text=="Notes" and $chat_state.form.when.place=="Room","retain event")
+edit_event("start",nil,"activate")
+$job=$wire_pending[$wire_waiting[-1]]
 message_sent($job.args,wire_refuse("SERVER","Lost reply"))
 chat_owner_close()
 message_restore("a")
@@ -60,3 +66,14 @@ $note=email_scene_model().waiting
 check($chat_state.form==nil and $note.visible and starts_with($note.text.initial,"Saved: "),"saved")
 check(held_input({id:"waiting-show",context:$note.show.properties.context}).rc==0 and item_reader()=="event","Show past event")
 check($wire_data.a.open_item.description=="Notes" and not email_scene_model().waiting.visible,"read saved event")
+check(message_new({way:"event",subject:"Day off",when:"tomorrow"}).rc==0,"new form")
+edit_event("start",nil,"activate")
+$personal=$wire_pending[$wire_waiting[-1]]
+check(deep_eq($personal.args.with,[]) and $personal.args.duration=="P1D","personal all day")
+check($personal.args._event_uid!=$job.args._event_uid,"fresh UID")
+$answer={rc:0,body:{id:"day"}}
+message_sent($personal.args,$answer)
+held_finished($personal,$answer)
+$note=email_scene_model().waiting
+check($note.visible and not item_is_held("a",$wire_data.a.waiting.key),"future event is never held")
+check(held_input({id:"waiting-show",context:$note.show.properties.context}).rc==0 and $wire_data.a.open_item.id=="day","Show ahead")

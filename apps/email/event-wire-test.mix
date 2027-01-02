@@ -43,8 +43,16 @@ try save($a) catch $m $error=$m end
 check($error=="This server can't keep who an event is with. Clear With to save it." and len($calls)==2,"no silent retry")
 $calls=[]
 $row={calendarId:$calendar,id:"ok",uid:"fixed",item:$v.item}
-$answers=[{ids:["other"],total:2},{list:[{id:"other",uid:"another"}]},{ids:["ok"],total:2},{list:[$row]}]
+$answers=[{ids:["other"],total:2},{list:[{id:"other",uid:"another",calendarId:$calendar}]},{ids:["ok"],total:2},{list:[$row]}]
 check(save(merge($a,{_event_retry:true})).id=="ok" and len($calls)==4 and $calls[2][1].position==1,"recover across pages")
+$calls=[]
+$answers=[{ids:["other"],total:1},{list:[]}]
+$error=nil
+try save(merge($a,{_event_retry:true})) catch $m,$e $error=$e.code end
+check($error=="OUTCOME_UNKNOWN" and len($calls)==2,"no create after an incomplete check")
+$calls=[]
+$answers=[{ids:[],total:0},{created:{c0:{id:"ok"}}}]
+check(save(merge($a,{_event_retry:true})).id=="ok" and $calls[1][1].create.c0.item.uid=="fixed","retry with same UID")
 $calls=[]
 $answers=[{list:[$row]},{updated:{ok:nil}}]
 check(save({id:"ok",with:["b@example.org"]},"update").id=="ok","update")

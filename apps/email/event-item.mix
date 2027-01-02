@@ -12,6 +12,9 @@ fn repeats($item)
 end
 fn people($a)
   $list=map($addresses.field($a,"with"),fn($p)=$p.email)
+  if len($list)==0 and trim(join($arg.list($a,"with") ?? [],""))!="" then
+    raise("INVALID_ARGUMENT","Enter a complete address.")
+  end
   if len($list)>128 then raise("INVALID_ARGUMENT","An event can have up to 128 people.") end
   return $list
 end
