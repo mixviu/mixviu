@@ -272,7 +272,7 @@ pub(crate) fn delete_set_blobs(conn: &mut Connection, set: &SetId) -> Result<u64
 /// means a delivery raced and the candidate is no longer collectable
 /// in this sweep.
 pub(crate) struct Pass1Candidate {
-    hash: String,
+    pub(crate) hash: String,
     size_bytes: i64,
     last_seen: i64,
 }
