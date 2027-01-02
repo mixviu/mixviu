@@ -226,6 +226,19 @@ pub fn set_answer(
     zone: Option<&str>,
     now: i64,
 ) -> Result<String> {
+    set_answer_except(stored, me, answer, occurrence, zone, now, |_| false)
+}
+
+/// Keep separately answered dates even when they agree with the series.
+pub fn set_answer_except(
+    stored: &str,
+    me: &str,
+    answer: Answer,
+    occurrence: Option<&str>,
+    zone: Option<&str>,
+    now: i64,
+    keep: impl Fn(&str) -> bool,
+) -> Result<String> {
     let cal = Calendar::parse(stored, zone, false)?;
     let existing = cal.find(occurrence);
     let event = existing.unwrap_or(cal.main());
@@ -239,6 +252,7 @@ pub fn set_answer(
         for c in cal.doc.items().filter(|c| !std::ptr::eq(*c, event)) {
             if let Some(p) = guest(c, me)?
                 && !cancelled(c)
+                && !cal.key(c)?.as_deref().is_some_and(&keep)
                 && person(p)
                     .answer
                     .is_none_or(|a| a == Answer::Unanswered || Some(a) == before)

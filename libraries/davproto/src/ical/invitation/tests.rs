@@ -678,6 +678,10 @@ fn an_answer_to_the_series_reaches_the_dates_that_follow_it() {
     let saved = set_answer(&stored, ME, Answer::Yes, None, None, 0).unwrap();
     assert_eq!(saved.matches("PARTSTAT=ACCEPTED").count(), 2);
     assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+    assert!(has_date(&saved, None, KEY).unwrap());
+    assert!(!has_date(&saved, None, "2099-12-31T00:00:00Z").unwrap());
+    let kept = set_answer_except(&saved, ME, Answer::Maybe, None, None, 0, |k| k == KEY).unwrap();
+    assert_eq!(kept.matches("PARTSTAT=ACCEPTED").count(), 1);
     // Changed later: the open date went with the series and still does.
     let maybe = set_answer(&saved, ME, Answer::Maybe, None, None, 0).unwrap();
     assert_eq!(maybe.matches("PARTSTAT=TENTATIVE").count(), 2);

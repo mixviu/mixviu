@@ -110,7 +110,7 @@ fn restore(
 
 // Only rebuild dates the new master demonstrably generates. One bounded walk
 // covers all candidates. A timeout or day limit leaves unseen dates out.
-fn recurring(
+pub(super) fn recurring(
     new: &Calendar<'_>,
     zone: Option<&str>,
     mut wanted: HashSet<String>,
