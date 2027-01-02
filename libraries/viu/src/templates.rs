@@ -25,13 +25,29 @@ pub type PreparedLists = BTreeMap<String, ListData>;
 
 /// The ingress preflight. Model-only patches call it on the candidate tree.
 pub fn validate_templates(tree: &ResolvedScene) -> Result<PreparedLists, Value> {
-    prepare_lists(tree).map_err(|diagnostic| {
-        json!({
-            "error_code": "scene_template",
-            "message": diagnostic.message,
-            "scene": tree.name,
-            "diagnostics": [diagnostic],
-        })
+    let check = || {
+        crate::lengths::validate(tree)?;
+        let lists = prepare_lists(tree)?;
+        for list in lists.values() {
+            for nodes in list.instances.values() {
+                for (id, node) in nodes {
+                    let mut resolved = node.clone();
+                    crate::lengths::defaults().node(id, &mut resolved)?;
+                    validate_instance(tree, id, &resolved)?;
+                }
+            }
+        }
+        Ok(lists)
+    };
+    check().map_err(|diagnostic| template_error(tree, diagnostic))
+}
+
+pub(crate) fn template_error(tree: &ResolvedScene, diagnostic: Diagnostic) -> Value {
+    json!({
+        "error_code": "scene_template",
+        "message": diagnostic.message,
+        "scene": tree.name,
+        "diagnostics": [diagnostic],
     })
 }
 
@@ -44,8 +60,7 @@ fn nested_list(line: usize) -> Diagnostic {
     }
 }
 
-fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
-    crate::lengths::validate(tree)?;
+pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
     let set = BindingSet::from_resolved(tree);
     if tree.templates.is_empty() && !set.bindings.values().any(|binding| binding.reads_item) {
         return Ok(BTreeMap::new());
@@ -103,6 +118,33 @@ pub fn template_ids(tree: &ResolvedScene) -> BTreeSet<String> {
     ids
 }
 
+pub(crate) fn validate_instance(
+    tree: &ResolvedScene,
+    id: &str,
+    node: &Node,
+) -> Result<(), Diagnostic> {
+    let refused = |message| Diagnostic {
+        severity: Severity::Error,
+        code: "invalid-template".into(),
+        line: node.line,
+        message,
+    };
+    if node.family == "control" {
+        crate::widgets::Widget::decode(node.ports.get("definition").unwrap_or(&Value::Null))
+            .and_then(|widget| {
+                if widget.id != id {
+                    return Err(format!("control ID {} differs from node {id}", widget.id));
+                }
+                widget.validate_model(&tree.model)
+            })
+            .map_err(refused)?;
+    }
+    if node.family == "button" {
+        crate::drag_paths::validate(node.ports.get("drag_paths")).map_err(refused)?;
+    }
+    Ok(())
+}
+
 // The core bindings evaluate before the legacy cells substitution.
 fn template_node(
     tree: &ResolvedScene,
@@ -120,29 +162,6 @@ fn template_node(
         return Err(nested_list(template.line));
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
-    let refused = |line| {
-        move |message| Diagnostic {
-            severity: Severity::Error,
-            code: "invalid-template".into(),
-            line,
-            message,
-        }
-    };
-    let mut resolved = node.clone();
-    crate::lengths::defaults().node(id, &mut resolved)?;
-    if node.family == "control" {
-        crate::widgets::Widget::decode(resolved.ports.get("definition").unwrap_or(&Value::Null))
-            .and_then(|widget| {
-                if widget.id != id {
-                    return Err(format!("control ID {} differs from node {id}", widget.id));
-                }
-                widget.validate_model(&tree.model)
-            })
-            .map_err(refused(node.line))?;
-    }
-    if node.family == "button" {
-        crate::drag_paths::validate(node.ports.get("drag_paths")).map_err(refused(node.line))?;
-    }
     let port = match node.family.as_str() {
         "text" => Some("text"),
         "image" => Some("src"),

@@ -1,0 +1,17 @@
+---
+scene: 1
+name: shared
+citizen: test
+---
+```mix
+root: {widget:"column",children:["button","panel","narrow","icon","disabled","choice","list","hidden"],gap:6}
+button: {widget:"button",label:"Open",on_click:"open"}
+panel: {widget:"button",button_style:"panel",label:"Open",icon:"check",icon_with_label:true,height:"design.control"}
+narrow: {widget:"button",label:"Open another report",width:100}
+icon: {widget:"button",label:"Apply",icon:"check",button_style:"panel"}
+choice: {widget:"button",label:"Pinned",width:154,button_style:"pill",selected:true,outline:"#ae49aa",outline_width:2,outline_offset:2}
+disabled: {widget:"button",label:"Unavailable",enabled:false}
+list: {widget:"list",rows:"= $model.rows",row:"label",row_height:28}
+label: {widget:"text",text:"= $item.cells[0]"}
+hidden: {widget:"text",text:"= $model.title",hidden:true}
+```
