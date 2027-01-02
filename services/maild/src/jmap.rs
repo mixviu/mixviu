@@ -551,6 +551,17 @@ pub async fn api(
             continue;
         }
 
+        let calendar_before = if method == "CalendarEvent/set"
+            && resolved_args["create"]
+                .as_object()
+                .is_some_and(|create| create.values().any(|item| item["calendarId"].is_null()))
+        {
+            db::changelog::current_state(&state.db.conn, account_id, "Calendar")
+                .await
+                .ok()
+        } else {
+            None
+        };
         let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
@@ -590,11 +601,17 @@ pub async fn api(
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
-                        let _ = state.state_tx.send(StateChange::single(
-                            account_id,
-                            object_type.into(),
-                            new_state,
-                        ));
+                        let mut change =
+                            StateChange::single(account_id, object_type.into(), new_state);
+                        if let Some(before) = calendar_before
+                            && let Ok(after) =
+                                db::changelog::current_state(&state.db.conn, account_id, "Calendar")
+                                    .await
+                            && before != after
+                        {
+                            change.changed.insert("Calendar".into(), after);
+                        }
+                        let _ = state.state_tx.send(change);
                     }
                     if method == "AddressBook/set"
                         && let Ok(new_state) =
