@@ -80,6 +80,17 @@ fn expire($s)
   return finish_error(clear($s),$s.chooser,"File requester timed out","timeout")
 end
 
+-- The limit is for a requester that stopped answering, not for a person who is
+-- still choosing: each answer that it is open starts the limit again. A program
+-- that waits for the reply keeps the limit of its call.
+fn heard($s,$completion)
+  $body=$completion.body
+  if $s.chooser.call!=nil or $completion.rc!=0 or ($body?.state!="open" and type($body?.request)!="string") then return $s end
+  $s.chooser.deadline=monotonic()+90
+  viu_timer("file-chooser-deadline",90000,{kind:"file-chooser-deadline",correlation:$s.chooser.body.correlation})
+  return $s
+end
+
 fn matches_outcome($s,$outcome)
   return $fc.matches($s.chooser,$outcome)
 end
@@ -126,6 +137,7 @@ end
 fn completed($s,$job,$completion)
   $pending=$s.chooser
   if $pending==nil or $pending.body.correlation!=$job.payload.correlation then return $s end
+  $s=heard($s,$completion);$pending=$s.chooser
   if monotonic()>=$pending.deadline then return expire($s) end
   $step=if $job.kind=="choose" then $fc.classify_choose($completion.rc,$completion.body) else $fc.classify_poll($completion.rc,$completion.body,$pending.missed ?? 0,5) end
   if $step.action=="unavailable" then return fallback($s,$pending,$step.message) end

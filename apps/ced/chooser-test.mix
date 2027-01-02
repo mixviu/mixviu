@@ -147,6 +147,22 @@ end
   verify($cold.chooser!=nil and not $cold.open_dialog,"An acknowledgement timeout leaves the event subscription active")
   $cold_pick=$chooser.chosen($cold,merge($event,{response:0,uris:["file:///tmp/cold"]}))
   verify(deep_eq($cold_pick.opened,["/tmp/cold"]),"A selection received after the acknowledgement timeout is accepted")
+  -- A person may take longer than the limit, as long as the requester answers.
+  $slow=$ready
+  for $now in ["185","270","355"]
+    write_file($clock,$now)
+    $slow=$chooser.completed($slow,$poll,{rc:0,body:{state:"open"}})
+    verify($slow.chooser!=nil and $slow.chooser.deadline==to_number($now)+90 and $slow.status==$ready.status,"An open requester stays while the person chooses")
+  end
+  write_file($clock,"440")
+  $late=$chooser.chosen($slow,merge($event,{response:0,uris:["file:///tmp/late"]}))
+  verify(deep_eq($late.opened,["/tmp/late"]) and $late.chooser==nil,"A file chosen after more than 90 seconds opens")
+  $silent=$chooser.completed($slow,$poll,{rc:0,body:{waiting:true}})
+  verify($silent.chooser.deadline==$slow.chooser.deadline,"No answer does not start the limit again")
+  write_file($clock,"445")
+  $silent=$chooser.completed($silent,$poll,{rc:0,body:{waiting:true}})
+  verify($silent.chooser==nil and $silent.status=="Failed: File requester timed out","A requester that stopped answering is given up after 90 seconds")
+  write_file($clock,"100")
   $expired=$waiting;$expired.chooser.deadline=99
   $expired.chooser.call="expired";$expired.waits.expired={kind:"chooser"}
   $expired=$chooser.completed($expired,$poll,{rc:0,body:{state:"open"}})
