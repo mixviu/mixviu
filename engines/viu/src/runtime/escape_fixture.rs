@@ -436,7 +436,10 @@ async fn row_return_does_not_wait_for_an_unanswered_personal_pick() {
     let task = tokio::spawn(pick.run(bar.program.state.clone(), Arc::new(client)));
     let request = ready("personal pick", requests.recv()).await.unwrap();
     assert_eq!(request.header("viu_input"), Some("physical"));
-    tokio::time::timeout(Duration::from_secs(2), task)
+    // Keep broker setup on real time. Only the missing reply needs a timer.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tokio::time::timeout(Duration::from_millis(50), task)
         .await
         .expect("unanswered pick parked the keyboard")
         .unwrap();
@@ -552,10 +555,7 @@ fn row_return_swallowed_press_stays_filtered_after_escape() {
     toolkit::layer::set_other_seat_input(&bar.ctx, true);
     assert!(bar.draw(keys(&[egui::Key::ArrowDown])).is_empty());
     assert_eq!(paint().unwrap().path, [None]);
-    bar.ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(47_u32));
-    });
-    assert!(bar.escape().is_empty());
+    press_escape(&mut bar, 47);
     paint();
     assert!(!bar.menu_open());
     toolkit::layer::set_other_seat_input(&bar.ctx, false);
@@ -570,11 +570,17 @@ fn check_menu_repeat(bar: &mut Bar, key: egui::Key) {
         repeat: pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    assert!(bar.draw(vec![event(true), event(false)]).is_empty());
+    let mut repeated = vec![event(true)];
+    if key == egui::Key::Space {
+        repeated.push(egui::Event::Text(" ".into()));
+    }
+    repeated.push(event(false));
+    assert!(bar.draw(repeated).is_empty());
     assert!(
         !bar.ctx
             .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
     );
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
     bar.draw(keys(&[key]));
     assert!(bar.ctx.input(|i| i.key_pressed(key)));
 }
@@ -601,28 +607,16 @@ fn check_held_keys(other: bool) {
         paint();
         assert!(!bar.menu_open());
         bar.draw(vec![]);
-        let event = |pressed, repeat| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut repeated = vec![event(true, true)];
-        if key == Space {
-            repeated.push(egui::Event::Text(" ".into()));
-        }
-        repeated.push(event(false, false));
         toolkit::layer::set_other_seat_input(&bar.ctx, other);
-        assert!(bar.draw(repeated).is_empty());
-        assert!(
-            !bar.ctx
-                .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
-        );
-        toolkit::layer::set_other_seat_input(&bar.ctx, false);
-        bar.draw(keys(&[key]));
-        assert!(bar.ctx.input(|i| i.key_pressed(key)));
+        check_menu_repeat(&mut bar, key);
     }
+}
+
+fn press_escape(bar: &mut Bar, serial: u32) {
+    let id = egui::Id::unique("toolkit-escape-serial");
+    bar.ctx.data_mut(|data| data.insert_temp(id, Some(serial)));
+    assert!(bar.escape().is_empty());
+    bar.ctx.data_mut(|data| data.remove::<Option<u32>>(id));
 }
 
 #[test]
@@ -630,14 +624,11 @@ fn row_return_person_can_escape_while_another_seat_holds_a_button() {
     let mut bar = pressed_menu();
     let mut paint = menu_painter(&bar);
     toolkit::layer::set_other_seat_input(&bar.ctx, true);
-    bar.ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(45_u32));
-    });
     bar.pointer_pass(None, None, true);
-    assert!(bar.escape().is_empty());
+    press_escape(&mut bar, 45);
     assert!(paint().is_some(), "another seat cannot dismiss the menu");
     bar.pointer_pass(None, None, false);
-    assert!(bar.escape().is_empty());
+    press_escape(&mut bar, 46);
     paint();
     assert!(!bar.menu_open());
 }

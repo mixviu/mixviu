@@ -627,14 +627,14 @@ impl egui::Plugin for SceneKeys {
         if popup.is_none() && self.held.is_empty() {
             return;
         }
-        let focused =
-            toolkit::layer::has_human_keyboard(ctx) && toolkit::drive::input_request(ctx).is_none();
-        let human = focused && !toolkit::layer::other_seat_input(ctx);
-        // A held button marks every pass as mixed. A new key from another
-        // seat also sets other_action, so its Escape cannot use this exception.
-        let escape = focused
-            && !toolkit::layer::activation(ctx).other_action
-            && toolkit::layer::escape_serial(ctx).is_some();
+        // Only an unambiguous press or release can change the person's holds.
+        // A button still down on another seat limits navigation to Escape,
+        // but the person's keys are still theirs until release.
+        let personal = toolkit::layer::has_human_keyboard(ctx)
+            && toolkit::drive::input_request(ctx).is_none()
+            && !toolkit::layer::activation(ctx).other_action;
+        let navigate = personal && !toolkit::layer::other_seat_input(ctx);
+        let escape = personal && toolkit::layer::escape_serial(ctx).is_some();
         let mut keys = Vec::new();
         // The layer sends text immediately after its key. A repeating
         // Space must keep both events out of the underlying editor.
@@ -646,7 +646,7 @@ impl egui::Plugin for SceneKeys {
             if !menu::keyboard_event(event) {
                 return true;
             }
-            let mut accept = human;
+            let mut accept = navigate;
             if let egui::Event::Key {
                 key,
                 pressed,
@@ -654,17 +654,18 @@ impl egui::Plugin for SceneKeys {
                 ..
             } = event
             {
-                accept |= escape && *key == egui::Key::Escape && !repeat;
-                if !pressed {
-                    if self.held.remove(key) {
-                        return false;
+                if !pressed && self.held.contains(key) {
+                    if personal {
+                        self.held.remove(key);
                     }
-                } else if *repeat {
-                    if popup.is_none() && self.held.contains(key) {
-                        drop_text = true;
-                        return false;
-                    }
-                } else if accept {
+                    return false;
+                }
+                if *repeat && popup.is_none() && self.held.contains(key) {
+                    drop_text = true;
+                    return false;
+                }
+                if personal && *pressed && !repeat {
+                    accept |= escape && *key == egui::Key::Escape;
                     if popup.is_some() {
                         self.held.insert(*key);
                     } else {
