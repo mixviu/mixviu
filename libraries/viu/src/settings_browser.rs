@@ -3602,7 +3602,7 @@ fn append_list(
                         // A row out of view has no button, and is as high.
                         look.sizes
                             .settings_child_height
-                            .max(standard_button_height(ui, look)),
+                            .max(text_height(ui, look.sizes.text_title)),
                     ),
                     Sense::hover(),
                 );
