@@ -111,7 +111,7 @@ fn mozilla_prefix($app, $top)
   mkdir($top .. "/share/applications", {parents: true})
   mkdir($top .. "/share/icons/hicolor/128x128/apps", {parents: true})
   copy($top .. "/" .. $icon, $top .. "/share/icons/hicolor/128x128/apps/" .. $p .. ".png")
-  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nCategories=Network;\n")
+  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nStartupNotify=true\nCategories=Network;\n")
 end
 
 fn _env_or($name, $default)
