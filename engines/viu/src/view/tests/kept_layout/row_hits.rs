@@ -128,6 +128,7 @@ card: {widget:row, children:[], height:900, on_click:pick, motion:false}";
         for app in [false, true] {
             let ctx = egui::Context::default();
             let mut frame = row_pass(&source, app, &ctx);
+            frame(vec![]).0.drop_without_applying_deltas();
             let mut press = |x: f32| {
                 let pos = egui::pos2(x, 40.);
                 let mut events = Vec::new();
