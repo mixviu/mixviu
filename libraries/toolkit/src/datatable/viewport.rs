@@ -11,13 +11,16 @@ pub(super) struct Viewport {
     /// The height the body was given. Unlike `height` it is not measured, so
     /// it compares exactly between two passes.
     pub body: f32,
+    /// The person moved the list, in this pass or since it began to shrink.
+    pub scrolled: bool,
     pub end_sent: bool,
 }
 
 impl Viewport {
     /// Where to open so that `row`, in view before, stays in view in a shorter
     /// body. `offset` is what [`Self::restore`] chose. A row that was out of
-    /// view stays out: the person scrolled away from it.
+    /// view stays out, and so does one that the person scrolls away from
+    /// while the body is still getting shorter.
     pub fn keep_in_view(
         &self,
         key: &str,
@@ -27,7 +30,7 @@ impl Viewport {
         keys: &[String],
         tops: &[f32],
     ) -> Option<f32> {
-        if self.key != key || body >= self.body {
+        if self.key != key || self.scrolled || body >= self.body {
             return offset;
         }
         let span = |keys: &[String], tops: &[f32]| {
@@ -160,6 +163,14 @@ mod tests {
         ] {
             assert_eq!(keep(row, body), None, "{row:?} {body}");
         }
+        let scrolled = Viewport {
+            scrolled: true,
+            ..view.clone()
+        };
+        assert_eq!(
+            scrolled.keep_in_view("inbox", Some("r10"), 258.0, None, &keys, &tops),
+            None
+        );
         assert_eq!(
             view.keep_in_view("sent", Some("r10"), 258.0, Some(0.0), &keys, &tops),
             Some(0.0)

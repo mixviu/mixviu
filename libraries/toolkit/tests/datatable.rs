@@ -1000,17 +1000,50 @@ fn a_sample_table_in_a_light_and_a_dark_theme() {
     }
 }
 
-#[test]
-fn a_shorter_list_keeps_its_selected_row_in_view() {
+/// The messages below a row that runs an action.
+struct ActionRows(TextRows);
+
+impl Rows for ActionRows {
+    fn len(&self) -> usize {
+        self.0.len() + 1
+    }
+
+    fn key(&self, row: usize) -> String {
+        row.checked_sub(1)
+            .map_or_else(|| "all".into(), |row| self.0.key(row))
+    }
+
+    fn form(&self, row: usize) -> RowForm<'_> {
+        if row == 0 {
+            RowForm::Action {
+                id: "all",
+                label: "Show everything",
+            }
+        } else {
+            RowForm::Item
+        }
+    }
+
+    fn cell(&self, row: usize, column: &str) -> Cell {
+        self.0.cell(row - 1, column)
+    }
+}
+
+/// A list that keeps its place, with "Old thread", its last row, selected.
+fn last_selected(action: bool) -> Harness<'static, Sample> {
     let mut h = Harness::builder()
         .with_size(vec2(720.0, 360.0))
         .with_step_dt(0.05)
         .build_ui_state(
-            |ui, sample: &mut Sample| {
-                let rows = sample.rows();
+            move |ui, sample: &mut Sample| {
+                let rows: Box<dyn Rows> = if action {
+                    Box::new(ActionRows(sample.rows()))
+                } else {
+                    Box::new(sample.rows())
+                };
                 for event in DataTable::new("messages", &sample.columns, &sample.state)
                     .viewport("inbox", None, false)
-                    .show(ui, &rows)
+                    .show(ui, &*rows)
                 {
                     sample.state.apply(&event, SelectionMode::Single);
                 }
@@ -1021,6 +1054,12 @@ fn a_shorter_list_keeps_its_selected_row_in_view() {
     h.run();
     h.get_by_label_contains("Old thread").click();
     h.run();
+    h
+}
+
+#[test]
+fn a_shorter_list_keeps_its_selected_row_in_view() {
+    let mut h = last_selected(false);
     for height in [200.0, 140.0] {
         h.set_size(vec2(720.0, height));
         h.run();
@@ -1028,6 +1067,48 @@ fn a_shorter_list_keeps_its_selected_row_in_view() {
         assert!(row.bottom() <= height + 0.5, "at {height}: {row:?}");
     }
     assert_eq!(h.state().state.selection, ["m7"]);
+}
+
+#[test]
+fn a_list_that_is_getting_shorter_leaves_the_wheel_to_the_person() {
+    let mut h = last_selected(false);
+    h.set_size(vec2(720.0, 160.0));
+    h.run();
+    let top = |h: &Harness<'_, Sample>| h.get_by_label_contains("Photos").rect().top();
+    let before = top(&h);
+    h.hover_at(egui::pos2(300.0, 80.0));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 12.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut height = 160.0;
+    let mut shrink = |h: &mut Harness<'_, Sample>| {
+        for _ in 0..10 {
+            height -= 1.0;
+            h.set_size(vec2(720.0, height));
+            h.step();
+        }
+        top(h)
+    };
+    let scrolled = shrink(&mut h);
+    assert!(scrolled > before + 8.0, "{before} to {scrolled}");
+    let after = shrink(&mut h);
+    assert!((after - scrolled).abs() < 0.5, "{scrolled} to {after}");
+}
+
+#[test]
+fn a_shorter_list_keeps_the_action_that_enter_would_run() {
+    let mut h = last_selected(true);
+    h.key_press(egui::Key::Home);
+    h.run();
+    h.set_size(vec2(720.0, 160.0));
+    h.run();
+    let row = h.get_by_label_contains("Show everything").rect();
+    assert!(row.top() >= 0.0 && row.bottom() <= 160.5, "{row:?}");
 }
 
 #[test]

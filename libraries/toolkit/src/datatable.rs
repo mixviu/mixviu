@@ -527,7 +527,9 @@ impl<'a> DataTable<'a> {
             let body = (ui.available_height() - footer - height).max(height);
             let visible = (body / height).floor().max(1.0) as usize;
             let scroll_offset = self.viewport.and_then(|(key, _, _)| {
-                let row = self.state.focus.and_then(|row| keys.get(row)).or(self.state.selection.first());
+                // The row that Enter would run, as below.
+                let at = action_focus.filter(|_| focused).or(self.state.focus);
+                let row = at.and_then(|row| keys.get(row)).or(self.state.selection.first());
                 previous.keep_in_view(key, row.map(String::as_str), body, scroll_offset, &keys, &tops)
             });
             let mut scroll_to = None;
@@ -651,6 +653,9 @@ impl<'a> DataTable<'a> {
                 }
                 events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
             }
+            let expected = scroll_offset.unwrap_or(previous.offset).min((tops[rows.len()] - view_height).max(0.0));
+            let moved = scroll_to.is_none() && (offset - expected).abs() > 0.5;
+            let scrolled = moved || (previous.scrolled && body < previous.body);
             let viewport = if let Some((key, _, near_end)) = self.viewport
                 && !ui.is_sizing_pass()
                 && !ui.ctx().will_discard()
@@ -681,7 +686,7 @@ impl<'a> DataTable<'a> {
             }
             if let Some((key, end_sent)) = viewport {
                 ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
-                    key: key.to_owned(), keys, tops, offset, height: view_height, body, end_sent,
+                    key: key.to_owned(), keys, tops, offset, height: view_height, body, scrolled, end_sent,
                 }));
             }
         });
