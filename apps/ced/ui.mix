@@ -241,7 +241,10 @@ fn ced_ui_intent($s,$a)
           $out=$ced_actions.do_action($s,$action,$args,nil,$index,$token);$out.target=to_number($document)
           if $save and $s.exit_save_as then $out.state.exit_save_op=$out.op_id end
           if $out.op_id==nil then $out.result=$out.result ?? $args end
-          $s=$ced_session.dialog_complete($out.state,$out,$token)
+          if $out.kind=="close-refused" and $token!=nil then
+            $s=$ced_bus.finish_call($out.state,$token,10,{error_code:"CONFLICT",message:$out.message})
+            $s.dialog_call=nil
+          else $s=$ced_session.dialog_complete($out.state,$out,$token) end
         end
       else $s=$ced_session.dialog_cancel($s,$dialog) end
       $s[$dialog]=false
