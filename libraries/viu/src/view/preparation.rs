@@ -39,7 +39,7 @@ fn icons<'a>(
                 .strip_prefix("icon:")
                 .and_then(crate::icons::Icon::from_name)
         {
-            let width = image_extent(node).x;
+            let width = crate::picture::extent(node, None).x;
             icons
                 .entry(src.to_owned())
                 .or_default()
@@ -174,6 +174,6 @@ impl SceneView {
         self.appearance
             .icons
             .get(text(node, "src"))?
-            .get(&image_extent(node).x.to_bits())
+            .get(&crate::picture::extent(node, None).x.to_bits())
     }
 }
