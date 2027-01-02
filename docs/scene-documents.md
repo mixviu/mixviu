@@ -321,8 +321,8 @@ Use `selected: true` or `false` for a model-owned choice. The button
 reports selection to accessibility and never flips the value itself.
 In a set with exactly one choice, set `exclusive: true` on each button.
 Only the selected button has a resting fill. The others fill on hover.
-`button_style: pill` rounds the ends to half the shorter side. Pressing
-uses the full accent and its paired ink. Keyboard focus has its own ring.
+`button_style: pill` rounds the ends to half the shorter side. A pressed
+button takes the highlight of a selected one. Keyboard focus has its own ring.
 With `activate_on_press: true` the primary press emits one click with
 `activation: "pointer"`. Release emits nothing more. Enter and Space
 activate once and a right click uses the context menu or `on_context`.

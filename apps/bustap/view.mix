@@ -60,8 +60,8 @@ fn project($s,$rows=nil)
     $model.native_overlays=[{command:"bustap.intent",definition:{id:"command-search",kind:"command-palette",label:"",
       initial:{open:true,commands:$commands}}}]
   elif $s.dialog!=nil then
-    $help=if $s.dialog=="shortcuts" then {title:"Keyboard shortcuts",grid:$shortcuts}
-      else {title:"About Bus Tap",body:"Inspect Bus message traffic, timing and loss. Message bodies are not collected."} end
+    $help=if $s.dialog=="shortcuts" then {instance:$s.dialog,title:"Keyboard shortcuts",grid:$shortcuts}
+      else {instance:$s.dialog,title:"About Bus Tap",body:"Inspect Bus message traffic, timing and loss. Message bodies are not collected."} end
     $model.native_overlays=[$layout.dialog("help-dialog","bustap.intent",$s.dialog,$help)]
   end
   return $frame.apply($model,{icon:"plug",title:"Bus Tap",menus:$menus,toolbar:$toolbar,status:$status})

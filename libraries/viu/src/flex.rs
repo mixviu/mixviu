@@ -1071,7 +1071,20 @@ impl<'a> Builder<'a> {
                 if !button.label().is_empty() && self.styles.ui.scale > 1.0 {
                     if style.size.width == Dimension::auto() {
                         if !node.ports.contains_key("min_width") {
-                            style.min_size.width = lpa(0.0);
+                            // Large labels may wrap between words, not inside one.
+                            let longest = button
+                                .label()
+                                .split_whitespace()
+                                .map(|word| {
+                                    let word = Value::from(word);
+                                    let part = SceneButton::parse(|key| match key {
+                                        "label" => Some(&word),
+                                        _ => node.ports.get(key),
+                                    });
+                                    self.measure.button(&part, f32::INFINITY).size.x
+                                })
+                                .fold(0.0, f32::max);
+                            style.min_size.width = lpa(longest);
                         }
                         if !node.ports.contains_key("max_width") {
                             style.max_size.width = LengthPercentageAuto::percent(1.0);
@@ -1380,7 +1393,10 @@ fn leaf_size(
         Leaf::Field { rows } => Size {
             width: 160.0,
             height: rows.map_or_else(
-                || line(false, styles.ui.size) + 8.0,
+                || {
+                    let chrome = toolkit::chrome::Chrome::of(measure.0);
+                    line(false, styles.ui.size) + 2.0 * chrome.style.space_sm.round() as f32
+                },
                 |rows| toolkit::field::text_height(measure.0, styles.ui.size, rows),
             ),
         },

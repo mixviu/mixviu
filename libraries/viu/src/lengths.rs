@@ -83,6 +83,10 @@ impl Lengths {
     }
 
     fn nearest(&self, name: &str) -> Option<&str> {
+        // No size has such a name, and comparing it would take long.
+        if name.len() > 64 {
+            return None;
+        }
         self.0
             .keys()
             .min_by_key(|candidate| edit_distance(name, candidate))

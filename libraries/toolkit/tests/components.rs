@@ -608,7 +608,8 @@ fn a_selected_tab_without_room_for_its_name_is_in_the_menu() {
 
 #[test]
 fn wide_margins_with_a_small_minimum_never_blank_the_tabs() {
-    for width in [80.0, 86.0, 88.0, 100.0] {
+    // 104: 88 for the tabs and a margin of 8 on each side of the pane.
+    for width in [80.0, 86.0, 88.0, 100.0, 104.0] {
         let mut h = pro(Rect::NOTHING, move |ui, _| {
             ui.allocate_ui(vec2(width, 0.0), |ui| {
                 ui.set_width(width);

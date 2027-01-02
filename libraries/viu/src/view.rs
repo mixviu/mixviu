@@ -1577,6 +1577,7 @@ impl SceneView {
                                     }
                                 let shown=toolkit::pane_scroll::show(ui,scroll,draw);
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
+                                self.press_bar(ui,&shown);
                             }else{draw(ui);}
                         });
                     },
@@ -1694,7 +1695,9 @@ impl SceneView {
                         };
                         let rect=if node.ports.get("scroll").and_then(Value::as_bool)==Some(true) {
                             let mut draw=draw;
-                            egui::ScrollArea::vertical().id_salt((&key,"group-scroll")).auto_shrink([false,false]).show(ui,|ui| draw(ui)).inner
+                            let shown=egui::ScrollArea::vertical().id_salt((&key,"group-scroll")).auto_shrink([false,false]).show(ui,|ui| draw(ui));
+                            self.press_bar(ui,&shown);
+                            shown.inner
                         } else { let mut draw=draw; draw(ui) };
                         ui.interact(rect,ui.scope_id().with((&key,"group")),Sense::hover());
                     }
@@ -1712,6 +1715,7 @@ impl SceneView {
                         if let Some(c) = &mut capture {
                             c.scroll(ui, &shown, children(node));
                         }
+                        self.press_bar(ui,&shown);
                         #[cfg(test)]
                         self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                         shown.inner_rect
@@ -1996,7 +2000,7 @@ impl SceneView {
                                 .show(ui, |ui| draw(ui));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
-                            let _=shown;
+                            self.press_bar(ui,&shown);
                         } else {
                             draw(ui);
                         }
@@ -2407,6 +2411,7 @@ impl SceneView {
                                         ui.data_mut(|d| d.insert_temp(overflow_key,overflow));
                                         ui.ctx().request_discard("scene scroll gutter");
                                     }
+                                    self.press_bar(ui,&shown);
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }
@@ -3406,6 +3411,16 @@ impl SceneView {
         self.child_rect(ui, child[0], a, nodes, route, depth, events);
         self.child_rect(ui, child[1], b, nodes, route, depth, events);
         ui.allocate_rect(area, Sense::hover());
+    }
+
+    /// A scroll bar keeps the presses on it from a clickable node around it.
+    fn press_bar<R>(&mut self, ui: &egui::Ui, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
+        if self.presses.active()
+            && let Some(bar) = toolkit::pane_scroll::vertical_track(ui, shown)
+        {
+            let layer = ui.ctx().layer_transform_to_global(ui.layer_id());
+            self.presses.bar(layer.unwrap_or_default().mul_rect(bar));
+        }
     }
 
     #[expect(

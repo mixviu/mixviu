@@ -1939,6 +1939,96 @@ fn calendar_days_use_body_size_and_fit_their_cells() {
 }
 
 #[test]
+fn calendar_navigation_stays_on_one_line_inside_the_page_at_large_text() {
+    let source = include_str!("../../../../share/scenes/calendar/scene.mix");
+    let mut document = scene::parse(source).unwrap();
+    document.model.as_mut().unwrap()["title"] = json!("September 2027");
+    let tree = scene::resolve(&document).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let content = Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    });
+    for scale in [1.0, 1.5, 2.0, 2.5, 3.0] {
+        let look = crate::appearance::body_size_fixture(scale);
+        let mut view = SceneUi::with_look(content.clone(), look);
+        let text = bar_frame(
+            &mut view,
+            egui::vec2(360., 700.),
+            &mut readback::Readback::default(),
+        );
+        let today = view.layout.nodes["cal_today"];
+        let (_, size, ink) = text
+            .iter()
+            .find(|(label, ..)| label == "Today")
+            .unwrap_or_else(|| panic!("{scale}×: Today is missing: {text:?}"));
+        assert!(ink.height() < 1.5 * size, "{scale}×: two lines in {ink:?}");
+        assert!(
+            today.expand(0.5).contains_rect(*ink),
+            "{scale}×: {ink:?} in {today:?}"
+        );
+        let page = view.layout.nodes["root"];
+        let mut left = view.layout.nodes["cal_title"].right();
+        for id in ["cal_prev", "cal_today", "cal_next"] {
+            let rect = view.layout.nodes[id];
+            assert!(
+                rect.left() >= left - 0.5,
+                "{scale}×: {id} {rect:?} after {left}"
+            );
+            assert!(
+                rect.right() <= page.right() + 0.5,
+                "{scale}×: {id} {rect:?} in {page:?}"
+            );
+            left = rect.right();
+        }
+    }
+}
+
+#[test]
+fn launcher_tabs_and_update_all_stay_inside_at_large_text() {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let mut document = scene::parse(source).unwrap();
+    let model = document.model.as_mut().unwrap();
+    model["tab"] = json!("craft");
+    model["update_all"] = json!("Update all (12)");
+    let tree = scene::resolve(&document).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let content = Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    });
+    for scale in [1.0, 1.5, 2.0, 3.0] {
+        let look = crate::appearance::body_size_fixture(scale);
+        let mut view = SceneUi::with_look(content.clone(), look);
+        bar_frame(
+            &mut view,
+            egui::vec2(440., 700.),
+            &mut readback::Readback::default(),
+        );
+        let nodes = &view.layout.nodes;
+        let row = nodes["tabs"];
+        for id in ["tab_mixviu", "tab_craft", "tab_other", "update_all"] {
+            assert!(
+                row.expand(0.5).contains_rect(nodes[id]),
+                "{scale}×: {id} {:?} in {row:?}",
+                nodes[id]
+            );
+        }
+        if scale == 1.0 {
+            let (tab, update) = (nodes["tab_other"], nodes["update_all"]);
+            assert!((tab.center().y - update.center().y).abs() <= 0.5);
+            assert!((update.right() - row.right()).abs() <= 0.5);
+        }
+    }
+}
+
+#[test]
 fn shipped_bars_keep_large_text_inside() {
     for (density, scale, interface) in [
         (1., 1., None),

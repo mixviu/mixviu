@@ -23,6 +23,24 @@ fn layout_sizes_report_the_tuned_caption_at_the_current_text_scale() {
 }
 
 #[test]
+fn caption_and_body_sizes_follow_the_interface_size_alike() {
+    let at = |size: Option<f64>| {
+        let mut wanted = Values::new();
+        if let Some(size) = size {
+            wanted.insert("appearance.font_size".into(), json!(size));
+        }
+        let values = registry::apply(&Values::new(), &wanted, &[]).unwrap();
+        let names = ["text_caption".to_owned(), "body_size".to_owned()];
+        let sizes = sizes(&values, design::EMBEDDED_DEFAULT_SOURCE, &names).unwrap();
+        (sizes["text_caption"], sizes["body_size"])
+    };
+    let (caption, body) = at(None);
+    let (large_caption, large_body) = at(Some(18.0));
+    assert!(large_body > body);
+    assert!((large_caption / caption - large_body / body).abs() < 1e-6);
+}
+
+#[test]
 fn current_six_colours_resolve_with_the_house_form_and_their_own_accent() {
     for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
         for mode in ["dark", "light"] {
