@@ -526,6 +526,12 @@ impl<'a> DataTable<'a> {
             let footer = if self.pager || noted { height } else { 0.0 };
             let body = (ui.available_height() - footer - height).max(height);
             let visible = (body / height).floor().max(1.0) as usize;
+            let scroll_offset = self.viewport.and_then(|(key, _, _)| {
+                // The row that Enter would run, as below.
+                let at = action_focus.filter(|_| focused).or(self.state.focus);
+                let row = at.and_then(|row| keys.get(row)).or(self.state.selection.first());
+                previous.keep_in_view(key, row.map(String::as_str), body, scroll_offset, &keys, &tops)
+            });
             let mut scroll_to = None;
             if focused {
                 let multi = self.selection == SelectionMode::Multi;
@@ -677,7 +683,7 @@ impl<'a> DataTable<'a> {
             }
             if let Some((key, end_sent)) = viewport {
                 ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
-                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
+                    key: key.to_owned(), keys, tops, offset, height: view_height, body, end_sent,
                 }));
             }
         });
@@ -712,6 +718,11 @@ impl<'a> DataTable<'a> {
         ui.visuals_mut().selection.stroke.color = chrome.palette.menu_highlight_text;
         // Rows abut: the selection and hover fills meet.
         ui.spacing_mut().item_spacing.y = 0.0;
+        // egui takes the limits of the last frame for its rubber band: a place
+        // that was out of reach then would spring back to the old end.
+        if scroll_offset.is_some() {
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        }
         // The rules are the header's own; a column edge shows only while
         // its resize handle is hovered or dragged.
         let header_ui = ui.new_child(UiBuilder::new());
