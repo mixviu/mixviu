@@ -22,6 +22,8 @@ fn queue_job($s,$kind,$payload)
   return $s
 end
 fn lone_placeholder($s) = false
+fn begin_exit($s) = $s
+fn tab_mode($s,$t) = \"dark\"
 fn operation($s,$op,$a)
   if $op==\"close\" then
     $s.close_prompt=$a.prompt
@@ -72,7 +74,7 @@ end
   $key=require(path_join($dir,"key.mix"))
   $ui=require(path_join($dir,"ui.mix"))
   $mail=require(path_join($dir,"mail.mix"))
-  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
+  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},keys:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
   verify(not has_key($chooser.request_body($job.payload,nil),"parent_window") and $chooser.request_body($job.payload,"wayland:fixture").parent_window=="wayland:fixture","Send only an available window handle")
@@ -330,6 +332,73 @@ end
   $picked=$chooser.chosen($asked,{request:"driven",correlation:$asked.chooser.body.correlation,response:0,uris:["file:///tmp/picked.txt"]})
   $command=json_parse(read_file($command_file))
   verify($picked.chooser==nil and $picked.status_failure==nil and $command.name=="save" and $command.path=="/tmp/picked.txt" and $command.caller=="local:agent","The answered requester of a program's pick saves under its name")
+  -- A row that is off by the time of the pick does nothing, and the status line says why.
+  for $name in [nil,"local:agent"]
+    $headers=merge({broker_origin:"local",from:"comp","viu-call":"stale-pick"},if $name==nil then {} else {comp_caller:$name} end)
+    for $case in [[{tabs:[]},"edit.undo","Undo isn't available now","action_conflict"],[{},"file.send","Send isn't available now","action_conflict"],[{goto_dialog:true},"edit.undo","Finish the open dialog first","dialog_busy"],[{goto_dialog:true},"view.text_light","Finish the open dialog first","dialog_busy"]]
+      $stale=merge($naming,merge({actions:[{id:"edit.undo",label:"Undo"},{id:"file.send",label:"Send"},{id:"view.text_light",label:"Light Text Area"}],local_theme:{},tab_modes:{}},$case[0]))
+      write_file($reply_file,"{}")
+      write_file($command_file,"{}")
+      $after=$bus.bus_command($stale,{command:"ced.execute",args:{id:$case[1]},headers:$headers})
+      $answered=json_parse(read_file($reply_file))
+      verify($answered.rc==10 and $answered.body.error_code=="CONFLICT" and $answered.body.message==$case[2],"A pick of a row that is off is refused: "..json_encode([$name,$case]))
+      verify($after.status=="Failed: "..$case[2] and $after.status_failure==(if $name!=nil and $case[3]=="action_conflict" then "driven_conflict" else $case[3] end),"And the status line says why: "..json_encode([$name,$case]))
+      verify(read_file($command_file)=="{}" and len($after.queue)==0,"And nothing runs: "..json_encode([$name,$case]))
+    end
+  end
+  -- The line goes when the next action runs, whoever picks it, and stays while nothing has run.
+  for $name in [nil,"local:agent"]
+    $headers=merge({broker_origin:"local",from:"comp","viu-call":"after-stale"},if $name==nil then {} else {comp_caller:$name} end)
+    $rows={actions:[{id:"edit.undo",label:"Undo"},{id:"edit.duplicate_line",label:"Duplicate Line"}]}
+    $stale=$bus.bus_command(merge($naming,merge($rows,{tabs:[]})),{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+    $kind=if $name==nil then "action_conflict" else "driven_conflict" end
+    verify($stale.status_failure==$kind,"The line is there to begin with: "..json_encode($name))
+    $again=$bus.bus_command($stale,{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+    verify($again.status=="Failed: Undo isn't available now","A second refusal keeps the line: "..json_encode($name))
+    $open=merge($stale,{tabs:$naming.tabs})
+    $ran=$bus.bus_command($open,{command:"ced.execute",args:{id:"edit.duplicate_line"},headers:$headers})
+    verify($ran.status=="" and $ran.status_failure==nil,"The next pick that runs clears the line: "..json_encode($name))
+    $keyed=$actions.ui_action($open,"edit.duplicate_line","shortcut")
+    verify($keyed.status=="" and $keyed.status_failure==nil,"So does a shortcut: "..json_encode($name))
+    $unsaved=$actions.ui_action(merge($open,{status:"Failed to save session: disk full"}),"edit.duplicate_line","shortcut")
+    verify($unsaved.status=="Failed to save session: disk full" and $unsaved.status_failure==nil,"Another failure keeps its words: "..json_encode($name))
+    $exiting=$bus.bus_command(merge($open,{actions:[{id:"file.exit"}]}),{command:"ced.execute",args:{id:"file.exit"},headers:$headers})
+    verify($exiting.status=="" and $exiting.status_failure==nil,"So does Exit, which the person may still call off: "..json_encode($name))
+    for $owner in ["dialog_busy","conflict","light-apply"]
+      $held=$actions.ui_action(merge($open,{status:"Failed: another",status_failure:$owner}),"edit.duplicate_line","shortcut")
+      verify($held.status=="Failed: another" and $held.status_failure==$owner,"A line that something else takes away stays: "..$owner)
+    end
+    $own=$bus.bus_command($open,{command:"ced.execute",args:{id:"edit.duplicate_line"},headers:{broker_origin:"local",from:"example","viu-call":"own-line"}})
+    verify($own.status==$stale.status,"A program's own call leaves the line alone: "..json_encode($name))
+    -- With no tab, the file requester and the macro list are not what turned Undo off.
+    for $shown in [{chooser:$asked.chooser},{macros_open:true}]
+      $blamed=$bus.bus_command(merge($naming,merge($rows,merge({tabs:[]},$shown))),{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+      verify($blamed.status=="Failed: Undo isn't available now" and $blamed.status_failure==$kind,"The reason is the row's own: "..json_encode([$name,keys($shown)]))
+    end
+  end
+  -- A program's pick doesn't take away the line that a person's own action left.
+  $mine=merge($naming,{actions:[{id:"edit.duplicate_line"},{id:"file.exit"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  for $id in ["edit.duplicate_line","file.exit"]
+    $kept=$bus.bus_command($mine,merge($driven,{args:{id:$id}}))
+    verify($kept.status==$mine.status and $kept.status_failure=="action_conflict","The person's line stays after a program's pick of "..$id)
+  end
+  -- So does a pick that fails for another reason, also a program's.
+  write_file($reply_file,"{}")
+  $second=$bus.bus_command($asked,merge($driven,{args:{id:"file.save_as"}}))
+  verify($second.chooser!=nil and $second.status=="Failed: Finish the open dialog first" and $second.status_failure=="dialog_busy","A program's pick behind an open requester says so")
+  $answered=json_parse(read_file($reply_file))
+  verify($answered.rc==10 and $answered.body.message=="Finish the open dialog first","And it is answered")
+  $unsent=merge($naming,{actions:[{id:"file.exit"}],mail:{"1":{sending:true}}})
+  write_file($reply_file,"{}")
+  $leaving=$bus.bus_command($unsent,merge($driven,{args:{id:"file.exit"}}))
+  $answered=json_parse(read_file($reply_file))
+  verify($leaving.status=="Failed: Save or discard mail document changes before quitting" and $leaving.status_failure=="driven_conflict" and $answered.rc==10,"A program's pick of Exit says why Ced stays")
+  -- A program's own call answers the program, and leaves the status line alone.
+  write_file($reply_file,"{}")
+  $quiet=$bus.bus_command(merge($naming,{actions:[{id:"file.save_as"}],goto_dialog:true,status:""}),{command:"ced.execute",args:{id:"file.save_as"},headers:{broker_origin:"local",from:"example","viu-call":"own-save"}})
+  verify($quiet.status=="" and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","A program's own call doesn't write the status line")
+  $quiet=$bus.bus_command(merge($unsent,{status:""}),{command:"ced.execute",args:{id:"file.exit"},headers:{broker_origin:"local",from:"example","viu-call":"own-exit"}})
+  verify($quiet.status=="" and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","Nor does its own Exit")
   -- The name still decides whose edit it is.
   $edited=$bus.bus_command(merge($naming,{actions:[{id:"edit.duplicate_line"}]}),merge($driven,{args:{id:"edit.duplicate_line"}}))
   $command=json_parse(read_file($command_file))
