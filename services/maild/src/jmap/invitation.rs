@@ -600,7 +600,11 @@ fn text_only(value: &mut Value) {
 }
 
 impl Summary {
-    fn document(&self, message: &Message<'_>, zone: Option<&str>) -> Option<(String,itip::Invitation)> {
+    fn document(
+        &self,
+        message: &Message<'_>,
+        zone: Option<&str>,
+    ) -> Option<(String, itip::Invitation)> {
         let raw = decoded(message.parts.get(self.part)?)?;
         let invite = itip::read(&raw, zone).ok()?;
         (invite.uid == self.uid).then(|| (raw.into_owned(), invite))
@@ -609,7 +613,7 @@ impl Summary {
 
 impl Card {
     pub(super) fn project(self, message: &Message<'_>) -> Option<Value> {
-        let (raw,invitation) = self.mail.document(message, self.zone.as_deref())?;
+        let (raw, invitation) = self.mail.document(message, self.zone.as_deref())?;
         let can = self.offer.can(&invitation, &self.event);
         let mut item = super::calendar::event_item(&raw, self.zone.as_deref(), None, true).ok()?;
         if item["uid"] != self.mail.uid {

@@ -114,7 +114,9 @@ pub(crate) fn destination(
     calendar: &str,
 ) -> Result<Option<Option<String>>> {
     let zone = collection_zone(conn, account, calendar)?;
-    if zone.is_some() && let Err(error) = check_kind(conn, calendar, "event") {
+    if zone.is_some()
+        && let Err(error) = check_kind(conn, calendar, "event")
+    {
         if error.is::<KindNotAllowed>() {
             return Ok(None);
         }

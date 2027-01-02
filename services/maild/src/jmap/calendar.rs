@@ -326,8 +326,9 @@ pub async fn event_get(
                     value["told"] = history.map(|h| h.public_told("")).unwrap_or_default();
                     if let Some(changes) = value["item"]["changes"].as_object_mut() {
                         for (key, change) in changes {
-                            change["told"] =
-                                history.map(|h| h.public_told(key)).unwrap_or_default();
+                            if let Some(history) = history.filter(|h| h.told.contains_key(key)) {
+                                change["told"] = history.public_told(key);
+                            }
                         }
                     }
                 }

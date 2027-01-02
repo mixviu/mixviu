@@ -373,7 +373,7 @@ fn snapshot(db: &Db, store: &SqliteMailStore, account: i32, request: &Request) -
             mail.document(message, page.zone.as_deref())
         })
         .map_err(|_| UNREADABLE)?;
-        let (raw,incoming) = raw.ok_or(UNREADABLE)?;
+        let (raw, incoming) = raw.ok_or(UNREADABLE)?;
         Some(Source {
             mail,
             incoming,
@@ -515,18 +515,25 @@ fn remember(history: &mut History, source: &Source, id: &str, doc: &itip::Stored
             });
         }
     }
-    if source.mail.occurrence.is_none() {
-        history.versions.entry(String::new()).or_insert(Version {
-            sequence: source.mail.sequence,
-            stamp: source.mail.stamp,
-        });
+    let key = if source.mail.occurrence.is_none() {
+        String::new()
     } else if let Some(Some(m)) = matching(doc, &source.mail)
         && let Some(key) = date_key(doc, m.event)
     {
-        history.versions.entry(key).or_insert(Version {
-            sequence: source.mail.sequence,
-            stamp: source.mail.stamp,
-        });
+        key
+    } else {
+        return;
+    };
+    let version = Version {
+        sequence: source.mail.sequence,
+        stamp: source.mail.stamp,
+    };
+    if history
+        .versions
+        .get(&key)
+        .is_none_or(|prior| prior.sequence < version.sequence)
+    {
+        history.versions.insert(key, version);
     }
 }
 
@@ -593,98 +600,115 @@ fn series_changes(doc: &itip::Stored, history: &History, me: &str, target: itip:
 }
 
 struct Target<'a> {
-    doc:&'a itip::Stored,
-    guests:&'a itip::Event,
-    event:&'a itip::Event,
-    host:&'a str,
-    id:Uuid,
-    zone:Option<&'a str>,
-    key:Option<String>,
-    now:i64,
-    inserted:bool,
+    doc: &'a itip::Stored,
+    guests: &'a itip::Event,
+    event: &'a itip::Event,
+    host: &'a str,
+    id: Uuid,
+    zone: Option<&'a str>,
+    key: Option<String>,
+    now: i64,
+    inserted: bool,
 }
 
 impl Target<'_> {
-    fn apply(self,req:&Request,raw:&mut String,history:&mut History) -> Result<(Option<Reply>,bool)> {
-    let Self {doc,guests,host,event,key,id,zone,now,inserted} = self;
-    let mut reply = None;
-    let mut changed = inserted;
-    if req.add {
-        history.added = history
-            .me
-            .as_ref()
-            .is_none_or(|a| response(guests, a).is_none());
-    } else {
-        if last_end(
-            raw,
+    fn apply(
+        self,
+        req: &Request,
+        raw: &mut String,
+        history: &mut History,
+    ) -> Result<(Option<Reply>, bool)> {
+        let Self {
+            doc,
+            guests,
+            host,
+            event,
+            key,
+            id,
             zone,
-            itip::stored_end(raw, zone).map_err(|_| UNREADABLE)?,
-        )
-        .is_some_and(|end| end <= now)
-        {
-            return Err(OVER.into());
-        }
-        let me = history.me.as_deref().ok_or(GUEST)?;
-        if !valid(me) || !valid(host) || guests.guest(&[me]).is_none() {
-            return Err(GUEST.into());
-        }
-        let current = response(guests, me);
-        let target = req.response.or(current).ok_or(OPEN)?;
-        let changes = if req.response.is_none() { false } else if inserted {
-            true
-        } else if key.is_some() {
-            key.as_ref().is_some_and(|k| !doc.dates.contains_key(k)) || current != Some(target)
-        } else {
-            series_changes(doc, history, me, target)
-        };
-        if changes || req.resend {
-            let stamp = now.max(history.last_stamp.unwrap_or_default().saturating_add(1));
-            let marked =
-                itip::set_answer_except(raw, me, target, key.as_deref(), zone, stamp, |k| {
-                    history.told.contains_key(k)
-                })
-                .map_err(|_| UNREADABLE)?;
-            let calendar =
-                itip::reply(&marked, me, key.as_deref(), zone, stamp).map_err(|_| UNREADABLE)?;
-            if changes {
-                *raw = marked;
-                changed = true;
-            }
-            let label = match target {
-                itip::Answer::Yes => "yes",
-                itip::Answer::Maybe => "maybe",
-                itip::Answer::No => "no",
-                itip::Answer::Unanswered => return Err(OPEN.into()),
-            };
-            history.n = history
-                .n
-                .checked_add(1)
-                .context("reply counter exhausted")?;
-            history.last_stamp = Some(stamp);
-            history.told.insert(
-                key.unwrap_or_default(),
-                Told {
-                    answer: label.into(),
-                    sequence: event.version.sequence,
-                    n: history.n,
-                    at: now,
-                },
-            );
-            let title = event
-                .title
+            now,
+            inserted,
+        } = self;
+        let mut reply = None;
+        let mut changed = inserted;
+        if req.add {
+            history.added = history
+                .me
                 .as_ref()
-                .or(doc.main.title.as_ref())
-                .map_or("", String::as_str);
-            reply = Some(Reply {
-                from: me.into(),
-                to: host.to_owned(),
-                bytes: render(me, host, title, label, calendar)?,
-                key: format!("invitation:{id}:{}", history.n),
-            });
+                .is_none_or(|a| response(guests, a).is_none());
+        } else {
+            if last_end(
+                raw,
+                zone,
+                itip::stored_end(raw, zone).map_err(|_| UNREADABLE)?,
+            )
+            .is_some_and(|end| end <= now)
+            {
+                return Err(OVER.into());
+            }
+            let me = history.me.as_deref().ok_or(GUEST)?;
+            if !valid(me) || !valid(host) || guests.guest(&[me]).is_none() {
+                return Err(GUEST.into());
+            }
+            let current = response(guests, me);
+            let target = req.response.or(current).ok_or(OPEN)?;
+            let changes = if req.response.is_none() {
+                false
+            } else if inserted {
+                true
+            } else if key.is_some() {
+                key.as_ref().is_some_and(|k| !doc.dates.contains_key(k)) || current != Some(target)
+            } else {
+                series_changes(doc, history, me, target)
+            };
+            if changes || req.resend {
+                let stamp = now.max(history.last_stamp.unwrap_or_default().saturating_add(1));
+                let marked =
+                    itip::set_answer_except(raw, me, target, key.as_deref(), zone, stamp, |k| {
+                        history.told.contains_key(k)
+                    })
+                    .map_err(|_| UNREADABLE)?;
+                let calendar = itip::reply(&marked, me, key.as_deref(), zone, stamp)
+                    .map_err(|_| UNREADABLE)?;
+                if changes {
+                    *raw = marked;
+                    changed = true;
+                }
+                let label = match target {
+                    itip::Answer::Yes => "yes",
+                    itip::Answer::Maybe => "maybe",
+                    itip::Answer::No => "no",
+                    itip::Answer::Unanswered => return Err(OPEN.into()),
+                };
+                history.n = history
+                    .n
+                    .checked_add(1)
+                    .context("reply counter exhausted")?;
+                history.last_stamp = Some(stamp);
+                history.told.insert(
+                    key.unwrap_or_default(),
+                    Told {
+                        answer: label.into(),
+                        sequence: event.version.sequence,
+                        n: history.n,
+                        at: now,
+                    },
+                );
+                let title = event
+                    .title
+                    .as_ref()
+                    .or(doc.main.title.as_ref())
+                    .map_or("", String::as_str);
+                reply = Some(Reply {
+                    from: me.into(),
+                    to: host.to_owned(),
+                    bytes: render(me, host, title, label, calendar)?,
+                    key: format!("invitation:{id}:{}", history.n),
+                });
+            }
+            history.added = false;
         }
-        history.added = false;
-    }
-    Ok((reply,changed))
+        Ok((reply, changed))
     }
 }
 
@@ -736,8 +760,18 @@ fn plan(
     {
         history.me = guests.guest(addresses).map(|g| g.address.clone());
     }
-    let target = Target {doc:&doc,guests,host,event,key,id,zone,now,inserted};
-    let (reply,changed) = target.apply(req,&mut raw,&mut history)?;
+    let target = Target {
+        doc: &doc,
+        guests,
+        host,
+        event,
+        key,
+        id,
+        zone,
+        now,
+        inserted,
+    };
+    let (reply, changed) = target.apply(req, &mut raw, &mut history)?;
     let document = if changed {
         let mut parsed = ical::parse_dav_ics(&raw, zone).map_err(|_| UNREADABLE)?;
         if parsed.uid.as_deref() != Some(&snapshot.uid) {

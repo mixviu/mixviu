@@ -221,26 +221,56 @@ async fn concurrent_answers_count_changes_only() -> Result<()> {
 
 #[tokio::test]
 async fn held_version_and_ownership_refusals_are_silent() -> Result<()> {
-    let doc=document(PRIMARY);
-    let g=Guest::new(doc.clone()).await?;
-    let saved=davproto::ical::invitation::prepare(&doc,None)?;
-    for (change,state,kind,conflict) in [
-        (saved.replace("SEQUENCE:3","SEQUENCE:2"),"changed","invitationChanged",None),
-        (saved.replace("SEQUENCE:3","SEQUENCE:4"),"old","invalidProperties",None),
-        (saved.replace("T100000","T110000"),"view","invalidProperties",None),
-        (saved.replace(HOST,PRIMARY),"view","invalidProperties",Some("own")),
-        (saved.replace(HOST,"other@example.org"),"view","invalidProperties",Some("organiser")),
-        (saved.replace("SUMMARY:","STATUS:CANCELLED\r\nSUMMARY:"),"cancelled","invalidProperties",None),
+    let doc = document(PRIMARY);
+    let g = Guest::new(doc.clone()).await?;
+    let saved = davproto::ical::invitation::prepare(&doc, None)?;
+    for (change, state, kind, conflict) in [
+        (
+            saved.replace("SEQUENCE:3", "SEQUENCE:2"),
+            "changed",
+            "invitationChanged",
+            None,
+        ),
+        (
+            saved.replace("SEQUENCE:3", "SEQUENCE:4"),
+            "old",
+            "invalidProperties",
+            None,
+        ),
+        (
+            saved.replace("T100000", "T110000"),
+            "view",
+            "invalidProperties",
+            None,
+        ),
+        (
+            saved.replace(HOST, PRIMARY),
+            "view",
+            "invalidProperties",
+            Some("own"),
+        ),
+        (
+            saved.replace(HOST, "other@example.org"),
+            "view",
+            "invalidProperties",
+            Some("organiser"),
+        ),
+        (
+            saved.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:"),
+            "cancelled",
+            "invalidProperties",
+            None,
+        ),
     ] {
         g.upload(&change).await?;
-        let card=g.card().await?;
-        assert_eq!(card["state"],state,"{card}");
-        assert_eq!(card["conflict"],json!(conflict));
-        assert_eq!(card["can"],json!([]));
-        for answer in ["add","yes"] {
-            let result=g.call(g.create(answer)).await?;
-            assert_eq!(result["notCreated"]["a"]["type"],kind,"{result}");
-            assert_eq!(g.counts()?,[1,0,0,0,0]);
+        let card = g.card().await?;
+        assert_eq!(card["state"], state, "{card}");
+        assert_eq!(card["conflict"], json!(conflict));
+        assert_eq!(card["can"], json!([]));
+        for answer in ["add", "yes"] {
+            let result = g.call(g.create(answer)).await?;
+            assert_eq!(result["notCreated"]["a"]["type"], kind, "{result}");
+            assert_eq!(g.counts()?, [1, 0, 0, 0, 0]);
         }
     }
     Ok(())
@@ -248,54 +278,71 @@ async fn held_version_and_ownership_refusals_are_silent() -> Result<()> {
 
 #[tokio::test]
 async fn mixed_fields_reserved_keys_and_open_resend_are_refused() -> Result<()> {
-    let g=Guest::new(document(PRIMARY)).await?;
-    let mut args=g.create("yes");
-    args["create"]["a"]["title"]=json!("Changed");
-    let result=g.call(args).await?;
-    let error=&result["notCreated"]["a"];
-    assert_eq!(error["type"],"invalidProperties");
-    assert!(error["properties"].as_array().unwrap().contains(&json!("title")));
-    let s=&g.built.app_state;
+    let g = Guest::new(document(PRIMARY)).await?;
+    let mut args = g.create("yes");
+    args["create"]["a"]["title"] = json!("Changed");
+    let result = g.call(args).await?;
+    let error = &result["notCreated"]["a"];
+    assert_eq!(error["type"], "invalidProperties");
+    assert!(
+        error["properties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("title"))
+    );
+    let s = &g.built.app_state;
     let result=maild::jmap::submission::set(&s.db,&s.mailstore,&s.aliases_runtime,g.account,
         json!({"create":{"a":{"emailId":g.mail.0,"https://mixviu.ai/jmap/mail:key":"invitation:client"}}})).await?;
-    assert_eq!(result["notCreated"]["a"]["type"],"invalidProperties");
-    assert_eq!(g.counts()?,[0;5]);
-    let id=g.answer("add").await?;
-    for patch in [json!({"resend":true}),json!({"answer":"no","item":{}})] {
-        let result=g.call(json!({"update":{(id.as_str()):patch}})).await?;
-        assert_eq!(result["notUpdated"][&id]["type"],"invalidProperties");
+    assert_eq!(result["notCreated"]["a"]["type"], "invalidProperties");
+    assert_eq!(g.counts()?, [0; 5]);
+    let id = g.answer("add").await?;
+    for patch in [json!({"resend":true}), json!({"answer":"no","item":{}})] {
+        let result = g.call(json!({"update":{(id.as_str()):patch}})).await?;
+        assert_eq!(result["notUpdated"][&id]["type"], "invalidProperties");
     }
-    assert_eq!(g.counts()?,[1,1,0,0,0]);
+    assert_eq!(g.counts()?, [1, 1, 0, 0, 0]);
     Ok(())
 }
 
 #[tokio::test]
 async fn failure_after_enqueue_rolls_back_mail_and_reservation() -> Result<()> {
-    let g=Guest::new(document(PRIMARY)).await?;
+    let g = Guest::new(document(PRIMARY)).await?;
     g.built.app_state.db.conn.lock().unwrap().execute_batch(
         "CREATE TRIGGER fail_answer BEFORE INSERT ON calendar_invitations BEGIN SELECT RAISE(ABORT,'stop'); END;"
     )?;
-    let result=g.call(g.create("yes")).await?;
-    assert_eq!(result["notCreated"]["a"]["type"],"serverFail");
-    assert_eq!(g.counts()?,[0;5]);
+    let result = g.call(g.create("yes")).await?;
+    assert_eq!(result["notCreated"]["a"]["type"], "serverFail");
+    assert_eq!(g.counts()?, [0; 5]);
     Ok(())
 }
 
 #[tokio::test]
 async fn detached_invitation_joins_only_the_missing_date() -> Result<()> {
-    let doc=document(PRIMARY).replace("DTSTART:","RECURRENCE-ID:20990102T100000Z\r\nDTSTART:");
-    let g=Guest::new(doc.clone()).await?;
-    let first=doc.replace("0102T","0101T");
-    g.upload(&davproto::ical::invitation::prepare(&first,Some((PRIMARY,Answer::No)))?).await?;
-    let card=g.card().await?;
-    assert_eq!(card["state"],"ask");
+    let doc = document(PRIMARY).replace("DTSTART:", "RECURRENCE-ID:20990102T100000Z\r\nDTSTART:");
+    let g = Guest::new(doc.clone()).await?;
+    let first = doc.replace("0102T", "0101T");
+    g.upload(&davproto::ical::invitation::prepare(
+        &first,
+        Some((PRIMARY, Answer::No)),
+    )?)
+    .await?;
+    let card = g.card().await?;
+    assert_eq!(card["state"], "ask");
     assert!(card["event"].is_null());
-    let id=g.answer("yes").await?;
-    assert_eq!(g.answer("yes").await?,id);
-    let event=g.event(&id).await?;
-    assert_eq!(event["item"]["changes"][SECOND]["told"]["answer"],"yes","{event}");
-    assert!(event["data"]["mix:rawICalendar"].as_str().unwrap().contains("PARTSTAT=DECLINED"));
-    assert_eq!(g.counts()?,[1,1,1,1,1]);
+    let id = g.answer("yes").await?;
+    assert_eq!(g.answer("yes").await?, id);
+    let event = g.event(&id).await?;
+    assert_eq!(
+        event["item"]["changes"][SECOND]["told"]["answer"], "yes",
+        "{event}"
+    );
+    assert!(
+        event["data"]["mix:rawICalendar"]
+            .as_str()
+            .unwrap()
+            .contains("PARTSTAT=DECLINED")
+    );
+    assert_eq!(g.counts()?, [1, 1, 1, 1, 1]);
     Ok(())
 }
 
