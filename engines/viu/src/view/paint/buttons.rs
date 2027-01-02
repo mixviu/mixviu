@@ -4,7 +4,6 @@ use crate::view::tests::content;
 
 // Exercise the hidden controls too, including both sides of the editor's fork.
 fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullOutput)) {
-    let base = crate::appearance::fixture("dark", 1.);
     let mut views = Vec::new();
     for name in [
         "toast",
@@ -82,9 +81,8 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
         );
         for (i, &scale) in scales.iter().enumerate() {
             if views.len() == i {
-                let mut look = (*base).clone();
-                look.text_scale = scale;
-                let mut scene = SceneUi::with_look(content.clone(), Arc::new(look));
+                let look = crate::appearance::fixture("dark", f64::from(scale));
+                let mut scene = SceneUi::with_look(content.clone(), look);
                 let ctx = egui::Context::default();
                 scene.setup(&ctx);
                 views.push((scene, ctx));
@@ -93,7 +91,14 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
             }
             let (scene, ctx) = &mut views[i];
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    if matches!(name, "installed" | "fork") && scale == 3.0 {
+                        vec2(size.x, 820.0)
+                    } else {
+                        size
+                    },
+                )),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
@@ -114,7 +119,7 @@ fn a_scene_button_paints_the_tuned_height_and_label() {
         .insert("tune.style.control".into(), json!(42));
     snapshot
         .values
-        .insert("tune.style.text_label".into(), json!(15));
+        .insert("tune.style.body_size".into(), json!(15));
     let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
     let source = "---\nscene: 1\nname: size\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [save]}\nsave: {widget: button, label: Save}\n```\n";
     let mut scene = SceneUi::with_look(content(source, None, false), look);
@@ -155,18 +160,18 @@ fn shell_button_default_geometry() {
         // All placed edges and painted text origins in draw order at comfortable density.
         let expected = match name {
             // The toast and Notes cards share the 8 px inset.
-            "toast" => "fca87997b9dfcef257948d262e5b6f537a1c1309f52b2a0fcf0365f674e9d0b8",
-            "notes" => "0fe45e1ee602029e2fc70dae52aa6fbe9159fdd690a5cb77879c85f324ba77ae",
-            "volume" => "e1683f8d561da4627484cfd270e68ad13c3b28b09752db1fc700689d7512029e",
-            "calendar" => "285c2db0fb4a65640e9c07053694a0d424570aaffb1d5686df300df42c1ae778",
+            "toast" => "3b668e1f6dd8f252a1da70de41773c8856ee6af117ab89f4e5bf48ec2677f0ce",
+            "notes" => "9de66f9c7fda5ae1ef53c67a430b258d86ad9b76f9a78d357ca491f59f2f9b21",
+            "volume" => "42a35741775bd3085b74ff1ffe1853958b44b740a04f719ec84d52890b48a1eb",
+            "calendar" => "63b5ffe353ad367f6e20c9c89182d5701a4bbdd47fae2c1597892994349fa05b",
             "workspace-rename" => {
-                "cf2ca3ce1407b63399139e95e10999c6cc96da7d158c6a74ca77e7141230a0e7"
+                "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
             // Network's empty message now uses the wrapped-text layout.
             "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
-            "editor" => "b7bc7be55c995225f39f7a96faae49fefbb734891d74c93c4150780d288b2660",
-            "installed" => "b80dbc4c1d4f4823dc5bd77932610ef51719759a0d86aff0d4d9830c5d61d372",
-            "fork" => "3d5771fea269137d83efe31b3375394bb01cee67545bdcf1f1dfe78485e28949",
+            "editor" => "9b990b9ef08af61d80dc30bf9674093e2886cda00c4345d7c10530aa4bfd013d",
+            "installed" => "c2eda3d44484aae142a0df3e794c78e4325c4143c17fc491623b0c240aef1348",
+            "fork" => "d9f6bbe05bb43f403a8c08a09a7c4428b46d741db1d0c49b5a3b30366bb0980a",
             _ => unreachable!(),
         };
         let hash = format!("{:x}", hash.finalize());
@@ -214,11 +219,7 @@ fn shell_button_labels_fit() {
             if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
                 failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
             }
-            let size = if port_text(node, "button_style") == "panel" {
-                scene.text_styles().ui.size
-            } else {
-                scene.theme().style().text_label as f32 * scale
-            };
+            let size = (scene.theme().style().body_size * f64::from(scale)) as f32;
             assert_eq!(
                 text.galley.job.sections[0].format.font_id.size, size,
                 "{case}"

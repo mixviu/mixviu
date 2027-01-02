@@ -639,18 +639,14 @@ pub fn style(theme: &Theme) -> Style {
     interaction.show_tooltips_only_when_still = true;
     style.animation_time = tokens.animation_time as f32;
 
-    let body = m.body_size;
+    let body = crate::button::body_font(tokens);
     let proportional = |size: f32| FontId::new(size, FontFamily::Proportional);
     style.text_styles.insert(
         TextStyle::Small,
         proportional(tokens.text_small as f32 * chrome.text_scale),
     );
-    style
-        .text_styles
-        .insert(TextStyle::Body, proportional(body));
-    style
-        .text_styles
-        .insert(TextStyle::Button, proportional(body));
+    style.text_styles.insert(TextStyle::Body, body.clone());
+    style.text_styles.insert(TextStyle::Button, body);
     style.text_styles.insert(
         TextStyle::Heading,
         crate::fonts::heading(tokens.text_heading as f32 * chrome.text_scale),
