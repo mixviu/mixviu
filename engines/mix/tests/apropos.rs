@@ -198,6 +198,9 @@ fn what_leaves_out_a_word_that_only_ends_like_the_request() {
     );
     // The full search still has them, after the closer ones.
     let all = stdout(&["apropos", "pty"]);
-    let at = |line: &str| all.find(line).unwrap_or_else(|| panic!("no {line}:\n{all}"));
+    let at = |line: &str| {
+        all.find(line)
+            .unwrap_or_else(|| panic!("no {line}:\n{all}"))
+    };
     assert!(at("  is_empty  (") < at("  before  ("), "{all}");
 }
