@@ -223,6 +223,7 @@ fn refresh_tabs($s)
   for $i=0 to len($s.tabs)-1
     $old=$s.tabs[$i];$s.tabs[$i]=viu_document("state",$old.document,{});$t=$s.tabs[$i]
     if $t.document==$s.placeholder and not $session.pristine($t) then $s.placeholder=nil end
+    if $old.dirty and not $t.dirty and $s.save_refused!=nil then $s.save_refused=delete($s.save_refused,$t.document) end
     if $t.phase=="live" and $s.locations[$t.document]!=nil then $s=locate_open($s,$t.document,$s.locations[$t.document]);$s.locations=delete($s.locations,$t.document);$s.tabs[$i]=viu_document("state",$t.document,{}) end
     $m=$s.mail[$t.document]
     if $m!=nil then
@@ -285,7 +286,7 @@ fn pump($s)
       if not $outcome.ok and $outcome.error.reason=="disk_modified" then
         if $s.save_prompts[$outcome.op_id] ?? true then $s.disk_dialog=$t.document
         else $s=notify_ced($s,$t,"An agent's save was refused: the file changed on disk","warning") end
-      end
+      elif $s.save_prompts[$outcome.op_id]!=nil then $s=save_told($s,$t,$outcome,$s.save_prompts[$outcome.op_id]) end
       $s.save_prompts=delete($s.save_prompts,$outcome.op_id)
     end
   end
@@ -306,6 +307,16 @@ fn pump($s)
   end
   $s=$ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
   if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
+  return $s
+end
+-- Why a save that the person asked for was refused. The status line says it
+-- (ui.mix) until that document is saved or closed. A program has its own answer.
+fn save_told($s,$t,$outcome,$asked)
+  if $outcome.ok then $s.save_refused=delete($s.save_refused ?? {},$t.document)
+  elif $asked then
+    $s.save_refused=$s.save_refused ?? {}
+    $s.save_refused[$t.document]=$outcome.error.message ?? "the file was not saved"
+  end
   return $s
 end
 fn notify_ced($s,$tab,$text,$level)
@@ -341,7 +352,10 @@ fn operation($s,$op,$a)
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
     $v=viu_document("command",$t.document,{name:$op,path:$a.path,force:$a.force ?? false})
-    if $v.op_id!=nil then $s.last_op=$v.op_id end
+    if $v.op_id!=nil then
+      $s.last_op=$v.op_id
+      if $op=="save" then $s.save_prompts[$v.op_id]=true end
+    end
   else raise("OP","Unknown edit operation") end
   return pump($s)
 end
