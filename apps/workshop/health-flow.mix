@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Runs the checks of health.mix: once when the page first opens, then only
+-- when somebody asks. The jobs have their own owner, so Workshop is not busy.
+$health=require("health.mix");$history=require("history.mix");$work=require("work.mix");$mesh=require("mesh.mix")
+fn initial() return {answers:{},waiting:{},ticket:0,wanted:false,checked_ms:nil,reply:nil} end
+fn running($s) return len($s.health.waiting)>0 or $s.health.wanted end
+fn local_node($s)
+  $found=filter($s.snapshot.nodes,fn($n)=$n.local)
+  return if len($found)>0 then $found[0] else nil end
+end
+fn refuse($s,$a)
+  if any(keys($a),fn($k)=$k!="program") or (has_key($a,"program") and type($a.program)!="string") then return {error_code:"ARGUMENT",message:"expected {} for every program, or for example {\"program\":\"comp\"}"} end
+  if not $s.connected then return {error_code:"DISCONNECTED",message:"Workshop is not connected to noded"} end
+  if $s.health.reply!=nil then return {error_code:"BUSY",message:"A check is already running; workshop.health shows how far it is"} end
+  $node=local_node($s)
+  if has_key($a,"program") and ($node==nil or not contains($node.services,$a.program)) then return {error_code:"ARGUMENT",message:"No program of that name is registered on this node; workshop.health lists them"} end
+  return nil
+end
+-- Names come from discovery, so a check waits for a discovery that runs.
+fn begin($s,$program,$reply)
+  if $reply!=nil then $s.health.reply=$reply end
+  $node=local_node($s)
+  if $program==nil and ($s.discovery!=nil or $node==nil) then $s.health.wanted=true;return $s end
+  $s.health.wanted=false;$s.health.ticket=$s.health.ticket+1;$names=if $program==nil then $node.services else [$program] end
+  if $program==nil then $s.health.answers={};$s.health.waiting={} end
+  for $name in $names
+    $s.health.waiting[$name]=$s.health.ticket
+    $s=$work.enqueue($s,{owner:"health",op:"health.check",job:"health-job.mix",service:$name,ticket:$s.health.ticket,lane:"health"})
+  end
+  return finish($work.launch($s))
+end
+fn finish($s)
+  if len($s.health.waiting)>0 then return $s end
+  $s.health.checked_ms=$mesh.now_ms()
+  if $s.health.reply!=nil then $id=$s.health.reply;$s.health.reply=nil;$work.answer($id,0,answer($s)) end
+  return $s
+end
+fn received($s,$task,$d)
+  if $s.health.waiting[$task.service]!=$task.ticket then return $s end
+  $s.health.waiting=delete($s.health.waiting,$task.service)
+  $body=if type($d.body)=="map" then $d.body else {} end
+  $s.health.answers[$task.service]=if $d.rc==0 and $body.error_code==nil then $body else {error:$mesh.text($body.message ?? $body.transport_error ?? "unavailable")} end
+  return finish($s)
+end
+fn disconnect($s)
+  $id=$s.health.reply;$s.health=merge(initial(),{ticket:$s.health.ticket})
+  $work.answer($id,10,{error_code:"DISCONNECTED",message:"Workshop lost noded during the check"})
+  return $s
+end
+fn turn($s)
+  if $s.health.wanted and $s.connected and (not $s.quitting or $s.health.reply!=nil) and $s.discovery==nil then return begin($s,nil,nil) end
+  return $s
+end
+fn totals($s)
+  return if $s.connected and $s.mesh_history.error==nil then $s.mesh_history.totals else nil end
+end
+fn traffic($s)
+  $t=totals($s)
+  return if $t==nil then {} else $history.programs($t,$s.mesh_history.ids,$s.mesh.self_name,$s.mesh.observer) end
+end
+-- One row for each program registered on this node.
+fn programs($s,$traffic=nil)
+  $node=local_node($s);$traffic=$traffic ?? traffic($s);$out=[]
+  if $node==nil then return $out end
+  for $name in $node.services
+    $answers=$s.health.answers[$name];$seen=$traffic[$name]
+    $row=if $answers==nil then {name:$name,state:"unchecked",findings:[],commands:nil,actions:nil,ms:nil} else $health.judge($name,$s.snapshot.identities[$name],$answers) end
+    $row.key="service:"..$node.name..":"..$name;$row.observed=$health.observed($seen);$row.traffic=$seen;push($out,$row)
+  end
+  return $health.sorted($out)
+end
+fn nodes($s)
+  return map($s.snapshot.nodes,fn($n)={name:$n.name,local:$n.local,state:$health.node_state($n),why:$health.node_why($n),programs:if $n.error==nil then len($n.services) else nil end})
+end
+fn problems($programs,$nodes)
+  $out=[]
+  for $p in $programs
+    if $p.state=="connection" then continue end
+    for $f in $p.findings push($out,{key:$p.key,who:$p.name,what:$f,state:$p.state}) end
+  end
+  for $n in $nodes
+    if $n.state!="answers" then push($out,{key:"node:"..$n.name,who:"node "..$n.name,what:$n.why,state:$n.state}) end
+  end
+  for $p in $programs
+    for $f in $p.observed push($out,{key:$p.key,who:$p.name,what:$f,state:"observed"}) end
+  end
+  return $out
+end
+fn answer($s,$now=nil)
+  $programs=programs($s);$nodes=nodes($s);$t=totals($s)
+  return {checking:running($s),left:len($s.health.waiting),checked_at:$mesh.iso_ms($s.health.checked_ms),programs:$programs,nodes:$nodes,problems:problems($programs,$nodes),traffic:if $t==nil then nil else {since:$mesh.iso_ms($t.since_ms),until:$mesh.iso_ms($t.until_ms),messages:$t.messages,bytes:$t.bytes,failed:$t.failed,rejected:$t.rejected,unnamed:$t.unnamed,per_minute:$history.minutes($t,60,$now ?? $mesh.now_ms())} end}
+end
