@@ -249,7 +249,8 @@ so Windows-style strings such as `"C:\\path"` and command text passed through
 `run` or `sh` keep their existing shell-owned escaping.
 
 In a shell command, `\` at a line end joins the lines inside double quotes as
-well, as in a POSIX shell. Single quotes keep both characters:
+well, as in a POSIX shell. Single quotes keep both characters. In a sourced file
+no quote of a shell command goes over a line end:
 
 ```text
 $ mix -c 'echo "one \

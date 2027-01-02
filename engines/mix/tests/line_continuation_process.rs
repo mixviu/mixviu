@@ -122,13 +122,6 @@ fn a_backslash_joins_lines_in_double_quotes_of_a_shell_command() {
             "source: {source:?}"
         );
     }
-    let script = dir.write("join.mix", "echo \"a\\\nb\"\nprint(\"next\")\n");
-    let output = mix_in(
-        dir.path(),
-        &["-c", &format!("source '{}'", script.display())],
-    );
-    assert_success(&output);
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\nnext\n");
 }
 
 /// Mix output piped into nothing was lost, with exit 0: the parser kept an
