@@ -851,7 +851,14 @@ pub async fn get(
         .is_some_and(|p| p.iter().any(|key| key == INVITATION))
     {
         let ids = records.iter().map(|r| r.id.0.to_string()).collect();
-        invitation::cards(db, mailstore, account_id, ids, datetime::Utc::now().timestamp()).await?
+        invitation::cards(
+            db,
+            mailstore,
+            account_id,
+            ids,
+            datetime::Utc::now().timestamp(),
+        )
+        .await?
     } else {
         Default::default()
     };

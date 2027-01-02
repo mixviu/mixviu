@@ -2290,6 +2290,31 @@ async fn email_import_validation_state_and_partial_success() {
     let _ = &f.built;
 }
 
+#[tokio::test]
+async fn uploaded_calendar_mail_has_no_invitation_and_cannot_supply_one() {
+    let f = Fixture::new().await;
+    let raw = "From: host@example.org\r\nSubject: Invite\r\nContent-Type: text/calendar\r\n\r\n\
+               BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+               UID:test\r\nDTSTART:20990101T100000Z\r\nORGANIZER:mailto:host@example.org\r\n\
+               ATTENDEE:mailto:alice@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let blob = f.upload_message(raw).await;
+    let prop = "https://mixviu.ai/jmap/mail:invitation";
+    let entry = json!({"blobId":blob,"mailboxIds":{&f.inbox:true}});
+    let mut forged = entry.clone();
+    forged[prop] = json!({"state":"ask"});
+    for (method, key) in [("Email/set", "create"), ("Email/import", "emails")] {
+        let result = f.call(method, json!({(key):{"a":forged}})).await;
+        assert_eq!(result["notCreated"]["a"]["type"], "invalidProperties");
+    }
+    let result = f.call("Email/import", json!({"emails":{"a":entry}})).await;
+    let id = result["created"]["a"]["id"].as_str().unwrap();
+    let patch = format!("{}/me", prop.replace('/', "~1"));
+    let result = f.call("Email/set", json!({"update":{(id):{(patch):null}}})).await;
+    assert_eq!(result["notUpdated"][id]["type"], "invalidProperties");
+    let result = f.call("Email/get", json!({"ids":[id],"properties":[prop]})).await;
+    assert_eq!(result["list"][0].get(prop), Some(&Value::Null));
+}
+
 const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
 
 #[tokio::test]

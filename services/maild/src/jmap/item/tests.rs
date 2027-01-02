@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod invitation_tests;
 mod pim_tests;
 
 #[test]

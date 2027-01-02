@@ -76,20 +76,31 @@ fn conflicting_or_uncertain_ownership() {
     }
     check(&invite, &HashMap::from([("one".into(), None)]), "view");
     let events = calendar(HOST, "");
-    assert_eq!(state(&invite, &events, &["host@example.org".into()], 1).0, "view");
+    assert_eq!(
+        state(&invite, &events, &["host@example.org".into()], 1).0,
+        "view"
+    );
 }
 
 #[test]
 fn old_versions() {
     let events = calendar(HOST, "SEQUENCE:1\r\nDTSTAMP:20260102T000000Z\r\n");
     check(&mail(""), &events, "old");
-    check(&mail("SEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n"), &events, "old");
+    check(
+        &mail("SEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n"),
+        &events,
+        "old",
+    );
     check(&mail("SEQUENCE:1\r\n"), &events, "added");
 }
 
 #[test]
 fn cancelled_series_or_one_date() {
-    check(&mail(""), &calendar(HOST, "STATUS:CANCELLED\r\n"), "cancelled");
+    check(
+        &mail(""),
+        &calendar(HOST, "STATUS:CANCELLED\r\n"),
+        "cancelled",
+    );
     let dates = calendar(
         HOST,
         &format!(
@@ -103,18 +114,28 @@ fn cancelled_series_or_one_date() {
 
 #[test]
 fn guest_answers_include_aliases() {
-    for (partstat, expected) in [("ACCEPTED", "yes"), ("TENTATIVE", "maybe"), ("DECLINED", "no")] {
+    for (partstat, expected) in [
+        ("ACCEPTED", "yes"),
+        ("TENTATIVE", "maybe"),
+        ("DECLINED", "no"),
+    ] {
         let guests = format!("ATTENDEE;PARTSTAT={partstat}:mailto:{ME}\r\n");
         let events = calendar(HOST, &guests);
         check(&mail(""), &events, expected);
         let addresses = ["primary@example.org".into(), ME.into()];
-        assert_eq!(state(&mail(""), &events, &addresses, 1).1["answer"], expected);
+        assert_eq!(
+            state(&mail(""), &events, &addresses, 1).1["answer"],
+            expected
+        );
     }
 }
 
 #[test]
 fn held_without_answer() {
-    for line in ["", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.org\r\n"] {
+    for line in [
+        "",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.org\r\n",
+    ] {
         check(&mail(""), &calendar(HOST, line), "added");
     }
 }

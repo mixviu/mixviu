@@ -194,7 +194,10 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<&'a itip::Eve
     } else {
         event.zones.original_key(&original, main.start.as_ref()?)?
     };
-    event.dates.get(&key).or_else(|| main.original.is_none().then_some(main))
+    event
+        .dates
+        .get(&key)
+        .or_else(|| main.original.is_none().then_some(main))
 }
 
 /// First matching row wins. Junk and Trash are removed by the mail query.
@@ -210,7 +213,8 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<&'a itip::Eve
 fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
     let view = ("view", Value::Null);
     let Some(held) = events.get(&mail.uid) else {
-        return if mail.method == "REQUEST" && mail.me.is_some() && mail.end.is_none_or(|t| t > now) {
+        return if mail.method == "REQUEST" && mail.me.is_some() && mail.end.is_none_or(|t| t > now)
+        {
             ("ask", Value::Null)
         } else {
             view
@@ -225,7 +229,10 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     if addresses.is_empty()
         || own(main, addresses)
         || host != mail.organiser.as_ref()
-        || date.organiser.as_ref().is_some_and(|p| Some(&p.address) != host)
+        || date
+            .organiser
+            .as_ref()
+            .is_some_and(|p| Some(&p.address) != host)
     {
         return view;
     }
@@ -242,7 +249,10 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     } else {
         answer.unwrap_or("added")
     };
-    (state, json!({"id":held.id,"calendarId":held.calendar,"answer":answer}))
+    (
+        state,
+        json!({"id":held.id,"calendarId":held.calendar,"answer":answer}),
+    )
 }
 
 fn summaries(
@@ -308,14 +318,26 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
             *duplicate = None;
             continue;
         }
-        let data = row.get_ref(5)?.as_str().ok().and_then(|s| serde_json::from_str(s).ok());
+        let data = row
+            .get_ref(5)?
+            .as_str()
+            .ok()
+            .and_then(|s| serde_json::from_str(s).ok());
         let zone = row.get::<_, Option<String>>(6)?;
-        let event = data.as_ref()
+        let event = data
+            .as_ref()
             .and_then(|v| ical::raw_ical(v).ok().flatten())
             .and_then(|raw| itip::stored(raw, zone.as_deref()).ok());
         let id = row.get(3)?;
         let calendar = row.get(4)?;
-        page.events.insert(uid, event.map(|event| Held { id, calendar, event }));
+        page.events.insert(
+            uid,
+            event.map(|event| Held {
+                id,
+                calendar,
+                event,
+            }),
+        );
     }
     Ok(page)
 }
@@ -357,7 +379,15 @@ pub(super) async fn cards(
     let mut cards = HashMap::new();
     for (id, mail) in mail {
         let (state, event) = state(&mail, &page.events, &addresses, now);
-        cards.insert(id, Card { mail, state, event, zone: page.zone.clone() });
+        cards.insert(
+            id,
+            Card {
+                mail,
+                state,
+                event,
+                zone: page.zone.clone(),
+            },
+        );
     }
     Ok(cards)
 }
@@ -369,10 +399,14 @@ pub(super) async fn decorate(
     reply: &mut Value,
 ) -> Result<()> {
     let now = reply["now"].as_i64().unwrap_or_default();
-    let Some(rows) = reply.pointer_mut("/past/rows").and_then(Value::as_array_mut) else {
+    let Some(rows) = reply
+        .pointer_mut("/past/rows")
+        .and_then(Value::as_array_mut)
+    else {
         return Ok(());
     };
-    let ids = rows.iter()
+    let ids = rows
+        .iter()
         .filter(|row| row["kind"] == "mail")
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect();
@@ -402,7 +436,9 @@ pub(super) async fn account_addresses(db: &Db, account: i32) -> Result<Vec<Strin
 
 pub(super) fn annotate(item: &mut Value, raw: &str, zone: Option<&str>, addresses: &[String]) {
     item["answer"] = Value::Null;
-    if !addresses.is_empty() && let Ok(stored) = itip::stored(raw, zone) {
+    if !addresses.is_empty()
+        && let Ok(stored) = itip::stored(raw, zone)
+    {
         if item["organiser"].is_object() {
             item["organiser"]["me"] = json!(own(&stored.main, addresses));
         }

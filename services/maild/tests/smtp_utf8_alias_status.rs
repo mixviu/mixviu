@@ -19,6 +19,8 @@ use tokio::{
     time::timeout,
 };
 
+mod invitations;
+
 async fn fixture(
     tmp: &tempfile::TempDir,
     mx: Option<std::net::SocketAddr>,
