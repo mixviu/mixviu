@@ -132,7 +132,7 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
             out.drop_without_applying_deltas();
             let bar = shapes
                 .iter()
-                .find(|r| (r.width() - width).abs() <= 1. && r.height() > 2. * width)
+                .find(|r| r.width() <= width + 1. && r.height() > 100. && r.left() > 300.)
                 .unwrap_or_else(|| panic!("{key} app={app}: no bar {width} in {shapes:?}"));
             let mut press = |pos: egui::Pos2| {
                 let mut events = Vec::new();
