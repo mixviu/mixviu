@@ -9,6 +9,19 @@ end
 fn empty_session()
   return {version:1,active:nil,tabs:[],recent:[]}
 end
+-- The file below holds references, never buffer text. Include local edits
+-- that editd has not acknowledged and copies waiting for conflict resolution.
+fn unsaved($s)
+  $rows=[]
+  for $t in $s.tabs
+    $m=$s.mail[$t.document]
+    if $t.dirty or ($t.pending ?? 0)>0 or $t.detached_copy or ($t.conflicts ?? 0)>0 or ($t.path==nil and ($t.bytes ?? 0)>0) or ($m!=nil and ($m.saving or $m.sending)) then
+      push($rows,{document:$t.document,path:$t.path,name:$t.path ?? "untitled-"..$t.document})
+    end
+  end
+  return $rows
+end
+fn unsaved_names($rows) = join(map($rows,fn($r)=$r.name),", ")
 fn session_value($s)
   -- While tabs are opening, export only the rollback fields. A quit in
   -- this interval must not save a partial set of documents.
@@ -28,14 +41,17 @@ fn session_value($s)
   -- Keep the v1 null field so even a fresh, empty session gets written.
   return merge({version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20),text_light:nil},$s.rollback ?? {})
 end
-fn session_changed($s)
+fn session_changed($s,$pumping=false)
+  -- Even a focus or settings change can finish a pending window close.
+  if $s.exit_dialog and not $pumping then return require("core.mix").pump($s) end
   if not $s.session_loaded then return $s end
   $value=session_value($s)
   if not deep_eq($value,$s.session_seen) then
     $s.session_dirty=true
-    return save_session($s)
   end
-  return $s
+  -- After a failed save also when the tabs are back as they were: until a save
+  -- works, nobody knows what the file holds.
+  return save_session($s)
 end
 fn save_session($s)
   if $s.session_path==nil or not $s.session_dirty then return $s end
@@ -46,9 +62,8 @@ fn save_session($s)
     mkdir(dirname($s.session_path),{parents:true})
     viu_atomic_replace($s.session_path,json_encode($value),33554432)
   catch $message
+    -- The status line shows this until a save works (ced_status).
     $s.session_error=$message
-    $s.status="Failed to save session: "..$message
-    $s.exit_after_save=false
     return $s
   end
   $s.session_error=nil

@@ -45,12 +45,17 @@ end
 fn early($ctx)
   $t.check($t.next_run("mail", fn() $t.event("example.mail.arrived", {folder: "outbox"}) end) == "No match", "it watches")
   $run = $t.summary("mail").last_run
+  -- The other Scout on this topic was paused in lost(). The stub never confirms its resume.
+  $before = $t.sent("topic.unsubscribe")
   $t.check(ask("pause", "mail").rc == 0 and $t.summary("mail").state == "paused", "paused before the topic lands")
   $t.event("example.mail.arrived", {folder: "outbox"})
   $t.flush()
+  $t.check($t.sent("topic.unsubscribe") == $before + 1, "drop the last subscription before settings confirms")
   $t.check(deep_eq($t.summary("mail").last_run, $run), "no wake after the answer")
   $t.check(ask("resume", "mail").rc == 0 and $t.summary("mail").state == "paused", "a resume waits for the topic")
   $t.check(ask("delete", "mail").rc == 0 and $t.summary("mail").last_run == nil, "a delete forgets at once")
+  $t.check(ask("delete", "control").rc == 0, "delete the last listener")
+  $t.until(fn() = $t.sent("topic.unsubscribe") == $before + 2, "delete unsubscribes before settings confirms")
 end
 
 fn stubbed($ctx)

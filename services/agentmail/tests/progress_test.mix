@@ -1,0 +1,218 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Simulated JMAP requests with the wall-clock cost of a mailbox walk.
+$M = require("../scripts/lib/mailbox.mix")
+$R = require("../scripts/lib/rules.mix")
+$me = "agent@example.test"
+$ann = "ann@example.test"
+$book = {state:"contacts",addresses:[$ann]}
+$ids = map(range(1,300),fn($i) = "m" .. to_string($i))
+$time = 0
+$mode = "inbox"
+$body_calls = []
+$before = []
+$receipt = false
+$http = 502
+$draft = nil
+$submissions = 0
+$unread = 300
+fn check($name,$ok)
+  if not $ok then raise("FAIL",$name) end
+end
+fn advance_clock($seconds,$timeout)
+  global $time
+  $time = $time + min($seconds,$timeout)
+  return $seconds <= $timeout
+end
+fn row($id)
+  $e = {id:$id,mailboxIds:{i:true},headers:[],from:[{email:$ann}],to:[{email:$me}]}
+  $e[$R.VERIFIED] = {address:$ann,how:"dkim"}
+  return $e
+end
+fn fixture($body,$timeout)
+  global $body_calls,$before,$submissions,$unread
+  $out = []
+  for $m in json_parse($body).methodCalls
+    $name = $m[0]
+    $arg = $m[1]
+    if $name == "Identity/get" then
+      $r = {list:[{email:$me}]}
+    elif $name == "Email/query" then
+      if contains(["chat","growing"],$mode) then
+        $r = {ids:["g"],queryState:"chat"}
+        $r[$M.CHAT] = {chats:{g:{id:"g",unread:300,lastSeq:300,kind:"pair"}}}
+      else
+        $cost = if $mode == "slow-inbox" then 7 else 2 end
+        if not advance_clock($cost,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        $r = {ids:slice($ids,$arg.position,$arg.position + $arg.limit),queryState:"8"}
+      end
+    elif $name == "Email/changes" then
+      if $mode == "changes" then
+        if not advance_clock(7,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        $seq = to_number($arg.sinceState) + 1
+        $r = {newState:to_string($seq),created:["m" .. to_string($seq)],hasMoreChanges:$seq < 4}
+      else
+        $r = {newState:"8",created:[],updated:[],destroyed:[]}
+      end
+    elif $name == "Email/get" then
+      if $arg.fetchTextBodyValues then
+        if not advance_clock(0.5,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+        push($body_calls,$arg.ids[0])
+      end
+      $r = {list:map($arg.ids,fn($id) = row($id)),state:"8"}
+    elif $name == "Chat/lines" then
+      if not advance_clock(7,$timeout) then return {status:0,error_code:"HTTP_TIMEOUT"} end
+      $cursor = $arg.before ?? 301
+      push($before,$cursor)
+      $r = {chatId:"g",lastSeq:300,more:$cursor > 101,
+        lines:map(range($cursor - 100,$cursor - 1),fn($seq) = {seq:$seq,mine:false,text:"hello"})}
+      if $mode == "growing" then $unread = $unread + 5 end
+    elif $name == "Chat/get" then
+      $r = {list:[{id:"g",kind:"pair",lastSeq:300,unread:$unread,peer:{email:$ann}}]}
+    elif $name == "Email/set" then
+      $r = {created:{a:{id:"draft-" .. to_string($submissions + 1)}}}
+    elif $name == "EmailSubmission/set" then
+      check("draft ID saved before dispatch",$draft == $arg.create.a.emailId)
+      $submissions = $submissions + 1
+      if $http != 200 then return {status:$http} end
+      $r = {created:{a:{id:"sent"}}}
+    elif $name == "EmailSubmission/query" then
+      check("query the exact draft",$arg.limit == 1 and deep_eq($arg.filter.emailIds,["draft-1"]))
+      $r = {accountId:"acct",queryState:"3",ids:if $receipt then ["sent"] else [] end,position:0,total:if $receipt then 1 else 0 end}
+    else
+      raise("FAIL","unexpected method " .. $name)
+    end
+    push($out,[$name,$r,$m[2]])
+  end
+  return {status:200,body:json_encode({methodResponses:$out})}
+end
+fn remember($id)
+  global $draft
+  $draft = $id
+  return true
+end
+$box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body,$timeout),clock:fn() = $time}
+$a = {given:{}}
+$ready = []
+$metadata = {}
+$offered = []
+$first = nil
+$catch_up = false
+$wake = {persons:[$ann],left:{today:1,wakes:1}}
+for $look in range(1,30)
+  $start = $time
+  $count = len($body_calls)
+  $look_box = merge($box,{deadline:$start + 20})
+  $mail = $M.fresh_mail($look_box,$a,$book,$catch_up,$ready,$metadata,$wake)
+  check("20 seconds and at most 20 bodies",$time <= $look_box.deadline and len($body_calls) - $count <= 20)
+  $a = $R.mail_checkpoint($a,$mail)
+  $ready = $mail.items
+  $metadata = $mail.meta
+  $catch_up = $mail.catch_up
+  if len($mail.items) == 0 then continue end
+  $w = $R.next_wake([$ann],$me,$mail.items,{today:1,wakes:1},[$ann])
+  if $first == nil then
+    $first = $look
+    check("first wake retains the full backlog",len($mail.pending) == 300 and $w.left + len($mail.pending) - len($mail.items) == 300 - len($w.lines))
+  end
+  $offered = concat($offered,map($w.lines,fn($m) = $m.mail))
+  $a.given = $R.include_marks($a.given,$R.marks($w.lines))
+  $a.pending = $R.pending($a.pending,$a.given)
+  if len($offered) >= 300 then break end
+end
+check("first wake within two looks",$first != nil and $first <= 2)
+check("300 offered exactly once",deep_eq(sort($offered),sort($ids)))
+check("300 bodies fetched exactly once",deep_eq(sort($body_calls),sort($ids)))
+
+$mode = "slow-inbox"
+$cut = $M.fresh_mail(merge($box,{deadline:$time + 20}),{given:{}},$book,false)
+check("partial Inbox saves the fence and offset",$cut.progress and $cut.cut and $cut.state == "8" and $cut.sweep.position == 100 and len($cut.pending) == 100)
+$mode = "inbox"
+$rest = $M.fresh_mail(merge($box,{deadline:$time + 20}),$R.mail_checkpoint({given:{}},$cut),$book,false)
+check("pending IDs survive across Inbox pages",len($rest.pending) == 300 and $rest.sweep == nil and $rest.items[0].mail == "m1")
+$mode = "changes"
+$a = {given:{},email_state:"0",mail_contacts:$book.state}
+$cut = $M.fresh_mail(merge($box,{deadline:$time + 20}),$a,$book,true)
+check("partial changes advance the cursor",$cut.cut and $cut.state == "2" and deep_eq($cut.pending,["m1","m2"]))
+$rest = $M.fresh_mail(merge($box,{deadline:$time + 20}),$R.mail_checkpoint($a,$cut),$book,$cut.catch_up)
+check("next changes page resumes where it stopped",$rest.state == "4" and deep_eq($rest.pending,["m1","m2","m3","m4"]))
+$mode = "inbox"
+$chat = map(range(1,20),fn($i) = {chat:"c",seq:$i,text:"hello",from:$ann,group:false})
+$a = {given:{},email_state:"8",mail_contacts:$book.state,pending:["m1","m2"]}
+$before_bodies = len($body_calls)
+$mail = $M.fresh_mail($box,$a,$book,false,[],{},merge($wake,{chat:$chat}))
+check("a full chat wake fetches no mail bodies",len($body_calls) == $before_bodies and deep_eq($mail.pending,$a.pending))
+
+-- The hold of a mail whose text was not fetched
+$a = {given:{},email_state:"8",mail_contacts:$book.state,pending:["m1","m2"]}
+for $case in [[{wakes:0,today:5},"wakes"],[{wakes:5,today:0},"day"]]
+  $before_bodies = len($body_calls)
+  $mail = $M.fresh_mail($box,$a,$book,false,[],{},{persons:[],left:$case[0]})
+  $w = $R.next_wake([],$me,$mail.items,$case[0],[$ann])
+  check("waiting mail says why it waits: " .. $case[1],len($body_calls) == $before_bodies and $w == nil and $R.or_hold($w,$mail).hold == $case[1])
+end
+check("no mail, no hold",$R.or_hold(nil,$M.fresh_mail($box,merge($a,{pending:[]}),$book,false,[],{},{persons:[],left:{wakes:0,today:0}})) == nil)
+check("a wake stays a wake",$R.or_hold({lines:[1]},{hold:"day"}).lines[0] == 1)
+
+-- 150 unread of 300, and five new lines with each page
+$mode = "growing"
+$unread = 145
+$grown = $M.unread_walk($box,{})
+check("lines that arrive during the walk shift nothing",len($grown.items) == 150 and $grown.items[0].seq == 151 and $grown.items[149].seq == 300)
+$unread = 145
+$cut = $M.unread_walk(merge($box,{deadline:$time + 8}),{})
+$rest = $M.unread_walk($box,{},{},$cut.state)
+check("nor between two looks",$cut.cut and len($rest.items) == 150 and $rest.items[0].seq == 151)
+$unread = 300
+$before = []
+$mode = "chat"
+$cut = $M.unread_walk(merge($box,{deadline:$time + 20}),{})
+check("keep partial backwards walk", $cut.cut and $cut.progress and $cut.state.walk.before == 101 and len($cut.items) == 0)
+$rest = $M.unread_walk(merge($box,{deadline:$time + 20}),{},{},$cut.state)
+check("read oldest line before offering newest",deep_eq($before,[301,201,101]) and len($rest.items) == 300 and $rest.items[0].seq == 1 and $rest.items[299].seq == 300)
+
+$msg = {act:"mail.send",to:$ann,subject:"Hi",text:"Hello"}
+$dest = {to:[$ann]}
+$goal = $R.goal($msg)
+$id = hash_sha256($goal)
+for $settled in [true,false]
+  $submissions = 0
+  $http = 502
+  $receipt = $settled
+  $a = {answers:[],sent:{},unconfirmed:$R.mail_attempts({},$goal,true,100,nil,"req")}
+  $why = ""
+  try $M.submit_mail($box,$msg,$dest,fn($email) = remember($email)) catch $err $why = $err end
+  check("502 leaves first attempt outstanding",$why == "EmailSubmission/set: HTTP502" and $submissions == 1)
+  $a.unconfirmed[$id].email = $draft
+  $turn = {items:[{key:"mail:original"}],by:{},marks:{"mail:original":true}}
+  $turn.by[$goal] = {sent:false,act:$msg.act,who:"first",request:"req"}
+  $a.sent.w = $turn
+  $a.answers = $R.record_answer([],$turn,$goal,$turn.by[$goal])
+  $a = json_parse(json_encode($a))
+  if $M.has_submission($box,$a.unconfirmed[$id]) then
+    $a = $R.confirmed_attempt($a,$id)
+    check("receipt releases and confirms recorded answer",not $R.mail_attempt_blocked($a,$msg) and $a.sent.w.by[$goal].sent and $a.answers[0].by[$goal].sent)
+    check("agent hears confirmation exactly once",$R.answer_warning($a.sent.w.by[$goal],"first","again") and contains($R.already($a.sent.w.by[$goal]),"confirmed"))
+  else
+    check("no row keeps second send blocked",$R.mail_attempt_blocked($a,$msg) and $submissions == 1)
+    $notices = 0
+    $notice = {why:"submission/" .. $id,remember:true}
+    $told = {}
+    for $now in [999,1000,1100]
+      if $R.overdue_attempt($a.unconfirmed[$id],$now) and $told[$notice.why] != true then
+        $notices = $notices + 1
+        $told = $R.notice_marks($told,$notice,true)
+      end
+    end
+    check("one notice after fifteen minutes",$notices == 1 and $told[$notice.why])
+    $a = $R.resumed($a,12)
+    check("resume releases the block",not $R.mail_attempt_blocked($a,$msg))
+    check("resume permits the same item and goal",$R.prior_answer($a,$a.sent.w,$goal) == nil)
+  end
+  if not $R.mail_attempt_blocked($a,$msg) then
+    $http = 200
+    $r = $M.submit_mail($box,$msg,$dest,fn($email) = remember($email))
+    check("second mail goes out",$r.key == "mail:draft-2" and $submissions == 2)
+  end
+end
+check("legacy attempt needs resume",not $M.has_submission($box,true))
+print("look continuation and submission receipts passed")
