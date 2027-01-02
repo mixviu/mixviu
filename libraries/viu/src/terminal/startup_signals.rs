@@ -123,9 +123,8 @@ fn interrupt_complete_line(before_read: bool) {
         dir.join("started")
     };
     terminal.key(Key::Control('c'), Instant::now()).unwrap();
-    terminal.listener.writes.lock().unwrap().test_status = Some(Box::new(move || {
-        status(if marker.exists() { u64::MAX } else { 0 }, 0)
-    }));
+    let probe = move || status(if marker.exists() { u64::MAX } else { 0 }, 0);
+    terminal.listener.writes.lock().unwrap().test_status = Some(Box::new(probe));
     let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
     let cwd = dir.to_string_lossy().into_owned();
     terminal
@@ -144,7 +143,10 @@ fn interrupt_complete_line(before_read: bool) {
             },
         )
         .unwrap();
-    until(|| terminal.listener.writes.lock().unwrap().pending.is_empty());
+    until(|| {
+        let writes = terminal.listener.writes.lock().unwrap();
+        writes.pending.is_empty()
+    });
     std::fs::write(dir.join("go"), "").unwrap();
     terminal.paste("print(\"NEXT_\" .. \"OK\")\n").unwrap();
     until(|| terminal.snapshot().contains("NEXT_OK"));
@@ -166,9 +168,11 @@ fn completed_typing_interrupted_during_execution() {
 }
 
 #[test]
-fn blocked_signal_cannot_stall_input_for_the_probe_budget() {
+fn blocked_interrupt_is_unsafe_but_the_wait_is_bounded() {
+    let blocked = format!("{}SigBlk:\t0000000000000002\n", status(0, 0));
+    assert_eq!(handled_signals(&blocked), Some(0));
     let mut terminal = launch(|writes| {
-        writes.test_status = Some(Box::new(|| format!("{}SigBlk:\t0000000000000002\n", status(0, 0))));
+        writes.test_status = Some(Box::new(move || blocked.clone()));
     });
     wait_for_cat(terminal.pid);
     let start = Instant::now();
@@ -177,37 +181,6 @@ fn blocked_signal_cannot_stall_input_for_the_probe_budget() {
     let delay = start.elapsed();
     terminal.shutdown();
     assert!(delay < Duration::from_secs(2), "blocked for {delay:?}");
-}
-
-#[test]
-fn sample_mix_startup_masks() {
-    for attempt in 0..20 {
-        let mut terminal = Terminal::empty(80, 24, 100);
-        terminal.launch_in(
-            crate::terminal::config::Settings { config: Default::default(), term: "xterm-256color".into() },
-            None, 1, Some("/".into())
-        ).unwrap();
-        let path = format!("/proc/{}/status", terminal.pid);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut blocked = false;
-        while Instant::now() < deadline {
-            let s = std::fs::read_to_string(&path).unwrap();
-            let mask = |name: &str| {
-                let value = s.lines().find_map(|l| l.strip_prefix(name)).unwrap();
-                u64::from_str_radix(value.trim(), 16).unwrap()
-            };
-            if mask("SigCgt:") & 2 != 0 {
-                eprintln!("caught on attempt {attempt}: {:016x}", mask("SigCgt:"));
-                break;
-            }
-            if mask("SigBlk:") & 2 != 0 && mask("SigIgn:") & 2 == 0 {
-                eprintln!("transient block on attempt {attempt}: {:?}", s.lines().filter(|line| line.starts_with("Sig") || line.starts_with("Name") || line.starts_with("Threads")).collect::<Vec<_>>());
-                blocked = true;
-            }
-        }
-        terminal.shutdown();
-        if blocked { break; }
-    }
 }
 
 #[test]
@@ -253,7 +226,7 @@ fn replacement_named_mix_cannot_hold_the_fifo_forever() {
     wait_for_cat(terminal.pid);
     {
         let mut writes = terminal.listener.writes.lock().unwrap();
-        writes.starting_shell.as_mut().unwrap().probes_left = 1;
+        writes.starting_shell.as_mut().unwrap().deadline = Instant::now();
     }
     terminal.key(Key::Interrupt, Instant::now()).unwrap();
     until(|| terminal.listener.quit.load(Ordering::Acquire));
