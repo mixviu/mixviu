@@ -688,24 +688,51 @@ fn mixed_seat_bar_return_follows_only_the_human_release() {
 }
 
 #[test]
-fn a_mixed_action_rechecks_the_human_release_once_on_a_clean_pass() {
+fn another_seat_puts_the_persons_return_off_for_one_pass_only() {
     let mut bar = Bar::new(PanelInput::Pin);
     toolkit::layer::set_human_keyboard(&bar.ctx, true);
     bar.ctx.data_mut(|data| {
         data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
     });
+    // The other seat keeps its button down, and clicks on, for the whole test.
     toolkit::layer::set_other_seat_input(&bar.ctx, true);
-    bar.pointer_pass(None, Some(53), true);
     let key = ("test".into(), "top".into());
+    bar.pointer_pass(None, Some(53), true);
     bar.program.finish_bar_press(&bar.ctx, &key, true);
-    bar.pointer_pass(None, None, false);
-    assert!(bar.draw(vec![]).is_empty());
-    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    assert!(bar.receive.try_recv().is_err());
+    bar.pointer_pass(None, None, true);
+    bar.program.finish_bar_press(&bar.ctx, &key, true);
     let calls = bar.draw(vec![]);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1, "comp.panel.focus");
     assert_eq!(calls[0].2["release_serial"], 53);
     assert!(bar.draw(vec![]).is_empty());
+}
+
+#[test]
+fn a_press_that_another_seat_may_have_fired_is_judged_by_the_holds() {
+    for open in [false, true] {
+        let mut bar = Bar::new(PanelInput::Pin);
+        toolkit::layer::set_human_keyboard(&bar.ctx, true);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+        });
+        let key = ("test".into(), "top".into());
+        bar.pointer_pass(Some(61), None, true);
+        bar.program.finish_bar_press(&bar.ctx, &key, true);
+        // The button comes up while the page's hold is still on its way.
+        bar.pointer_pass(None, Some(61), false);
+        bar.program.finish_bar_press(&bar.ctx, &key, false);
+        assert!(bar.receive.try_recv().is_err());
+        if open {
+            bar.calendar_hold(true);
+        }
+        bar.pointer_pass(None, None, false);
+        bar.program.finish_bar_press(&bar.ctx, &key, false);
+        let returned = std::iter::from_fn(|| bar.receive.try_recv().ok())
+            .any(|message| matches!(message, Outgoing::PanelRelease(_, Some(61))));
+        assert_eq!(returned, !open);
+    }
 }
 
 #[test]
