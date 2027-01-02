@@ -442,6 +442,10 @@ pub async fn event_set(
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
     let old_state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
+    // Each entry has its own transaction. Keep checking through skipped and
+    // failed entries. After the first commit our own write has advanced state,
+    // so comparing again could reject a partially applied call.
+    let mut expected = args["ifInState"].as_str().map(str::to_owned);
 
     let mut created_map = std::collections::HashMap::new();
     let mut updated_map = std::collections::HashMap::new();
@@ -460,9 +464,29 @@ pub async fn event_set(
                 .get("calendarId")
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<Uuid>().ok());
-            let Some(calendar_id) = calendar_id else {
-                continue;
-            };
+            if calendar_id.is_none() {
+                let kind = obj["item"]["kind"].as_str().or_else(|| {
+                    ical::raw_ical(obj)
+                        .ok()
+                        .flatten()
+                        .and_then(|raw| ical::read_kind(raw).ok())
+                });
+                if !obj["calendarId"].is_null() || !matches!(kind, Some("todo" | "note")) {
+                    let reason = if obj["calendarId"].is_null() {
+                        "calendarId is required for events"
+                    } else {
+                        "calendarId must be a valid calendar ID"
+                    };
+                    not_created.insert(
+                        client_id.clone(),
+                        SetError {
+                            error_type: "invalidProperties".into(),
+                            description: Some(reason.into()),
+                        },
+                    );
+                    continue;
+                }
+            }
 
             let uid = obj
                 .get("uid")
@@ -485,14 +509,20 @@ pub async fn event_set(
                     start_dt,
                     end_dt,
                 },
+                expected.clone(),
             )
             .await
             {
-                Ok(id) => {
-                    created_map.insert(
-                        client_id.clone(),
-                        serde_json::json!({ "id": id.to_string(), "uid": uid }),
-                    );
+                Ok((id, calendar)) => {
+                    expected = None;
+                    let mut result = serde_json::json!({ "id": id.to_string(), "uid": uid });
+                    if calendar_id.is_none() {
+                        result["calendarId"] = calendar.into();
+                    }
+                    created_map.insert(client_id.clone(), result);
+                }
+                Err(error) if error.is::<db::calendar::EventStateMismatch>() => {
+                    return Err(state_mismatch());
                 }
                 Err(error) => {
                     not_created.insert(client_id.clone(), event_set_error(&error));
@@ -509,11 +539,17 @@ pub async fn event_set(
                 continue;
             }
             let Ok(id) = id_str.parse::<Uuid>() else {
+                #[cfg(test)]
+                {
+                    use super::state_write::{Point, pause};
+                    pause(Point::InvalidEventId).await;
+                }
                 continue;
             };
             let patch = patch.clone();
+            let guard = expected.clone();
             let result =
-                db::calendar::update_event(&db.conn, account_id, id, move |event, zone| {
+                db::calendar::update_event(&db.conn, account_id, id, guard, move |event, zone| {
                     let start = event_date(patch.get("start"));
                     let end = event_date(patch.get("end"));
                     let raw = event.document()?;
@@ -532,11 +568,12 @@ pub async fn event_set(
                         {
                             ical::patch_item_in(&raw, &fields, zone)?
                         } else {
-                            raw
+                            raw.clone()
                         };
                         let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
                         ical::patch_item_in(&raw, &fields, zone)?
                     };
+                    let patched = ical::stamp_item_edit(&raw, patched, datetime::Utc::now())?;
                     let parsed = ical::parse_ics_in(&patched, zone)?;
                     for key in [
                         "title",
@@ -559,6 +596,7 @@ pub async fn event_set(
                 .await;
             match result {
                 Ok(true) => {
+                    expected = None;
                     updated_map.insert(id_str.clone(), serde_json::Value::Null);
                 }
                 Ok(false) => {
@@ -569,6 +607,9 @@ pub async fn event_set(
                             description: None,
                         },
                     );
+                }
+                Err(error) if error.is::<db::calendar::EventStateMismatch>() => {
+                    return Err(state_mismatch());
                 }
                 Err(error) => {
                     not_updated.insert(id_str.clone(), event_set_error(&error));
@@ -585,8 +626,16 @@ pub async fn event_set(
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
-            if db::calendar::delete_event(&db.conn, account_id, id).await? {
-                destroyed_list.push(id_str.to_string());
+            match db::calendar::delete_event(&db.conn, account_id, id, expected.clone()).await {
+                Ok(true) => {
+                    expected = None;
+                    destroyed_list.push(id_str.to_string());
+                }
+                Ok(false) => {}
+                Err(error) if error.is::<db::calendar::EventStateMismatch>() => {
+                    return Err(state_mismatch());
+                }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -616,6 +665,14 @@ pub async fn event_set(
         not_destroyed: None,
     };
     Ok(serde_json::to_value(resp)?)
+}
+
+fn state_mismatch() -> anyhow::Error {
+    JmapMethodError {
+        error_type: "stateMismatch".into(),
+        description: None,
+    }
+    .into()
 }
 
 fn check_item_size(value: &serde_json::Value) -> Result<()> {

@@ -46,14 +46,14 @@ fn accounts(state: &AppState) {
     }
 }
 
-pub(super) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
+pub(in crate::jmap) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
     let dir = tempfile::tempdir().unwrap();
     let built = runtime(&config(&dir), false).await;
     accounts(&built.app_state);
     (dir, built)
 }
 
-pub(super) fn draft(state: &AppState) -> ItemId {
+pub(in crate::jmap) fn draft(state: &AppState) -> ItemId {
     let store = &state.mailstore;
     let drafts = store
         .mailbox_by_role(1, MailboxRole::Drafts)
@@ -119,6 +119,83 @@ fn count(state: &AppState, sql: &str) -> i64 {
 
 fn execute(state: &AppState, sql: &str) {
     state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
+}
+
+#[tokio::test]
+async fn cancel_rejects_intervening_write() {
+    use crate::jmap::state_write::{Point, call_with_write};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let new_hold = || request(draft(state), "600", &["bob@example.com"]);
+    let (id, _) = hold(state, new_hold()).await;
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
+    let mut other = String::new();
+    let mut latest = String::new();
+    let result = call_with_write(
+        state,
+        "EmailSubmission/set",
+        json!({"ifInState":old,"update":{&id:{"undoStatus":"canceled"}}}),
+        Point::BeforeWrite,
+        async {
+            other = hold(state, new_hold()).await.0;
+            latest = changelog::current_state(&state.db.conn, 1, KIND)
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+    assert_ne!(old, latest);
+    let error = result.unwrap_err();
+    let typed = error
+        .downcast_ref::<crate::jmap::types::JmapMethodError>()
+        .unwrap();
+    assert_eq!(typed.error_type, "stateMismatch");
+    let conn = state.db.conn.lock().unwrap();
+    assert_eq!(
+        changelog::current_state_conn(&conn, 1, KIND).unwrap(),
+        latest
+    );
+    for key in [id, other] {
+        assert_eq!(
+            cancel_status(&conn, 1, &key).unwrap().as_deref(),
+            Some("pending")
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_with_matching_state() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let (id, _) = hold(state, request(draft(state), "600", &["bob@example.com"])).await;
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
+    let (reply, extra) = crate::jmap::mutation::call(
+        state,
+        1,
+        "EmailSubmission/set",
+        json!({"ifInState":old,"update":{&id:{"undoStatus":"canceled"}}}),
+        &mut HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert!(extra.is_none());
+    assert_eq!(reply["oldState"], old);
+    assert_ne!(reply["newState"], old);
+    assert_eq!(reply["updated"], json!({&id:{"undoStatus":"canceled"}}));
+    let conn = state.db.conn.lock().unwrap();
+    assert_eq!(
+        reply["newState"],
+        changelog::current_state_conn(&conn, 1, KIND).unwrap()
+    );
+    assert_eq!(
+        cancel_status(&conn, 1, &id).unwrap().as_deref(),
+        Some("canceled")
+    );
 }
 
 fn items(state: &AppState, account: i32, role: MailboxRole) -> Vec<ItemId> {

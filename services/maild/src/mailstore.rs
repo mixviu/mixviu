@@ -40,7 +40,7 @@ pub use types::{
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Result, anyhow};
 use mds::{
@@ -59,6 +59,10 @@ pub use setid::{MAILD_SET_NAMESPACE, account_id_to_setid};
 /// Local alias for clarity at call sites — accounts are identified by
 /// their integer PK from the `accounts` table.
 pub type AccountId = i32;
+
+pub(crate) fn bare_message_id(value: &str) -> &str {
+    value.trim().trim_start_matches('<').trim_end_matches('>')
+}
 
 /// JMAP-visible blob identifier — one entry per `blob_refs` row.
 ///
@@ -1982,6 +1986,72 @@ impl SqliteMailStore {
         Ok(result)
     }
 
+    /// Returns false only when the expected Email state no longer matches.
+    pub(crate) fn delete_email_if_state(
+        &self,
+        account: AccountId,
+        id: ItemId,
+        expected: Option<u64>,
+    ) -> Result<bool> {
+        let set = account_id_to_setid(account);
+        let result = self.with_mail_tx(account, false, &set, |tx| {
+            if let Some(expected) = expected
+                && Self::mail_states(tx)?.0 != expected
+            {
+                return Err(mds::Error::ChangeTokenExpired);
+            }
+            let memberships = tx.item_memberships(&id)?;
+            if memberships.is_empty() {
+                return Err(mds::Error::Other(format!(
+                    "email not found: {id}",
+                    id = id.0
+                )));
+            }
+            // Iterate every membership; the last `remove_membership`
+            // call cascades `item` and `mail_envelopes` deletes and
+            // drops the cross-DB `blob_ref`. Order is the
+            // `item_memberships` order (BY container_id) — not
+            // semantically load-bearing, but stable across runs.
+            for (cid, _flags, _tags) in memberships {
+                tx.remove_membership(&id, &cid)?;
+            }
+            // mail_search FTS5 reap — Phase 8e gate 2. The FTS5
+            // virtual table cannot carry a foreign key (FK constraints
+            // are unsupported on `content=''` tables), so we delete
+            // by `item_id` in the same `with_set_tx` scope as the
+            // `mail_envelopes` cascade. `
+            // reap.md` Option C is the long-term shape for ALL
+            // sidecars; here we follow the FTS-must-be-manual carve-
+            // out. Tolerates zero affected rows: an item that never
+            // had an FTS projection (legacy item written before this
+            // commit, or `mail_search rebuild` not yet run) still
+            // deletes cleanly.
+            tx.tx()
+                .execute(
+                    "DELETE FROM mail_search WHERE item_id = ?1",
+                    params![id.0.to_string()],
+                )
+                .map_err(|e| mds::Error::Other(format!("delete mail_search: {e}")))?;
+            Ok(())
+        });
+
+        match result {
+            Ok(()) => Ok(true),
+            Err(mds::Error::ChangeTokenExpired) if expected.is_some() => Ok(false),
+            Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
+                "mailbox not found: account {account} unprovisioned"
+            )),
+            // Wontfix here: prefix match against an `Error::Other`
+            // we ourselves constructed inside the closure above
+            // follows the Phase 1 convention (set_keywords,
+            // move_email). A typed `MailStoreError` variant is
+            // the right fix and is deferred to a Phase 1 cleanup
+            // pass once all adapter methods land.
+            Err(mds::Error::Other(s)) if s.starts_with("email not found") => Err(anyhow!(s)),
+            Err(other) => Err(anyhow!(other)),
+        }
+    }
+
     /// The thread assigned in the email's create transaction, scoped to its
     /// account. Used by Email/import's mandatory created properties.
     pub fn thread_for_email(&self, account: AccountId, id: ItemId) -> Result<Option<ThreadId>> {
@@ -2160,17 +2230,12 @@ impl SqliteMailStore {
         account: AccountId,
         message_id: &str,
     ) -> Result<Vec<ItemId>> {
-        let bare = message_id
-            .trim()
-            .trim_start_matches('<')
-            .trim_end_matches('>')
-            .to_string();
+        let bare = bare_message_id(message_id);
         let bracketed = format!("<{bare}>");
         let set = account_id_to_setid(account);
-        let found = self.mds.with_set_tx(&set, |tx| {
-            let mut stmt = tx
-                .tx()
-                .prepare(
+        let found = self.mds.with_set_read(&set, |db| {
+            let mut stmt = db
+                .prepare_cached(
                     "SELECT item_id FROM mail_envelopes \
                      WHERE message_id IN (?1, ?2) ORDER BY item_id",
                 )
@@ -2193,6 +2258,48 @@ impl SqliteMailStore {
                     .map_err(|e| anyhow!("mail_envelopes.item_id {s:?} is not a UUID: {e}"))
             })
             .collect()
+    }
+
+    /// The oldest mail with each ID, outside Trash and Junk. Anybody can send
+    /// a later mail with an ID they have seen; that must not take over a link.
+    pub(crate) fn linked_mail(
+        &self,
+        account: AccountId,
+        ids: &std::collections::BTreeSet<String>,
+    ) -> Result<HashMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let wanted = serde_json::to_string(ids)?;
+        let set = account_id_to_setid(account);
+        match self.mds.with_set_read(&set, |db| {
+            let read = || -> rusqlite::Result<_> {
+                let mut stmt = db.prepare_cached(
+                    "WITH wanted AS MATERIALIZED (
+                       SELECT value AS mid,value AS spelling FROM json_each(?1)
+                       UNION ALL SELECT value,'<' || value || '>' FROM json_each(?1)
+                     ), ranked AS (
+                       SELECT w.mid,i.id,
+                         row_number() OVER(PARTITION BY w.mid
+                             ORDER BY i.received_at,i.id) AS ordinal
+                       FROM wanted w CROSS JOIN mail_envelopes e ON e.message_id=w.spelling
+                       JOIN item i ON i.id=e.item_id
+                       WHERE EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                                    WHERE m.item_id=i.id AND c.name<>?2)
+                         AND NOT EXISTS(SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                                    WHERE m.item_id=i.id AND json_extract(c.attrs,'$.special_use') IN (?3,?4))
+                     ) SELECT mid,id FROM ranked WHERE ordinal=1",
+                )?;
+                stmt.query_map(params![wanted, UPLOAD_STAGING_NAME, SPECIAL_USE_TRASH, SPECIAL_USE_JUNK], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?.collect::<rusqlite::Result<HashMap<_, _>>>()
+            };
+            read().map_err(|e| mds::Error::Other(format!("linked mail lookup: {e}")))
+        }) {
+            Ok(rows) => Ok(rows),
+            Err(mds::Error::SetNotFound(_)) => Ok(HashMap::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Account-wide rollup for `maild.stats.account` (the doveadm
@@ -4927,57 +5034,7 @@ impl MailStore for SqliteMailStore {
     }
 
     fn delete_email(&self, account: AccountId, id: ItemId) -> Result<()> {
-        let set = account_id_to_setid(account);
-        let result = self.with_mail_tx(account, false, &set, |tx| {
-            let memberships = tx.item_memberships(&id)?;
-            if memberships.is_empty() {
-                return Err(mds::Error::Other(format!(
-                    "email not found: {id}",
-                    id = id.0
-                )));
-            }
-            // Iterate every membership; the last `remove_membership`
-            // call cascades `item` and `mail_envelopes` deletes and
-            // drops the cross-DB `blob_ref`. Order is the
-            // `item_memberships` order (BY container_id) — not
-            // semantically load-bearing, but stable across runs.
-            for (cid, _flags, _tags) in memberships {
-                tx.remove_membership(&id, &cid)?;
-            }
-            // mail_search FTS5 reap — Phase 8e gate 2. The FTS5
-            // virtual table cannot carry a foreign key (FK constraints
-            // are unsupported on `content=''` tables), so we delete
-            // by `item_id` in the same `with_set_tx` scope as the
-            // `mail_envelopes` cascade. `
-            // reap.md` Option C is the long-term shape for ALL
-            // sidecars; here we follow the FTS-must-be-manual carve-
-            // out. Tolerates zero affected rows: an item that never
-            // had an FTS projection (legacy item written before this
-            // commit, or `mail_search rebuild` not yet run) still
-            // deletes cleanly.
-            tx.tx()
-                .execute(
-                    "DELETE FROM mail_search WHERE item_id = ?1",
-                    params![id.0.to_string()],
-                )
-                .map_err(|e| mds::Error::Other(format!("delete mail_search: {e}")))?;
-            Ok(())
-        });
-
-        match result {
-            Ok(()) => Ok(()),
-            Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
-                "mailbox not found: account {account} unprovisioned"
-            )),
-            // Wontfix here: prefix match against an `Error::Other`
-            // we ourselves constructed inside the closure above
-            // follows the Phase 1 convention (set_keywords,
-            // move_email). A typed `MailStoreError` variant is
-            // the right fix and is deferred to a Phase 1 cleanup
-            // pass once all adapter methods land.
-            Err(mds::Error::Other(s)) if s.starts_with("email not found") => Err(anyhow!(s)),
-            Err(other) => Err(anyhow!(other)),
-        }
+        self.delete_email_if_state(account, id, None).map(|_| ())
     }
 
     fn email_changes(&self, account: AccountId, since_state: u64) -> Result<EmailChangeSet> {
