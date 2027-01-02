@@ -15,18 +15,23 @@ fn apply($model,$options)
   $values["gold-title"]=$options.title
   $values["gold-menu"]=$options.menus
   $values["gold-toolbar"]=$options.toolbar
-  $values["gold-status-text"]=if $options.status==nil then {left:"",right:[],icon:"plug"} elif type($options.status)=="string" then {left:$options.status,right:[],icon:"plug"} else $options.status end
+  $status=$options.status ?? ""
+  if type($status)=="string" then $status={left:$status} end
+  $status=merge({right:[],icon:nil},$status)
+  if $status.connected!=nil then
+    $status.icon=if $status.connected then "plug" else "unplug" end
+    $status=delete($status,"connected")
+  end
+  $status.reserve_icon=true
   $model.values=$values
   -- Native status-line's message slot extends right-to-left and clips its
   -- beginning. Use its left slot, which already truncates at the end.
-  $status=$model.values["gold-status-text"]
-  $model.status_detail=$status.left
   if type($status.message)=="string" and $status.message!="" then
-    $model.status_detail=$status.message
     $status.left=$status.message
     $status.message=nil
-    $model.values["gold-status-text"]=$status
   end
+  $model.status_detail=$status.left
+  $model.values["gold-status-text"]=$status
   $model.frame.hide_status=$options.status==nil
   $model.appearance=$options.appearance ?? {scheme:"studio",mode:"dark"}
   $model.window_settings=$options.window ?? {"window.decorations":"csd"}

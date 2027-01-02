@@ -118,8 +118,8 @@ fn compact_dopus_location_rows_retain_the_live_minimum() {
     for row in ["left-location-row", "right-location-row"] {
         for port in ["height", "max_height"] {
             let actual = lengths.token(&doc.nodes[row].ports[port]).unwrap();
-            let expected = style.control.max(style.control_small + style.space_sm);
-            assert_eq!(actual, expected, "{row}.{port}");
+            assert_eq!(actual, style.pane_header, "{row}.{port}");
+            assert!(actual >= style.control.max(style.control_small + style.space_sm));
         }
     }
 }
@@ -608,6 +608,8 @@ fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
         "places_hidden": true,
         "places_background": "design.sidebar",
         "places_control": {"id": "places", "kind": "navigation-list", "label": "Places", "initial": {"rows": []}, "properties": {}},
+        "places_toggle": {"id": "places-toggle", "kind": "button", "label": "Places", "initial": "", "properties": {"style": "icon", "icon": "panel-left"}},
+        "properties_toggle": {"id": "properties-toggle", "kind": "button", "label": "Properties", "initial": "", "properties": {"style": "icon", "icon": "panel-right"}},
         "properties_hidden": true,
         "properties_control": {"id": "properties", "kind": "property-grid", "label": "Properties", "initial": [], "properties": {}},
         "location_controls": {
@@ -639,8 +641,9 @@ fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
         .drop_without_applying_deltas();
     }
     let left_loc = dopus.geometry["left-location-row"];
+    let header = toolkit::chrome::Chrome::of(&ctx).style.pane_header as f32;
     assert!(
-        (left_loc.height() - 32.0).abs() < 1.0,
-        "left-location-row height should come from control (32): {left_loc:?}"
+        (left_loc.height() - header).abs() < 1.0,
+        "left-location-row height should come from pane_header ({header}): {left_loc:?}"
     );
 }
