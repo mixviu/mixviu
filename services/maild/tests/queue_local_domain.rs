@@ -143,23 +143,6 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
         }
     }).await.expect("mixed local success must run through process_queue")?;
     if !fail_list {
-        // A pass recovers before it delivers. Rows that arrive in between are
-        // delivered by that pass and recovered by the next one. The corrupt
-        // policy row uses its own payload, so it cannot preserve the terminal
-        // row's content by sharing its hash.
-        tokio::time::timeout(Duration::from_secs(45), async {
-            loop {
-                let rows = queue::list(&db.conn, 100).await?;
-                if !rows.iter().any(|e| e.id == retired)
-                    && ms.mds().get_blob(&retired_hash).is_err()
-                {
-                    return anyhow::Ok(());
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("terminal recovery must retire stranded row and release its payload")?;
         assert!(
             db.conn.lock().unwrap().query_row(
                 "SELECT next_retry>datetime('now') AND attempts=0 FROM smtp_queue WHERE id=?1",
@@ -174,6 +157,23 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
             |r| r.get(0),
         )?;
         assert_ne!(error, "remote delivery disabled; held");
+        // A pass recovers before it delivers. Rows that arrive in between are
+        // delivered by that pass and recovered by the next one, which comes within
+        // 30 seconds. The corrupt policy row uses its own payload, so it cannot
+        // preserve the terminal row's content by sharing its hash.
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let rows = queue::list(&db.conn, 100).await?;
+                if !rows.iter().any(|e| e.id == retired)
+                    && ms.mds().get_blob(&retired_hash).is_err()
+                {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("terminal recovery must retire stranded row and release its payload")?;
     }
     assert_eq!(
         queue::pending(&db.conn, mixed).await?,
