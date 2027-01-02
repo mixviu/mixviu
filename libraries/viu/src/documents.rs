@@ -558,6 +558,14 @@ impl Documents {
                 return Ok(json!({"text":if lo==hi{None}else{Some(text)}}));
             }
             "clear-markers" => doc.model.clear_markers(),
+            "copy-draft" => {
+                if let Some(copy) = doc.mirror.detached_copy() {
+                    return Ok(json!({"text":copy.text}));
+                }
+                let mut text = String::new();
+                doc.mirror.text().read(0..doc.mirror.text().len(), &mut text);
+                return Ok(json!({"text":text}));
+            }
             "conflict" => {
                 let rev = crate::widgets::whole(&a["rev"]).ok_or("conflict revision required")?;
                 let conflict = doc
@@ -607,6 +615,13 @@ impl Documents {
                     .unwrap_or(Value::Null);
                 out["conflicts"]=json!(m.conflicts().iter().map(|c|json!({"rev":c.rev,"remote_origin":c.remote_origin,"lines":[c.lines.0,c.lines.1],"texts":c.texts})).collect::<Vec<_>>());
                 return Ok(out);
+            }
+            "reattach-seed" => {
+                if doc.mirror.text().len() > 8 * 1024 * 1024 {
+                    return Err("Document exceeds seed byte limit".into());
+                }
+                let text = doc.mirror.reattach_seed().ok_or("No reopen pending")?;
+                return Ok(json!({"text":text}));
             }
             "read" => {
                 if a.get("view_gen")

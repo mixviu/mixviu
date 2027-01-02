@@ -157,6 +157,7 @@ fn bus_command($s,$e)
   elif $command=="app.describe" then
     reply(0,json_encode({contract:"ctk-app-control.v0",app:"ced",title:"MixViu Editor",view:if len($s.tabs)>0 then tab_row($ced_core.current($s)).name else "" end,version:$ctx.version ?? "0.1.2",description:"The MixViu Editor: a viu editor over the edit Bus service",controls:[],commands:$s.commands}));return $s
   elif $command=="app.quit" then
+    if any($s.tabs,fn($t)=$t.unconfirmed) then return refused($s,"CONFLICT","Resolve the kept edits before quitting") end
     if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
     return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",timeout_ms:30000}))
   elif $command=="ced.show" then
@@ -207,6 +208,7 @@ fn bus_command($s,$e)
       return refused($s,"CONFLICT","The only tab is an unused document","placeholder",{command:"ced.tabs",body:{},reason:"ced.tabs marks this tab placeholder: true"})
     end
     if $a.id=="file.exit" then
+      if any($s.tabs,fn($t)=$t.unconfirmed) then return refused($s,"CONFLICT","Resolve the kept edits before quitting") end
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
@@ -256,6 +258,7 @@ fn bus_command($s,$e)
     catch $message return refused($s,"INVALID_ARGUMENT",$message,"bad_position") end
     reply(0,json_encode({selection:$v.selection}));return $ced_session.session_changed($ced_core.refresh_tabs($s))
   elif $command=="ced.type" then
+    if $t.reattaching and not $t.restart_editable then return refused($s,"CONFLICT","Wait for the document to reopen") end
     if type($a.text)!="string" then return refused($s,"INVALID_ARGUMENT","text is required","bad_args") end
     $m=$s.mail[$t.document]
     if $m!=nil and ($m.sending or ($m.saving and not $m.parked)) then return refused($s,"CONFLICT","Wait for the mail operation to finish") end

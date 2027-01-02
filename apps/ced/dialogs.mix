@@ -22,6 +22,9 @@ fn dialog_view($s)
   if $kind==nil then return nil end
   $titles={open:"Open",save_as:"Save As",goto:"Go to Line",close_dirty:"Unsaved changes",disk_modified:"The file changed on disk",keys:"Keyboard Shortcuts",about:"About MixViu Editor",recovered:"Recovered documents"}
   $rows=if $kind=="open" then [["open","Open","default"],["cancel","Cancel","cancel"]] elif $kind=="save_as" then [["save","Save","default"],["cancel","Cancel","cancel"]] elif $kind=="goto" then [["go","Go","default"],["cancel","Cancel","cancel"]] elif $kind=="close_dirty" then [["save","Save","default"],["discard","Don't Save","other"],["cancel","Cancel","cancel"]] elif $kind=="disk_modified" then [["save","Save Anyway","default"],["cancel","Cancel","cancel"]] elif $kind=="recovered" then [["open","Open","default"],["discard","Discard","other"],["done","Close","cancel"]] else [["done","Close","default"]] end
+  if $kind=="close_dirty" and any($s.tabs,fn($t)=$t.document==$s.close_dialog and $t.unconfirmed) then
+    $rows=[["copy","Copy Text","default"],["discard","Discard and Close","other"],["cancel","Cancel","cancel"]]
+  end
   $v={kind:$kind,title:$titles[$kind],buttons:map($rows,fn($r)={id:$r[0],label:$r[1],role:$r[2]})}
   if $kind=="open" then $v.path=$s.path
   elif $kind=="save_as" then $v.path=$s.save_path ?? if len($s.tabs)>0 then $ced_core.current($s).path ?? "" else "" end

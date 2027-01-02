@@ -104,8 +104,9 @@
 //!   before the first retained entry, so `since` is covered iff
 //!   `oldest_rev <= since`.
 //! - Epoch change: [`Mirror::epoch_changed`] detaches; the controller opens
-//!   the buffer again and calls [`Mirror::reattach`]. Edits made meanwhile
-//!   stay queued until the snapshot matches the view at detach. Different text → a
+//!   the buffer again and calls [`Mirror::reattach`]. Match the snapshot to
+//!   the confirmed text, the one possible commit or the retained view.
+//!   Replay only the missing suffix. Different text → a
 //!   [`DetachedCopy`], then [`Mirror::keep_mine`] (one `edit.replace` with
 //!   `expect_rev`, or the staged transfer over 1 MiB, cut at the last newline
 //!   in the second half of each 1 MiB window, else at a char boundary) or
@@ -435,6 +436,32 @@ struct Pager {
     hash: Option<blake3::Hasher>,
 }
 
+/// Queue prefixes whose text a reopened service can legitimately have.
+/// Only one request can have reached the old service without an echo.
+struct Reattach {
+    confirmed: blake3::Hash,
+    sent: Option<blake3::Hash>,
+    detached: (blake3::Hash, usize),
+    seed: Option<(blake3::Hash, usize)>,
+}
+
+impl Reattach {
+    fn included(&self, hash: blake3::Hash) -> Option<usize> {
+        if let Some((seed, n)) = self.seed
+            && hash == seed
+        {
+            return Some(n);
+        }
+        if hash == self.detached.0 {
+            return Some(self.detached.1);
+        }
+        if self.sent == Some(hash) {
+            return Some(1);
+        }
+        (hash == self.confirmed).then_some(0)
+    }
+}
+
 /// Deadline reconciliation of the in-flight op.
 struct Recon {
     op_id: String,
@@ -668,8 +695,7 @@ pub struct Mirror {
     outcomes: Vec<(String, Outcome)>,
     /// Loss noticed while not Live: recover again once Live.
     resuspect: bool,
-    /// Hash of the view before the first edit queued for the new epoch.
-    reattach_base: Option<blake3::Hash>,
+    reattach_base: Option<Reattach>,
     keep: Option<KeepMine>,
     keep_count: u32,
     cursors: Vec<(String, Vec<Selection>)>,
@@ -742,6 +768,14 @@ impl Mirror {
     /// The old view is still editable while waiting for reopen and its snapshot.
     pub fn reattaching(&self) -> bool {
         self.reattach_base.is_some()
+    }
+    /// Record exactly which edits are in a seed supplied to edit.open.
+    /// More typing can arrive before the open reply or its last page.
+    pub fn reattach_seed(&mut self) -> Option<String> {
+        let base = self.reattach_base.as_mut()?;
+        let seed = read_all(&self.text);
+        base.seed = Some((blake3::hash(seed.as_bytes()), self.queue.len()));
+        Some(seed)
     }
     pub fn meta(&self) -> &BufferMeta {
         &self.meta
@@ -928,7 +962,7 @@ impl Mirror {
                 self.phase = Phase::Detached {
                     reason: DetachReason::ClosedRemotely { by: None },
                 };
-                self.abandon_pipeline();
+                self.abandon_pipeline(&mut step);
             }
             wire::Event::Resync(r) => {
                 if r.epoch != self.epoch {
@@ -1101,7 +1135,7 @@ impl Mirror {
         };
         if let Some(t) = &page.text {
             if let Err(e) = pager.text.append(t) {
-                self.detach_failed(e.to_string());
+                self.detach_failed(e.to_string(), &mut step);
                 return step;
             }
             if let Some(h) = pager.hash.as_mut() {
@@ -1288,8 +1322,8 @@ impl Mirror {
     }
 
     /// Reattach to the buffer as the new daemon session reopened it: page a
-    /// snapshot and compare it with the view at detach. Equal → Live with
-    /// queued edits; different → Live on the service's text, the latest view kept as a
+    /// snapshot and match it against the known queue prefixes. On a match
+    /// keep the view and send the suffix. Otherwise keep the latest view as a
     /// [`DetachedCopy`] (+ [`Notice::DetachedCopy`]).
     pub fn reattach(&mut self, open: &wire::OpenReply) -> Step {
         let mut step = Step::default();
@@ -1472,7 +1506,7 @@ impl Mirror {
         let text = match Text::new() {
             Ok(t) => t,
             Err(e) => {
-                self.detach_failed(e.to_string());
+                self.detach_failed(e.to_string(), step);
                 return;
             }
         };
@@ -1505,23 +1539,66 @@ impl Mirror {
         self.server_ops.push_back((self.fifo, q));
     }
 
-    /// Old writes may already have committed. Only edits made after detach
-    /// are known to be unsent, even if another restart interrupts the snapshot.
+    /// Work backwards on a temporary string. Never move the view or carets.
+    /// The queue and its boundaries survive another restart while paging.
     fn begin_reattach(&mut self) {
         if !self.reattaching() {
-            self.queue.clear();
-            self.reattach_base = Some(blake3::hash(read_all(&self.text).as_bytes()));
+            let mut text = read_all(&self.text);
+            let view = blake3::hash(text.as_bytes());
+            let undo = |text: &mut String, p: &Pending| {
+                for e in p.inverse() {
+                    text.replace_range(e.offset..e.offset + e.delete, &e.insert);
+                }
+            };
+            for (_, p) in self.queue.iter().rev() {
+                undo(&mut text, p);
+            }
+            let mut sent = None;
+            if self.present_inflight()
+                && let Some(Inflight::Local { mut p, .. }) = self.inflight.take()
+            {
+                sent = Some(blake3::hash(text.as_bytes()));
+                undo(&mut text, &p);
+                // A delayed refusal or deadline for the old buffer must not
+                // match this write in the new epoch, even on repeated restarts.
+                let id = p.op_id.split(':').next().unwrap_or_default();
+                p.op_id = format!("{id}:r{}", self.read_seq);
+                self.queue.push_front((0, p));
+            }
+            self.reattach_base = Some(Reattach {
+                confirmed: if self.queue.is_empty() {
+                    view
+                } else {
+                    blake3::hash(text.as_bytes())
+                },
+                sent,
+                detached: (view, self.queue.len()),
+                seed: None,
+            });
+            self.refuse_server_ops();
         }
         self.reset_requests();
     }
 
-    fn abandon_pipeline(&mut self) {
-        self.reattach_base = None;
+    fn keep_view(&mut self, rev: u64, step: &mut Step) {
+        let text = read_all(&self.text);
+        step.notices.push(Notice::DetachedCopy { bytes: text.len() });
+        self.detached_copy = Some(DetachedCopy {
+            text,
+            rev_seen: rev,
+        });
+    }
+
+    fn abandon_pipeline(&mut self, step: &mut Step) {
+        if self.reattach_base.take().is_some() && !self.queue.is_empty() {
+            self.keep_view(self.rev, step);
+        }
         self.queue.clear();
+        self.refuse_server_ops();
         self.reset_requests();
     }
 
-    fn reset_requests(&mut self) {
+    fn refuse_server_ops(&mut self) {
         let dropped: Vec<String> = self
             .inflight
             .iter()
@@ -1536,9 +1613,12 @@ impl Mirror {
                 Outcome::Refused(refusal(ErrorCode::Conflict, Some("detached"), msg)),
             ));
         }
+        self.server_ops.clear();
+    }
+
+    fn reset_requests(&mut self) {
         self.inflight = None;
         self.echo = None;
-        self.server_ops.clear();
         self.reads.clear();
         self.pager = None;
         self.snap_due = None;
@@ -2400,7 +2480,7 @@ impl Mirror {
         match kind {
             Read::Page => match serde_json::from_value::<wire::GetReply>(v) {
                 Ok(page) => step = self.on_page(&page),
-                Err(e) => self.detach_failed(format!("bad edit.get reply: {e}")),
+                Err(e) => self.detach_failed(format!("bad edit.get reply: {e}"), &mut step),
             },
             Read::Recover | Read::Recon => match serde_json::from_value::<wire::HistoryReply>(v) {
                 Ok(page) => self.history_page(kind, &page, &mut step),
@@ -2426,12 +2506,12 @@ impl Mirror {
             self.phase = Phase::Detached {
                 reason: DetachReason::ClosedRemotely { by: None },
             };
-            self.abandon_pipeline();
+            self.abandon_pipeline(step);
             return;
         }
         match kind {
             Read::Page if why == Some(reason::SNAPSHOT_EXPIRED) => self.start_pages(step),
-            Read::Page => self.detach_failed(r.message.clone()),
+            Read::Page => self.detach_failed(r.message.clone(), step),
             Read::Recover => self.snapshot_fallback(false, step),
             Read::Recon => {
                 // Unanswerable: treat as a trimmed log (never a blind resend).
@@ -2445,11 +2525,11 @@ impl Mirror {
         self.try_snapshot(step);
     }
 
-    fn detach_failed(&mut self, msg: String) {
+    fn detach_failed(&mut self, msg: String, step: &mut Step) {
         self.phase = Phase::Detached {
             reason: DetachReason::OpenFailed { msg },
         };
-        self.abandon_pipeline();
+        self.abandon_pipeline(step);
     }
 
     fn history_page(&mut self, kind: Read, page: &wire::HistoryReply, step: &mut Step) {
@@ -2771,17 +2851,17 @@ impl Mirror {
     ) {
         let replace = match self.reattach_base.take() {
             Some(base) => {
-                if hash == Some(base) {
+                if let Some(n) = hash.and_then(|h| base.included(h)) {
+                    self.queue.drain(..n);
+                    false
+                } else if hash == Some(blake3::hash(read_all(&self.text).as_bytes())) {
+                    self.queue.clear();
                     false
                 } else {
                     // These edits belong to the old view, never the new text.
                     self.queue.clear();
-                    let old = read_all(&self.text);
-                    step.notices.push(Notice::DetachedCopy { bytes: old.len() });
-                    self.detached_copy = Some(DetachedCopy {
-                        text: old,
-                        rev_seen: rev,
-                    });
+                    self.refuse_server_ops();
+                    self.keep_view(rev, step);
                     true
                 }
             }

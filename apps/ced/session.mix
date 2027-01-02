@@ -22,6 +22,7 @@ fn session_value($s)
     if $t.document==$focus then $active=len($tabs) end
     $m=$s.mail[$t.document]
     $row={path:$t.path,recovery_id:if $t.path==nil or $m!=nil then $t.recovery_id else nil end,caret:$t.selection.head.offset,first_line:max(1,$t.first_line)}
+    if $t.restart_position!=nil then $row=merge($row,$t.restart_position) end
     if $m!=nil then $row.mail={disk:$m.disk,headers:$m.headers} end
     push($tabs,$row)
   end
@@ -86,7 +87,7 @@ fn restore_session($s,$body)
 end
 fn request_probe($s)
   $ced_core=require("core.mix")
-  if not any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="probe") then $s=$ced_core.queue_job($s,"probe",{}) end
+  if not any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="probe") then $s=$ced_core.queue_job($s,"probe",{restart:len($s.tabs)>0}) end
   return $s
 end
 fn request_reattach($s,$t)

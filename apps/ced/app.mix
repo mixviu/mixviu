@@ -38,6 +38,7 @@ on ced.command
 end
 on ced.draft
   $t=$ced_core.current($state)
+  if $t.reattaching and not $t.restart_editable then raise("CONFLICT","Wait for the document to reopen") end
   $v=viu_document("command",$t.document,{name:"select-all"})
   $v=viu_document("command",$t.document,{name:"insert",text:$event.args.text})
   $state=$ced_core.pump($state);$ced_core.publish_ced($state);reply(0,"{}")
@@ -124,7 +125,6 @@ on viu.job.completed
         for $t in $state.tabs
           if $t.epoch!=$state.edit.epoch then $v=viu_document("epoch",$t.document,{}) end
         end
-      elif $job.kind=="reattach" then $state.reattach_told=delete($state.reattach_told,$job.payload.document)
       elif $job.kind=="open" then
         if $completion.body.mail_missing then $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document) end
         $t=viu_document("state",$job.payload.document,{})
@@ -240,7 +240,8 @@ on viu.timer
   elif $t.kind=="lex" then $state=$ced_core.queue_job($state,"lex",{document:$t.document})
   elif $t.kind=="reattach" then
     $state.reattach_wait=delete($state.reattach_wait,$t.document)
-    for $tab in $state.tabs if $tab.document==$t.document then $state=$ced_session.request_reattach($state,$tab) end end
+    -- A timer from an earlier epoch must not reopen a live tab.
+    for $tab in $state.tabs if $tab.document==$t.document and $tab.reattach_needed then $state=$ced_session.request_reattach($state,$tab) end end
   elif $t.kind!="drain" and any($state.tabs,fn($tab)=$tab.document==$t.document) then $v=viu_document($t.kind,$t.document,{op_id:$t.op_id}) end
   $state=$ced_core.pump($state);$ced_core.publish_ced($state)
 end

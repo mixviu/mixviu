@@ -1172,6 +1172,25 @@ fn restart_mail_seed_already_contains_the_typing() {
 }
 
 #[test]
+fn restart_mail_seed_leaves_later_typing_queued() {
+    let mut net = Net::new("body", Some(DOC), 1, None);
+    let _ = net.mirror.epoch_changed();
+    let step = type_x(&mut net);
+    net.process(step);
+    let seed = net.mirror.reattach_seed().unwrap();
+    assert_eq!(seed, "xbody");
+    let step = type_x(&mut net);
+    net.process(step);
+    net.epoch_change("0000e2e2", Some(&seed));
+    assert_eq!(net.mirror.pending(), 1);
+    net.send_next(false, None);
+    net.deliver_all();
+    assert_eq!(net.server_text(), "xxbody");
+    assert!(net.mirror.detached_copy().is_none());
+    assert!(net.mirror.is_idle() && net.outbox.is_empty());
+}
+
+#[test]
 fn reattach_keeps_the_latest_view_when_the_service_text_changed() {
     let mut net = Net::new("", None, 1, None);
     let _ = net.mirror.epoch_changed();
@@ -1195,7 +1214,7 @@ fn reattach_keeps_the_latest_view_when_the_service_text_changed() {
 }
 
 #[test]
-fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
+fn a_replayed_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     let mut net = Net::new("", None, 1, None);
     let step = type_x(&mut net);
     net.process(step);
@@ -1208,11 +1227,9 @@ fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     let step = net.mirror.reattach(&open);
     assert!(net.mirror.meta().dirty, "the draft is still in the view");
     net.process(step);
-    let kept = net.mirror.detached_copy().map(|copy| copy.text.as_str());
-    assert_eq!(kept, Some("x"));
-    assert!(net.mirror.meta().dirty, "only this copy has the draft");
-    let _ = net.mirror.take_theirs();
-    assert!(!net.mirror.meta().dirty, "the draft is given up");
+    assert!(net.mirror.detached_copy().is_none());
+    assert_eq!(net.mirror.pending(), 1);
+    assert!(net.mirror.meta().dirty, "the draft is being sent");
 }
 
 #[test]
@@ -1239,9 +1256,9 @@ fn dismissing_a_conflict_does_not_hide_typing_that_never_arrived() {
     let step = net.mirror.on_reply(&op, Err(no));
     net.process(step);
     let _ = typed(&mut net);
-    // The service goes away: nothing is pending now, but the view keeps the text.
+    // The service goes away. The unconfirmed text stays pending.
     let _ = net.mirror.epoch_changed();
-    assert_eq!(net.mirror.pending(), 0);
+    assert_eq!(net.mirror.pending(), 1);
     assert!(net.mirror.meta().dirty);
     let rev = net.mirror.conflicts()[0].rev;
     assert!(net.mirror.dismiss_conflict(rev));
