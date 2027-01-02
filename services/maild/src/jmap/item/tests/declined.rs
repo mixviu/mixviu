@@ -412,7 +412,7 @@ async fn calendar_detached_dates_use_their_own_times_answers_and_alarms() {
         let result = answer(row, "yes").await.unwrap();
         assert_eq!(
             result["updated"],
-            json!({(id.to_string()):null}),
+            json!({(id.to_string()):{"sent":true}}),
             "{result}"
         );
         let accepted = read_row().await.unwrap();
@@ -422,7 +422,7 @@ async fn calendar_detached_dates_use_their_own_times_answers_and_alarms() {
         let result = answer(row, "no").await.unwrap();
         assert_eq!(
             result["updated"],
-            json!({(id.to_string()):null}),
+            json!({(id.to_string()):{"sent":true}}),
             "{result}"
         );
         assert_eq!(calendar_page(db, window(first)).await["total"], count - 1);
@@ -441,7 +441,7 @@ async fn calendar_detached_dates_use_their_own_times_answers_and_alarms() {
             let result = answer(row, "yes").await.unwrap();
             assert_eq!(
                 result["updated"],
-                json!({(id.to_string()):null}),
+                json!({(id.to_string()):{"sent":true}}),
                 "{result}"
             );
             let key = alarms["list"][0]["id"].as_str().unwrap();
