@@ -627,9 +627,8 @@ impl egui::Plugin for SceneKeys {
         if popup.is_none() && self.held.is_empty() {
             return;
         }
-        // Only an unambiguous press or release can change the person's holds.
-        // A button still down on another seat limits navigation to Escape,
-        // but the person's keys are still theirs until release.
+        // Only the person's unambiguous input can steer or clear a hold.
+        // A button still down on another seat limits navigation to Escape.
         let personal = toolkit::layer::has_human_keyboard(ctx)
             && toolkit::drive::input_request(ctx).is_none()
             && !toolkit::layer::activation(ctx).other_action;
@@ -664,12 +663,13 @@ impl egui::Plugin for SceneKeys {
                     drop_text = true;
                     return false;
                 }
-                if personal && *pressed && !repeat {
-                    accept |= escape && *key == egui::Key::Escape;
+                if *pressed && !repeat {
                     if popup.is_some() {
+                        // Even a mixed pass can contain the person's press.
                         self.held.insert(*key);
-                    } else {
-                        // A fresh press replaces a hold released on another surface.
+                        accept |= escape && *key == egui::Key::Escape;
+                    } else if personal {
+                        // A fresh page press supersedes any stale menu hold.
                         self.held.remove(key);
                     }
                 }
