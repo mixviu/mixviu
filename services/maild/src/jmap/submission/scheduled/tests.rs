@@ -7,8 +7,8 @@ use crate::mailstore::{ListOpts, MailboxRole};
 use crate::runtime::{BuiltMaild, RuntimeOpts, build_runtime};
 use std::time::Duration;
 
-mod send_once;
 mod keywords;
+mod send_once;
 
 const MESSAGE: &[u8] = b"From: alice@example.com\r\nTo: bob@example.com\r\nBcc: hidden@example.net\r\nResent-Bcc: hidden@example.net\r\nSubject: original\r\nMessage-ID: <held@example.com>\r\n\r\nOriginal body.\r\n";
 
@@ -1228,7 +1228,7 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
     let state = &built.app_state;
     accounts(state);
     let mut push = state.state_tx.subscribe(1).unwrap();
-    let source = draft(state);
+    let source = keywords::marked_draft(state);
     let (later, _) = hold(state, request(source, "30", &["bob@example.com"])).await;
     let (earlier, _) = hold(state, request(source, "1", &["bob@example.com"])).await;
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -1253,12 +1253,10 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
     assert_eq!(fetched["list"][0]["undoStatus"], "final");
     assert_eq!(fetched["list"][1]["undoStatus"], "pending");
     let copy = items(state, 2, MailboxRole::Inbox)[0];
-    let proof = state
-        .mailstore
-        .get_email(2, copy)
-        .unwrap()
-        .verified_from
-        .unwrap();
+    let record = state.mailstore.get_email(2, copy).unwrap();
+    assert_eq!(record.keywords, mds::Flags(0));
+    assert!(record.tags.is_empty());
+    let proof = record.verified_from.unwrap();
     assert_eq!(proof.address, "alice@example.com");
     assert_eq!(proof.how, crate::mailstore::VerificationMethod::Local);
 }
