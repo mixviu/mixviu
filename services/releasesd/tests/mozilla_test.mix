@@ -46,9 +46,24 @@ try
     check(not $r.row($ctx,$app).system, "own desktop entry remains managed " .. $v)
     check(json_parse(read_file($ctx.opt_dir .. "/firefox/current/distribution/policies.json")).policies.DisableAppUpdate, "fixed update policy " .. $v)
     $desktop = read_file($ctx.share_dir .. "/applications/firefox.desktop")
-    check(contains($desktop, "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "absolute wrapped desktop " .. $v)
+    check(contains(split($desktop, "\n"), "Exec=" .. $ctx.view_opt .. "/firefox/current/bin/firefox %U"), "desktop entry starts the launcher " .. $v)
+    -- GLib hands a launched app the activation token only when its entry says so.
+    check(contains(split($desktop, "\n"), "StartupNotify=true"), "desktop entry asks for the activation token " .. $v)
   end
   check(read_link($ctx.opt_dir .. "/firefox/current") == "162.0", "N-1 to N activation")
+  -- Each product claims its own links and documents, and nothing wider.
+  for $case in [
+    {product: "firefox", id: "firefox.desktop", icon: "browser/chrome/icons/default", mime: "text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;"},
+    {product: "thunderbird", id: "org.mozilla.Thunderbird.desktop", icon: "chrome/icons/default", mime: "message/rfc822;x-scheme-handler/mailto;x-scheme-handler/mid;"}]
+    $top = $tmp .. "/entry-" .. $case.product
+    mkdir($top .. "/" .. $case.icon, {parents: true})
+    write_file($top .. "/" .. $case.icon .. "/default128.png", "fixture icon")
+    write_file($top .. "/" .. $case.product, "fixture")
+    $r.mozilla_prefix({product: $case.product, desktop_ids: [$case.id]}, $top)
+    $entry = ini_parse(read_file($top .. "/share/applications/" .. $case.id))["Desktop Entry"]
+    check($entry.MimeType == $case.mime, $case.product .. " declares its links and documents")
+    check($entry.StartupNotify == "true", $case.product .. " entry asks for the activation token")
+  end
   -- Real ELF fixture from the host, with one same-length DT_NEEDED name
   -- changed. No compiler, network or installed fixture library required.
   $source = $tmp .. "/elf-source"
@@ -76,6 +91,197 @@ try
   run_argv_must(["xz", "--keep", $tmp .. "/satisfied.tar"])
   $r.install_tarball($ctx,$app,"163.0",$tmp .. "/satisfied.tar.xz",{})
   check($r.current_version($ctx,$app) == "163.0", "satisfied ELF fixture activates")
+  -- The launcher, run with this test's own Mix in place of the one it names.
+  -- The stand-in for Firefox reports what reached it.
+  $mix = realpath("/proc/self/exe")
+  $launcher = $ctx.view_opt .. "/firefox/current/bin/firefox"
+  check(starts_with(read_file($launcher), "#!" .. mix_path("prefix", "bin/mix") .. "\n"), "launcher names the installation's Mix")
+  check(band(stat($launcher).perm, 0o777) == 0o755, "launcher is executable")
+  write_file($ctx.opt_dir .. "/firefox/163.0/firefox", "#!" .. $mix .. "\n-- version-flag: script\nprint(json_encode({args: args(), legacy: env(\"MOZ_LEGACY_PROFILES\"), launcher: env(\"MOZ_APP_LAUNCHER\"), token: env(\"XDG_ACTIVATION_TOKEN\"), said: [\"--help\", \"-h\"]}))\n")
+  chmod($ctx.opt_dir .. "/firefox/163.0/firefox", 0o755)
+  for $way in [$launcher, $ctx.bin_dir .. "/firefox"]
+    for $given in [[], ["--version"], ["--help"], ["-P", "a b", "https://example.org/?a=b&c=%20d", ""]]
+      $ran = run_argv(concat([$mix, $way], $given), {env: {XDG_ACTIVATION_TOKEN: "token-1"}})
+      check($ran.exit_code == 0 and $ran.stderr == "", "launcher runs quietly " .. json_encode($given) .. " " .. $ran.stderr)
+      $saw = json_parse($ran.stdout)
+      check(deep_eq($saw.args, $given), "launcher passes " .. json_encode($given))
+      check($saw.legacy == "1" and $saw.token == "token-1", "launcher keeps the profile choice and the activation token")
+      -- Firefox looks for this exact text as the first word of an Exec.
+      check($saw.launcher == $launcher, "launcher names itself as the desktop entry does")
+    end
+  end
+  -- The file itself, through its own #! line, naming the Mix under test.
+  $shipped = read_file($launcher)
+  write_file($launcher, replace_must($shipped, "#!" .. mix_path("prefix", "bin/mix") .. "\n", "#!" .. $mix .. "\n", {count: 1}))
+  for $case in [{argv: [$launcher]}, {argv: ["./current/bin/firefox"], cwd: $ctx.view_opt .. "/firefox"}, {argv: ["././firefox"], cwd: $ctx.bin_dir}]
+    $ran = run_argv($case.argv, if $case.cwd != nil then {cwd: $case.cwd} else {} end)
+    check($ran.exit_code == 0, "launcher starts through its #! line as " .. $case.argv[0] .. " " .. $ran.stderr)
+    check(json_parse($ran.stdout).launcher == $launcher, "launcher has one spelling from " .. $case.argv[0])
+  end
+  write_file($launcher, $shipped)
+  -- A version installed before there was a launcher keeps the wrapper.
+  $old = $ctx.opt_dir .. "/firefox/163.0"
+  remove($old .. "/bin/firefox")
+  symlink("../firefox", $old .. "/bin/firefox")
+  write_file($old .. "/share/applications/firefox.desktop", "[Desktop Entry]\nType=Application\nName=Firefox\nExec=@{prefix}/current/firefox %U\n")
+  $r.relink($ctx, $app)
+  check(contains(read_file($ctx.share_dir .. "/applications/firefox.desktop"), "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "a version without the launcher stays wrapped")
+  -- Rolling back to such a version must not change the profile of a second
+  -- target sharing opt, whose entry is not relinked yet.
+  $recorder = read_file($ctx.opt_dir .. "/firefox/163.0/firefox")
+  for $stopped in [false, true]
+    $name = if $stopped then "two" else "one" end
+    $a = $r.new_context({root: $tmp .. "/shared-" .. $name, state: $tmp .. "/sa-" .. $name, share: $tmp .. "/share-a-" .. $name, bin: $tmp .. "/bin-a-" .. $name, offline: true})
+    $b = $r.new_context({root: $tmp .. "/shared-" .. $name, state: $tmp .. "/sb-" .. $name, share: $tmp .. "/share-b-" .. $name, bin: $tmp .. "/bin-b-" .. $name, offline: true})
+    $a.desktop_dirs = [$a.share_dir]
+    $b.desktop_dirs = [$b.share_dir]
+    $r.install_tarball($a, $app, "161.0", $fixture, {proofs: ["fixture"]})
+    $was = $a.opt_dir .. "/firefox/161.0"
+    remove($was .. "/bin/firefox")
+    symlink("../firefox", $was .. "/bin/firefox")
+    $tpl = $was .. "/share/applications/firefox.desktop"
+    write_file($tpl, replace_must(read_file($tpl), "/current/bin/firefox %U", "/current/firefox %U", {count: 1}))
+    $r.install_tarball($a, $app, "162.0", $fixture, {proofs: ["fixture"]})
+    $r.link($b, [$app])
+    write_file($was .. "/firefox", $recorder)
+    chmod($was .. "/firefox", 0o755)
+    $program = hash_file($was .. "/firefox", "sha256")
+    $b_entry = read_file($b.share_dir .. "/applications/firefox.desktop")
+    if $stopped then
+      -- Stopped after the entry changed, before the launcher did.
+      write_file($tpl, replace_must(read_file($tpl), "/current/firefox %U", "/current/bin/firefox %U", {count: 1}))
+    end
+    check($r.rollback($a, $app).version == "161.0", "rollback to a version from before the launcher (" .. $name .. ")")
+    check(read_file($b.share_dir .. "/applications/firefox.desktop") == $b_entry, "the second target is not relinked")
+    $way = $b.view_opt .. "/firefox/current/bin/firefox"
+    check(contains($b_entry, "Exec=" .. $way .. " %U"), "the second target starts the launcher")
+    check(contains(read_file($a.share_dir .. "/applications/firefox.desktop"), "Exec=" .. $way .. " %U"), "and so does the first")
+    for $start in [$way, $b.bin_dir .. "/firefox"]
+      $ran = run_argv([$mix, $start])
+      check($ran.exit_code == 0, "it still runs " .. $ran.stderr)
+      $saw = json_parse($ran.stdout)
+      check($saw.legacy == "1" and $saw.launcher == $way, "with the same profile choice after the rollback")
+    end
+    check(hash_file($was .. "/firefox", "sha256") == $program, "the program itself is untouched")
+  end
+  -- A version changed by hand. Options survive; a version whose launcher
+  -- would not run is refused, with the current one untouched.
+  for $case in ["options", "wrapped entry", "no launcher", "launcher not executable", "no program", "linked bin", "linked share", "linked version", "leftover"]
+    $at = $tmp .. "/hand-" .. replace($case, " ", "-")
+    $c = $r.new_context({root: $at, state: $at .. "/state", share: $at .. "/share-data", bin: $at .. "/commands", offline: true})
+    $c.desktop_dirs = [$c.share_dir]
+    $r.install_tarball($c, $app, "161.0", $fixture, {proofs: ["fixture"]})
+    $was = $c.opt_dir .. "/firefox/161.0"
+    $tpl = $was .. "/share/applications/firefox.desktop"
+    if $case != "launcher not executable" then
+      remove($was .. "/bin/firefox")
+      symlink("../firefox", $was .. "/bin/firefox")
+      write_file($tpl, replace_must(read_file($tpl), "/current/bin/firefox %U", "/current/firefox %U", {count: 1}))
+    end
+    $r.install_tarball($c, $app, "162.0", $fixture, {proofs: ["fixture"]})
+    $outside = $at .. "/outside"
+    if $case == "options" then
+      write_file($tpl, replace_must(read_file($tpl), "/current/firefox %U", "/current/firefox --new-window %U", {count: 1}))
+    elif $case == "wrapped entry" then
+      write_file($tpl, replace_must(read_file($tpl), "Exec=", "Exec=/usr/bin/env A=1 ", {count: 1}))
+    elif $case == "no launcher" then
+      remove($was .. "/bin/firefox")
+    elif $case == "launcher not executable" then
+      chmod($was .. "/bin/firefox", 0o644)
+    elif $case == "no program" then
+      remove($was .. "/firefox")
+    elif starts_with($case, "linked ") then
+      $moved = if $case == "linked version" then $was elif $case == "linked bin" then $was .. "/bin" else $was .. "/share" end
+      rename($moved, $outside)
+      symlink($outside, $moved)
+    else
+      write_file($was .. "/.launcher.stopped", "left by a stop")
+    end
+    $entry_before = if is_file($tpl) then read_file($tpl) else nil end
+    if contains(["options", "leftover"], $case) then
+      check($r.rollback($c, $app).version == "161.0", "rollback with " .. $case)
+      $desktop = read_file($c.share_dir .. "/applications/firefox.desktop")
+      $options = if $case == "options" then " --new-window %U" else " %U" end
+      check(contains(split($desktop, "\n"), "Exec=" .. $c.view_opt .. "/firefox/current/bin/firefox" .. $options), "the entry starts the launcher with " .. $case)
+      check(starts_with(read_file($was .. "/bin/firefox"), "#!"), "the launcher is in place with " .. $case)
+      -- A file with a name like ours may be somebody else's, so it stays.
+      $stray = map(glob($was .. "/.launcher.*"), fn($f) = read_file($f))
+      check(deep_eq($stray, if $case == "leftover" then ["left by a stop"] else [] end), "only what was there before is left with " .. $case)
+      check(len(glob($c.bin_dir .. "/*")) == 1, "nothing stray is published with " .. $case)
+    else
+      refuses("LAYOUT", fn() = $r.rollback($c, $app))
+      check($r.current_version($c, $app) == "162.0", "the current version stays after: " .. $case)
+      check((if is_file($tpl) then read_file($tpl) else nil end) == $entry_before, "nothing was written for: " .. $case)
+      if $case == "linked bin" or $case == "linked version" then
+        $link = if $case == "linked bin" then $outside .. "/firefox" else $outside .. "/bin/firefox" end
+        check(stat($link, {follow_symlinks: false}).is_symlink, "no launcher was written through the link: " .. $case)
+      end
+    end
+  end
+  -- Entries an older version wrote for itself. Only one that starts a version
+  -- installed by releasesd is pointed at the launcher.
+  $tb = $r.load_catalogue(dirname(script_path()) .. "/../scripts/catalogues/other.mx")[1]
+  mkdir($tmp .. "/tb/thunderbird/chrome/icons/default", {parents: true})
+  write_file($tmp .. "/tb/thunderbird/chrome/icons/default/default128.png", "fixture icon")
+  copy(which("true"), $tmp .. "/tb/thunderbird/thunderbird")
+  tar_pack($tmp .. "/tb", $tmp .. "/tb.tar", {codec: "none"})
+  run_argv_must(["xz", "--keep", $tmp .. "/tb.tar"])
+  for $case in [{app: $app, name: "Firefox", tar: $fixture, wrote: "firefox-bin"}, {app: $tb, name: "Thunderbird", tar: $tmp .. "/tb.tar.xz", wrote: "thunderbird"}]
+    $p = $case.app.product
+    $at = $tmp .. "/adopt-" .. $p
+    $c = $r.new_context({root: $at, state: $at .. "/state", share: $at .. "/share-data", bin: $at .. "/commands", offline: true})
+    $c.desktop_dirs = [$c.share_dir]
+    $r.install_tarball($c, $case.app, "161.0", $case.tar, {proofs: ["fixture"]})
+    $own = $c.share_dir .. "/applications/userapp-" .. $case.name .. "-"
+    $opt = $c.opt_dir .. "/" .. $p
+    $way = $c.view_opt .. "/" .. $p .. "/current/bin/" .. $p
+    -- Unpacked there by hand, so without our proof.
+    mkdir($opt .. "/120.0")
+    -- As GLib writes it for "Make default".
+    $wrote = fn($exec) = "[Desktop Entry]\nEncoding=UTF-8\nVersion=1.0\nType=Application\nNoDisplay=true\nExec=" .. $exec .. "\nName=" .. $case.name .. "\nComment=Custom definition for " .. $case.name .. "\n"
+    $old = $opt .. "/161.0/" .. $case.wrote .. " %u"
+    $entries = {
+      AAAAAA: {exec: $old, becomes: $way .. " %u", mode: 0o600},
+      BBBBBB: {exec: $opt .. "/150.0/" .. $p .. " --new-window %u", becomes: $way .. " --new-window %u", mode: 0o644},
+      CCCCCC: {exec: "/opt/" .. $p .. "/" .. $case.wrote .. " %u"},
+      DDDDDD: {exec: $opt .. "-nightly/161.0/" .. $case.wrote .. " %u"},
+      EEEEEE: {exec: "/usr/bin/env A=1 " .. $old},
+      FFFFFF: {exec: $opt .. "/161.0/other %u"},
+      GGGGGG: {exec: $opt .. "/120.0/" .. $case.wrote .. " %u"},
+      HHHHHH: {exec: $opt .. "/nightly/" .. $case.wrote .. " %u"},
+      IIIIII: {exec: $old, mode: 0o444}}
+    for $id in keys($entries)
+      write_file($own .. $id .. ".desktop", $wrote($entries[$id].exec))
+      chmod($own .. $id .. ".desktop", $entries[$id].mode ?? 0o600)
+    end
+    write_file($at .. "/elsewhere", $wrote($old))
+    symlink($at .. "/elsewhere", $own .. "LINKED.desktop")
+    write_file($own .. "BROKEN.desktop", buffer(["Exec=", 255, 254]))
+    $other = $c.share_dir .. "/applications/userapp-Other-AAAAAA.desktop"
+    write_file($other, $wrote($old))
+    $r.install_tarball($c, $case.app, "162.0", $case.tar, {proofs: ["fixture"]})
+    check($r.current_version($c, $case.app) == "162.0", "an unreadable entry does not stop an update of " .. $p)
+    for $id in keys($entries)
+      $e = $entries[$id]
+      $f = $own .. $id .. ".desktop"
+      if $e.becomes == nil then
+        check(read_file($f) == $wrote($e.exec), "left alone: " .. $id .. " " .. $e.exec)
+      else
+        $want = replace_first($wrote($e.becomes), "[Desktop Entry]\n", "[Desktop Entry]\nStartupNotify=true\n")
+        check(read_file($f) == $want, "pointed at the launcher: " .. $id .. " " .. $e.exec)
+      end
+      check(band(stat($f).perm, 0o777) == ($e.mode ?? 0o600), "its mode is kept: " .. $id)
+    end
+    check(read_file($at .. "/elsewhere") == $wrote($old), "nothing is written through a link")
+    check(read_file($other) == $wrote($old), "an entry with another name is left alone")
+    $once = read_file($own .. "AAAAAA.desktop")
+    $r.link($c, [$case.app])
+    check(read_file($own .. "AAAAAA.desktop") == $once, "linking again changes nothing")
+    -- A plain link, as at login, is enough; no update is needed.
+    write_file($own .. "AAAAAA.desktop", $wrote($old))
+    $r.link($c, [$case.app])
+    check(read_file($own .. "AAAAAA.desktop") == $once, "a link alone repairs an entry")
+  end
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)
