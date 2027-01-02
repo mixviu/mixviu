@@ -346,9 +346,7 @@ impl Dir {
         };
         let dir = match open_dir(parent, 0) {
             // A directory that may be used but not listed.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                open_dir(parent, libc::O_PATH)
-            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open_dir(parent, libc::O_PATH),
             opened => opened,
         };
         match dir {

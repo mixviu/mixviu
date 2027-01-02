@@ -645,7 +645,9 @@ impl Editor {
                 }
             }
         }
-        let saved = self.doc.save_to(&s.path, s.at.as_deref(), s.expect, s.in_place);
+        let saved = self
+            .doc
+            .save_to(&s.path, s.at.as_deref(), s.expect, s.in_place);
         let untouched = matches!(saved, Err(Error::Disk(_)));
         if (saved.is_ok() || untouched)
             && let Some(kept) = copy.take()
