@@ -1,15 +1,24 @@
 -- version: 0.2.0
 -- verify-icons.mix: every file in libraries/icons/assets (the icons and their
 -- licence) is in provenance/icons.json with its source, and its bytes are the
--- ones listed there. A new file needs an entry.
+-- ones listed there. A new file needs an entry. Names every fault in one run.
 $repo=dirname(dirname(script_path()))
-$manifest=json_parse(read_file($repo.."/provenance/icons.json"))
-for $file in $manifest.files
-  if hash_file($repo.."/"..$file.path,"sha256")!=$file.sha256 then raise("ICON_IMPORT_CHANGED",$file.path.." is not the file listed in provenance/icons.json: restore it, or update its sha256 and source there") end
-end
+$list="provenance/icons.json"
 $dir="libraries/icons/assets"
+$manifest=json_parse(read_file($repo.."/"..$list))
+$faults=[]
+for $file in $manifest.files
+  $path=$repo.."/"..$file.path
+  if ($file.source ?? "")=="" then push($faults,$file.path.." has no source: add it in "..$list) end
+  if not is_file($path) then
+    push($faults,$file.path.." is listed and not there: restore it, or remove its entry from "..$list)
+  elif hash_file($path,"sha256")!=$file.sha256 then
+    push($faults,$file.path.." is not the file that is listed: restore it, or update its sha256 and source in "..$list)
+  end
+end
 $listed=map($manifest.files,fn($file)=$file.path)
 for $name in ls($repo.."/"..$dir)
-  if not contains($listed,$dir.."/"..$name) then raise("ICON_NOT_LISTED",$dir.."/"..$name.." has no entry in provenance/icons.json: add its path, sha256 and source") end
+  if not contains($listed,$dir.."/"..$name) then push($faults,$dir.."/"..$name.." has no entry: add its path, sha256 and source to "..$list) end
 end
+if len($faults)>0 then raise("ICONS",join($faults,"\n")) end
 print("icon assets verified: "..to_string(len($manifest.files)))
