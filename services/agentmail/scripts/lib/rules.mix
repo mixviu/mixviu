@@ -552,6 +552,7 @@ end
 
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 $TOO_MANY_ORDERS = "This mail is ordered for more times than agentmail can check, so nothing was done and nothing is stopped. It can still go out. Ask a person to stop it in their mail program."
+$HELD_AGAIN = "The order that you wanted to stop is stopped. But somebody ordered this mail again meanwhile, and that one can still go out. Look with read and side ahead, and leave it unless it has to be stopped too."
 $TOO_MANY_FINAL = "Nothing of this mail is held now. It was ordered more often than agentmail can check, so nobody can confirm here whether it went out. Ask a person to look in their mail program."
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)

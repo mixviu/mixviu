@@ -111,6 +111,7 @@ check("the highest line of each chat", $m.c1 == 4 and $m.c2 == 7)
 
 -- What an earlier try wrote
 check("sent", contains($R.already({who: "a", text: "x", sent: true}), "has sent") and contains($R.already({who: "a", text: "x"}), "has sent"))
+check("a later try is warned before it stops a mail again", $R.warn_action({act: "mail.stop", who: "a", sent: true}, "b", {act: "mail.stop", key: "mail:1", line_id: "n"}) and contains($R.already({act: "mail.stop", who: "a", sent: true}), "before you stop it again"))
 check("the mail server never said", contains($R.already({who: "a", text: "x", sent: false}), "may have sent"))
 check("await server errors leave the check pending", $R.await_rows(10,'{"error_code":"BUSY","awaits":[]}') == nil and $R.await_rows(1,"") == nil)
 check("malformed success leaves the check pending", $R.await_rows(0,"broken") == nil and $R.await_rows(0,{}) == nil)

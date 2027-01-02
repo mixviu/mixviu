@@ -952,13 +952,17 @@ fn stop_mail($box,$email,$ids,$state)
     $draft = method($box,"Email/get",{ids:[$email],properties:["id","mailboxIds"]})
     if not contains($draft.notFound ?? [],$email) then
       $folders = email_row($draft,$email).mailboxIds
-      if len($folders) == 1 and $folders[$box.drafts] and type($draft.state) == "string" then discard_draft($box,$email,$draft.state) end
+      if len($folders) == 1 and $folders[$box.drafts] then
+        if type($draft.state) != "string" then raise("MAILD","Email/get: invalidResponse") end
+        discard_draft($box,$email,$draft.state)
+      end
     end
   catch $why
     eprint("agentmail: the draft of a stopped mail stays: " .. $why)
   end
-  -- Somebody may have ordered it again since. That one still goes out.
-  if len(submissions($box,$email,"pending").ids) > 0 then return rejected("EmailSubmission/query",{type:"orderedAgain"}) end
+  -- Somebody may have ordered it again since. That one still goes out. It stays a stop
+  -- that happened, so that a later try of the turn is warned before it stops the new one.
+  if len(submissions($box,$email,"pending").ids) > 0 then return {stopped:true,held_again:$R.HELD_AGAIN} end
   return {stopped:true}
 end
 

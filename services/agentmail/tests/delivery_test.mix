@@ -510,7 +510,8 @@ $reordered = true
 for $draft_moved_now in [true,false]
   $draft_moved = $draft_moved_now
   $calls = []
-  check("ordered again right after the stop: not called stopped, and left alone",$M.perform($box,$stop,{}).refused == "orderedAgain" and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
+  $result = $M.perform($box,$stop,{})
+  check("ordered again right after the stop: said, and left alone",$result.stopped and contains($result.held_again,"can still go out") and len(filter($calls,fn($c) = $c[0] == "EmailSubmission/set")) == 1)
 end
 $reordered = false
 $moved = 3
