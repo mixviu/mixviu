@@ -123,6 +123,7 @@ end
         ("topic", "notify.changed"),
         ("topic_seq", "7"),
         ("gap", "true"),
+        ("broker_origin", "local"),
     ];
     let command = "notification.closed";
     let all = format!("$seen = []{GAP}{EXACT}{FALLBACK}");
@@ -195,12 +196,79 @@ end
         &[("id", "1"), ("topic", "notify.changed"), ("gap", "true")],
     ];
     for headers in not_markers {
+        // Not the missing stamp decides here.
+        let headers = [headers, &[("broker_origin", "local")]].concat();
         assert_eq!(
-            handlers_run(source, "notification.closed", headers).await,
+            handlers_run(source, "notification.closed", &headers).await,
             ["exact"],
             "{headers:?}"
         );
     }
+}
+
+/// A client's own event can carry every header of a marker but the stamps,
+/// which the broker writes over.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_cannot_send_a_drop_marker() {
+    let source = r#"
+$seen = []
+on bus.gap
+    push($seen, "gap")
+end
+on notification.closed
+    push($seen, "exact")
+end
+"#;
+    let claimed = [
+        ("type", "event"),
+        ("topic", "notify.changed"),
+        ("topic_seq", "7"),
+        ("gap", "true"),
+    ];
+    let senders: [&[(&str, &str)]; 4] = [
+        // a program on this node
+        &[("broker_origin", "local"), ("broker_connection", "c-1")],
+        // another node, with and without an identity
+        &[
+            ("broker_origin", "mesh"),
+            ("broker_peer", "beta"),
+            ("broker_connection", "beta/c-1"),
+        ],
+        &[("broker_origin", "mesh")],
+        // no broker's stamp at all
+        &[],
+    ];
+    for stamps in senders {
+        let headers = [&claimed[..], stamps].concat();
+        assert_eq!(
+            handlers_run(source, "notification.closed", &headers).await,
+            ["exact"],
+            "{stamps:?}"
+        );
+        // Nor does the name of the handler reach it.
+        assert!(
+            handlers_run(source, "bus.gap", &headers).await.is_empty(),
+            "{stamps:?}"
+        );
+        let plain = [&[("type", "event")][..], stamps].concat();
+        assert!(
+            handlers_run(source, "bus.gap", &plain).await.is_empty(),
+            "{stamps:?}"
+        );
+    }
+    // A record of a topic can have any command. It is a record all the same.
+    let record = [
+        ("type", "event"),
+        ("topic", "notify.changed"),
+        ("topic_seq", "7"),
+        ("broker_origin", "local"),
+        ("broker_connection", "c-1"),
+    ];
+    let source = format!("{source}\non \"topic.*\"\n    push($seen, \"fallback\")\nend\n");
+    assert_eq!(
+        handlers_run(&source, "bus.gap", &record).await,
+        ["fallback"]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

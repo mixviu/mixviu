@@ -24,6 +24,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   What `mix --serve` itself says of the connection arrives as before, and the
   two names are no longer listed as commands.
 
+- `on bus.gap` runs only for the broker's own marker. Any client could send an
+  event with the headers of one, or with `bus.gap` as its command, and make a
+  service read its state again as often as it liked. The name is no longer
+  listed as a command.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
@@ -48,6 +53,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
   `mix -c` and at the prompt, a text that begins the line in front of `&&` or
   `||` needs its quotes. A missing name after Mix code is still not reported.
+- Errors name the unclosed block and its line, including in mixed `source`
+  files. Continued `-c` input keeps physical line numbers. Hints now cover
+  `run_argv_must().stderr`, the command before `$?`, bash word lists and
+  process substitutions with several inputs or an unknown program.
 
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with

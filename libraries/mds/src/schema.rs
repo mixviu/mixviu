@@ -35,6 +35,7 @@ const DATA_V1_7_SQL: &str = include_str!("schema/v1_7.sql");
 const DATA_V1_8_SQL: &str = include_str!("schema/v1_8.sql");
 const DATA_V1_9_SQL: &str = include_str!("schema/v1_9.sql");
 const DATA_V1_10_SQL: &str = include_str!("schema/v1_10.sql");
+const DATA_V1_11_SQL: &str = include_str!("schema/v1_11.sql");
 const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 
 /// Latest per-set `data.sqlite` schema version.
@@ -66,7 +67,8 @@ const BLOBS_V1_SQL: &str = include_str!("schema/blobs_v1.sql");
 ///        instant so maild can supersede only the queued rows OLDER than
 ///        an inline training event; NULL on pre-existing rows).
 ///   v11 — v1.10 (nullable mail_envelopes.verified_from).
-pub(crate) const DATA_LATEST: u32 = 11;
+///   v12 — v1.11 (Message-ID lookup index).
+pub(crate) const DATA_LATEST: u32 = 12;
 const BLOBS_LATEST: u32 = 1;
 
 pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
@@ -88,6 +90,7 @@ pub fn apply_data_migrations(conn: &mut Connection) -> Result<()> {
             9 => Some(DATA_V1_8_SQL),
             10 => Some(DATA_V1_9_SQL),
             11 => Some(DATA_V1_10_SQL),
+            12 => Some(DATA_V1_11_SQL),
             _ => None,
         },
     )
@@ -1058,7 +1061,8 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         apply_data_migrations(&mut conn).unwrap();
         conn.execute_batch(
-            "ALTER TABLE mail_envelopes DROP COLUMN verified_from;
+            "DROP INDEX mail_envelopes_by_message_id;
+             ALTER TABLE mail_envelopes DROP COLUMN verified_from;
              PRAGMA user_version = 10;
              INSERT INTO item (id, blob_hash, size_bytes, received_at) VALUES ('i1','deadbeef',1,0);
              INSERT INTO mail_envelopes (item_id,from_addr) VALUES ('i1','old@example.com');",
@@ -1071,6 +1075,46 @@ mod tests {
             |r| r.get(0),
         ).unwrap();
         assert_eq!(proof, None);
+    }
+
+    #[test]
+    fn message_id_index_covers_both_spellings_after_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "DROP INDEX mail_envelopes_by_message_id;
+             PRAGMA user_version = 11;
+             INSERT INTO item (id,blob_hash,size_bytes,received_at)
+                 VALUES ('a','deadbeef',1,0),('b','deadbeef',1,0);
+             INSERT INTO mail_envelopes (item_id,from_addr,message_id)
+                 VALUES ('a','author@example.org','message@example.org'),
+                        ('b','author@example.org','<message@example.org>');",
+        )
+        .unwrap();
+        apply_data_migrations(&mut conn).unwrap();
+        let query =
+            "SELECT item_id FROM mail_envelopes WHERE message_id IN (?1,?2) ORDER BY item_id";
+        let ids = ["message@example.org", "<message@example.org>"];
+        let rows = conn
+            .prepare(query)
+            .unwrap()
+            .query_map(ids, |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows, ["a", "b"]);
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map(ids, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("mail_envelopes_by_message_id")),
+            "{plan:?}"
+        );
     }
 
     /// v9→v10 adds a nullable `created_us`; rows queued before the

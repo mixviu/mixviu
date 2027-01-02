@@ -123,6 +123,7 @@ pub struct Db {
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
+    pub(crate) from_line: crate::from_line::Policy,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -152,6 +153,7 @@ impl Db {
             queue_wake: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
+            from_line: Default::default(),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -167,10 +169,14 @@ impl Db {
             let mut conn = conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            let had_pim_index = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='calendar_item_pim')",
+                [], |row| row.get::<_, bool>(0),
+            )?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
-            calendar::migrate_item_index(&mut conn)?;
+            calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             {
@@ -432,8 +438,7 @@ impl Db {
     /// Distinct lowercased FQDNs appearing in the `accounts.email`
     /// column. Used by the Umbrella Phase 2 startup reconciliation
     /// diagnostic (`maild.domains` rows vs. account-bearing domains).
-    /// Diagnostic-only — the daemon never auto-creates or auto-deletes
-    /// substrate rows from this set.
+    /// Also used for immediate submission From checks.
     ///
     /// The `instr` / `substr` split is SQLite-portable; lower() matches
     /// the substrate's lowercase-key invariant so set-difference works.
@@ -673,6 +678,12 @@ CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
     calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
     kinds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_default_item_list (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    PRIMARY KEY(account_id, kind)
+) WITHOUT ROWID;
 
 -- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
 CREATE TABLE IF NOT EXISTS calendar_item_window (
@@ -691,7 +702,9 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     expansion TEXT NOT NULL,
     first_end INTEGER,
     last_end INTEGER,
-    span INTEGER NOT NULL DEFAULT 0
+    span INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    retries INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -723,6 +736,20 @@ CREATE TABLE IF NOT EXISTS calendar_item_person (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_person
     ON calendar_item_person(account_id, address, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_pim (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ahead INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    original TEXT,
+    written_due TEXT,
+    limited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(event_id, ahead)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_pim_page
+    ON calendar_item_pim(account_id, generation, ahead, at, kind, event_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks

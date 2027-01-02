@@ -199,6 +199,7 @@ pub async fn build_runtime_with_sockets(
 
     let mut database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
     database.scheduled_max_size = cfg.max_message_size.unwrap_or(25 * 1024 * 1024);
+    database.from_line.mode = cfg.from_line;
     database.sieve_external_domains = Arc::new(cfg.sieve_external_domains.clone());
     database.inbound_filter = cfg.inbound_filter.clone();
     database.sieve_vacation_external = cfg.sieve_vacation_external;
@@ -603,8 +604,7 @@ pub async fn build_runtime_with_sockets(
         .key_root
         .clone()
         .unwrap_or_else(crate::config::default_dkim_key_root);
-    let mail_auth_signer: Arc<arc_swap::ArcSwap<Option<Arc<maild_auth::MailAuthSigner>>>> =
-        Arc::new(arc_swap::ArcSwap::from_pointee(None));
+    let mail_auth_signer = database.from_line.signer.clone();
     {
         let built = crate::dkim_rebuild::rebuild_signer_from_substrate(
             &baseline_dkim_configs,
