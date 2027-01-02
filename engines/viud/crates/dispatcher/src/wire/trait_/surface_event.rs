@@ -92,6 +92,8 @@ pub enum SurfaceEvent {
     Focus(Option<SurfaceHandle>),
     /// Focus moved while lock/latch/grab policy owned the departure.
     GuardedFocus(Option<SurfaceHandle>),
+    /// The Human keyboard at lock acceptance, before any later role teardown.
+    LockFocus(Option<SurfaceHandle>),
     /// A real input event forwarded by a world input system to this surface.
     /// Emit only from a live input or repair scope, retaining that scope's serial.
     InputDelivered {

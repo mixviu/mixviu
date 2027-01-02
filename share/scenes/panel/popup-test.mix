@@ -46,13 +46,16 @@ for $missing in [false,true]
   check($calls.rows[0].command=="scenes.toggle" and $calls.rows[0].args.name=="launcher")
   check($calls.rows[0].args.autofocus == true and $calls.rows[len($calls.rows)-1].args.autofocus == true)
   if $missing then check(deep_eq($calls.rows[1].args,{template:"launcher",name:"launcher",enable:true})) end
-  $out=toggle_popup("launcher", {})
+  $out=toggle_popup("launcher", {release_serial:91})
   check($out.ok and not $calls.open)
+  check($calls.rows[len($calls.rows)-1].args.release_serial == 91)
   check($calls.rows[len($calls.rows)-1].args.autofocus == nil)
 end
 for each $event in [
   {kind:"click",source:"physical",activation:"pointer",focus:true},
   {kind:"click",source:"physical",focus:true},
+  {kind:"context",source:"physical",focus:true},
+  {kind:"context",source:"bus",focus:false},
   {kind:"hover",source:"physical",focus:false},
   {kind:"click",source:"bus",focus:false}
 ]
