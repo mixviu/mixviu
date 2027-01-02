@@ -169,7 +169,7 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
     let mut edits = Edits::default();
     let mut whole = None;
     let mut dates = HashMap::new();
-    let mut size = 0;
+    let mut added = Vec::new();
     for c in new.doc.items() {
         if order(old, new, c)? != Ordering::Greater {
             continue;
@@ -179,16 +179,13 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
             whole = Some(version);
             continue;
         };
-        if old.find(Some(&key)).is_none() {
-            let text = cancel_date(old, &key, version)?;
-            size += text.len();
-            check_size(size)?;
-            edits.append(&old.doc.components[0], text);
-        }
         ensure!(
-            dates.insert(key, version).is_none(),
+            dates.insert(key.clone(), version).is_none(),
             "duplicate stored recurrence date"
         );
+        if old.find(Some(&key)).is_none() {
+            added.push((key, version));
+        }
     }
     // A CANCEL can name both the series and individual dates. Edit each span once.
     for c in old.doc.items() {
@@ -203,6 +200,14 @@ fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> 
         if let Some(version) = version {
             cancel(c, version, &mut edits)?;
         }
+    }
+    let mut size = 0;
+    for (key, date) in added {
+        let version = whole.filter(|v| v.compare(date).is_gt()).unwrap_or(date);
+        let text = cancel_date(old, &key, version)?;
+        size += text.len();
+        check_size(size)?;
+        edits.append(&old.doc.components[0], text);
     }
     edits.finish(&old.doc, zone)
 }

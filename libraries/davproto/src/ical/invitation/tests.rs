@@ -366,16 +366,21 @@ fn series_cancel_covers_older_moves_and_leaves_newer_moves_alone() {
     let stamp = "DTSTAMP:20251202T000000Z\r\n";
     let cancel = calendar("CANCEL", &component(&format!("{stamp}SEQUENCE:2\r\n")));
     let result = apply(&stored, &cancel, Some(ME), None).unwrap();
-    let master = series().replace(STAMP, stamp).replace(
-        "END:VEVENT",
-        "STATUS:CANCELLED\r\nSEQUENCE:2\r\nEND:VEVENT",
-    );
+    let master = series()
+        .replace(STAMP, stamp)
+        .replace("END:VEVENT", "STATUS:CANCELLED\r\nSEQUENCE:2\r\nEND:VEVENT");
     let cancelled = older
         .replace(STAMP, stamp)
         .replace("SEQUENCE:1", "SEQUENCE:2")
         .replace("CONFIRMED", "CANCELLED");
     assert_eq!(result, append(&master, &cancelled));
     assert_eq!(apply(&result, &cancel, Some(ME), None).unwrap(), result);
+
+    let date = component(&format!("{SECOND}SEQUENCE:1\r\n"));
+    let both = cancel.replace("BEGIN:VEVENT", &format!("{date}BEGIN:VEVENT"));
+    let result = apply(&series(), &both, Some(ME), None).unwrap();
+    assert_eq!(result.matches("STATUS:CANCELLED").count(), 2);
+    assert_eq!(result.matches("SEQUENCE:2").count(), 2);
 }
 
 #[test]
