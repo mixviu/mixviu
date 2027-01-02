@@ -87,6 +87,12 @@ pub fn service(lp: &mut Loop) {
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
+    if let Some(previous) = was
+        && id != was
+        && !super::session_lock::active(lp)
+    {
+        super::focus_return::release_latch(lp, previous);
+    }
     match target {
         Some(surface) => {
             if keyboard.current_focus().as_ref() != Some(&surface) {

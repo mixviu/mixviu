@@ -1094,6 +1094,11 @@ impl Pattern {
 
     pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
         let lock = self.request_lock();
+        self.wait_locked(deadline);
+        lock
+    }
+
+    pub fn wait_locked(&mut self, deadline: Instant) {
         while !self.state.locked {
             assert!(
                 Instant::now() < deadline,
@@ -1102,7 +1107,6 @@ impl Pattern {
             self.pump();
             thread::sleep(Duration::from_millis(5));
         }
-        lock
     }
 
     /// Ask for a lock and give it up in the same breath: the compositor reads
@@ -1112,7 +1116,7 @@ impl Pattern {
         self.pump();
     }
 
-    fn request_lock(&mut self) -> ExtSessionLockV1 {
+    pub fn request_lock(&mut self) -> ExtSessionLockV1 {
         self.state.locked = false;
         let (n, _, v) = self
             .state

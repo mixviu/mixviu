@@ -462,12 +462,24 @@ impl CompState {
         // Input authority is private bookkeeping, not an observable model edit.
         if !matches!(
             &event,
-            SurfaceEvent::InputDelivered { .. } | SurfaceEvent::InputRouted(_)
+            SurfaceEvent::InputDelivered { .. }
+                | SurfaceEvent::InputRouted(_)
+                | SurfaceEvent::LockFocus(_)
         ) {
             self.revision = self.revision.wrapping_add(1);
         }
         let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
+            SurfaceEvent::LockFocus(handle) => {
+                self.lock.prior_window = handle.and_then(|handle| {
+                    let id = self.registry.id_for_handle(&handle)?;
+                    let role = self.registry.get(id)?.role();
+                    if role != SurfaceRole::Popup && !role.managed_toplevel() {
+                        return None;
+                    }
+                    self.window_of(id)
+                });
+            }
             SurfaceEvent::InputRouted(serial) => panels::note_protocol_input(self, serial),
             // Private input bookkeeping deliberately does not bump scene revision.
             SurfaceEvent::InputDelivered { surface, serial } => {
@@ -521,6 +533,7 @@ impl CompState {
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.forget(id);
+                    self.forget_latch(id);
                     self.commits.remove(&id);
                     self.registry.destroy(id);
                     self.touched();

@@ -27,8 +27,8 @@ pub(super) struct Return {
 #[derive(Debug, Default)]
 struct Loss {
     parent: Option<(SurfaceId, u64)>,
-    // More than one latch can come and go during the same popup grab.
-    released_latches: BTreeSet<u64>,
+    // A popup grab remembers a wl_surface across changes of layer role.
+    released_latches: BTreeSet<SurfaceId>,
 }
 
 fn parent_of(comp: &CompState, id: SurfaceId) -> Option<(SurfaceId, u64)> {
@@ -37,6 +37,12 @@ fn parent_of(comp: &CompState, id: SurfaceId) -> Option<(SurfaceId, u64)> {
 }
 
 impl CompState {
+    pub(super) fn forget_latch(&mut self, id: SurfaceId) {
+        if let Some(loss) = &mut self.focus_return.pending {
+            loss.released_latches.remove(&id);
+        }
+    }
+
     pub(super) fn keyboard_moved(&mut self, next: Option<SurfaceId>, guarded: bool) {
         if let Some(id) = next {
             if let Some((window, _)) = self.window_of(id) {
@@ -115,7 +121,7 @@ pub(super) fn can_restore(lp: &Loop, surface: &WlSurface) -> bool {
     shown(comp, id)
         || comp.registry.get(id).is_some_and(|r| {
             r.role() == SurfaceRole::Layer
-                && pending.is_none_or(|loss| !loss.released_latches.contains(&r.generation()))
+                && pending.is_none_or(|loss| !loss.released_latches.contains(&id))
                 && r.mapped()
                 && !super::panels::concealed(&root)
                 && with_states(&root, |states| {
@@ -245,18 +251,19 @@ pub(super) fn give_back(lp: &mut Loop, prior: Option<WlSurface>) {
             released_latches: BTreeSet::new(),
         });
     }
-    if guarded(lp) {
-        // latch::service still names the outgoing layer until we return.
-        let comp = &mut lp.inner.comp;
-        if let Some(id) = comp.latch.layer
-            && let Some(layer) = comp.registry.get(id)
-            && let Some(loss) = &mut comp.focus_return.pending
-        {
-            loss.released_latches.insert(layer.generation());
-        }
-        return;
+    if !guarded(lp) {
+        install(lp);
     }
-    install(lp);
+}
+
+/// A handover between two exclusive layers also ends the first claim.
+pub(super) fn release_latch(lp: &mut Loop, id: SurfaceId) {
+    if lp.inner.comp.registry.get(id).is_some()
+        && (lp.inner.comp.focus_return.pending.is_some() || guarded(lp))
+    {
+        let loss = lp.inner.comp.focus_return.pending.get_or_insert_default();
+        loss.released_latches.insert(id);
+    }
 }
 
 fn guarded(lp: &mut Loop) -> bool {
