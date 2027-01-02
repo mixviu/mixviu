@@ -2736,6 +2736,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "edit-disk"
+version = "0.1.2"
+dependencies = [
+ "blake3",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "editd"
 version = "0.3.0"
 dependencies = [
@@ -2747,6 +2756,7 @@ dependencies = [
  "config",
  "datetime",
  "edit",
+ "edit-disk",
  "libc",
  "notify",
  "props",
@@ -2780,12 +2790,25 @@ version = "0.1.2"
 dependencies = [
  "blake3",
  "edit",
+ "edit-disk",
  "editor-model",
  "lib-mix",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "syntax",
+]
+
+[[package]]
+name = "editor-tty"
+version = "0.1.2"
+dependencies = [
+ "edit",
+ "edit-disk",
+ "editor-model",
+ "tempfile",
+ "tty",
 ]
 
 [[package]]
@@ -5452,6 +5475,7 @@ dependencies = [
  "toolkit",
  "tracing",
  "tracing-subscriber",
+ "tty",
  "unicode-segmentation",
  "uuid",
  "wayland-backend",
@@ -6535,6 +6559,8 @@ dependencies = [
  "datetime",
  "dirs",
  "ed25519-dalek",
+ "edit-disk",
+ "editor-tty",
  "glob",
  "history",
  "indexmap",
@@ -11360,6 +11386,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tty"
+version = "0.1.2"
+dependencies = [
+ "libc",
+ "signal-hook 0.3.18",
 ]
 
 [[package]]

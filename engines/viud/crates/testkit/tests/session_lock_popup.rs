@@ -1239,6 +1239,307 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
 }
 
 #[test]
+fn an_input_method_release_cannot_take_the_next_panel_click() {
+    release_under_input_method(ReturnTo::Window);
+}
+
+#[test]
+fn an_input_method_grab_cannot_leave_a_menu_pointing_at_a_closed_panel() {
+    release_under_input_method(ReturnTo::Menu);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReturnTo {
+    Window,
+    Menu,
+    LateMenu,
+    CloseUnderGrab,
+    ReleaseBeforeMenu,
+    Same,
+    Button,
+    Key,
+    Twice,
+    Sibling,
+    KeyOnly,
+}
+
+#[test]
+fn input_method_menu_hold_after_release_forgets_the_opener() {
+    release_under_input_method(ReturnTo::LateMenu);
+}
+
+#[test]
+fn input_method_menu_destroyed_before_ungrab_restores_window() {
+    release_under_input_method(ReturnTo::CloseUnderGrab);
+}
+
+#[test]
+fn input_method_release_before_menu_focus_restores_window() {
+    release_under_input_method(ReturnTo::ReleaseBeforeMenu);
+}
+
+#[test]
+fn input_method_click_while_focused_reopens_the_panel() {
+    release_under_input_method(ReturnTo::Same);
+}
+
+#[test]
+fn input_method_click_then_button_before_service() {
+    release_under_input_method(ReturnTo::Button);
+}
+
+#[test]
+fn input_method_click_then_key_before_service() {
+    release_under_input_method(ReturnTo::Key);
+}
+
+#[test]
+fn input_method_two_enters_count_one_press() {
+    release_under_input_method(ReturnTo::Twice);
+}
+
+#[test]
+fn input_method_sibling_press_reopens_the_launcher() {
+    release_under_input_method(ReturnTo::Sibling);
+}
+
+#[test]
+fn input_method_key_alone_does_not_reopen_the_panel() {
+    release_under_input_method(ReturnTo::KeyOnly);
+}
+
+fn panel_click(lp: &mut Loop, x: f64) {
+    let pointer = lp.state.seat.seat.get_pointer().unwrap();
+    pointer.motion(
+        &mut lp.state,
+        None,
+        &MotionEvent {
+            location: (x, 15.0).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
+    pointer.frame(&mut lp.state);
+    policy_host::input::try_retarget_pointer(lp);
+    for pressed in [true, false] {
+        ::seat::inject::button(lp, BTN_LEFT, pressed, 0);
+    }
+}
+
+fn release_under_input_method(order: ReturnTo) {
+    use ReturnTo::*;
+    use comp_model::observation::PanelRequest;
+    use policy_host::panel;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+        Anchor, KeyboardInteractivity,
+    };
+
+    let mut d = desk();
+    let mut method = Peer::connect(&mut d);
+    let layer = |h: &mut Harness, name: &str| {
+        let surface = h.client.create_surface();
+        let role = h.client.layer(&surface, name);
+        role.set_anchor(Anchor::Top | Anchor::Left);
+        if name == "bar" {
+            role.set_margin(0, 0, 0, 120);
+        }
+        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        h.client.commit(&surface);
+        h.roundtrip();
+        h.client.attach(&surface, 100, 30);
+        h.roundtrip();
+        (surface, role)
+    };
+    let (surface, _role) = layer(&mut d.h, "launcher");
+    let bar = (order == Sibling).then(|| layer(&mut d.h, "bar"));
+    let id = d.h.record(&d.h.handle_of(&surface)).unwrap().id();
+    let window_id =
+        d.h.record(&d.h.handle_of(&d.window))
+            .unwrap()
+            .uuid()
+            .unwrap();
+    let output = d.h.wire.inner.output.name();
+    let request = |lp: &mut Loop, verb, extra: Value| {
+        let mut args = json!({"output":output,"edge":"left","surface":"launcher"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut op = PanelRequest::parse(verb, &args).unwrap();
+        op.sender = "shell".into();
+        op.sender_connection = Some("connection".into());
+        let reply = panel::request(lp, &op).wire_json();
+        assert_eq!(reply["accepted"], true, "{reply}");
+    };
+    on_loop(&mut d, |lp| {
+        world::camera::pin::pin(&mut lp.inner);
+        lp.inner.raise_drawable(window_id);
+        request(lp, "comp.panel.mode", json!({"mode":"hidden"}));
+        if bar.is_some() {
+            request(
+                lp,
+                "comp.panel.mode",
+                json!({"surface":"bar","edge":"bottom","mode":"docked"}),
+            );
+            panel_click(lp, 140.0);
+            request(lp, "comp.panel.focus", json!({"acquire":true}));
+            assert!(lp.inner.comp.panels.sibling_grants.contains_key(&id));
+        }
+    });
+    if bar.is_none() {
+        d.h.focus_keyboard(&surface);
+    }
+    on_loop(&mut d, |lp| {
+        panel::service(lp, Instant::now());
+        assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+    });
+    let hold = |lp: &mut Loop| {
+        request(
+            lp,
+            "comp.panel.hold",
+            json!({"surface":"menu","holder":"popup","acquire":true}),
+        );
+    };
+    let has_menu = matches!(order, Menu | LateMenu | CloseUnderGrab | ReleaseBeforeMenu);
+    let mut menu = has_menu.then(|| {
+        let (popup, role) = layer(&mut d.h, "menu");
+        let menu = d.h.record(&d.h.handle_of(&popup)).unwrap().id();
+        if order != LateMenu {
+            on_loop(&mut d, hold);
+        }
+        if order == ReleaseBeforeMenu {
+            return (popup, role, menu);
+        }
+        d.h.focus_keyboard(&popup);
+        on_loop(&mut d, |lp| {
+            panel::service(lp, Instant::now());
+            let panels = &lp.inner.comp.panels;
+            if order != LateMenu {
+                assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            }
+            assert!(!panels.keyboard_returns.contains_key(&id));
+        });
+        (popup, role, menu)
+    });
+    method.input_method(&mut d.h);
+    method.grab_keyboard(&mut d.h);
+    let window = d.server_window.clone();
+    on_loop(&mut d, |lp| {
+        let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+        assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+        let launcher = keyboard.current_focus();
+        if matches!(order, Window | Key | Button | Twice) {
+            lp.state.focus_keyboard(
+                &keyboard,
+                Some(window.clone()),
+                SERIAL_COUNTER.next_serial(),
+            );
+            assert_eq!(keyboard.current_focus(), Some(window.clone()));
+            assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+        }
+        request(lp, "comp.panel.focus", json!({"acquire":false}));
+        assert!(lp.inner.comp.panels.released_returns.contains_key(&id));
+        if order == LateMenu {
+            hold(lp);
+        } else if order == Twice {
+            lp.state
+                .focus_keyboard_guarded(&keyboard, launcher, SERIAL_COUNTER.next_serial());
+            lp.state
+                .focus_keyboard_guarded(&keyboard, None, SERIAL_COUNTER.next_serial());
+            panel_click(lp, 20.0);
+        } else if matches!(order, Same | Button | Key | Sibling) {
+            panel_click(lp, if order == Sibling { 140.0 } else { 20.0 });
+            if order == Button {
+                panel_click(lp, 20.0);
+            }
+        }
+    });
+    if order == CloseUnderGrab {
+        let (popup, role, _) = menu.take().unwrap();
+        role.destroy();
+        popup.destroy();
+        d.h.roundtrip();
+        on_loop(&mut d, |lp| {
+            assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+            panel::service(lp, Instant::now());
+        });
+    } else if order == ReleaseBeforeMenu {
+        let (popup, _, menu) = menu.as_ref().unwrap();
+        d.h.focus_keyboard(popup);
+        on_loop(&mut d, |lp| {
+            assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+            panel::service(lp, Instant::now());
+            let panels = &lp.inner.comp.panels;
+            assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            assert!(panels.released_returns.contains_key(&id));
+        });
+    }
+    method.grabs.pop().unwrap().release();
+    method.settle(&mut d.h);
+    on_loop(&mut d, |lp| {
+        if matches!(order, Key | KeyOnly) {
+            for pressed in [true, false] {
+                ::seat::inject::key(lp, (EV_A + 8).into(), pressed, 0);
+            }
+        }
+        panel::service(lp, Instant::now());
+        let panels = &lp.inner.comp.panels;
+        assert!(!panels.released_returns.contains_key(&id));
+        if matches!(order, Window | Menu | KeyOnly) {
+            assert!(!panels.keyboard_returns.contains_key(&id));
+        }
+        if order == KeyOnly {
+            let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
+            assert_eq!(focus, Some(window.clone()));
+        }
+        if order == Twice {
+            assert_eq!(panels.keyboard_openings[&id], 1);
+        }
+        if order == Sibling {
+            assert!(!panels.sibling_grants.contains_key(&id));
+            request(lp, "comp.panel.focus", json!({"acquire":true}));
+        }
+        if let Some((_, _, menu)) = &menu
+            && order != ReleaseBeforeMenu
+        {
+            assert_eq!(lp.inner.comp.panels.popup_restores[&menu.0].prior, None);
+        }
+    });
+    if order == KeyOnly {
+        return;
+    }
+    if let Some((popup, role, _)) = menu {
+        role.destroy();
+        popup.destroy();
+        d.h.roundtrip();
+    }
+    if has_menu {
+        on_loop(&mut d, |lp| {
+            panel::service(lp, Instant::now());
+            let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
+            assert_eq!(focus, Some(window));
+        });
+        d.h.key(EV_A + 8, true, false);
+        d.h.key(EV_A + 8, false, false);
+        assert_eq!(d.h.client.state.keys, [(EV_A, true), (EV_A, false)]);
+    }
+    d.h.client.state.keys.clear();
+    on_loop(&mut d, |lp| {
+        if has_menu || order == Window {
+            panel_click(lp, 20.0);
+        }
+        panel::service(lp, Instant::now());
+        let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
+        assert_eq!(
+            focus.and_then(|s| lp.inner.comp.id_for_surface(&s)),
+            Some(id)
+        );
+    });
+    d.h.key(EV_A + 8, true, false);
+    d.h.key(EV_A + 8, false, false);
+    assert_eq!(d.h.client.state.keys, [(EV_A, true), (EV_A, false)]);
+}
+
+#[test]
 fn map_focus_guard_blocks_the_window_menu_and_exempts_the_input_method() {
     use ::seat::pointer::input::hover::focus_guarded;
     use smithay::input::keyboard::{ModifiersState, keysyms::KEY_space};

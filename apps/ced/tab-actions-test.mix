@@ -59,4 +59,60 @@ $s.placeholder=nil
 check($ui.tab_items($s)[0].closable==nil,"An ordinary only tab keeps its close cross")
 $s.tabs=[tab("0"),tab("1","/tmp/a.txt")];$s.placeholder="0"
 check(not any($ui.tab_items($s),fn($i)=$i.closable==false),"With a second tab open both keep their close cross")
+-- A copy that only Ced still has keeps its tab open until somebody chooses.
+fn close_error($owner,$s,$args,$direct=false)
+  try
+    if $direct then $owner.operation($s,"close",$args)
+    else $owner.do_action($s,"file.close",$args,"local:agent") end
+  catch $message,$error
+    return {code:$error.code,message:$message}
+  end
+  return {code:nil,message:""}
+end
+-- Supply the mirror independently of the cached tabs. Hold jobs at the queue.
+$app=dirname(script_path());$dir=path_join(env("TMPDIR","/tmp"),"ced-tabs-"..uuid())
+mkdir($dir)
+try
+  $file=path_join($dir,"tabs.json")
+  for $f in ["actions","core","session","mail","dialogs","chooser"]
+    $src=replace(read_file(path_join($app,$f..".mix")),'"../../libraries/', '"'..$app..'/../../libraries/')
+    $src=replace($src,"viu_document(","mirror(").."\nfn mirror($op,$doc,$args) = json_parse(read_file("..json_encode($file).."))[to_number($doc)]\n"
+    $src=replace($src,"viu_action_event(","record_action(").."\nfn record_action($id,$origin,$params,$result) = {id:$id}\n"
+    if $f=="core" then $src=replace_must($src,'fn pump($s)','fn pump($s) = refresh_tabs($s)
+fn real_pump($s)') end
+    write_file(path_join($dir,$f..".mix"),$src)
+  end
+  $core=require(path_join($dir,"core.mix"));$owner=require(path_join($dir,"actions.mix"))
+  $tabs=[tab("0"),merge(tab("1"),{detached_copy:true})]
+  $kept=merge($s,{active:1,tabs:$tabs,placeholder:nil,queue:[],running:{},classified:{"0":true,"1":true},locations:{},edit:{},restore:{}})
+  write_file($file,json_encode($tabs))
+  $shown=$owner.ui_action($kept,"file.close","ui")
+  check(len($shown.queue)==0 and contains($shown.status,"untitled-1 is kept aside") and contains($shown.status,"Keep Mine") and not contains($shown.status,"force"),"Ctrl+W keeps the tab and tells the person what to choose")
+  check(close_error($owner,$kept,{save:true}).code=="CONFLICT","Save and close would store the service's text")
+  $program=close_error($owner,$kept,{})
+  check($program.code=="CONFLICT" and contains($program.message,"force: true"),"A program hears how to close without the copy")
+  check(close_error($core,$kept,{},true).code=="CONFLICT","Direct command and intent also refuse close")
+  for $case in [[1,true],[0,false]]
+    $jobs=$owner.do_action($kept,"file.close",{force:$case[1]},"local:agent",$case[0]).state.queue
+    check($jobs[0].kind=="close" and $jobs[0].payload.document==to_string($case[0]) and $jobs[0].payload.force==$case[1],"Close targets the requested tab with its own force flag")
+  end
+  $loading=[tab("0"),merge(tab("1"),{phase:"bootstrapping"})]
+  write_file($file,json_encode($loading))
+  $stale=merge($kept,{tabs:[tab("0"),tab("1")]})
+  $wait=$owner.ui_action($stale,"file.close","shortcut")
+  check(len($wait.queue)==0 and contains($wait.status,"finish loading"),"The new buffer cannot close before its first snapshot")
+  check(close_error($core,$stale,{},true).code=="CONFLICT" and close_error($owner,$stale,{save:true}).code=="CONFLICT","Direct close and save and close also check the live buffer")
+  write_file($file,json_encode($tabs))
+  $shown=$core.refresh_tabs($wait)
+  check(contains($shown.status,"Keep Mine"),"The comparison found a kept copy")
+  $other=$core.operation(merge($shown,{active:0}),"take-theirs",{})
+  check($other.status==$shown.status,"Another tab cannot clear the line")
+  check($core.operation($shown,"keep-mine",{}).status==$shown.status,"Keep Mine has yet to finish")
+  write_file($file,json_encode([tab("0"),tab("1")]))
+  check($core.refresh_tabs($other).status=="","The line goes only when its own copy is settled")
+  $newer=merge($shown,{status:"Failed: Something else",status_failure:"action_conflict"})
+  check($core.operation($newer,"take-theirs",{}).status==$newer.status,"A newer failure stays")
+finally
+  run_argv_must(["rm","-r","--",$dir])
+end
 print("Ced tab action and session contracts PASS")

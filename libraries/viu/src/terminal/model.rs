@@ -43,9 +43,98 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 #[path = "conformance.rs"]
 mod conformance;
+#[cfg(test)]
+#[path = "startup_signals.rs"]
+mod startup_signals;
 #[test]
 fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
     Terminal::assert_pending_input_and_notice();
+}
+#[test]
+fn first_signal_key_keeps_the_shell_alive_for_typeahead() {
+    let home = tempfile::tempdir().unwrap();
+    for chord in ['c', '\\', 'z'] {
+        let mut terminal = Terminal::empty(80, 24, 100);
+        terminal.hold_launch();
+        terminal.key(Key::Control(chord), Instant::now()).unwrap();
+        let command = r#"print("FIRST_" .. "KEY")"#;
+        for c in command.chars() {
+            terminal.key(Key::Char(c), Instant::now()).unwrap();
+        }
+        terminal.key(Key::Enter, Instant::now()).unwrap();
+        terminal
+            .launch_in(
+                crate::terminal::config::Settings {
+                    config: Default::default(),
+                    term: "xterm-256color".into(),
+                },
+                None,
+                1,
+                Some(home.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !terminal.snapshot().contains("FIRST_KEY") {
+            assert!(
+                !terminal.listener.quit.load(Ordering::Acquire) && Instant::now() < deadline,
+                "Ctrl+{chord} lost the shell or its typeahead: {}",
+                terminal.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            terminal.stats.lock().unwrap().input_written,
+            command.len() as u64 + 1
+        );
+        terminal.shutdown();
+    }
+}
+#[test]
+fn first_interrupt_reaches_running_mixrc_and_direct_program() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().to_string_lossy().into_owned();
+    std::fs::write(
+        home.path().join(".mixrc"),
+        "fn prompt()\nreturn \"AFTER_RC> \"\nend\n\
+         print(\"IN_RC\")\n$until = time() + 30\nwhile time() < $until\nsleep(0.01)\nend\n",
+    )
+    .unwrap();
+    let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+    let cat = startup_signals::cat();
+    for (program, shell) in [(&mix, true), (&cat, false)] {
+        let mut terminal = Terminal::empty(80, 24, 100);
+        terminal.default_shell = shell;
+        terminal
+            .launch_with(
+                crate::terminal::config::Settings {
+                    config: Default::default(),
+                    term: "xterm-256color".into(),
+                },
+                None,
+                1,
+                LaunchSettings {
+                    program: program.to_str().unwrap(),
+                    home: None,
+                    cwd: Some(cwd.clone()),
+                    environment: vec![("HOME".into(), cwd.clone())],
+                },
+            )
+            .unwrap();
+        if shell {
+            startup_signals::until(|| terminal.snapshot().contains("IN_RC"));
+        } else {
+            startup_signals::wait_for_cat(terminal.pid);
+        }
+        terminal.key(Key::Control('c'), Instant::now()).unwrap();
+        startup_signals::until(|| {
+            if shell {
+                terminal.snapshot().contains("AFTER_RC>")
+            } else {
+                terminal.listener.quit.load(Ordering::Acquire)
+            }
+        });
+        terminal.shutdown();
+    }
 }
 #[test]
 fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
@@ -68,7 +157,7 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
             None,
             1,
             LaunchSettings {
-                program: "/usr/bin/cat",
+                program: startup_signals::cat().to_str().unwrap(),
                 home: None,
                 cwd: Some(home.path().to_string_lossy().into_owned()),
                 environment: Vec::new(),
@@ -157,6 +246,16 @@ impl WriteSource {
     fn is_input(self) -> bool {
         !matches!(self, Self::Reply)
     }
+
+    fn signal_key(self, bytes: &[u8]) -> Option<i32> {
+        // VINTR, VQUIT and VSUSP on the fresh PTY. A paste is opaque.
+        match (self, bytes) {
+            (Self::TimedInput(_), [3]) => Some(libc::SIGINT),
+            (Self::TimedInput(_), [28]) => Some(libc::SIGQUIT),
+            (Self::TimedInput(_), [26]) => Some(libc::SIGTSTP),
+            _ => None,
+        }
+    }
 }
 
 struct Pending {
@@ -167,8 +266,13 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    #[cfg(test)]
+    after_spawn: Option<fn(&Listener)>,
+    #[cfg(test)]
+    test_status: Option<Box<dyn Fn() -> String + Send>>,
     bell_until: Option<Instant>,
     launching: bool,
+    starting_shell: Option<StartingShell>,
     launch_bytes: VecDeque<(Vec<u8>, WriteSource)>,
     launch_size: usize,
     #[cfg(test)]
@@ -182,6 +286,102 @@ struct Writes {
     control_bytes: usize,
     foreground: u64,
     last_permit: Option<Arc<crate::terminal::control::Permit>>,
+}
+
+struct StartingShell {
+    pid: i32,
+    deadline: Instant,
+}
+
+fn signal_bit(signal: i32) -> u64 {
+    1 << (signal - 1)
+}
+
+fn handled_signals(status: &str) -> Option<u64> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+    };
+    // Term execs env, which execs the prefix's mix. A later exec can keep
+    // both the pid and the foreground group but change the program.
+    if !matches!(field("Name:")?, "mix" | "env") {
+        return None;
+    }
+    let mask = |name| u64::from_str_radix(field(name)?, 16).ok();
+    // Mix briefly blocks signals while starting threads. SigBlk describes
+    // one thread and a pending signal can still kill Mix on unblock.
+    Some(mask("SigCgt:")? | mask("SigIgn:")?)
+}
+
+impl Writes {
+    // Run under the writer lock just before spawn. Input admitted during
+    // spawn or Machine setup stays in the queue for the live PTY check.
+    fn prepare_shell_input(&mut self) {
+        let mut line_start = Some(0);
+        for (bytes, source) in std::mem::take(&mut self.launch_bytes) {
+            if let Some(signal) = source.signal_key(&bytes) {
+                if signal == libc::SIGINT && !self.launch_bytes.is_empty() {
+                    if let Some(start) = line_start
+                        && start < self.launch_bytes.len()
+                    {
+                        // Cancel unfinished typing before Enter can submit it.
+                        self.launch_bytes.truncate(start);
+                    } else {
+                        // An entered command or an opaque paste needs the
+                        // interrupt itself, in order, at the live PTY.
+                        self.launch_bytes.push_back((bytes, source));
+                        line_start = Some(self.launch_bytes.len());
+                    }
+                }
+                continue;
+            }
+            if matches!(bytes.last(), Some(b'\r' | b'\n')) {
+                line_start = Some(self.launch_bytes.len() + 1);
+            } else if matches!(source, WriteSource::Paste) {
+                line_start = None;
+            }
+            self.launch_bytes.push_back((bytes, source));
+        }
+        self.launch_size = self.launch_bytes.iter().map(|(bytes, _)| bytes.len()).sum();
+    }
+
+    fn shell_status(&self, pid: i32) -> io::Result<String> {
+        #[cfg(test)]
+        if let Some(status) = &self.test_status {
+            return Ok(status());
+        }
+        let mut status = String::new();
+        std::fs::File::open(format!("/proc/{pid}/status"))?
+            .take(8192)
+            .read_to_string(&mut status)?;
+        Ok(status)
+    }
+
+    // Only the Machine thread probes the child. It is also the sole reaper
+    // until it exits, so the pid cannot be reused between check and read.
+    fn hold_signal(&mut self, signal: i32) -> bool {
+        let Some(shell) = self.starting_shell.take() else {
+            return false;
+        };
+        if self.group != shell.pid || Instant::now() >= shell.deadline {
+            return false;
+        }
+        let Some(handled) = self
+            .shell_status(shell.pid)
+            .ok()
+            .as_deref()
+            .and_then(handled_signals)
+        else {
+            return false;
+        };
+        let all = signal_bit(libc::SIGINT) | signal_bit(libc::SIGQUIT) | signal_bit(libc::SIGTSTP);
+        if handled & all != all {
+            self.starting_shell = Some(shell);
+        }
+        handled & signal_bit(signal) == 0
+    }
 }
 
 #[derive(Clone)]
@@ -564,25 +764,13 @@ pub enum Key {
     Enter,
     Backspace,
     Tab,
-    Up,
-    Down,
-    Left,
-    Right,
     Interrupt,
     Eof,
     Escape,
-    Home,
-    End,
-    Delete,
-    PageUp,
-    PageDown,
     Control(char),
-    /// A cursor key with xterm modifiers: CSI 1 ; `modifier` `code`, e.g.
-    /// Alt+Left is `code` b'D' with `modifier` 3.
-    Modified {
-        code: u8,
-        modifier: u8,
-    },
+    /// A key with a name and a sequence: `tty` has the one table, which
+    /// `mix edit` reads by.
+    Named(tty::Named, tty::Mods),
 }
 pub fn encode(key: Key) -> Vec<u8> {
     match key {
@@ -591,28 +779,15 @@ pub fn encode(key: Key) -> Vec<u8> {
         Key::Enter => vec![b'\r'],
         Key::Backspace => vec![127],
         Key::Tab => vec![b'\t'],
-        Key::Up => b"\x1b[A".to_vec(),
-        Key::Down => b"\x1b[B".to_vec(),
-        Key::Right => b"\x1b[C".to_vec(),
-        Key::Left => b"\x1b[D".to_vec(),
         Key::Interrupt => vec![3],
         Key::Eof => vec![4],
         Key::Escape => vec![27],
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
+        Key::Named(key, mods) => tty::keys::encode(key, mods).unwrap_or_default(),
         Key::Control(c) if c.is_ascii_alphabetic() => vec![c.to_ascii_lowercase() as u8 - b'a' + 1],
         // The conventional control punctuation: Ctrl+@ and Ctrl+Space NUL,
         // Ctrl+[ ESC, Ctrl+\ FS, Ctrl+] GS, Ctrl+^ RS, Ctrl+_ US.
         Key::Control(c @ ('@' | '[' | '\\' | ']' | '^' | '_')) => vec![c as u8 & 0x1f],
         Key::Control(' ') => vec![0],
-        Key::Modified { code, modifier } => {
-            let mut bytes = format!("\x1b[1;{modifier}").into_bytes();
-            bytes.push(code);
-            bytes
-        }
         Key::Control(_) => Vec::new(),
     }
 }
@@ -673,6 +848,18 @@ impl Write for MeteredPty {
             .pending
             .front()
             .map_or(bytes.len(), |p| p.remaining.min(bytes.len()));
+        if writes.starting_shell.is_some()
+            && let Some(pending) = writes.pending.front()
+            && !pending.control
+            && let Some(signal) = pending.source.signal_key(&bytes[..limit])
+            && writes.hold_signal(signal)
+        {
+            // Rio keeps the original FIFO entry on WouldBlock. Its PTY is
+            // level-triggered, so back off without holding the input lock.
+            drop(writes);
+            std::thread::sleep(Duration::from_millis(1));
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let discarded = writes
             .pending
             .front()
@@ -761,10 +948,11 @@ impl EventedPty for MeteredPty {
     }
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         let event = self.pty.next_child_event();
-        if event.is_some()
-            && let Some(notify) = self.session_exit.take()
-        {
-            notify();
+        if event.is_some() {
+            self.listener.writes.lock().unwrap().starting_shell = None;
+            if let Some(notify) = self.session_exit.take() {
+                notify();
+            }
         }
         event
     }
@@ -1409,6 +1597,9 @@ impl Terminal {
                     .map(crate::terminal::session_fd::LaunchFd::mapping),
             )
         };
+        if self.default_shell {
+            listener.writes.lock().unwrap().prepare_shell_input();
+        }
         // Search access can change after the probe. A spawn/chdir error gets
         // one HOME retry, rather than reporting completion for an unrun shell.
         let pty = spawn(cwd.clone())
@@ -1420,6 +1611,13 @@ impl Terminal {
         // No parent key material or memfd survives the successful spawn.
         drop(fd);
         let pid = *pty.child.pid;
+        #[cfg(test)]
+        {
+            let hook = listener.writes.lock().unwrap().after_spawn.take();
+            if let Some(hook) = hook {
+                hook(&listener);
+            }
+        }
         // INVARIANT: MeteredPty below is the ONLY writer to this PTY, and that is
         // the whole of permit enforcement for agent input. The permit is
         // rechecked there, at the actual write, which is the last point where
@@ -1457,6 +1655,12 @@ impl Terminal {
                 listener.enqueue(&mut writes, bytes, source, None, false)?;
             }
             writes.launch_size = 0;
+            // Bound the whole startup guard by elapsed time, independent
+            // of retry scheduling. A ready signal goes through immediately.
+            writes.starting_shell = self.default_shell.then_some(StartingShell {
+                pid,
+                deadline: Instant::now() + Duration::from_secs(1),
+            });
         }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
@@ -2058,6 +2262,7 @@ impl Terminal {
                 .unwrap_or_else(|e| e.into_inner());
             writes.launch_bytes.clear();
             writes.launch_size = 0;
+            writes.starting_shell = None;
         }
         self.listener.revoke_control();
         if let Some(session) = &self.session {
@@ -3120,18 +3325,17 @@ mod tests {
             encode_text("a\n\t\u{3}\u{4}\u{7f}").unwrap(),
             [97, 13, 9, 3, 4, 127]
         );
-        assert_eq!(encode(Key::Up), b"\x1b[A");
+        let up = Key::Named(tty::Named::Up, tty::Mods::NONE);
+        assert_eq!(encode(up), b"\x1b[A");
         assert!(encode_text("aé").is_err());
     }
     #[test]
     fn basic_shell_encodings() {
         for (key, bytes) in [
             (Key::Escape, &b"\x1b"[..]),
-            (Key::Home, &b"\x1b[H"[..]),
-            (Key::End, &b"\x1b[F"[..]),
-            (Key::Delete, &b"\x1b[3~"[..]),
-            (Key::PageUp, &b"\x1b[5~"[..]),
-            (Key::PageDown, &b"\x1b[6~"[..]),
+            (Key::Enter, &b"\r"[..]),
+            (Key::Backspace, &b"\x7f"[..]),
+            (Key::Tab, &b"\t"[..]),
         ] {
             assert_eq!(encode(key), bytes);
         }

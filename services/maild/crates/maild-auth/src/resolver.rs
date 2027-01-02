@@ -99,6 +99,18 @@ impl DnsResolver {
     pub(crate) fn auth(&self) -> &MessageAuthenticator {
         &self.inner
     }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_test_resolver(addr: std::net::SocketAddr) -> Result<Self> {
+        let mut server = NameServerConfig::udp(addr.ip());
+        server.connections[0].port = addr.port();
+        let config = ResolverConfig::from_parts(None, vec![], vec![server]);
+        Ok(Self {
+            choice: ResolverChoice::Custom(vec![addr.ip()]),
+            inner: MessageAuthenticator::new(config, ResolverOpts::default())
+                .map_err(|e| Error::Internal(e.to_string()))?,
+        })
+    }
 }
 
 #[cfg(test)]

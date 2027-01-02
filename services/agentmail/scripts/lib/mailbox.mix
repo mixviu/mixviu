@@ -4,8 +4,16 @@
 -- mailbox: maild over JMAP, as any mail client uses it, for one address.
 
 $CHAT = "https://mixviu.ai/jmap/chat"
-$USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $CHAT]
+$R = require("rules.mix")
+$USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $CHAT,
+  "urn:ietf:params:jmap:submission", "urn:ietf:params:jmap:contacts", "https://mixviu.ai/jmap/pim"]
 $PAGE = 50
+$MAX_PAGES = 200
+
+fn page_number($n, $name)
+  if $n >= $MAX_PAGES then raise("MAILD", $name .. ": pageLimit") end
+  return $n + 1
+end
 
 fn password($path)
   $st = stat($path, {follow_symlinks: false})
@@ -25,26 +33,62 @@ fn options($conf, $timeout)
   return $o
 end
 
-fn call($box, $calls)
-  $r = http_request("POST", $box.url .. "/jmap", json_encode({using: $USING, methodCalls: $calls}), $box.headers, options($box, 8))
-  if $r.status != 200 then raise("MAILD", "maild gave status " .. to_string($r.status) .. " " .. to_string($r.error_code ?? "")) end
-  $out = json_parse($r.body).methodResponses
-  for each $m in $out
-    if $m[0] == "error" then raise("MAILD", "maild refused: " .. to_string($m[1].type)) end
+fn call($box, $calls, $minimum = 0)
+  $name = $calls[0][0]
+  $clock = $box.clock ?? fn() = monotonic()
+  $timeout = $R.look_timeout($box.deadline,$clock())
+  if $timeout < $minimum then raise("NOT_DISPATCHED",$name .. ": actionTimeout") end
+  if $timeout == 0 then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
+  try $r = $box.post(json_encode({using: $USING, methodCalls: $calls}),$timeout) catch $err
+    raise("TRANSPORT", $name .. ": connectionFailed")
+  end
+  if $box.deadline != nil and $clock() >= $box.deadline then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
+  if $r.status != 200 then
+    if $r.status == 0 then
+      if $box.deadline != nil and $timeout < 8 and $r.error_code == "HTTP_TIMEOUT" then raise("LOOK_TIMEOUT",$name .. ": lookTimeout") end
+      raise("TRANSPORT", $name .. ": " .. $R.error_type($r.error_code ?? "noResponse"))
+    end
+    raise(if $r.status >= 400 and $r.status < 500 then "MAILD_NO" else "TRANSPORT" end, $name .. ": HTTP" .. to_string($r.status))
+  end
+  try $out = json_parse($r.body).methodResponses catch $err
+    raise("TRANSPORT", $name .. ": invalidResponse")
+  end
+  if type($out) != "list" or len($out) != len($calls) then raise("TRANSPORT", $name .. ": invalidResponse") end
+  $i = 0
+  for $m in $out
+    $name = $calls[$i][0]
+    if $m[2] != $calls[$i][2] then raise("TRANSPORT", $name .. ": invalidResponse") end
+    if $m[0] == "error" then
+      $kind = $R.error_type($m[1].type)
+      raise(if $kind == "invalidResponse" then "TRANSPORT" else "MAILD_NO" end,$name .. ": " .. $kind)
+    end
+    if $m[0] != $name then raise("TRANSPORT", $name .. ": invalidResponse") end
+    $i = $i + 1
   end
   return map($out, fn($m) = $m[1])
 end
 
-fn open($address, $conf)
-  $box = {address: $address, url: $conf.url, ca_file: $conf.ca_file, headers: headers($address, $conf)}
-  $r = http_request("GET", $conf.url .. "/.well-known/jmap", nil, $box.headers, options($conf, 8))
-  if $r.status != 200 then raise("MAILD", "sign-in of " .. $address .. " gave status " .. to_string($r.status) .. " " .. to_string($r.error_code ?? "")) end
+fn open($address, $conf, $deadline)
+  $box = {address: $address, url: $conf.url, ca_file: $conf.ca_file, headers: headers($address, $conf), deadline:$deadline}
+  $timeout = $R.look_timeout($deadline,monotonic())
+  if $timeout == 0 then raise("LOOK_TIMEOUT","Session/get: lookTimeout") end
+  $r = http_request("GET", $conf.url .. "/.well-known/jmap", nil, $box.headers, options($conf,$timeout))
+  if monotonic() >= $deadline then raise("LOOK_TIMEOUT","Session/get: lookTimeout") end
+  if $r.status != 200 then raise("MAILD", "Session/get: HTTP" .. to_string($r.status)) end
   $s = json_parse($r.body)
-  if $s.capabilities[$CHAT] == nil then raise("MAILD", "this maild has no chat") end
+  if $s.capabilities[$CHAT] == nil then raise("MAILD", "Session/get: noChat") end
   $box.account = $s.primaryAccounts["urn:ietf:params:jmap:mail"]
+  $url = $box.url .. "/jmap"
+  $headers = $box.headers
+  $transport = $conf
+  $box.post = fn($body,$timeout) = http_request("POST", $url, $body, $headers, options($transport,$timeout))
   $boxes = call($box, [["Mailbox/get", {accountId: $box.account}, "a"]])[0].list
-  $box.inbox = filter($boxes, fn($b) = $b.role == "inbox")[0].id
-  return $box
+  for $b in $boxes
+    if contains(["inbox","junk","drafts","sent"], $b.role) then $box[$b.role] = $b.id end
+  end
+  if $box.inbox == nil then raise("MAILD", "Mailbox/get: noInbox") end
+  $box.verification = supports_verification($box)
+  return delete($box,"deadline")
 end
 
 fn _chats($box, $position)
@@ -53,55 +97,188 @@ fn _chats($box, $position)
   return ["Email/query", $q, "q"]
 end
 
--- The lines first, the count after: a line that lands in between can only bring an
--- old one along again. The other way round it pushes one out, and that one is lost.
-fn _unread_in($box, $chat, $position)
-  $before = nil
-  $theirs = []
+-- Keep the backwards cursor until we can prove where the unread tail starts.
+-- Offering its newest lines early would mark older unread lines read.
+fn unread_tail_walk($box,$chat,$through,$walk)
+  $before = $walk.before
+  $theirs = $walk.lines ?? []
+  $unread = $walk.unread
+  $pages = 0
   loop
-    $ask = {accountId: $box.account, chatId: $chat, limit: 100}
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {before:$before,lines:$theirs,unread:$unread,cut:true,issue:"Chat/lines: pageLimit"}
+    end
+    $pages = page_number($pages,"Chat/lines")
+    $ask = {accountId:$box.account,chatId:$chat,limit:100}
     if $before != nil then $ask.before = $before end
-    $r = call($box, [["Chat/lines", $ask, "a"], _chats($box, $position)])
+    try
+      $r = call($box,[["Chat/lines",$ask,"a"],["Chat/get",{accountId:$box.account,ids:[$chat]},"b"]])
+    catch $msg, $err
+      if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+      return {before:$before,lines:$theirs,unread:$unread,cut:true}
+    end
     $page = $r[0].lines
-    $theirs = concat(filter($page, fn($l) = $l.mine != true), $theirs)
-    $row = filter(values($r[1][$CHAT].chats ?? {}), fn($c) = $c.id == $chat)
-    -- Another chat moved it off this page. The caller asks again.
-    if len($row) == 0 then raise("MAILD", "the chats moved while they were read") end
-    $count = $row[0].unread ?? 0
-    if $r[0].more != true or len($page) == 0 or len($theirs) >= $count then return slice($theirs, max(0, len($theirs) - $count)) end
+    $theirs = concat(filter($page,fn($l) = $l.mine != true),$theirs)
+    $row = $r[1].list[0]
+    if $row == nil then return {lines:[]} end
+    if $row.id != $chat then raise("MAILD","Chat/get: invalidResponse") end
+    -- Lines that came after the first page count as unread too, but are not in $theirs.
+    $count = min($unread ?? $row.unread ?? 0,$row.unread ?? 0)
+    $unread = $count
+    if $r[0].more != true or len($page) == 0 or $page[0].seq <= $through or len($theirs) >= $count then
+      return {lines:$R.unread_tail($theirs,$count),row:$row}
+    end
     $before = $page[0].seq
   end
 end
 
--- Unread lines of others after the marks in $given, in chats that aren't muted.
-fn unread($box, $given)
-  $out = []
-  $seen = {}
-  $position = 0
-  loop
-    $page = call($box, [_chats($box, $position)])[0]
-    for each $c in values($page[$CHAT].chats ?? {})
-      if $seen[$c.id] == true then continue end
-      $seen[$c.id] = true
-      if ($c.unread ?? 0) == 0 or $c.muted == true or $c.lastSeq <= ($given[$c.id] ?? 0) then continue end
-      for each $l in _unread_in($box, $c.id, $position)
-        if $l.seq > ($given[$c.id] ?? 0) then
-          push($out, {chat: $c.id, topic: $c.topic, group: $c.kind == "group", from: ($l.from ?? $c.peer).email, seq: $l.seq, at: $l.at, text: $l.text,
-            members: map($c.members ?? [], fn($m) = $m.email)})
-        end
-      end
+-- Keep the forward cursor over skipped ranges, including their counts.
+fn after_skips($box,$chat,$skip,$walk)
+  $after = $walk.after ?? $skip.through
+  $gaps = $walk.gaps ?? $skip.gaps ?? []
+  $out = $walk.lines ?? []
+  $pages = 0
+  while not $walk.complete
+    if len($gaps) > 0 and $after >= $gaps[0].after then
+      $after = $gaps[0].through
+      push($out,{seq:$after,omitted:$gaps[0].count})
+      $gaps = slice($gaps,1)
+      continue
     end
-    if len($page.ids) < $PAGE then return $out end
-    $position = $position + $PAGE
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {after:$after,gaps:$gaps,lines:$out,cut:true,issue:"Chat/lines: pageLimit"}
+    end
+    $pages = page_number($pages,"Chat/lines")
+    $limit = if len($gaps) > 0 then min(100,$gaps[0].after - $after) else 100 end
+    try $page = method($box,"Chat/lines",{chatId:$chat,after:$after,limit:$limit}) catch $msg, $err
+      if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+      return {after:$after,gaps:$gaps,lines:$out,cut:true}
+    end
+    for $line in $page.lines
+      if len($gaps) > 0 and $line.seq > $gaps[0].after then
+        $after = $gaps[0].after
+        break
+      end
+      $after = $line.seq
+      if not $line.mine then push($out,$line) end
+    end
+    if len($gaps) > 0 and $page.more != true then $after = $gaps[0].after end
+    if len($gaps) == 0 and $page.more != true then break end
   end
+  try $r = method($box,"Chat/get",{ids:[$chat]}) catch $msg, $err
+    if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+    return {after:$after,gaps:$gaps,lines:$out,complete:true,cut:true}
+  end
+  $row = $r.list[0]
+  if $row == nil then return {lines:[]} end
+  if $row.id != $chat then raise("MAILD","Chat/get: invalidResponse") end
+  return {lines:$R.unread_tail($out,$row.unread ?? 0),row:$row}
 end
+
+fn chat_input($box,$c,$l)
+  if $l.omitted != nil then return {chat:$c.id,seq:$l.seq,omitted:$l.omitted} end
+  $members = if $c.kind == "group" then map($c.members ?? [],fn($m) = if $m.me == true then $box.address else $m.email end) else [($c.peer ?? {}).email] end
+  return {chat:$c.id,topic:$c.topic,group:$c.kind == "group",from:($l.from ?? $c.peer).email,seq:$l.seq,at:$l.at,text:$l.text,members:$members}
+end
+
+fn unread_walk($box,$given,$skipped = {},$state = {})
+  $state = merge({position:0,queue:[],seen:{},ready:[]},$state)
+  $progress = false
+  $pages = 0
+  -- Freeze the chat list before consuming it. A changed query state at a
+  -- page boundary requires a fresh enumeration, not a jump over moved rows.
+  while not $state.listed
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {state:$state,items:$state.ready,cut:true,progress:$progress,issue:"Email/query: pageLimit"}
+    end
+    $pages = page_number($pages,"Email/query")
+    try $page = call($box,[_chats($box,$state.position)])[0] catch $msg, $err
+      if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+      return {state:$state,items:$state.ready,cut:true,progress:$progress}
+    end
+    if $state.position > 0 and $page.queryState != $state.query_state then
+      $state.position = 0
+      $state.queue = []
+      $state.seen = {}
+      return {state:$state,items:$state.ready,cut:true,progress:true}
+    end
+    $state.query_state = $page.queryState
+    $queue = $state.queue
+    for $c in values($page[$CHAT].chats ?? {})
+      if $state.seen[$c.id] == true then continue end
+      $state.seen[$c.id] = true
+      if ($c.unread ?? 0) == 0 or $c.muted == true or $c.lastSeq <= ($given[$c.id] ?? 0) then continue end
+      push($queue,$c.id)
+    end
+    $state.queue = $queue
+    $state.listed = len($page.ids) < $PAGE
+    $state.position = $state.position + $PAGE
+    if len($page.ids) >= $PAGE or len($queue) > 0 then $progress = true end
+  end
+  $pages = 0
+  while len($state.queue) > 0
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {state:$state,items:$state.ready,cut:true,progress:$progress,issue:"Chat/lines: pageLimit"}
+    end
+    $pages = page_number($pages,"Chat/lines")
+    $id = $state.queue[0]
+    $walk = $state.walk ?? {}
+    $skip = $skipped[$id]
+    $part = if $skip == nil then unread_tail_walk($box,$id,$given[$id] ?? 0,$walk) else after_skips($box,$id,$skip,$walk) end
+    if $part.cut then
+      $state.walk = $part
+      if $part.before != $walk.before or $part.after != $walk.after or len($part.lines) > len($walk.lines ?? []) then $progress = true end
+      return {state:$state,items:$state.ready,cut:true,progress:$progress,issue:$part.issue}
+    end
+    if $part.row != nil and $part.row.muted != true then
+      $lines = filter($part.lines,fn($l) = $l.omitted != nil or $l.seq > ($given[$id] ?? 0))
+      $state.ready = concat($state.ready,map($lines,fn($l) = chat_input($box,$part.row,$l)))
+    end
+    $state.queue = slice($state.queue,1)
+    $state.walk = nil
+    $progress = true
+  end
+  return {items:$state.ready,state:{},progress:$progress}
+end
+
+fn unread($box,$given,$skipped = {}) = unread_walk($box,$given,$skipped).items
 
 -- $marks: {CHAT: SEQ}
 fn mark_read($box, $marks)
-  if len(keys($marks)) == 0 then return nil end
+  $done = {}
+  $errors = []
   $u = {}
-  for each $chat in keys($marks) $u[$chat] = {readTo: $marks[$chat]} end
-  call($box, [["Chat/set", {accountId: $box.account, update: $u}, "a"]])
+  $emails = {}
+  $calls = []
+  for $chat in keys($marks)
+    if starts_with($chat, "mail:") then
+      $update = {"keywords/$seen": true}
+      $update["keywords/" .. $R.GIVEN_MAIL] = true
+      $emails[$R.key_id($chat)] = $update
+    else
+      $u[$chat] = {readTo: $marks[$chat]}
+    end
+  end
+  if len(keys($u)) > 0 then push($calls, ["Chat/set", {accountId: $box.account, update: $u}, "a"]) end
+  if len(keys($emails)) > 0 then push($calls, ["Email/set", {accountId: $box.account, update: $emails}, "b"]) end
+  for $request in $calls
+    try
+      $r = call($box, [$request])[0]
+      for $id in keys($request[1].update)
+        $key = if $request[0] == "Email/set" then "mail:" .. $id else $id end
+        -- Email/set omits a successful no-op when already seen. What is gone needs no mark.
+        $gone = (($r.notUpdated ?? {})[$id] ?? {}).type == "notFound"
+        if $gone or has_key($r.updated ?? {}, $id) or ($request[0] == "Email/set" and not has_key($r.notUpdated ?? {},$id) and $r.newState != nil) then
+          $done[$key] = $marks[$key]
+        else
+          push($errors, $request[0] .. ": " .. $R.error_type(((($r.notUpdated ?? {})[$id]) ?? {}).type))
+        end
+      end
+    catch $msg
+      push($errors, $R.cause($msg))
+    end
+  end
+  return {confirmed: $done, errors: $errors}
 end
 
 -- {lineId, text, id | to, topic} -> the line maild made, or {refused, why}
@@ -112,10 +289,524 @@ fn say($box, $line)
   $made = ($r.created ?? {}).l
   if $made != nil then return $made end
   $no = ($r.notCreated ?? {}).l ?? {}
-  return {refused: $no.type ?? "unknown", why: $no.description}
+  return {refused: $R.error_type($no.type), why: "Email/set: " .. $R.error_type($no.type)}
 end
 
 fn last_lines($box, $chat, $limit)
   $r = call($box, [["Chat/lines", {accountId: $box.account, chatId: $chat, limit: $limit}, "a"]])[0]
-  return {more: $r.more, lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email, mine: $l.mine, text: $l.text})}
+  $c = one($box, "Chat/get", $chat)
+  $peer = ($c.peer ?? {}).email
+  return {id:$chat, more: $r.more, topic: $c.topic, kind: $c.kind, members: $c.members, peer: $c.peer,
+    lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email ?? (if $l.mine then $box.address else $peer end), mine: $l.mine, text: $l.text})}
+end
+
+fn method($box, $name, $args, $minimum = 0)
+  $args.accountId = $box.account
+  return call($box, [[$name, $args, "a"]],$minimum)[0]
+end
+
+fn one($box, $name, $id)
+  $rows = method($box, $name, {ids: [$id]}).list
+  if len($rows) != 1 or $rows[0].id != $id then raise("MAILD",$name .. ": notFound") end
+  return $rows[0]
+end
+
+fn cards($box, $query = "", $state = nil)
+  $args = {position: 0, limit: $PAGE}
+  if trim($query) != "" then $args.filter = {text: $query} end
+  $out = []
+  $pages = 0
+  loop
+    $pages = page_number($pages, "ContactCard/query")
+    $q = method($box, "ContactCard/query", $args)
+    if $state != nil and $q.queryState != $state then raise("MAILD","ContactCard/query: stateMismatch") end
+    if len($q.ids) == 0 then break end
+    $page = method($box, "ContactCard/get", {ids: $q.ids, properties: ["name","emails"]})
+    if $state != nil and $page.state != $state then raise("MAILD","ContactCard/get: stateMismatch") end
+    $out = concat($out, $page.list)
+    $args.position = $args.position + len($q.ids)
+    if $args.position >= $q.total then break end
+  end
+  return $out
+end
+fn contact_book($box, $cache = nil)
+  $state = method($box, "ContactCard/get", {ids: []}).state
+  if type($state) != "string" then raise("MAILD","ContactCard/get: invalidState") end
+  if $cache != nil and $cache.state == $state then return $cache end
+  $list = cards($box,"",$state)
+  return {state: $state, addresses: $R.addresses($list), cards: $list}
+end
+
+fn supports_verification($box)
+  try
+    method($box, "Email/get", {ids: [], properties: ["id",$R.VERIFIED]})
+  catch $m
+    if contains($m, "invalidArguments") then return false end
+    raise("MAILD",$R.cause($m))
+  end
+  return true
+end
+
+fn refresh_verification($box)
+  $box.verification = supports_verification($box)
+  $box.probe = false
+  return $box
+end
+
+fn emails($box, $ids, $props, $body = false)
+  return email_rows($box,$ids,$props,$body).list
+end
+
+-- Take the fence before scanning. Arrivals during the scan are harmless
+-- duplicates in the next changes response.
+fn inbox($box,$sweep = nil)
+  $started = $sweep == nil
+  if $started then
+    $state = method($box, "Email/get", {ids: [], properties: ["id"]}).state
+    $sweep = {state:$state,position:0}
+  end
+  $q = {filter: {inMailbox: $box.inbox, notKeyword: "$seen"}, position: $sweep.position, limit: $PAGE}
+  $ids = []
+  $pages = 0
+  loop
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {state:$sweep.state,ids:$ids,sweep:$sweep,rescanned:$started,cut:true,progress:true,issue:"Email/query: pageLimit"}
+    end
+    $pages = page_number($pages, "Email/query")
+    try $p = method($box, "Email/query", $q) catch $msg, $err
+      if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+      return {state:$sweep.state,ids:$ids,sweep:$sweep,rescanned:$started,cut:true,progress:$started or len($ids) > 0}
+    end
+    if $sweep.position > 0 and $sweep.query_state != $p.queryState then
+      -- An insertion or removal can move an unread ID across the offset.
+      $sweep.position = 0
+      return {state:$sweep.state,ids:$ids,sweep:$sweep,rescanned:$started,progress:true}
+    end
+    $sweep.query_state = $p.queryState
+    $ids = concat($ids, $p.ids)
+    if len($p.ids) < $PAGE then
+      return {state:$sweep.state,ids:$ids,rescanned:$started,progress:true,catch_up:true}
+    end
+    $sweep.position = $sweep.position + len($p.ids)
+    $q.position = $sweep.position
+  end
+end
+
+fn arrivals($box, $state)
+  if $state == nil then return inbox($box) end
+  $ids = []
+  $destroyed = []
+  $initial = $state
+  $pages = 0
+  loop
+    if $box.deadline != nil and $pages >= $MAX_PAGES then
+      return {state:$state,ids:$ids,destroyed:$destroyed,cut:true,catch_up:true,progress:$state != $initial,issue:"Email/changes: pageLimit"}
+    end
+    $pages = page_number($pages, "Email/changes")
+    try
+      $page = method($box, "Email/changes", {sinceState: $state})
+    catch $m, $err
+      if $err.code == "LOOK_TIMEOUT" then return {state:$state,ids:$ids,destroyed:$destroyed,cut:true,catch_up:true,progress:$state != $initial} end
+      if contains($m,"cannotCalculateChanges") then return inbox($box) end
+      raise("MAILD",$R.cause($m))
+    end
+    $ids = concat($ids, $page.created ?? [], $page.updated ?? [])
+    $destroyed = concat($destroyed,$page.destroyed ?? [])
+    $state = $page.newState
+    if $page.hasMoreChanges != true then return {state:$state,ids:$ids,destroyed:$destroyed,progress:$state != $initial} end
+  end
+end
+
+fn destination($box, $b)
+  if $b.act == "mail.reply" then
+    if not $box.verification then return {to: []} end
+    $e = email_one($box, $R.key_id($b.key), ["id","subject","messageId","references"])
+    return {to: $R.reply_to($e), original: $e}
+  end
+  if $b.chat != nil then return {to: $R.targets(one($box,"Chat/get",$b.chat))} end
+  return {to: $R.as_list($b.to ?? [])}
+end
+
+fn event_write($box, $b)
+  if $b.act == "event.remove" then
+    $id = $R.key_id($b.key)
+    $old = method($box,"CalendarEvent/get",{ids: [$id]})
+    if contains($old.notFound ?? [], $id) then return {removed: true} end
+    if $old.list[0].kind != "event" or not $R.private_event($old.list[0].item) then return rejected("CalendarEvent/get",{type:"notPrivate"}) end
+    $r = method($box,"CalendarEvent/set",{destroy: [$id]})
+    if contains($r.destroyed ?? [], $id) then return {removed: true} end
+    return rejected("CalendarEvent/set", ($r.notDestroyed ?? {})[$id])
+  end
+  $calendars = method($box,"Calendar/get",{}).list
+  $own = filter($calendars, fn($c) = contains($c.allowedKinds ?? ["event"],"event"))
+  if len($own) == 0 then return rejected("Calendar/get",{type:"noEventCalendar"}) end
+  $e = {calendarId: $own[0].id, uid: $b.line_id, title: $b.title, start: $b.start, end: $b.end}
+  $r = method($box,"CalendarEvent/set",{create: {a: $e}})
+  if ($r.created ?? {}).a != nil then return {key: "event:" .. $r.created.a.id} end
+  -- A duplicate uid and other storage failures both give serverFail.
+  if (($r.notCreated ?? {}).a ?? {}).type == "serverFail" then
+    $q = {filter: {calendarId: $e.calendarId}}
+    $pages = 0
+    loop
+      $pages = page_number($pages, "CalendarEvent/query")
+      $page = method($box,"CalendarEvent/query",$q)
+      if len($page.ids) > 0 then
+        for $item in method($box,"CalendarEvent/get",{ids: $page.ids}).list
+          if $item.uid == $e.uid then return {key: "event:" .. $item.id} end
+        end
+      end
+      if $page.cursor == nil then break end
+      $q.cursor = $page.cursor
+    end
+  end
+  return rejected("CalendarEvent/set", ($r.notCreated ?? {}).a)
+end
+
+fn perform($box, $b, $dest)
+  if $R.is_mail($b.act) then return submit_mail($box, $b, $dest) end
+  if $b.act != "chat.send" then return event_write($box, $b) end
+  $line = {lineId: $b.line_id, text: $b.text}
+  if $b.chat != nil then
+    $line.id = $b.chat
+  else
+    $line.to = if len($dest.to) == 1 then $dest.to[0] else $dest.to end
+    $line.topic = $b.topic ?? ""
+  end
+  return say($box, $line)
+end
+
+$BODY = ["id","from","subject","receivedAt","textBody","bodyValues","attachments"]
+$SOURCE = ["id","from","to","cc","mailboxIds"]
+fn identities($box) = map(method($box, "Identity/get", {}).list, fn($p) = lower($p.email))
+
+fn email_rows($box, $ids, $props, $body)
+  if $box.verification then $props = concat($props, [$R.VERIFIED]) end
+  return method($box,"Email/get",{ids:$ids,properties:$props,fetchTextBodyValues:$body})
+end
+
+fn email_row($response, $id)
+  for $row in $response.list ?? []
+    if $row.id == $id then return $row end
+  end
+  if contains($response.notFound ?? [],$id) then raise("MAILD","Email/get: notFound") end
+  raise("MAILD","Email/get: invalidResponse")
+end
+
+fn email_one($box, $id, $props, $body = false)
+  return email_row(email_rows($box,[$id],$props,$body),$id)
+end
+
+$WAKE_PROPERTIES = ["id","mailboxIds","keywords","to","cc","headers"]
+
+fn fetch_failure($id,$why,$attempts)
+  $count = ($attempts[$id] ?? 0) + 1
+  if $count >= 3 or contains(["Email/get: notFound","Email/get: HTTP_BODY_LIMIT"],$why) then
+    return {error:{id:$id,why:$R.cause($why)}}
+  end
+  return {retry:$count}
+end
+
+-- Review a batch of metadata. A failed connection for the whole batch is
+-- still a failed scan. An oversized batch can be split into single requests.
+fn mail_metadata($box,$ids,$own,$contacts,$attempts)
+  $batch = nil
+  try
+    $batch = email_rows($box,$ids,$WAKE_PROPERTIES,false)
+  catch $msg, $err
+    if $err.code == "LOOK_TIMEOUT" or ($err.code == "TRANSPORT" and $msg != "Email/get: HTTP_BODY_LIMIT") then raise($err.code,$msg) end
+    if len($ids) == 1 then $batch = {error:$msg} end
+  end
+  $checked = {}
+  for $id in $ids
+    try
+      if $batch != nil and $batch.error != nil then raise("MAILD",$batch.error) end
+      $e = if $batch == nil then email_one($box,$id,$WAKE_PROPERTIES) else email_row($batch,$id) end
+      if not has_key($e,$R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
+      if $R.mail_wakes($e,$box,$own,$contacts) then
+        $stub = merge($R.plain_mail($e),{how:$e[$R.VERIFIED].how,text:"",subject:"",attachments:[]})
+        $checked[$id] = {stub:$stub,source:$e[$R.VERIFIED]}
+      else
+        $checked[$id] = {skip:true}
+      end
+    catch $msg, $err
+      if $err.code == "LOOK_TIMEOUT" then return {checked:$checked,cut:true} end
+      $checked[$id] = fetch_failure($id,$msg,$attempts)
+    end
+  end
+  return {checked:$checked}
+end
+
+fn mail_body($box,$id,$source,$own,$contacts)
+  $body = email_one($box,$id,unique(concat($BODY,$WAKE_PROPERTIES)),true)
+  if not has_key($body,$R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
+  if not deep_eq($body[$R.VERIFIED],$source) then raise("MAILD","Email/get: senderChanged") end
+  if not $R.mail_wakes($body,$box,$own,$contacts) then return nil end
+  return $R.wake_mail($body)
+end
+
+-- The stubs keep the wake's ordering and person budget, with zero text
+-- bytes. Only fetch a stub that is actually in the proposed wake.
+fn body_plan($ids,$ready,$meta,$box,$book,$wake)
+  $candidates = $wake.chat ?? []
+  for $id in $ids
+    $mail = $ready[$id] ?? ($meta[$id] ?? {}).stub
+    if $mail != nil then push($candidates,$mail) end
+  end
+  $plan = $R.wake_order($wake.persons ?? [],$box.address,$candidates,$wake.left ?? {wakes:1,today:1},$book.addresses,$wake.recent ?? [])
+  return $plan ?? {}
+end
+
+fn fresh_mail($box,$a,$book,$mail_changed,$ready = [],$meta = {},$wake = {})
+  $changed = $book.state != $a.mail_contacts
+  $delta = {state:$a.email_state,ids:[]}
+  if $changed or $a.mail_sweep != nil then
+    $delta = inbox($box,if $changed then nil else $a.mail_sweep end)
+  elif $mail_changed or $a.email_state == nil then
+    $delta = arrivals($box,$a.email_state)
+  end
+  $ids = $R.pending(concat($a.pending ?? [],$delta.ids),$a.given)
+  $ids = filter($ids,fn($id) = not contains($delta.destroyed ?? [],$id))
+  $cached = {}
+  if $changed or $delta.rescanned then $meta = {} end
+  $touched = {}
+  for $id in $delta.ids $touched[$id] = true end
+  $metadata = {}
+  for $id in $ids
+    if $touched[$id] != true and $meta[$id] != nil then $metadata[$id] = $meta[$id] end
+  end
+  if not $changed and not $delta.rescanned then
+    for $mail in $ready
+      if $touched[$mail.mail] != true and contains($ids,$mail.mail) then $cached[$mail.mail] = $mail end
+    end
+  end
+  $errors = []
+  $retry = $a.mail_retry ?? {}
+  $retry = filter_mail_retries($retry,$ids)
+  $skip = {}
+  $attempted = {}
+  $cut = $delta.cut == true
+  $issue = $delta.issue
+  $progress = $delta.progress == true
+  $hold = nil
+  $own = nil
+  $scan = filter($ids,fn($id) = $metadata[$id] == nil and $cached[$id] == nil)
+  -- Reading from the Inbox during enumeration would shift later offsets.
+  if $delta.sweep != nil then $cut = true end
+  try
+    $pages = 0
+    while not $cut and len($scan) > 0
+      if $box.deadline != nil and $pages >= $MAX_PAGES then
+        $issue = "Email/get: pageLimit"
+        $cut = true
+        break
+      end
+      $pages = page_number($pages,"Email/get")
+      if $own == nil then $own = identities($box) end
+      $part = mail_metadata($box,slice($scan,0,$PAGE),$own,$book.addresses,$retry)
+      for $id in keys($part.checked)
+        $progress = true
+        $r = $part.checked[$id]
+        if $r.retry != nil then
+          $retry[$id] = $r.retry
+          $attempted[$id] = true
+        elif $r.stub != nil then
+          $metadata[$id] = $r
+        else
+          $skip[$id] = true
+          if $r.error != nil then push($errors,$r.error) end
+        end
+      end
+      $cut = $part.cut == true
+      $scan = slice($scan,$PAGE)
+    end
+    $candidates = filter($ids,fn($id) = $skip[$id] != true and $attempted[$id] != true)
+    if not $cut then
+      $count = 0
+      $size = 0
+      $plan = body_plan($candidates,$cached,$metadata,$box,$book,$wake)
+      $hold = $plan.hold
+      for $item in $plan.items ?? []
+        if $count >= $R.MAX_LINES or $size >= $R.MAX_BYTES then break end
+        $id = $item.mail
+        if $id != nil and $cached[$id] == nil then
+          if $own == nil then $own = identities($box) end
+          try
+            $body = mail_body($box,$id,$metadata[$id].source,$own,$book.addresses)
+            if $body == nil then $skip[$id] = true else $cached[$id] = $body end
+            $retry = delete($retry,$id)
+          catch $msg, $err
+            if $err.code == "LOOK_TIMEOUT" then raise($err.code,$msg) end
+            $failure = fetch_failure($id,$msg,$retry)
+            if $failure.retry != nil then $retry[$id] = $failure.retry else
+              $skip[$id] = true
+              push($errors,$failure.error)
+            end
+            $metadata = delete($metadata,$id)
+          end
+          $progress = true
+          if $cached[$id] == nil then continue end
+          $item = $cached[$id]
+        end
+        $next = $R.wake_item($item,false,$box.address,$book.addresses)
+        $size = $size + $R.item_bytes($next)
+        if $size > $R.MAX_BYTES then break end
+        $count = $count + 1
+      end
+    end
+  catch $msg, $err
+    if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+    $cut = true
+  end
+  $pending = filter($ids,fn($id) = $skip[$id] != true)
+  $out = map(filter($pending,fn($id) = $cached[$id] != nil),fn($id) = $cached[$id])
+  return {items:$out,state:$delta.state,contact_state:$book.state,pending:$pending,retry:filter_mail_retries($retry,$pending),
+    errors:$errors,meta:$metadata,sweep:$delta.sweep,catch_up:$delta.catch_up,cut:$cut,progress:$progress,issue:$issue,hold:$hold}
+end
+
+fn filter_mail_retries($retry,$ids)
+  $out = {}
+  for $id in $ids
+    if $retry[$id] != nil then $out[$id] = $retry[$id] end
+  end
+  return $out
+end
+
+fn topic_author($box, $chat, $contacts, $authors)
+  if ($chat.topic ?? "") == "" or not $R.topic_members($chat,$box.address,$contacts) then return $authors end
+  $id = $chat.id ?? $chat.chat
+  if has_key($authors,$id) then return $authors end
+  try
+    $r = method($box,"Chat/lines",{chatId:$id,after:0,limit:1})
+  catch $msg, $err
+    if $err.code == "LOOK_TIMEOUT" then raise($err.code,$msg) end
+    return $authors
+  end
+  $line = ($r.lines ?? [])[0]
+  if $r.chatId != $id or $line == nil or $line.seq != 1 then return $authors end
+  $from = if $line.mine == true then $box.address else ($line.from ?? {}).email end
+  -- Unaliased pairs omit from. The peer on the owning chat row is the sender.
+  if $from == nil and ($chat.chatKind ?? $chat.kind ?? (if $chat.group then "group" else "pair" end)) == "pair" then
+    $from = ($chat.peer ?? {}).email ?? ($chat.members ?? [])[0]
+  end
+  if $from != nil then $authors[$id] = $from end
+  return $authors
+end
+
+fn wake_topics($box, $lines, $contacts)
+  $authors = $box.topic_authors ?? {}
+  $out = []
+  $cut = false
+  for $line in $lines
+    if not $cut then
+      try $authors = topic_author($box,$line,$contacts,$authors) catch $msg, $err
+        if $err.code != "LOOK_TIMEOUT" then raise($err.code,$msg) end
+        $cut = true
+      end
+    end
+    $line.topic_author = $authors[$line.chat]
+    push($out,$line)
+  end
+  return {items:$out,authors:$authors,cut:$cut}
+end
+
+fn read_page($box, $b, $contacts)
+  $r = method($box, "Item/query", $R.page_args($b))
+  $side = if $r.past != nil then "past" else "ahead" end
+  $page = $r[$side]
+  $ids = map(filter($page.rows, fn($row) = $row.kind == "mail" and $row.held == nil), fn($row) = $row.id)
+  $trusted = {}
+  $own = if len($ids) > 0 or any($page.rows, fn($row) = $row.kind == "event") then identities($box) else [] end
+  if len($ids) > 0 then
+    for $e in emails($box, $ids, $SOURCE)
+      $trusted[$e.id] = $R.trusted_mail($e, $box, $own, $contacts)
+    end
+  end
+  $rows = []
+  $stranger = false
+  $authors = $box.topic_authors ?? {}
+  for $row in $page.rows
+    if $row.kind == "chat" then
+      $authors = topic_author($box,$row,$contacts,$authors)
+      $row.topic_author = $authors[$row.id]
+      if $R.stranger_topic($row,$box.address,$contacts) then $row = $R.hide_topic($row) end
+    end
+    if $row.kind == "event" and $R.stranger_event($row,$contacts,$own) then $stranger = true end
+    push($rows, $R.list_row($row,$trusted))
+  end
+  return {stranger: $stranger, authors:$authors, value: {side: $side, rows: $rows, cursor: $page.cursor, total: $page.total, now: $r.now}}
+end
+
+fn read_item($box, $b, $contacts)
+  if $b.contacts == "" and $box.book != nil then return {value: $box.book.cards} end
+  if $b.contacts != nil then return {value: cards($box, $b.contacts)} end
+  if $b.key == nil then return read_page($box, $b, $contacts) end
+  $id = $R.key_id($b.key)
+  if starts_with($b.key,"chat:") then
+    $chat = last_lines($box, $id, 50)
+    $authors = topic_author($box,$chat,$contacts,$box.topic_authors ?? {})
+    $chat.topic_author = $authors[$id]
+    if $R.stranger_topic($chat,$box.address,$contacts) then $chat = $R.hide_topic($chat) end
+    return {value: delete(delete(delete($chat,"members"),"peer"),"topic_author"), authors:$authors,
+      stranger: $R.stranger_chat($chat.lines,$contacts)}
+  elif starts_with($b.key,"event:") then
+    $item = one($box, "CalendarEvent/get", $id)
+    return {value: $item.item, stranger: $R.stranger_event($item.item,$contacts,identities($box))}
+  end
+  $e = email_one($box, $id, unique(concat($BODY, $SOURCE, ["threadId"])), true)
+  $mail = $R.plain_mail($e)
+  $mail.thread = [$b.key]
+  if $e.threadId != nil then
+    $mail.thread = map(one($box,"Thread/get",$e.threadId).emailIds, fn($i) = "mail:" .. $i)
+  end
+  return {value: $mail, stranger: not $R.trusted_mail($e,$box,identities($box),$contacts)}
+end
+
+fn rejected($name, $error)
+  $why = $R.error_type(($error ?? {}).type)
+  return {refused: $why, why: $name .. ": " .. $why}
+end
+
+fn discard_draft($box, $id, $no)
+  try
+    $r = method($box,"Email/set",{destroy: [$id]})
+    if not contains($r.destroyed ?? [], $id) then
+      $no.cleanup = rejected("Email/set",($r.notDestroyed ?? {})[$id]).why
+    end
+  catch $msg
+    $no.cleanup = $R.cause($msg)
+  end
+  return $no
+end
+
+fn submit_mail($box, $b, $dest, $remember = nil)
+  if $box.drafts == nil then return rejected("Mailbox/get",{type:"noDrafts"}) end
+  $e = $R.compose($box.address, $box.drafts, $dest.to, $b, $dest.original)
+  try
+    $draft = method($box,"Email/set",{create: {a: $e}})
+  catch $msg
+    -- No submission attempted.
+    return {refused: "draftFailed", why: $R.cause($msg)}
+  end
+  $id = (($draft.created ?? {}).a ?? {}).id
+  if $id == nil then return rejected("Email/set",($draft.notCreated ?? {}).a) end
+  if $remember != nil then $remember($id) end
+  try
+    $s = method($box,"EmailSubmission/set",{create: {a: {emailId: $id}}},8)
+  catch $msg, $err
+    if $err.code == "NOT_DISPATCHED" then
+      return discard_draft($box,$id,rejected("EmailSubmission/set",{type:"actionTimeout"}))
+    end
+    if $err.code != "MAILD_NO" or $msg == "EmailSubmission/set: serverFail" then raise("TRANSPORT",$R.cause($msg)) end
+    return discard_draft($box,$id,{refused: "refused", why: $R.cause($msg)})
+  end
+  if ($s.created ?? {}).a != nil then return {key: "mail:" .. $id} end
+  $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
+  if contains(["serverFail","invalidResponse"],$no.refused) then raise("TRANSPORT",$no.why) end
+  return discard_draft($box,$id,$no)
+end
+
+fn has_submission($box,$attempt)
+  if type($attempt) != "map" or $attempt.email == nil then return false end
+  $r = method($box,"EmailSubmission/query",{filter:{emailIds:[$attempt.email]},limit:1})
+  return len($r.ids ?? []) > 0
 end

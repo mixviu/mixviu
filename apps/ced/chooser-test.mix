@@ -8,6 +8,7 @@ $app=dirname(script_path())
 mkdir($dir)
 try
   $clock=path_join($dir,"clock")
+  $limit_file=path_join($dir,"limit.json")
   $receipt=path_join($dir,"receipt.json")
   $reply_file=path_join($dir,"reply.json")
   $command_file=path_join($dir,"command.json")
@@ -16,14 +17,19 @@ try
 fn current($s) = $s.tabs[$s.active]
 fn refresh_tabs($s) = $s
 fn publish_ced($s) = nil
+fn close_reason($t) = require("..json_encode(path_join($app,"core.mix"))..").close_reason($t)
+fn close_warning($s,$doc,$why) = require("..json_encode(path_join($app,"core.mix"))..").close_warning($s,$doc,$why)
 fn queue_job($s,$kind,$payload)
   $s.serial=$s.serial+1
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
   return $s
 end
 fn lone_placeholder($s) = false
+fn begin_exit($s,$bus=false,$anyway=false) = require("..json_encode(path_join($app,"core.mix"))..").begin_exit($s,$bus,$anyway)
+fn tab_mode($s,$t) = \"dark\"
 fn operation($s,$op,$a)
   if $op==\"close\" then
+    if $s.tabs[$s.active].detached_copy then raise(\"CONFLICT\",\"Copy kept\") end
     $s.close_prompt=$a.prompt
     return $s
   end
@@ -38,12 +44,20 @@ end
 ")
   for $f in ["actions","bus","chooser","dialogs","mail","session","ui"]
     $source=read_file(path_join($app,$f..".mix"))
+    if $f=="mail" then
+      $source=replace_must($source,'viu_document("state",$key,{})','{document:$key,detached_copy:true}')
+    elif $f=="actions" then
+      $source=replace($source,'viu_document("state",$t.document,{})','$t')
+    end
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
     $source=replace($source,"monotonic()","test_time()")
     $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"
     $source=$source.."\nfn record_action($id,$origin,$params,$result) = {id:$id}\n"
-    $source=$source.."fn record_timer($id,$delay,$value) = write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+    $source=$source.."fn record_timer($id,$delay,$value)\n"
+    $source=$source.."  write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+    $source=$source.."  if $id==\"file-chooser-deadline\" then write_file("..json_encode($limit_file)..",json_encode({delay:$delay,at:test_time()})) end\nend\n"
     if $f=="bus" then
+      $source=replace_must($source,'env("HOME",cwd())',json_encode($dir))
       $source=replace(replace(replace($source,"viu_reply(","record_receipt("),"reply(","record_reply("),"viu_context()","{}")
       $source=$source.."fn record_reply($code,$body) = write_file("..json_encode($reply_file)..",json_encode({rc:$code,body:json_parse($body)}))\n"
       $source=$source.."fn record_receipt($verb,$token,$value)\n"
@@ -51,8 +65,11 @@ end
     elif $f=="actions" then
       $source=replace($source,"viu_document(","fake_document(")
       $source=$source.."fn fake_document($op,$doc,$args)\n"
-      $source=$source.."  if $op==\"command\" then write_file("..json_encode($command_file)..",json_encode($args)) end\n"
+      $source=$source.."  if $op==\"command\" then write_file("..json_encode($command_file)..",json_encode(merge($args,{document:$doc}))) end\n"
       $source=$source.."  return if $op==\"command\" and $args.name==\"save\" then {op_id:\"save-op\"} else {} end\nend\n"
+    end
+    if $f=="session" then
+      $source=replace_must($source,"viu_atomic_replace(","fake_replace(").."\nfn fake_replace($path,$body,$limit) = write_file($path,$body)\n"
     end
     write_file(path_join($dir,$f..".mix"),$source)
   end
@@ -65,14 +82,25 @@ end
   $ced_actions=require("actions.mix")
   $ced_core=require("core.mix")
 '..$key_handler.."\n  return $state\nend\n")
+  -- And the handlers of the editor's own menu and of the window frame.
+  fn handler($name)
+    return replace(before(after(read_file(path_join($app,"app.mix")),"on "..$name.."\n"),"\nend\n"),"reply(","ignored(")
+  end
+  $needs='
+  $ced_actions=require("actions.mix");$ced_bus=require("bus.mix");$ced_core=require("core.mix");$ced_dialogs=require("dialogs.mix");$ced_session=require("session.mix");$ced_ui=require("ui.mix")
+'
+  write_file(path_join($dir,"intents.mix"),"fn ignored($rc,$body) = nil\nfn intent($state,$event)"..$needs..handler("ced.intent").."\n  return $state\nend\nfn frame($state,$event)"..$needs..handler("viu.frame.intent").."\n  return $state\nend\n")
+  $intents=require(path_join($dir,"intents.mix"))
   $actions=require(path_join($dir,"actions.mix"))
   $bus=require(path_join($dir,"bus.mix"))
   $chooser=require(path_join($dir,"chooser.mix"))
   $dialogs=require(path_join($dir,"dialogs.mix"))
   $key=require(path_join($dir,"key.mix"))
   $ui=require(path_join($dir,"ui.mix"))
+  $session=require(path_join($dir,"session.mix"))
   $mail=require(path_join($dir,"mail.mix"))
-  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
+  $core=require("core.mix")
+  $s={serial:0,queue:[],opened:[],open_errors:{},tabs:[{document:"1",path:"/tmp/ced active/note.txt",idle:true,phase:"live"}],active:0,mail:{},waits:{},outcomes:{},keys:{},actions:[{id:"file.open"},{id:"file.save_as"},{id:"file.save"}]}
   $r=$actions.do_action($s,"file.open",{})
   $job=$r.state.queue[0]
   verify(not has_key($chooser.request_body($job.payload,nil),"parent_window") and $chooser.request_body($job.payload,"wayland:fixture").parent_window=="wayland:fixture","Send only an available window handle")
@@ -134,6 +162,23 @@ end
   verify($cold.chooser!=nil and not $cold.open_dialog,"An acknowledgement timeout leaves the event subscription active")
   $cold_pick=$chooser.chosen($cold,merge($event,{response:0,uris:["file:///tmp/cold"]}))
   verify(deep_eq($cold_pick.opened,["/tmp/cold"]),"A selection received after the acknowledgement timeout is accepted")
+  -- A person may take longer than the limit, as long as the requester answers.
+  $slow=$ready
+  for $now in ["185","270","355"]
+    write_file($clock,$now)
+    $slow=$chooser.completed($slow,$poll,{rc:0,body:{state:"open"}})
+    verify($slow.chooser!=nil and $slow.chooser.deadline==to_number($now)+90 and $slow.status==$ready.status,"An open requester stays while the person chooses")
+    verify(deep_eq(json_parse(read_file($limit_file)),{delay:90000,at:to_number($now)}),"Each answer starts the limit's timer again")
+  end
+  write_file($clock,"440")
+  $late=$chooser.chosen($slow,merge($event,{response:0,uris:["file:///tmp/late"]}))
+  verify(deep_eq($late.opened,["/tmp/late"]) and $late.chooser==nil,"A file chosen after more than 90 seconds opens")
+  $silent=$chooser.completed($slow,$poll,{rc:0,body:{waiting:true}})
+  verify($silent.chooser.deadline==$slow.chooser.deadline,"No answer does not start the limit again")
+  write_file($clock,"445")
+  $silent=$chooser.completed($silent,$poll,{rc:0,body:{waiting:true}})
+  verify($silent.chooser==nil and $silent.status=="Failed: File requester timed out","A requester that stopped answering is given up after 90 seconds")
+  write_file($clock,"100")
   $expired=$waiting;$expired.chooser.deadline=99
   $expired.chooser.call="expired";$expired.waits.expired={kind:"chooser"}
   $expired=$chooser.completed($expired,$poll,{rc:0,body:{state:"open"}})
@@ -230,6 +275,19 @@ end
   $closed=$ui.ced_ui_intent($help,$help_answer)
   verify($closed.help==nil and $closed.mail["1"].saving and $closed.status_failure=="conflict" and $closed.status==$mail_busy.status,"Closing Help preserves the in-flight mail save conflict")
   $save_ok={rc:0,body:{text:"saved",hash:"body"}}
+  -- A restart can leave the older body in front before or after the write.
+  for $parked in [true,false]
+    $pending=merge($draft,{actions:[{id:"file.close"}]})
+    $pending.tabs[0].idle=not $parked
+    $pending=$bus.bus_command($pending,{command:"ced.execute",args:{id:"file.close",params:{args:{save:true}}},headers:{"viu-call":"mail-close"}})
+    verify($pending.mail["1"].saving and $pending.mail["1"].parked==$parked and $pending.waits["mail-close"]!=nil,"Save and close is waiting")
+    $pending.tabs[0].idle=true;$pending.tabs[0].detached_copy=true
+    if $parked then $after=$mail.mail_pump($pending)
+    else $after=$mail.mail_completed($pending,$pending.queue[0],$save_ok) end
+    $answer=json_parse(read_file($receipt))
+    verify(not $after.mail["1"].saving and not $after.mail["1"].parked and $after.waits["mail-close"]==nil and $answer.token=="mail-close" and $answer.rc==10 and $answer.body.error_code=="CONFLICT","A kept body cancels save and close, parked="..to_string($parked))
+    verify(not any($after.queue,fn($j)=$j.kind=="close" or ($parked and $j.kind=="mail-save")),"Neither write the older body nor force the tab shut")
+  end
   $other=$closed;$other.mail["2"]={saving:true,headers:{}}
   $other_job=$in_flight;$other_job.payload.document="2"
   $other=$mail.mail_completed($other,$other_job,$save_ok)
@@ -289,6 +347,17 @@ end
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
   -- A window menu pick asks the person about unsaved changes, also when a program made it. A program that closes the tab itself is refused.
   $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
+  $copy=merge($closing,{tabs:[{document:"7",phase:"live",detached_copy:true}]})
+  $pick=$bus.bus_command($copy,{command:"ced.execute",args:{id:"file.close"},headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"driven-close"}})
+  verify($pick.close_warning.document=="7" and contains($pick.status,"Keep Mine") and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","A program's menu pick leaves the warning with the document")
+  $dialog=merge($copy,{save_dialog:true,save_action:"file.close",save_document:"7",dialog_call:{field:"save_dialog",token:"save-close"},waits:{"save-close":{kind:"dialog",action:"file.close"}}})
+  $answered=$ui.ced_ui_intent($dialog,{id:"save-dialog",action:"answer",value:{choice:"ok",field:"/tmp/copy"}})
+  $answer=json_parse(read_file($receipt))
+  verify($answered.dialog_call==nil and $answer.token=="save-close" and $answer.body.error_code=="CONFLICT" and $answer.rc==10,"A copy kept while naming the file refuses the held save and close")
+  $waiting=merge($copy,{waits:{saved:{kind:"outcome",op_id:"write",tab:7,close_after:true}},outcomes:{write:{ok:true}}})
+  $answered=$bus.check_calls($waiting)
+  $answer=json_parse(read_file($receipt))
+  verify($answered.waits.saved==nil and $answer.token=="saved" and $answer.body.error_code=="CONFLICT","A refused close after a successful save answers the caller")
   for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"local",from:"example",comp_caller:"local:agent"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
     $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
     verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks the person only behind a menu pick at this desk: "..json_encode($case[0]))
@@ -330,6 +399,159 @@ end
   $picked=$chooser.chosen($asked,{request:"driven",correlation:$asked.chooser.body.correlation,response:0,uris:["file:///tmp/picked.txt"]})
   $command=json_parse(read_file($command_file))
   verify($picked.chooser==nil and $picked.status_failure==nil and $command.name=="save" and $command.path=="/tmp/picked.txt" and $command.caller=="local:agent","The answered requester of a program's pick saves under its name")
+  -- A row that is off by the time of the pick does nothing, and the status line says why.
+  for $name in [nil,"local:agent"]
+    $headers=merge({broker_origin:"local",from:"comp","viu-call":"stale-pick"},if $name==nil then {} else {comp_caller:$name} end)
+    for $case in [[{tabs:[]},"edit.undo","Undo isn't available now","action_conflict"],[{},"file.send","Send isn't available now","action_conflict"],[{goto_dialog:true},"edit.undo","Finish the open dialog first","dialog_busy"],[{goto_dialog:true},"view.text_light","Finish the open dialog first","dialog_busy"]]
+      $stale=merge($naming,merge({actions:[{id:"edit.undo",label:"Undo"},{id:"file.send",label:"Send"},{id:"view.text_light",label:"Light Text Area"}],local_theme:{},tab_modes:{}},$case[0]))
+      write_file($reply_file,"{}")
+      write_file($command_file,"{}")
+      $after=$bus.bus_command($stale,{command:"ced.execute",args:{id:$case[1]},headers:$headers})
+      $answered=json_parse(read_file($reply_file))
+      verify($answered.rc==10 and $answered.body.error_code=="CONFLICT" and $answered.body.message==$case[2],"A pick of a row that is off is refused: "..json_encode([$name,$case]))
+      verify($after.status=="Failed: "..$case[2] and $after.status_failure==(if $name!=nil and $case[3]=="action_conflict" then "driven_conflict" else $case[3] end),"And the status line says why: "..json_encode([$name,$case]))
+      verify(read_file($command_file)=="{}" and len($after.queue)==0,"And nothing runs: "..json_encode([$name,$case]))
+    end
+  end
+  -- The line goes when the next action runs, whoever picks it, and stays while nothing has run.
+  for $name in [nil,"local:agent"]
+    $headers=merge({broker_origin:"local",from:"comp","viu-call":"after-stale"},if $name==nil then {} else {comp_caller:$name} end)
+    $rows={actions:[{id:"edit.undo",label:"Undo"},{id:"edit.duplicate_line",label:"Duplicate Line"}]}
+    $stale=$bus.bus_command(merge($naming,merge($rows,{tabs:[]})),{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+    $kind=if $name==nil then "action_conflict" else "driven_conflict" end
+    verify($stale.status_failure==$kind,"The line is there to begin with: "..json_encode($name))
+    $again=$bus.bus_command($stale,{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+    verify($again.status=="Failed: Undo isn't available now","A second refusal keeps the line: "..json_encode($name))
+    $open=merge($stale,{tabs:$naming.tabs})
+    $ran=$bus.bus_command($open,{command:"ced.execute",args:{id:"edit.duplicate_line"},headers:$headers})
+    verify($ran.status=="" and $ran.status_failure==nil,"The next pick that runs clears the line: "..json_encode($name))
+    $keyed=$actions.ui_action($open,"edit.duplicate_line","shortcut")
+    verify($keyed.status=="" and $keyed.status_failure==nil,"So does a shortcut: "..json_encode($name))
+    $unsaved=$actions.ui_action(merge($open,{status:"Couldn't save the list of open files and your place in each file: disk full"}),"edit.duplicate_line","shortcut")
+    verify($unsaved.status=="Couldn't save the list of open files and your place in each file: disk full" and $unsaved.status_failure==nil,"Another failure keeps its words: "..json_encode($name))
+    $exiting=$bus.bus_command(merge($open,{actions:[{id:"file.exit"}]}),{command:"ced.execute",args:{id:"file.exit"},headers:$headers})
+    verify($exiting.status=="" and $exiting.status_failure==nil,"So does Exit, which the person may still call off: "..json_encode($name))
+    $answer=json_parse(read_file($reply_file))
+    $question=$core.finish_exit(merge($exiting,{session_dirty:true,session_error:"disk full"}))
+    verify($question.exit_dialog and len(keys($question.waits))==0,"A window menu Exit asks the person even for a program's pick")
+    verify($answer.rc==0 and deep_eq($answer.body,{id:"file.exit",ok:true,result:nil}),"The compositor gets acceptance at once")
+    for $owner in ["dialog_busy","conflict","light-apply"]
+      $held=$actions.ui_action(merge($open,{status:"Failed: another",status_failure:$owner}),"edit.duplicate_line","shortcut")
+      verify($held.status=="Failed: another" and $held.status_failure==$owner,"A line that something else takes away stays: "..$owner)
+    end
+    $own=$bus.bus_command($open,{command:"ced.execute",args:{id:"edit.duplicate_line"},headers:{broker_origin:"local",from:"example","viu-call":"own-line"}})
+    verify($own.status==$stale.status,"A program's own call leaves the line alone: "..json_encode($name))
+    -- With no tab, the file requester and the macro list are not what turned Undo off.
+    for $shown in [{chooser:$asked.chooser},{macros_open:true}]
+      $blamed=$bus.bus_command(merge($naming,merge($rows,merge({tabs:[]},$shown))),{command:"ced.execute",args:{id:"edit.undo"},headers:$headers})
+      verify($blamed.status=="Failed: Undo isn't available now" and $blamed.status_failure==$kind,"The reason is the row's own: "..json_encode([$name,keys($shown)]))
+    end
+  end
+  -- The editor's own menu is an action like any other. One on a closed document does nothing.
+  $left=merge($naming,{actions:[{id:"edit.select_all"}],tabs:[$naming.tabs[0],{document:"2",idle:true,phase:"live"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  $menu=fn($document)={args:{id:"editor",action:"context",value:{command:"edit.select_all",document:$document}}}
+  write_file($command_file,"{}")
+  $chosen=$intents.intent($left,$menu("2"))
+  $command=json_parse(read_file($command_file))
+  verify($chosen.status=="" and $chosen.status_failure==nil and $command.name=="select-all" and $command.document=="2" and $chosen.active==$left.active,"The editor's menu runs its command on its own document and clears the line")
+  write_file($command_file,"{}")
+  verify($intents.intent($left,$menu("99")).status==$left.status and read_file($command_file)=="{}","A menu of a closed document does nothing")
+  $framed=$intents.frame($left,{args:{id:"frame",value:{command:"undo"}}})
+  verify($framed.status=="" and $framed.status_failure==nil and len($framed.opened)==len($left.opened)+1,"So does a button of the window frame")
+  -- A session that can't be saved is no line of an action: closing a dialog, or a save that works, decides nothing for the other.
+  $blocker=path_join($dir,"blocker")
+  write_file($blocker,"")
+  $unsaved=$session.save_session(merge($naming,{tabs:[],recent:[],session_path:path_join($blocker,"session.json"),session_dirty:true,exit_after_save:true,status:"Failed: Finish the open dialog first",status_failure:"dialog_busy"}))
+  verify($unsaved.session_error!=nil and $unsaved.session_dirty and not $unsaved.window_close and $unsaved.status=="Failed: Finish the open dialog first","A failed session save keeps Ced open and leaves the other line")
+  $closed=$dialogs.clear_busy($unsaved)
+  verify($closed.status=="" and $closed.session_error==$unsaved.session_error and contains($ui.ced_status(merge($closed,{edit:{},reattach_told:{}}),nil).left,"Couldn't save the list of open files and your place in each file: "),"Closing the dialog leaves the session's failure in the line")
+  -- The next event tries again, also when the tabs are back as they were at the last save.
+  $retried=$session.session_changed(merge($unsaved,{session_loaded:true,session_path:path_join($dir,"state/session.json"),session_seen:$session.session_value($unsaved)}))
+  verify($retried.session_error==nil and not $retried.session_dirty and deep_eq(json_parse(read_file($retried.session_path)),$session.session_value($unsaved)),"A save that works ends the failure")
+  verify($ui.ced_status(merge($retried,{edit:{},reattach_told:{}}),nil).left=="Failed: Finish the open dialog first","And leaves only the other line")
+  $failed=merge($naming,{exit_dialog:true,exit_after_save:true,session_error:"disk full",actions:[{id:"file.exit"}],save_prompts:{}})
+  $d=$dialogs.dialog_view($failed)
+  verify($d!=nil and contains($d.body,"disk full") and $d.buttons[0].role=="default" and $d.buttons[0].label=="Keep Ced open" and $d.buttons[1].label=="Close anyway","The close offers a safe default and names the failure")
+  for $choice in ["keep","close"]
+    $kept=$intents.intent($failed,{args:{id:"close-dialog",action:"answer",value:{choice:$choice}}})
+    verify(not $kept.exit_dialog and not $kept.exit_after_save,"Keep and Escape both cancel the close")
+  end
+  $confirmed=$dialogs.dialog_apply($failed,{answer:"anyway"})
+  verify($confirmed.exit_anyway and not $confirmed.exit_bus,"the explicit choice retries")
+  -- The list was saved on retry, but the mail changed while the question was up.
+  for $state in ["dirty","saving","sending"]
+    $ready=merge($failed,{session_error:nil,session_dirty:false,running:{},mail:{"1":{saving:$state=="saving",sending:$state=="sending"}}})
+    $ready.tabs[0].path="draft.eml";$ready.tabs[0].dirty=$state=="dirty"
+    $stayed=$core.finish_exit($ready)
+    verify(not $stayed.window_close and not $stayed.exit_after_save and not $stayed.exit_dialog and contains($stayed.status,"draft.eml"),"Mail became "..$state.." while closing")
+    $waiting=merge($ready,{exit_bus:true,exit_dialog:false,waits:{exit:{kind:"quit"}}})
+    $bus.check_calls($core.finish_exit($waiting))
+    $answer=json_parse(read_file($receipt))
+    verify($answer.rc==10 and $answer.body.reason=="dirty" and contains($answer.body.message,"draft.eml"),"A late draft refusal names the mail, not a failed write")
+  end
+  $dirty=merge($failed,{tabs:[{document:"1",path:"/tmp/report",dirty:true},{document:"2",pending:1}]})
+  $prompt=$dialogs.dialog_view($dirty)
+  verify(contains($prompt.body,"/tmp/report") and contains($prompt.body,"untitled-2") and $prompt.buttons[1].label=="Save first","Name both the changed file and the unacknowledged scratch")
+  $late=$ui.ced_ui_intent($dirty,{id:"close-dialog",value:{choice:"anyway"}})
+  verify(not $late.exit_anyway and $late.exit_dialog,"a late answer cannot skip new text")
+  $saving=$dialogs.dialog_apply($dirty,{answer:$prompt.buttons[1].id})
+  verify($saving.exit_save_op=="save-op" and json_parse(read_file($command_file)).document=="1","Save first uses the file's own Save")
+  $again=$core.finish_exit($core.begin_exit(merge($saving,{session_dirty:true})))
+  verify($again.exit_dialog and $again.exit_save_op==nil,"A new close forgets the outstanding save")
+  $kept=$dialogs.dialog_apply(merge($again,{exit_save_op:"save-op",exit_save_as:true}),{answer:"keep"})
+  verify($kept.exit_save_op==nil and not $kept.exit_save_as,"Keep disarms both kinds of Save first")
+  $dirty.tabs[0].dirty=false
+  $saving=$dialogs.dialog_apply($dirty,{answer:$dialogs.dialog_view($dirty).buttons[1].id})
+  verify($saving.save_dialog and $saving.save_document=="2" and $saving.exit_save_as,"Save first asks where to put untitled text")
+  $dirty.tabs[0].dirty=true
+  for $action in [nil,"file.exit"]
+    $pending=merge($failed,{exit_dialog:false,exit_after_save:false,waits:{exit:{kind:"quit",action:$action}}})
+    $refused=$bus.check_calls($pending)
+    $answer=json_parse(read_file($receipt))
+    verify($answer.rc==10 and $answer.body.reason=="session_save" and contains($answer.body.message,"disk full"),"Bus gets the reason")
+    $hint=$answer.body.hint
+    $call={command:$hint.command,args:$hint.body,headers:{"viu-call":"retry"}}
+    $retry=$bus.bus_command($refused,$call)
+    verify($retry.exit_bus and $retry.exit_anyway and not $retry.exit_dialog,"The hint runs as written")
+    $blocked=$bus.bus_command($dirty,$call)
+    $answer=json_parse(read_file($reply_file))
+    verify($answer.rc==10 and contains($answer.body.message,"/tmp/report") and contains($answer.body.message,"untitled-2") and not $blocked.exit_anyway,"Bus cannot skip unsaved text")
+    verify(deep_eq($answer.body.hint.body,{id:"file.save",params:{tab:1}}),"The hint saves the changed file, it doesn't repeat a call that is refused")
+    $bus.check_calls(merge($dirty,{exit_dialog:false,exit_after_save:false,waits:{exit:{kind:"quit",action:$action}}}))
+    verify(json_parse(read_file($receipt)).body.hint.body.id=="file.save","So does the hint of a close that couldn't save the list")
+    $scratch=$dirty;$scratch.tabs[0].dirty=false
+    $bus.bus_command($scratch,$call)
+    $body=json_parse(read_file($reply_file)).body.hint.body
+    verify($body.id=="file.save_as" and $body.params.tab==2 and $body.params.args.path==path_join($dir,"untitled-2.txt"),"Untitled text needs a path")
+  end
+  write_file($body.params.args.path,"taken")
+  symlink("missing",path_join($dir,"untitled-2-1.txt"))
+  $bus.bus_command($scratch,$call)
+  $next=json_parse(read_file($reply_file)).body.hint.body.params.args
+  verify(not exists($next.path,{follow_symlinks:false}) and dirname($next.path)==$dir and not $next.force,"The hint skips files and dangling links without forcing a save")
+  -- A program's pick doesn't take away the line that a person's own action left.
+  $mine=merge($naming,{actions:[{id:"edit.duplicate_line"},{id:"file.exit"}],status:"Failed: Undo isn't available now",status_failure:"action_conflict"})
+  for $id in ["edit.duplicate_line","file.exit"]
+    $kept=$bus.bus_command($mine,merge($driven,{args:{id:$id}}))
+    verify($kept.status==$mine.status and $kept.status_failure=="action_conflict","The person's line stays after a program's pick of "..$id)
+  end
+  -- So does a pick that fails for another reason, also a program's.
+  write_file($reply_file,"{}")
+  $second=$bus.bus_command($asked,merge($driven,{args:{id:"file.save_as"}}))
+  verify($second.chooser!=nil and $second.status=="Failed: Finish the open dialog first" and $second.status_failure=="dialog_busy","A program's pick behind an open requester says so")
+  $answered=json_parse(read_file($reply_file))
+  verify($answered.rc==10 and $answered.body.message=="Finish the open dialog first","And it is answered")
+  $unsent=merge($naming,{actions:[{id:"file.exit"}],mail:{"1":{sending:true}}})
+  write_file($reply_file,"{}")
+  $leaving=$bus.bus_command($unsent,merge($driven,{args:{id:"file.exit"}}))
+  $answered=json_parse(read_file($reply_file))
+  verify(contains($leaving.status,"untitled-1") and $leaving.status_failure=="driven_conflict" and $answered.rc==10,"A program's pick of Exit names the draft")
+  -- A program's own call answers the program, and leaves the status line alone.
+  write_file($reply_file,"{}")
+  $quiet=$bus.bus_command(merge($naming,{actions:[{id:"file.save_as"}],goto_dialog:true,status:""}),{command:"ced.execute",args:{id:"file.save_as"},headers:{broker_origin:"local",from:"example","viu-call":"own-save"}})
+  verify($quiet.status=="" and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","A program's own call doesn't write the status line")
+  $quiet=$bus.bus_command(merge($unsent,{status:""}),{command:"ced.execute",args:{id:"file.exit"},headers:{broker_origin:"local",from:"example","viu-call":"own-exit"}})
+  verify($quiet.status=="" and json_parse(read_file($reply_file)).body.error_code=="CONFLICT","Nor does its own Exit")
   -- The name still decides whose edit it is.
   $edited=$bus.bus_command(merge($naming,{actions:[{id:"edit.duplicate_line"}]}),merge($driven,{args:{id:"edit.duplicate_line"}}))
   $command=json_parse(read_file($command_file))
