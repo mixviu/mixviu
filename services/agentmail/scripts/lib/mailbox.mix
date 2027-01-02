@@ -792,6 +792,7 @@ fn held_state($box,$key)
   for $try in range(1,3)
     -- Each kind by itself, so that many old stops can't hide what is still held.
     $found = [submissions($box,$email,"pending",50),submissions($box,$email,"final",50),submissions($box,$email,"canceled")]
+    if any($found,fn($f) = $f.short) then raise("MAILD","EmailSubmission/query: tooManyOrders") end
     $state = $found[0].queryState
     $ids = reduce($found,[],fn($a,$f) = concat($a,$f.ids))
     $r = method($box,"EmailSubmission/get",{ids:$ids})
@@ -900,7 +901,7 @@ fn submissions($box,$email,$status = nil,$limit = 1)
   if $status != nil then $filter.undoStatus = $status end
   $r = method($box,"EmailSubmission/query",{filter:$filter,limit:$limit})
   if type($r.ids) != "list" or any($r.ids,fn($id) = type($id) != "string") then raise("MAILD","EmailSubmission/query: invalidResponse") end
-  if $limit > 1 and ($r.total ?? 0) > len($r.ids) then raise("MAILD","EmailSubmission/query: tooManyOrders") end
+  $r.short = $limit > 1 and ($r.total ?? 0) > len($r.ids)
   return $r
 end
 
@@ -916,6 +917,7 @@ end
 -- what is held, then what has gone out, and last a stop that is only repeated.
 fn held_look($box,$email)
   $held = submissions($box,$email,"pending",50)
+  if $held.short then return {answer:rejected("EmailSubmission/query",{type:"tooManyOrders"})} end
   $ids = $held.ids
   if len($ids) == 0 then
     if len(submissions($box,$email,"final").ids) > 0 then return {answer:rejected("EmailSubmission/query",{type:"cannotUnsend"})} end

@@ -545,9 +545,10 @@ fn held_answer($key,$orders)
 end
 
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
+$TOO_MANY_ORDERS = "This mail is ordered for more times than agentmail can check, so nothing was done and nothing is stopped. It can still go out. Ask a person to stop it in their mail program."
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)
-  return {"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Nothing was sent. If another mail is held and you may stop it, you can do that first. Send this one without at only if it may go out now."}[$why] ?? $why
+  return {"EmailSubmission/query: tooManyOrders":$TOO_MANY_ORDERS,"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Nothing was sent. If another mail is held and you may stop it, you can do that first. Send this one without at only if it may go out now."}[$why] ?? $why
 end
 
 fn mail_failure($code, $message)
