@@ -18,13 +18,13 @@ fn vocabulary($mix)
   end
   -- The remote service registers its own functions for its scripts alone.
   $remote = []
-  $source = "libraries/mix-shell/src/remote_service.rs"
-  if is_file($source) then
+  -- The transfer queue registers its part in a file of its own.
+  for $source in ["libraries/mix-shell/src/remote_service.rs", "libraries/mix-shell/src/remote_transfer.rs"]
+    if not is_file($source) then continue end
     -- Both registration forms open with the name: register("x", f) and ("x", f).
-    for $m in re_find(read_file($source), '\(\s*"(remote_[a-z_]+)",')
-      push($remote, $m.groups[0])
-    end
-    if len($remote) == 0 then raise("LINT_CONTEXT", "no remote registrations found") end
+    $found = re_find(read_file($source), '\(\s*"(remote_[a-z_]+)",')
+    if len($found) == 0 then raise("LINT_CONTEXT", "no remote registrations found in " .. $source) end
+    for $m in $found push($remote, $m.groups[0]) end
   end
   return {host: sort(unique($host)), native: sort(unique($native)), remote: sort(unique($remote))}
 end

@@ -34,6 +34,11 @@ try
   if len(filter($errors, fn($m) = contains($m, $name))) != (if $service then 0 else 1 end) then
     raise("LINT_CONTROL", "the remote service's own functions: " .. json_encode($errors))
   end
+  -- The transfer queue is the second source; without it its names are unknown.
+  write_file($inside, "remote_queue_submit()\n")
+  if len($refused([$inside])) != (if is_file("libraries/mix-shell/src/remote_transfer.rs") then 0 else 1 end) then
+    raise("LINT_CONTROL", "the transfer queue's own functions")
+  end
   for $file in [$nested, $outside]
     if len($refused([$file])) != 1 then raise("LINT_CONTROL", "remote function accepted outside the service: " .. $file) end
   end
