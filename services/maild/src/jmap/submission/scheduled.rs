@@ -130,6 +130,35 @@ pub(in crate::jmap) enum Filing {
     None,
 }
 
+/// Sender-only metadata kept alongside the filing action, outside the message.
+#[derive(Deserialize, Serialize)]
+struct StoredFiling {
+    action: Filing,
+    flags: mds::Flags,
+    tags: mds::Tags,
+}
+
+impl StoredFiling {
+    fn capture(action: Filing, record: crate::mailstore::EmailRecord) -> Self {
+        Self {
+            action,
+            flags: record.keywords,
+            tags: record.tags,
+        }
+    }
+
+    fn decode(json: &str) -> serde_json::Result<Self> {
+        // Older holds stored just the action, including any Update patch.
+        serde_json::from_str(json).or_else(|_| {
+            Ok(Self {
+                action: serde_json::from_str(json)?,
+                flags: mds::Flags(0),
+                tags: mds::Tags::new(),
+            })
+        })
+    }
+}
+
 pub(in crate::jmap) fn filing(args: &Value, key: &str) -> Filing {
     let reference = format!("#{key}");
     if args["onSuccessDestroyEmail"]
@@ -194,7 +223,7 @@ struct Hold {
     summary: crate::db::item::MailSummary,
     due: i64,
     parameters: Value,
-    filing: Filing,
+    filing: StoredFiling,
 }
 
 #[derive(Deserialize)]
@@ -298,7 +327,7 @@ async fn prepare(
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| reject("invalidProperties", "A valid emailId is required"))?;
-    let (thread, snapshot, filing) = if let Some(id) = replacement {
+    let previous = if let Some(id) = replacement {
         let conn = db.conn.clone();
         let source = tokio::task::spawn_blocking(move || -> Result<_> {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -326,31 +355,40 @@ async fn prepare(
             )
             .into());
         };
-        let filing = if matches!(filing, Filing::Sent) {
-            serde_json::from_str(&previous)?
-        } else {
-            filing
-        };
-        (thread, snapshot, filing)
+        Some((thread, snapshot, StoredFiling::decode(&previous)?))
     } else {
-        let store = store.clone();
-        let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
-            if store.is_chat_item(account, ItemId(email))? {
-                return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
-            }
-            let record = store
-                .get_email(account, ItemId(email))
-                .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
-            let thread = store
-                .thread_for_email(account, ItemId(email))?
-                .map(|id| id.to_string())
-                .unwrap_or_default();
-            Ok((thread, store.read_blob(record.blob_hash)?))
-        })
-        .await??;
-        (thread, snapshot, filing)
+        None
     };
-    if let Filing::Update(patch) = &filing
+    let store = store.clone();
+    let (thread, snapshot, filing) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let item = ItemId(email);
+        if let Some((thread, snapshot, mut saved)) = previous {
+            if !matches!(filing, Filing::Sent) {
+                saved.action = filing;
+            }
+            // Rescheduling still works if only the held snapshot survives.
+            match store.get_email(account, item) {
+                Ok(record) => saved = StoredFiling::capture(saved.action, record),
+                Err(e) if e.to_string().starts_with("email not found") => {}
+                Err(e) => return Err(e),
+            }
+            return Ok((thread, snapshot, saved));
+        }
+        if store.is_chat_item(account, item)? {
+            return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
+        }
+        let record = store
+            .get_email(account, item)
+            .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
+        let thread = store
+            .thread_for_email(account, item)?
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let snapshot = store.read_blob(record.blob_hash)?;
+        Ok((thread, snapshot, StoredFiling::capture(filing, record)))
+    })
+    .await??;
+    if let Filing::Update(patch) = &filing.action
         && serde_json::to_vec(patch)?.len() > MAX_FILING_PATCH_BYTES
     {
         return Err(reject(
