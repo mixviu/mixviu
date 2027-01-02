@@ -278,6 +278,7 @@ fn make_config(root: &std::path::Path) -> Config {
         sieve_vacation_external: true,
         smtp_outbound_bind: Vec::new(),
         remote_delivery: true,
+        from_line: Default::default(),
         files: false,
         max_message_size: None,
         delivery_retention_days: None,
