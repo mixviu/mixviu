@@ -19,6 +19,7 @@ mod_module_files = "deny"
 
 [dependencies]
 edit.workspace = true
+edit-disk.workspace = true
 bus = { workspace = true, features = ["native"] }
 config.workspace = true
 buildinfo.workspace = true

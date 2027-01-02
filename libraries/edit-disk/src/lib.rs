@@ -19,7 +19,8 @@
 //! writable) the save refuses with [`SaveError::NeedsInPlace`] and writes
 //! nothing. [`save_in_place`] then does it the other way, only when the person
 //! has agreed: a crash or full disk during that write can damage the file, so
-//! the caller keeps its own copy of the text first.
+//! the caller keeps its own copy of the text first. Where there is nobody to
+//! ask, [`save_or_write_over`] does both.
 //!
 //! Replacing needs the directory's permission, not the file's: a caller that
 //! should respect a read-only file asks [`can_write`] first.
@@ -204,10 +205,18 @@ fn not_regular(meta: &Metadata) -> Option<&'static str> {
 /// writer, so the path is held first (`O_PATH`) and only then opened, through
 /// the held descriptor: whatever is put at the path meanwhile is not opened.
 pub fn read(path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
-    let held = OpenOptions::new()
+    read_held(&hold(path)?, path, max)
+}
+
+/// Hold what `path` names now without opening it.
+fn hold(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH)
-        .open(path)?;
+        .open(path)
+}
+
+fn read_held(held: &File, path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
     if let Some(what) = not_regular(&held.metadata()?) {
         return Err(SaveError::NotRegular(what));
     }
@@ -231,21 +240,27 @@ pub fn read(path: &Path, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
 }
 
 fn read_open(file: &File, max: u64) -> Result<(Base, Vec<u8>), SaveError> {
-    let mut bytes = Vec::new();
+    // Taken before the bytes: after a write during the read, the file no
+    // longer has this version, so whoever compares the two reads it again.
+    let stat = Stat::of(&file.metadata()?);
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file is larger than {} MB", max / (1024 * 1024)),
+        )
+    };
+    if stat.size > max {
+        return Err(too_large().into());
+    }
+    let mut bytes = Vec::with_capacity(stat.size as usize);
     // Positioned reads leave the descriptor's offset alone.
     let mut from = At { file, offset: 0 };
     (&mut from)
         .take(max.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            format!("the file is larger than {} MB", max / (1024 * 1024)),
-        )
-        .into());
+        return Err(too_large().into());
     }
-    // Taken after the bytes, so a write during the read shows as a change.
-    let stat = Stat::of(&file.metadata()?);
     Ok((Base::new(stat, &bytes), bytes))
 }
 
@@ -506,15 +521,48 @@ pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// Replace `path` (from [`resolve`]) with `bytes`, or create it. See the crate
 /// documentation for what is kept and when this refuses.
 pub fn save(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
-    save_with(path, bytes, expect, || {})
+    save_with(path, bytes, expect, |_| {})
 }
 
-/// [`save`] with a hook run just before the last check (tests race it).
+/// [`save`] for a caller with nobody to ask. Where replacing the file would
+/// change its owner, links or attributes, this writes over the file itself and
+/// says which; the text is kept beside it meanwhile, and stays there if the
+/// write fails. A file this user may not write keeps its refusal.
+pub fn save_or_write_over(
+    path: &Path,
+    bytes: &[u8],
+    expect: &Expect,
+) -> Result<(Saved, Option<InPlace>), SaveError> {
+    match save(path, bytes, expect) {
+        Err(SaveError::NeedsInPlace(
+            why @ (InPlace::Owner | InPlace::HardLinks | InPlace::Attributes),
+        )) if can_write(path) => {
+            let copy = save_copy(path, bytes)?;
+            let written = save_in_place(path, bytes, expect);
+            if !matches!(written, Err(SaveError::Io(_))) {
+                let _ = std::fs::remove_file(copy);
+            }
+            written.map(|saved| (saved, Some(why)))
+        }
+        saved => saved.map(|saved| (saved, None)),
+    }
+}
+
+/// Where a test can get between the steps of a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Just before the last check.
+    Check,
+    /// Just after the rename.
+    Renamed,
+}
+
+/// [`save`] with a hook run at each [`Step`] (tests race it).
 fn save_with(
     path: &Path,
     bytes: &[u8],
     expect: &Expect,
-    before_check: impl FnOnce(),
+    hook: impl Fn(Step),
 ) -> Result<Saved, SaveError> {
     let (dir, name) = Dir::of(path)?;
     let original = current(&dir, &name, libc::O_RDONLY, expect)?;
@@ -575,7 +623,7 @@ fn save_with(
     // writer's file and take its version for ours.
     let base = Base::new(Stat::of(&file.metadata()?), bytes);
 
-    before_check();
+    hook(Step::Check);
     // The bytes again, then one last look that also sees what reading them
     // cannot: another save meanwhile, a new link, a new mode.
     current(&dir, &name, libc::O_RDONLY, expect)?;
@@ -604,6 +652,7 @@ fn save_with(
             _ => e.into(),
         })?;
     temp.armed = false;
+    hook(Step::Renamed);
     Ok(Saved {
         base,
         durable: dir.0.sync_all().is_ok(),
