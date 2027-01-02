@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$w=require("when.mix")
+$now=date_parse("2027-01-02T16:05:00+10:00")
+$bad="Can't read that. Try \"fri 14:30\" or \"17 oct 9am\"."
+$past="That time has passed."
+$late="Mail can wait 365 days at most."
+fn eqv($a,$b)
+  if not deep_eq($a,$b) then raise("TEST",json_encode([$a,$b])) end
+end
+fn row($texts,$send,$event)
+  for $s in split($texts,"|")
+    $a=$w.read($s,$now,"send",nil,{limit:31536000})
+    $b=$w.read($s,$now,"event")
+    eqv($a.error ?? before(($a.reading ?? "").." · "," · "),$send)
+    eqv($b.error ?? $b.reading,$event)
+  end
+end
+fn brisbane()
+  row("tomorrow 9|9","Sun 3 Jan, 9:00","Sun 3 Jan, 9:00 – 10:00 · 1 h")
+  row("18|6pm|18:00|sat 18","Sat 2 Jan, 18:00","Sat 2 Jan, 18:00 – 19:00 · 1 h")
+  row("5","Sat 2 Jan, 17:00","Sat 2 Jan, 17:00 – 18:00 · 1 h")
+  row("05:00|5am","Sun 3 Jan, 5:00","Sun 3 Jan, 5:00 – 6:00 · 1 h")
+  row("tomorrow noon|tomorrow 12pm","Sun 3 Jan, 12:00","Sun 3 Jan, 12:00 – 13:00 · 1 h")
+  row("fri 14:30|Friday 2:30|fri 2:30 pm","Fri 8 Jan, 14:30","Fri 8 Jan, 14:30 – 15:30 · 1 h")
+  row("sat 9","Sat 9 Jan, 9:00","Sat 9 Jan, 9:00 – 10:00 · 1 h")
+  row("mon","Mon 4 Jan, 9:00","Mon 4 Jan · all day")
+  row("sun","Sun 3 Jan, 9:00","Sun 3 Jan · all day")
+  row("next sun","Sun 10 Jan, 9:00","Sun 10 Jan · all day")
+  row("17 oct 9am|17/10 9:00|2027-10-17 9|17.10. 9","Sun 17 Oct, 9:00","Sun 17 Oct, 9:00 – 10:00 · 1 h")
+  row("in 2 h","Sat 2 Jan, 18:05","Sat 2 Jan, 18:05 – 19:05 · 1 h")
+  row("in 90 min","Sat 2 Jan, 17:35","Sat 2 Jan, 17:35 – 18:35 · 1 h")
+  row("in 3 days","Tue 5 Jan, 16:05","Tue 5 Jan, 16:05 – 17:05 · 1 h")
+  row("today 9",$past,"Sat 2 Jan, 9:00 – 10:00 · 1 h · 7 h ago")
+  row("yesterday 14:00",$past,"Fri 1 Jan, 14:00 – 15:00 · 1 h · 26 h ago")
+  row("1 jan","Sat 1 Jan 2028, 9:00","Sat 1 Jan 2028 · all day")
+  row("3 jan 2028",$late,"Mon 3 Jan 2028 · all day")
+  row("fri 2-3",$bad,"Fri 8 Jan, 14:00 – 15:00 · 1 h")
+  row("fri 9-5|fri 9 to 5",$bad,"Fri 8 Jan, 9:00 – 17:00 · 8 h")
+  row("fri 22-1",$bad,"Fri 8 Jan, 22:00 – Sat 1:00 · 3 h")
+  row("fri 14:30 45m @ Room 2",$bad,"Fri 8 Jan, 14:30 – 15:15 · 45 min · Room 2")
+  row("fri 9:00–10:30|fri 9 1h30|fri 9 1.5h",$bad,"Fri 8 Jan, 9:00 – 10:30 · 90 min")
+  row("17 oct 3d",$bad,"Sun 17 – Tue 19 Oct · all day")
+  row("29 feb",$late,"Tue 29 Feb 2028 · all day")
+  row("31 feb","No such day: 31 Feb.","No such day: 31 Feb.")
+  row("25:00|9:75|13pm|lunch|10/17|midnight|1400|oct 17|fri 9 UTC|fri 9 2d",$bad,$bad)
+  row("","","")
+  for $v in [["tomorrow 9","in 16 h"],["18","in 1 h"],["5","in 55 min"],["fri 14:30","in 5 days"],["17 oct 9","in 287 days"],["1 jan","in 363 days"]]
+    eqv(after($w.read($v[0],$now,"send").reading," · "),$v[1])
+  end
+  for $v in [["9","9 am"],["2.30","2:30 pm"],["18","6 pm"],["12am","12 am"]]
+    eqv(after($w.read($v[0],$now,"send",nil,{h24:false}).label,", "),$v[1])
+  end
+  $old=$w.read("mon 13 45m @ Here",$now,"event")
+  eqv($w.read("fri",$now,"event",$old).reading,"Fri 8 Jan, 13:00 – 13:45 · 45 min · Here")
+  eqv($w.read("10",$now,"send",$old).label,"Mon 4 Jan, 10:00")
+  eqv($w.read("next sun",$now,"send",nil,{first_day:"sunday"}).label,"Sun 3 Jan, 9:00")
+  eqv(map($w.presets($now,"send"),fn($x)=$x.label),["In 1 hour (17:05)","Today 18:00","Tomorrow 9:00","Mon 9:00"])
+  $early=$now-54300
+  eqv($w.presets($early,"send")[2].label,"Today 9:00")
+  eqv($w.read("tomorrow 9",$early,"send").reading,"Sun 3 Jan, 9:00 · in 32 h")
+  eqv(len($w.presets($now+90000,"send")),2)
+end
+fn sydney()
+  for $mode in ["send","event"]
+    eqv($w.read("3 oct 2:30",$now,$mode).error,"2:30 doesn't exist on Sun 3 Oct: the clocks go forward.")
+    $fold=$w.read("4 apr 2:30",$now,$mode)
+    eqv($fold.at,date_parse("2027-04-04T02:30:00+11:00"))
+    eqv(ends_with($fold.reading,"before the clocks go back"),true)
+  end
+  $before=date_parse("2027-10-02T09:00:00+10:00")
+  eqv($w.read("in 1 day",$before,"send").at,$before+23*3600)
+  eqv($w.read("in 24 h",$before,"send").at,$before+24*3600)
+end
+if len(args())==0 then
+  for $zone in ["Brisbane","Sydney"]
+    print(run_argv_must([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),$zone],
+      {env:{TZ:"Australia/"..$zone},timeout:4}))
+  end
+elif args()[0]=="Sydney" then sydney()
+else brisbane()
+end
