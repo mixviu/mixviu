@@ -25,8 +25,8 @@ try
   $all=$h.count_since($active,$t0,$t0+60000);$t=$all.totals
   check($t.messages==91 and $t.bytes==9100 and $t.unnamed==1,"messages, bytes, and the one that names nobody")
   $names=$h.busiest($t,{"svc-1":"ced"},nil,10)
-  check(len($names)==2 and any($names,fn($r)=$r.from=="ced" and $r.to=="webd" and $r.messages==30),"a handle is named for this run of noded only")
-  check(any($names,fn($r)=$r.from=="program before noded's restart" and $r.messages==60),"older handles get no current name")
+  check(len($names)==2 and any($names,fn($r)=$r.from=="ced" and $r.to=="webd" and $r.messages==29),"a handle is named for this run of noded only")
+  check(any($names,fn($r)=$r.from=="program before noded's restart" and $r.messages==61),"older handles get no current name")
   check(deep_eq($h.unknown_handles($t,{},{}),["svc-1"]) and len($h.unknown_handles($t,{},{"svc-1":true}))==0,"a handle is asked for once")
   check($h.count_since($active,$t0,nil,2000).totals.since_ms>$t0+60000,"a count cut short says since when")
   check($h.program("alpha.bus",{},"alpha")=="noded" and $h.program("webd.beta.bus",{},"alpha")=="webd on beta","only another node is named")
@@ -73,15 +73,31 @@ try
   $broken=$play;$broken.mesh_history.replay.cursor.path=$dir.."/missing"
   $broken=$flow.turn($broken,$now+2000)
   check(not $flow.replaying($broken) and $view.project($broken,$now).mesh_history_error!="","read failure returns to live with the error")
+  -- Keep the mesh lane full so a retry stays in the queue without a Bus.
+  for $i=1 to 6 $broken.jobs[to_string($i)]={lane:"mesh"} end
+  $retry=$c.request($broken,{command:"workshop.mesh.replay",args:{},body:"{}",headers:{}})
+  check($retry.body.replaying and $retry.state.mesh_history.error==nil and any($retry.state.queue,fn($job)=$job.op=="history.seek"),"explicit replay retries the failed read on the open page")
+  $missing=$broken;$missing.mesh_history.path=$dir.."/missing"
+  $again=$flow.replay($missing,true)
+  check($again.mesh_history.error!=nil and not $flow.replaying($again),"another read failure cancels the retry")
+  $hidden=$flow.answer(merge($play,{row_key:nil}))
+  check(not $hidden.shown and $hidden.messages==nil and $hidden.bytes==nil and $hidden.unnamed==nil and $hidden.since==nil and $hidden.until==nil and len($hidden.flows)==0 and $hidden.replay==nil,"no figures between leaving Mesh and the next tick")
+  $finding=$flow.answer($live)
+  check($finding.finding and $finding.reading and $finding.messages==nil and len($finding.flows)==0,"seeking the replay start does not report live figures")
+  check($view.project_history($broken,"alpha",true).mesh_totals.initial[1].text=="","no stale totals beside a read error")
   $quiet=$flow.turn($play,$now+1100)
   check(not $quiet.mesh_history.replay.ended,"replay includes the quiet tail")
   append_file($active,line(95,"webd","maild"))
   $done=$flow.turn($quiet,$now+2000).mesh_history.replay
   check($done.ended and $done.clock_ms==$now and $done.totals.messages==34,"end at the start time without later messages")
   $file=$dir.."/fixture.jsonl";$at={path:$file,offset:0}
-  write_file($file,line(59,"svc-1","svc-1")..line(60,"svc-1","svc-1"))
+  $early=json_parse(line(60.1,"svc-1","webd"));$later=json_parse(line(60.5,"svc-1","webd"))
+  $ids={"svc-1":"ced"}
+  check($h.event($early,$ids,$h.restart($t0+60400)).from=="svc-old" and $h.event($later,$ids,$h.restart($t0+60400)).from=="ced","a precise restart splits the second")
+  check($h.event($later,$ids,$h.restart($t0+60000)).from=="svc-old","a whole-second start leaves that second unnamed")
+  write_file($file,line(60,"svc-1","svc-1")..line(61,"svc-1","svc-1"))
   $cross=$live;$cross.mesh_history.path=$file;$cross.mesh_history.cursor={path:$file,offset:stat($file).size}
-  $cross.mesh_history.wanted={when_ms:$t0+59000,speed:1}
+  $cross.mesh_history.wanted={when_ms:$t0+60000,speed:1}
   $cross=$flow.turn($flow.start_replay($cross,$at,$now),$now)
   $cross=$flow.turn($cross,$now+1000).mesh_history.replay
   check($cross.mesh.local.services.ced==1 and len($cross.totals.flows)==2,"replay names only the new holder of a reused handle")
@@ -91,6 +107,17 @@ try
   check($paused.replay.cursor.offset<=$h.READ and $paused.replay.clock_ms<=$t0+30000 and not $paused.replay.ended,"suspend cannot bypass the read budget with gap rows")
   $rest=$h.due($file,$paused.replay,3600000)
   check(len($rest.rows)==1 and $rest.replay.ended,"resume at the first unread row")
+  write_file($file,line(30,"a","b",{command:lpad("",$h.READ,"x")})..line(61,"a","b"))
+  $large=$h.due($file,merge($r,{cursor:$at}),3600000)
+  $after=$h.due($file,$large.replay,3600000)
+  check($large.replay.cursor.offset>0 and $large.replay.cursor.offset<=$h.READ and $after.replay.ended and deep_eq(times($after.rows),[61]),"replay gets past an oversized row within the tick budget")
+  $tail=$s;$tail.mesh_history.path=$file;$tail.mesh_history.cursor=$at
+  $tail=$flow.turn($flow.turn($tail,$now),$now)
+  check($tail.mesh_history.cursor.offset==stat($file).size and $tail.mesh_history.totals.messages==$s.mesh_history.totals.messages+1,"live history resumes after an oversized row")
+  run_argv_must(["mkdir",$dir.."/large"]);$file=$dir.."/large/bus.jsonl"
+  write_file($file,line(30,"a","b",{command:lpad("",$h.BACKLOG,"x")})..line(61,"a","b"))
+  $counted=$h.count_since($file,$t0+30000,nil)
+  check($counted.cursor.offset==stat($file).size and $counted.totals.messages==1,"a recount advances past a row bigger than its read buffer")
   $gone=merge($play,{row_key:nil});check($flow.turn($gone,$now).mesh_history.totals==nil,"leaving the page reads no more")
   check(len($flow.turn($gone,$now).queue)==0,"and asks nothing")
   -- Refusals name the limits.
