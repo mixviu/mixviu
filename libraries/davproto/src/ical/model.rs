@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::document::{Component, Document, Property, Splice};
 use super::{
-    ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_RECURRENCE_DATES, WrittenTime, Zones,
-    esc_text, unescape_text,
+    ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_RECURRENCE_DATES, Participation,
+    ParticipationByItem, WrittenTime, Zones, esc_text, unescape_text,
 };
 
 const TEXT: [(&str, &str); 4] = [
@@ -46,6 +46,7 @@ pub struct Schedule {
     pub added: Vec<WrittenTime>,
     pub changes: Vec<Change>,
     pub cancelled: bool,
+    pub participation: Participation,
     pub unsupported: bool,
     pub unknown_zone: bool,
 }
@@ -55,6 +56,7 @@ pub struct Change {
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub cancelled: bool,
+    pub participation: Participation,
     pub finished: bool,
     pub completed_at: Option<i64>,
     pub modified_at: Option<i64>,
@@ -63,14 +65,31 @@ pub struct Change {
 
 impl Schedule {
     pub fn read(raw: &str, calendar_zone: Option<&str>) -> Result<Self> {
+        Self::read_for(raw, calendar_zone, &ParticipationByItem::default())
+    }
+
+    pub fn read_for(
+        raw: &str,
+        calendar_zone: Option<&str>,
+        participation: &ParticipationByItem,
+    ) -> Result<Self> {
         let doc = Document::parse(raw)?;
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
-        Ok(Self::from_document(&doc, master, zones))
+        Ok(Self::from_items(&doc, master, zones, participation))
     }
 
     pub(super) fn from_document(doc: &Document<'_>, master: &Component, zones: Zones) -> Self {
+        Self::from_items(doc, master, zones, &ParticipationByItem::default())
+    }
+
+    fn from_items(
+        doc: &Document<'_>,
+        master: &Component,
+        zones: Zones,
+        participation: &ParticipationByItem,
+    ) -> Self {
         let timestamp = |component, name| {
             time_property(component, name).and_then(|time| zones.instant(&time, false))
         };
@@ -107,7 +126,12 @@ impl Schedule {
             .iter()
             .chain(&added)
             .any(|time| !zones.zone_known(time));
-        for component in doc.items() {
+        let mut main = Participation::default();
+        for (index, component) in doc.items().enumerate() {
+            let participation = participation.at(index);
+            if std::ptr::eq(component, master) {
+                main = participation;
+            }
             let Some(id) = component.property("RECURRENCE-ID") else {
                 continue;
             };
@@ -121,6 +145,7 @@ impl Schedule {
                     start: time_property(component, "DTSTART"),
                     duration: duration(component, &zones),
                     cancelled: cancelled(component),
+                    participation,
                     finished: finished(component),
                     completed_at: timestamp(component, "COMPLETED"),
                     modified_at: timestamp(component, "LAST-MODIFIED")
@@ -148,6 +173,7 @@ impl Schedule {
             added,
             changes,
             cancelled: cancelled(master),
+            participation: main,
             unsupported,
             unknown_zone,
         }

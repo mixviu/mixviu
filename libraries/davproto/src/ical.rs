@@ -9,6 +9,8 @@ use icalendar::{Calendar, Component, Event, EventLike};
 mod alarm;
 mod document;
 pub mod invitation;
+mod participation;
+pub use participation::{Participation, ParticipationByItem};
 mod model;
 mod rule;
 mod time;

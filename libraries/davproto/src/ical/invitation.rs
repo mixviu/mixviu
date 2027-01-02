@@ -29,7 +29,7 @@ pub enum Method {
     Reply,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Answer {
     Yes,
     Maybe,
@@ -38,13 +38,22 @@ pub enum Answer {
 }
 
 impl Answer {
-    fn parse(value: &str) -> Option<Self> {
+    pub(super) fn parse(value: &str) -> Option<Self> {
         match value.to_ascii_uppercase().as_str() {
             "ACCEPTED" => Some(Self::Yes),
             "TENTATIVE" => Some(Self::Maybe),
             "DECLINED" => Some(Self::No),
             "NEEDS-ACTION" => Some(Self::Unanswered),
             _ => None,
+        }
+    }
+
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Yes => Some("yes"),
+            Self::Maybe => Some("maybe"),
+            Self::No => Some("no"),
+            Self::Unanswered => None,
         }
     }
 
@@ -112,7 +121,7 @@ fn address(value: &str) -> String {
     value.strip_prefix("mailto:").unwrap_or(&value).to_owned()
 }
 
-fn mailbox(p: &Property) -> String {
+pub(super) fn mailbox(p: &Property) -> String {
     let value = address(&p.value);
     // Some clients use a directory URI and supply the mailbox separately.
     if value.starts_with("urn:")
@@ -133,7 +142,7 @@ fn person(p: &Property) -> Person {
     }
 }
 
-fn attendees(event: &Component) -> impl Iterator<Item = &Property> {
+pub(super) fn attendees(event: &Component) -> impl Iterator<Item = &Property> {
     event.properties.iter().filter(|p| p.name == "ATTENDEE")
 }
 

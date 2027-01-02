@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use davproto::ical::ParticipationByItem;
 use datetime::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::calendar_alarm::{Alarms, alarms};
+use crate::calendar_alarm::{Alarms, alarms_for};
 use crate::db::{Db, changelog};
 use crate::jmap::StateChange;
 
@@ -60,10 +61,15 @@ impl Times {
     }
 }
 
-pub(super) fn prepare(raw: &str, zone: Option<&str>, deadline: Option<Instant>) -> Option<Times> {
+pub(super) fn prepare(
+    raw: &str,
+    zone: Option<&str>,
+    deadline: Option<Instant>,
+    participation: &ParticipationByItem,
+) -> Option<Times> {
     let now = Utc::now().timestamp_millis();
     let deadline = deadline.unwrap_or_else(|| Instant::now() + super::BATCH_TIME);
-    match alarms(raw, zone, now, deadline) {
+    match alarms_for(raw, zone, participation, now, deadline) {
         Ok(found) => Times::from(&found, now),
         Err(error) => {
             tracing::warn!(%error, "cannot read calendar alarms");
@@ -197,6 +203,7 @@ pub(crate) struct Document {
     pub account: i32,
     pub data: String,
     pub zone: Option<String>,
+    participation: Option<String>,
 }
 
 impl Document {
@@ -204,9 +211,11 @@ impl Document {
     pub fn read(db: &Connection, account: i32, id: &str) -> Result<Option<Self>> {
         Ok(db
             .prepare_cached(
-                "SELECT e.data,COALESCE(c.timezone,a.zone) FROM calendar_events e
+                "SELECT e.data,COALESCE(c.timezone,a.zone),i.participation FROM calendar_events e
                  JOIN calendars c ON c.id=e.calendar_id AND c.account_id=e.account_id
-                 JOIN accounts a ON a.id=e.account_id WHERE e.id=?1 AND e.account_id=?2",
+                 JOIN accounts a ON a.id=e.account_id
+                 LEFT JOIN calendar_item_index i ON i.event_id=e.id
+                 WHERE e.id=?1 AND e.account_id=?2",
             )?
             .query_row(params![id, account], |row| {
                 Ok(Self {
@@ -214,9 +223,15 @@ impl Document {
                     account,
                     data: row.get(0)?,
                     zone: row.get(1)?,
+                    participation: row.get(2)?,
                 })
             })
             .optional()?)
+    }
+
+    pub fn alarms(&self, raw: &str, now: i64, deadline: Instant) -> Result<Alarms> {
+        let participation = super::read_participation(self.participation.as_deref())?;
+        alarms_for(raw, self.zone.as_deref(), &participation, now, deadline)
     }
 
     pub fn raw(&self) -> Result<String> {
@@ -316,7 +331,7 @@ pub(crate) async fn batch_with_budget(
             let deadline = Instant::now() + budget;
             let found = doc
                 .raw()
-                .and_then(|raw| alarms(&raw, doc.zone.as_deref(), now, deadline));
+                .and_then(|raw| doc.alarms(&raw, now, deadline));
             let found = match found {
                 Ok(found) => found,
                 // As when it is written: no row, and the others still ring.

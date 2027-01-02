@@ -387,7 +387,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     let mut value = json!({
         "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
         "start": start, "duration": row.duration, "repeats": repeats,
-        "place": field("place"), "calendarId": row.calendar
+        "place": field("place"), "calendarId": row.calendar, "answer": row.answer
     });
     if repeats {
         value["occurrence"] = json!(row.original);

@@ -26,7 +26,9 @@ It gives one keyset-paged list of mail, chats and events on each requested
 side of the server's `now`. Ahead contains events until they end and held
 sends until they leave. Past contains mail and chats, with events for a
 person or for `show: ["event"]`. An event has one row per side, with the
-occurrence's original local start when the event repeats. An all-day event
+occurrence's original local start when the event repeats. Its `answer` is
+`yes`, `maybe`, `no` or null, from the account's guest line for that date.
+An all-day event
 has `start: {date}`. A text search covers mail and chats.
 
 The first page of each side includes a total, capped at 200 for text searches.
@@ -38,6 +40,12 @@ page includes `nextChange` in Unix milliseconds so the client can refresh
 when the earliest ahead event ends.
 Set the account's default calendar zone through `Account/set` with an IANA
 name or `null` to inherit the server zone.
+
+Cancelled dates and dates the account declined on someone else's event are
+omitted from both sides of `Item/query` and from windowed calendar queries.
+Their documents remain in CalDAV, `CalendarEvent/get` and the unwindowed
+person query. An alias added or removed later may leave the index as it was
+until the event is written again.
 
 ### Calendar alarms
 
@@ -54,8 +62,9 @@ clock stays. An alarm written with a date or a local time is refused by
 `CalendarEvent/set`, since it could never ring. The state only tracks pushes. An alarm can expire quietly between
 reads.
 
-Visible calendars ring for display and sound alarms, even on declined
-invitations. Maild keeps email alarms without sending them. An event alarm
+Visible calendars ring for display and sound alarms. Cancelled dates and
+dates the account declined on someone else's event stay silent.
+Maild keeps email alarms without sending them. An event alarm
 stops an hour after the event ends or an hour after the alarm falls due,
 whichever is later. A to-do keeps ringing until seen or done. Repeats of
 the same reminder are ignored. Compare both `id` and `due` across pushes.

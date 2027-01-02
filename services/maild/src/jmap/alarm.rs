@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::types::JmapMethodError;
-use crate::calendar_alarm::{Ringing, acknowledge, alarms};
+use crate::calendar_alarm::{Ringing, acknowledge};
 use crate::db::{Db, calendar, calendar::alarm, changelog};
 
 const PAGE: usize = 200;
@@ -118,7 +118,7 @@ fn read(
 ) -> Result<Option<Vec<Row>>> {
     let raw = doc.raw()?;
     let zone = doc.zone.as_deref();
-    let found = alarms(&raw, zone, now, deadline)?;
+    let found = doc.alarms(&raw, now, deadline)?;
     if found.timed_out {
         return Ok(None);
     }
@@ -258,18 +258,19 @@ type Marks = BTreeMap<String, Mark>;
 
 /// Marks the alarms in the text. `None` when it stays as it is.
 fn mark(
+    doc: &alarm::Document,
     raw: &str,
-    zone: Option<&str>,
     item: Uuid,
     ids: &[String],
 ) -> Result<(Marks, Option<String>)> {
+    let zone = doc.zone.as_deref();
     let deadline = Instant::now() + READ_TIME;
     let in_time = || {
         anyhow::ensure!(Instant::now() < deadline, "no time left, try again");
         Ok(())
     };
     let now = Utc::now().timestamp_millis();
-    let found = alarms(raw, zone, now, deadline)?;
+    let found = doc.alarms(raw, now, deadline)?;
     anyhow::ensure!(!found.timed_out, "calendar expansion timed out, try again");
     let mut results = Marks::new();
     let mut keys = BTreeMap::new();
@@ -326,7 +327,7 @@ async fn mark_item(db: &Db, account: i32, item: Uuid, ids: &[String]) -> Result<
             };
             let Some(doc) = doc else { return Ok(None) };
             let raw = doc.raw()?;
-            let (marks, patched) = mark(&raw, doc.zone.as_deref(), item, &wanted)?;
+            let (marks, patched) = mark(&doc, &raw, item, &wanted)?;
             Ok(Some((raw, marks, patched)))
         })
         .await??;

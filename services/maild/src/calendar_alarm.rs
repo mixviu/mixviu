@@ -2,13 +2,13 @@
 // Copyright 2027 Mark Constable <mc@mixviu.ai>
 
 //! Which alarms of a calendar item ring at a moment, and when the next one is due.
-//! Both follow from the document and the clock alone: nothing here is stored.
+//! Both follow from the document, the account's indexed participation, and the clock.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use anyhow::Result;
-use davproto::ical::{Alarm, Schedule, Trigger, WrittenTime, acknowledge_alarm};
+use davproto::ical::{Alarm, ParticipationByItem, Schedule, Trigger, WrittenTime, acknowledge_alarm};
 
 use crate::calendar_occurrence::{
     self, ExpansionStatus, MAX_OCCURRENCES, expand_until, first_open, written_due,
@@ -150,14 +150,17 @@ impl Look<'_> {
             let Some(original) = zones.original_key(&change.original, start) else {
                 continue;
             };
-            if !changed.insert(original.clone()) || change.cancelled {
+            if !changed.insert(original.clone()) || change.cancelled || change.participation.declined {
                 continue;
             }
             let its: Vec<_> = alarms
                 .iter()
                 .filter(|alarm| alarm.original.as_ref() == Some(&original))
                 // A copy of the series' alarm at a fixed moment.
-                .filter(|alarm| !(fixed(alarm) && own.iter().any(|a| a.trigger == alarm.trigger)))
+                .filter(|alarm| {
+                    schedule.participation.declined
+                        || !(fixed(alarm) && own.iter().any(|a| a.trigger == alarm.trigger))
+                })
                 .collect();
             let start = change.start.as_ref().unwrap_or(&change.original);
             let duration = change.duration.as_ref().or(schedule.duration.as_ref());
@@ -170,6 +173,9 @@ impl Look<'_> {
             }
         }
 
+        if schedule.participation.declined {
+            return (round, status);
+        }
         let repeated = repeated(schedule);
         if repeated {
             if let Some(place) = place(None, start, schedule.duration.as_ref()) {
@@ -315,12 +321,23 @@ fn repeated(schedule: &Schedule) -> bool {
 }
 
 /// What rings at `now`, and when to look again. `zone` is the account's.
+#[cfg(test)]
 pub(crate) fn alarms(raw: &str, zone: Option<&str>, now: i64, deadline: Instant) -> Result<Alarms> {
+    alarms_for(raw, zone, &ParticipationByItem::default(), now, deadline)
+}
+
+pub(crate) fn alarms_for(
+    raw: &str,
+    zone: Option<&str>,
+    participation: &ParticipationByItem,
+    now: i64,
+    deadline: Instant,
+) -> Result<Alarms> {
     let written = davproto::ical::alarms(raw, zone)?;
     if written.is_empty() {
         return Ok(Alarms::default());
     }
-    let schedule = Schedule::read(raw, zone)?;
+    let schedule = Schedule::read_for(raw, zone, participation)?;
     if schedule.cancelled || schedule.finished {
         return Ok(Alarms::default());
     }

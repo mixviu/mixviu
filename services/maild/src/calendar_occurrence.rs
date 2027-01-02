@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use davproto::ical::{Change, Rule, Schedule, WrittenTime};
+use davproto::ical::invitation::Answer;
 use serde::Serialize;
 
 pub const MAX_OCCURRENCES: usize = 1024;
@@ -26,6 +27,8 @@ pub struct Occurrence {
     pub start: WrittenTime,
     #[serde(skip)]
     pub duration: Option<String>,
+    #[serde(skip)]
+    pub answer: Option<Answer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,7 +152,7 @@ fn expand_schedule(
                    time: Option<&WrittenTime>,
                    duration: Option<&str>,
                    generated: bool,
-                   exclude: bool| {
+                   (exclude, answer): (bool, Option<Answer>)| {
         if !seen.insert(original.clone()) || exclude && excluded.contains(&original) {
             return false;
         }
@@ -170,6 +173,7 @@ fn expand_schedule(
                     end,
                     start: time.clone(),
                     duration: duration.map(str::to_owned),
+                    answer,
                 },
             );
             if occurrences.len() > MAX_OCCURRENCES + 1 {
@@ -180,13 +184,20 @@ fn expand_schedule(
         false
     };
     if result.status == ExpansionStatus::UnsupportedRule && !first_only {
-        add(
-            start.key(),
-            Some(start),
-            schedule.duration.as_deref(),
-            false,
-            true,
-        );
+        let original = start.key();
+        if !schedule.participation.declined
+            && !schedule.changes.iter().any(|change| {
+                change.participation.declined && key(&change.original).as_deref() == Some(original.as_str())
+            })
+        {
+            add(
+                original,
+                Some(start),
+                schedule.duration.as_deref(),
+                false,
+                (true, schedule.participation.answer),
+            );
+        }
     } else {
         for change in &schedule.changes {
             if Instant::now() >= deadline {
@@ -201,18 +212,22 @@ fn expand_schedule(
             // RDATE cannot offer them again as open occurrences.
             add(
                 original,
-                (!(change.cancelled || first_only && change.finished)).then_some(time),
+                (!(change.cancelled || change.participation.declined || first_only && change.finished))
+                    .then_some(time),
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
-                false,
+                (false, change.participation.answer),
             );
+        }
+        if schedule.participation.declined {
+            return finish(result, occurrences, limit, first_only);
         }
         let anchored = add(
             start.key(),
             Some(start),
             schedule.duration.as_deref(),
             false,
-            true,
+            (true, schedule.participation.answer),
         );
         for time in &schedule.added {
             if Instant::now() >= deadline {
@@ -225,7 +240,7 @@ fn expand_schedule(
                     Some(time),
                     schedule.duration.as_deref(),
                     false,
-                    true,
+                    (true, schedule.participation.answer),
                 );
             }
         }
@@ -247,7 +262,7 @@ fn expand_schedule(
                     Some(candidate),
                     schedule.duration.as_deref(),
                     true,
-                    true,
+                    (true, schedule.participation.answer),
                 ) && first_only
             });
             if !complete {
@@ -259,6 +274,15 @@ fn expand_schedule(
             }
         }
     }
+    finish(result, occurrences, limit, first_only)
+}
+
+fn finish(
+    mut result: Expanded,
+    occurrences: BTreeMap<(i64, String), Occurrence>,
+    limit: usize,
+    first_only: bool,
+) -> Expanded {
     let limit = limit.min(MAX_OCCURRENCES);
     if !first_only && occurrences.len() > limit && result.status != ExpansionStatus::TimedOut {
         result.status = ExpansionStatus::Limit;

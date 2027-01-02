@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use davproto::ical::{Schedule, item_addresses, zone_data_version};
+use davproto::ical::{ParticipationByItem, Schedule, invitation::Answer, item_addresses, zone_data_version};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -33,23 +33,28 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
         )?;
     }
-    for (column, sql) in [
+    for (table, column, declaration) in [
         (
+            "calendar_item_index",
             "retry_at",
-            "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
+            "INTEGER",
         ),
         (
+            "calendar_item_index",
             "retries",
-            "ALTER TABLE calendar_item_index ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+            "INTEGER NOT NULL DEFAULT 0",
         ),
+        ("calendar_item_index", "participation", "TEXT"),
+        ("calendar_item_index", "answer", "TEXT"),
+        ("calendar_item_occurrence", "answer", "TEXT"),
     ] {
         let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name=?1)",
-            [column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
             |row| row.get(0),
         )?;
         if !exists {
-            tx.execute(sql, [])?;
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"), [])?;
         }
     }
     if !had_pim_index {
@@ -143,7 +148,7 @@ pub struct Page {
 
 fn index_version() -> String {
     format!(
-        "10/{}/{}",
+        "11/{}/{}",
         zone_data_version(),
         davproto::ical::system_zone_name().unwrap_or("")
     )
@@ -176,7 +181,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9" | "10", _))
+        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -251,7 +256,8 @@ fn write_window(
     zone: Option<&str>,
     window: &Window,
 ) -> Result<bool> {
-    let built = prepare(raw, zone, window, None);
+    let participation = participation(tx, account, raw)?;
+    let built = prepare(raw, zone, window, None, participation);
     let timed_out = built.timed_out();
     write_prepared(tx, account, calendar, id, window, built)?;
     Ok(timed_out)
@@ -261,12 +267,42 @@ fn write_window(
 /// `address` lower-cases, so no guest and no query can have this address.
 const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
+fn participation(conn: &Connection, account: i32, raw: &str) -> Result<ParticipationByItem> {
+    let mut primary = None;
+    let mut aliases = HashMap::new();
+    ParticipationByItem::read(raw, |address| {
+        if davproto::ical::contact_address(address).is_none() {
+            return Ok(None);
+        }
+        let primary = match &primary {
+            Some(primary) => primary,
+            None => {
+                let email: String = conn.prepare_cached("SELECT email FROM accounts WHERE id=?1")?
+                    .query_row([account], |row| row.get(0))?;
+                primary.insert(crate::smtp::envelope::mailbox_addresses(&email.to_lowercase()))
+            }
+        };
+        if let Some(rank) = primary.iter().position(|email| email == address) {
+            return Ok(Some(rank));
+        }
+        if let Some(&found) = aliases.get(address) {
+            return Ok(found);
+        }
+        let found = crate::props::aliases::sender_alias(conn, address, &primary[0])?
+            .then_some(primary.len());
+        aliases.insert(address.to_owned(), found);
+        Ok(found)
+    })
+}
+
 struct Prepared {
     alarm: Option<alarm::Times>,
     expanded: Option<(bool, Expanded)>,
     pim: Option<pim::Projection>,
     /// `None` when the item's guests could not be read.
     people: Option<Vec<String>>,
+    participation: ParticipationByItem,
+    answer: Option<Answer>,
 }
 
 impl Prepared {
@@ -277,10 +313,18 @@ impl Prepared {
     }
 }
 
-fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
+fn prepare(
+    raw: &str,
+    zone: Option<&str>,
+    window: &Window,
+    deadline: Option<Instant>,
+    participation: ParticipationByItem,
+) -> Prepared {
     let people = item_addresses(raw).ok();
     let mut pim = None;
-    let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
+    let mut answer = None;
+    let expanded = Schedule::read_for(raw, zone, &participation).ok().map(|schedule| {
+        answer = schedule.participation.answer;
         let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
         let (projection, status) = pim::project(&schedule, deadline);
         pim = projection;
@@ -299,10 +343,12 @@ fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Inst
         (schedule.event, expanded)
     });
     Prepared {
-        alarm: alarm::prepare(raw, zone, deadline),
+        alarm: alarm::prepare(raw, zone, deadline, &participation),
         expanded,
         people,
         pim,
+        participation,
+        answer,
     }
 }
 
@@ -330,7 +376,8 @@ fn write_prepared(
     if let Some((event, expanded)) = built.expanded {
         let mut insert = tx.prepare_cached(
             "INSERT INTO calendar_item_occurrence(event_id, original, account_id, generation, calendar_id,
-                 instant, end_at, written_start, written_duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 instant, end_at, written_start, written_duration, answer)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         for occurrence in expanded.occurrences {
             insert.execute(params![
@@ -342,7 +389,8 @@ fn write_prepared(
                 occurrence.instant,
                 occurrence.end,
                 event.then(|| occurrence.start.json().to_string()),
-                occurrence.duration
+                occurrence.duration,
+                occurrence.answer.and_then(Answer::label)
             ])?;
             duration = duration.max(occurrence.end.saturating_sub(occurrence.instant));
             if event {
@@ -373,12 +421,16 @@ fn write_prepared(
         }
     }
     tx.execute(
-        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span, retry_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END) ON CONFLICT(event_id) DO UPDATE SET
+        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span,
+             retry_at, participation, answer)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END, ?7, ?8) ON CONFLICT(event_id) DO UPDATE SET
          generation = excluded.generation, expansion = excluded.expansion, first_end = excluded.first_end,
-         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0",
+         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0,
+         participation = excluded.participation, answer = excluded.answer",
         params![id, window.generation, serde_json::to_value(status)?.as_str(),
-            ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration],
+            ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration,
+            (!built.participation.is_empty()).then(|| serde_json::to_string(&built.participation)).transpose()?,
+            built.answer.and_then(Answer::label)],
     )?;
     Ok(())
 }
@@ -667,6 +719,9 @@ fn read_page(
     };
     let limit = limit.min(MAX_OCCURRENCES);
     if after < range.after || before > range.before {
+        if page.pending && range.generation > 1 {
+            return Ok(page);
+        }
         page.pending = false;
         return read_outside_window(
             conn,
@@ -823,7 +878,12 @@ fn read_outside_row(
     {
         return Ok(None);
     }
-    Ok(Some((event.id, Schedule::read(&raw, zone.as_deref())?)))
+    let participation = read_participation(row.get_ref(11)?.as_str().ok())?;
+    Ok(Some((event.id, Schedule::read_for(&raw, zone.as_deref(), &participation)?)))
+}
+
+fn read_participation(value: Option<&str>) -> Result<ParticipationByItem> {
+    Ok(value.map(serde_json::from_str).transpose()?.unwrap_or_default())
 }
 
 fn read_outside_window(
@@ -837,9 +897,10 @@ fn read_outside_window(
 ) -> Result<Page> {
     let mut stmt = conn.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone)
+                e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone), i.participation
          FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
          JOIN accounts a ON a.id=e.account_id
+         LEFT JOIN calendar_item_index i ON i.event_id=e.id
          WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2)",
     )?;
     let mut rows = stmt.query(params![account, filter.calendar])?;
