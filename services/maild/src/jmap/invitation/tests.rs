@@ -183,6 +183,19 @@ fn guest_answers_include_aliases() {
 }
 
 #[test]
+fn another_guest_line_of_ours_can_answer_when_the_invited_alias_is_gone() {
+    let mut invite = mail("");
+    invite.me = Some("gone@example.org".into());
+    let gone = "ATTENDEE:mailto:gone@example.org\r\n";
+    let send = |fields: &str| {
+        answer::offer(&invite, &calendar(HOST, fields), &[ME.into()], 1).would_send()
+    };
+    assert!(send(&format!("{gone}{OPEN}")));
+    assert!(send(OPEN));
+    assert!(!send(gone));
+}
+
+#[test]
 fn held_without_answer() {
     check(&mail(""), &calendar(HOST, ""), "added");
     let open = calendar(HOST, OPEN);
