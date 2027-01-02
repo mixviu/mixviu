@@ -12,7 +12,7 @@ fn lose_update($ctx)
     emit scout fixture.filler body=$filler
   end
   $t.change({"scouts.mail.title": "Recovered"})
-  sleep(0.08)
+  $t.until(fn() = $t.call("observer", "fixture.title").title == "Recovered", "the broker received the change")
   $t.check(kill($ctx.scout, 18), "resume subscriber")
   for $i = 1 to 100
     if $t.reads() >= 2 then break end
