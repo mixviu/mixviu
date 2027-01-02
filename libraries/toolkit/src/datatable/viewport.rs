@@ -91,12 +91,18 @@ mod tests {
         };
         let keys = ["div", "a", "b", "c"].map(str::to_owned);
         let tops = [0.0, 18.0, 42.0, 66.0, 90.0];
-        assert_eq!(view.restore("inbox", None, None, &keys, &tops, view.height), Some(48.0));
+        assert_eq!(
+            view.restore("inbox", None, None, &keys, &tops, view.height),
+            Some(48.0)
+        );
         assert_eq!(
             view.restore("other", Some("c"), None, &keys, &tops, view.height),
             Some(66.0)
         );
-        assert_eq!(view.restore("other", None, None, &keys, &tops, view.height), Some(0.0));
+        assert_eq!(
+            view.restore("other", None, None, &keys, &tops, view.height),
+            Some(0.0)
+        );
         let keys = ["a", "b", "div", "c"].map(str::to_owned);
         let tops = [0.0, 24.0, 48.0, 66.0, 90.0];
         assert_eq!(

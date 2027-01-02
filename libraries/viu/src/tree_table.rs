@@ -700,7 +700,10 @@ $model=$core.project($s)"#,
         // Large text in a narrow cell, as in Monitor at 3× and 500 points.
         for width in [28., 42., 60.] {
             let room = text(width, 40.);
-            assert!(room.width() >= 40_f32.min(width) - 0.01, "{width}: {room:?}");
+            assert!(
+                room.width() >= 40_f32.min(width) - 0.01,
+                "{width}: {room:?}"
+            );
             assert!(cell(width).contains_rect(room), "{width}: {room:?}");
         }
     }
