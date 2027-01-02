@@ -112,6 +112,13 @@ fn replacing_asks_for_each_and_returns() {
     assert_eq!(change("yny"), "!bb a bb\n");
     assert_eq!(change("ya"), "!bb bb bb\n");
     assert_eq!(change("n\x03"), "!a a a\n");
+    // Only inside the mark, and matches counted from its start.
+    assert_eq!(after("aaa\n", "\x06\x1ba\x05\x1caa\rb\ra"), "ab\n");
+    // Refused before anything that size is built.
+    let mut e = on(&"a\n".repeat(3));
+    let big = "b".repeat(600 * 1024);
+    keys(&mut e, &format!("\x1ca\r\x1b[200~{big}\x1b[201~\ra"));
+    assert!(e.message().starts_with("Too much"), "{}", e.message());
     // From the caret, around the end, and back to the same text.
     assert_eq!(
         after("a b a\n", "\x06\x06\x1cA\rlong\ra!"),
@@ -177,6 +184,21 @@ fn a_file_changed_on_disk_is_asked_about() {
     keys(&mut e, "n\x18y");
     assert!(e.finished());
     assert_eq!(fs::read_to_string(&path).unwrap(), "Xa\n");
+}
+
+#[test]
+fn a_question_is_raised_once_and_an_unrelated_key_does_not_answer_it() {
+    let (_dir, path) = scratch("f", "a\n");
+    let mut e = open(&path);
+    fs::write(&path, "theirs\n").unwrap();
+    keys(&mut e, "X");
+    assert!(!e.asks());
+    keys(&mut e, "\x18");
+    assert!(e.asks(), "typed ahead keys go");
+    keys(&mut e, "q");
+    assert!(!e.asks() && !e.finished());
+    keys(&mut e, "n");
+    assert!(e.asks(), "the next question");
 }
 
 #[test]
@@ -260,7 +282,8 @@ fn the_screen_shows_position_markers_and_no_raw_controls() {
         for height in 1..8 {
             seen(&mut e, columns, height);
             keys(&mut e, "\x17some words");
-            seen(&mut e, columns, height);
+            let rows = seen(&mut e, columns, height);
+            assert!(columns < 20 || rows[height - 1].starts_with("Search: some"));
             keys(&mut e, "\x03");
         }
     }
@@ -297,7 +320,7 @@ fn arguments() {
     );
     assert_eq!(t(&["+,5", "f"]).unwrap().column, Some(5));
     assert_eq!(t(&["--", "-f"]).unwrap().path, Some("-f".into()));
-    for bad in [&["+0", "f"][..], &["+", "f"], &["-f"], &["f", "g"]] {
+    for bad in [&["+0", "f"][..], &["+", "f"], &["+2", "--", "f"], &["-f"], &["f", "g"]] {
         assert_eq!(t(bad), None, "{bad:?}");
     }
 }

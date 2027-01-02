@@ -144,7 +144,7 @@ impl Decoder {
         }
         let mut bytes = self.paste.take()?;
         bytes.truncate(bytes.len() - PASTE_END.len());
-        if std::mem::take(&mut self.overflow) {
+        if std::mem::take(&mut self.overflow) || bytes.len() > self.max_paste {
             return Some(Key::PasteTooLong);
         }
         let text = String::from_utf8_lossy(&bytes);
@@ -223,6 +223,10 @@ mod tests {
         bytes.extend(b"0123456789");
         bytes.extend(b"\x1b[201~");
         assert_eq!(decode(&mut d, &bytes), [Key::Paste("0123456789".into())]);
+        assert_eq!(
+            decode(&mut d, b"\x1b[200~012345678\r\n\x1b[201~"),
+            [Key::PasteTooLong]
+        );
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend(std::iter::repeat_n(b'x', 5000));
         bytes.extend(b"\x1b[201~y");

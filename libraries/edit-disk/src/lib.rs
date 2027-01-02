@@ -274,11 +274,40 @@ impl Dir {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let dir = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(parent)?;
+        let open = |flags| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | flags)
+                .open(parent)
+        };
+        let dir = match open(0) {
+            // A directory that may be used but not listed.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open(libc::O_PATH)?,
+            opened => opened?,
+        };
         Ok((Self(dir), name.to_os_string()))
+    }
+
+    /// What is at `name` right now: which inode, and when it last changed in
+    /// any way (bytes, mode, owner, links, attributes).
+    fn stat(&self, name: &OsStr) -> io::Result<Now> {
+        let name = CString::new(name.as_bytes())?;
+        // SAFETY: stat is plain data that the call fills in, and the name is
+        // NUL-terminated and outlives it.
+        let st = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            let fd = self.0.as_raw_fd();
+            if libc::fstatat(fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            st
+        };
+        Ok(Now {
+            dev: st.st_dev,
+            ino: st.st_ino,
+            size: st.st_size as u64,
+            changed: (st.st_ctime, st.st_ctime_nsec),
+        })
     }
 
     fn open(&self, name: &OsStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
@@ -344,6 +373,25 @@ impl Dir {
                 }
                 other => other,
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Now {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+impl Now {
+    fn of(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
         }
     }
 }
@@ -422,6 +470,8 @@ pub fn can_write(path: &Path) -> bool {
 /// [`save_in_place`]. Readable by this user only, as the original may be.
 pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let name = path.file_name().unwrap_or(OsStr::new("mix-edit"));
+    // Most file systems allow 255 bytes: leave room for the ending.
+    let name = OsStr::from_bytes(&name.as_bytes()[..name.len().min(240)]);
     for n in 0..1000 {
         let mut copy = name.to_os_string();
         copy.push(".save");
@@ -522,9 +572,22 @@ fn save_with(
     let base = Base::new(Stat::of(&file.metadata()?), bytes);
 
     before_check();
-    let now = current(&dir, &name, libc::O_RDONLY, expect)?;
-    if matches!(expect, Expect::Anything) && now.is_some() != original.is_some() {
-        return Err(SaveError::Changed);
+    // The bytes again, then one last look that also sees what reading them
+    // cannot: another save meanwhile, a new link, a new mode.
+    current(&dir, &name, libc::O_RDONLY, expect)?;
+    match (&meta, dir.stat(&name)) {
+        (Some(meta), Ok(now)) if now == Now::of(meta) => {}
+        (Some(_), Ok(_)) => return Err(SaveError::Changed),
+        (Some(_), Err(e)) if e.kind() == io::ErrorKind::NotFound => return Err(SaveError::Gone),
+        (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
+        (None, Ok(_)) => return Err(SaveError::Appeared),
+        (_, Err(e)) => return Err(e.into()),
+    }
+    // And the name to be renamed must still be our own file.
+    let ours = dir.stat(&temp.name)?;
+    if (ours.dev, ours.ino) != (base.stat.dev, base.stat.ino) {
+        temp.armed = false;
+        return Err(io::Error::other("another program replaced the temporary file").into());
     }
     dir.rename(&temp.name, &name, original.is_none())
         .map_err(|e| match e.raw_os_error() {
@@ -578,8 +641,14 @@ fn keep_identity(from: &File, meta: &Metadata, to: &File) -> Result<(), SaveErro
 /// reserved first, and a failed write puts the old bytes back if it can.
 pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved, SaveError> {
     let (dir, name) = Dir::of(path)?;
-    let (file, _) = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
-    let (_, old) = read_open(&file, u64::MAX - 1)?;
+    let (file, mut old) = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
+    let checked = Now::of(&file.metadata()?);
+    if matches!(expect, Expect::Anything) {
+        old = read_open(&file, u64::MAX)?.1;
+    }
+    if dir.stat(&name)? != checked {
+        return Err(SaveError::Changed);
+    }
     if bytes.len() > old.len() {
         // SAFETY: a plain call on a descriptor we own. Advisory: a file system
         // without it reports so, and the write itself then decides.

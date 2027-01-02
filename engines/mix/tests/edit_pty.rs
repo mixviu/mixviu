@@ -197,12 +197,41 @@ fn a_lost_terminal_keeps_the_text_beside_the_file() {
     t.send("unsaved ");
     t.until("Modified");
     drop(t.master.take());
-    assert_ne!(t.wait(), 0);
+    assert_eq!(t.wait(), 3);
     assert_eq!(body(&t.file("f")), "one\ntwo\n");
     let copy = t.file("f.save");
     assert_eq!(body(&copy), "unsaved one\ntwo\n");
     let mode = fs::metadata(&copy).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+/// Typed ahead, `y` must not answer a question nobody has seen.
+#[test]
+fn keys_typed_ahead_do_not_answer_a_question() {
+    let mut t = Terminal::new(true);
+    t.until("line 1/3");
+    fs::write(t.file("f"), "theirs\n").unwrap();
+    t.send("X\x18y");
+    t.until("[y/N]");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(body(&t.file("f")), "theirs\n");
+    t.send("y");
+    t.until(LEAVE);
+    assert_eq!(t.wait(), 0);
+    assert_eq!(body(&t.file("f")), "Xone\ntwo\n");
+}
+
+#[test]
+fn an_interrupt_from_outside_keeps_the_text() {
+    let mut t = Terminal::new(true);
+    let before = modes(&t.slave);
+    t.until("line 1/3");
+    t.send("unsaved ");
+    t.until("Modified");
+    assert_eq!(unsafe { libc::kill(t.child.id() as i32, libc::SIGINT) }, 0);
+    assert_eq!(t.wait(), 3);
+    assert_eq!(modes(&t.slave), before);
+    assert_eq!(body(&t.file("f.save")), "unsaved one\ntwo\n");
 }
 
 #[test]

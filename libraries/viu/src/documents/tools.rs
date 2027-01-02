@@ -35,7 +35,7 @@ pub(super) fn find(d: &mut Document, a: &Value, ids: &mut OpIdGen) -> Result<Val
     )?;
     let (count, items) = (plan.count, plan.items);
     d.matches = plan.shown;
-    if !items.is_empty() && !d.mirror.is_idle() {
+    if (kind == Kind::ReplaceAll || !items.is_empty()) && !d.mirror.is_idle() {
         return Err("Wait for pending edits before replacing".into());
     }
     let n = items.len();

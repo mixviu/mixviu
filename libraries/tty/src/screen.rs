@@ -120,6 +120,8 @@ impl Screen {
             (libc::SIGWINCH, &screen.resized),
             (libc::SIGHUP, &screen.hangup),
             (libc::SIGTERM, &screen.hangup),
+            (libc::SIGINT, &screen.hangup),
+            (libc::SIGQUIT, &screen.hangup),
         ] {
             // The flag first: whoever is woken finds it set.
             let hooks = [
@@ -189,6 +191,14 @@ impl Screen {
             }
         }
         None
+    }
+
+    /// Drop everything typed so far: nobody can have meant it as an answer to
+    /// a question not yet on the screen.
+    pub fn forget_input(&mut self) {
+        self.bytes.clear();
+        // SAFETY: a plain call on a descriptor number.
+        unsafe { libc::tcflush(IN, libc::TCIFLUSH) };
     }
 
     /// The next key or event, waiting for it.

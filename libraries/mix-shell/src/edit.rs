@@ -43,7 +43,7 @@
 
 use std::path::{Path, PathBuf};
 
-use edit_disk::{Base, Expect, SaveError};
+use edit_disk::{Base, Expect, InPlace, SaveError};
 use editor_tty::Target;
 
 const USAGE: &str = "Usage: mix edit [--all] [-n|--dry-run] FILE OLD NEW
@@ -74,13 +74,28 @@ pub fn opens_editor(args: &[String]) -> bool {
     editor_target(args).is_some()
 }
 
+/// Report on standard error, which may be the terminal that just went away
+/// (so never panic), without passing on control characters from a file name.
+fn say(message: &str) {
+    use std::io::Write;
+    let clean: String = message
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    let _ = writeln!(std::io::stderr(), "mix edit: {clean}");
+}
+
 /// Entry point for the `mix edit` CLI.
 pub fn run_edit(args: &[String]) -> i32 {
     if let Some(target) = editor_target(args) {
         return match editor_tty::run(&target) {
-            Ok(()) => 0,
+            Ok(None) => 0,
+            Ok(Some(warning)) => {
+                say(&warning);
+                0
+            }
             Err(e) => {
-                eprintln!("mix edit: {e}");
+                say(&e);
                 RC_USAGE
             }
         };
@@ -382,9 +397,16 @@ fn write_back(path: &Path, content: &str, before: Base) -> Result<Option<&'stati
     let write = || {
         let target = edit_disk::resolve(path)?;
         match edit_disk::save(&target, content.as_bytes(), &expect) {
-            Err(SaveError::NeedsInPlace(why)) => {
-                edit_disk::save_in_place(&target, content.as_bytes(), &expect)?;
-                Ok(Some(why.why()))
+            // Replacing these used to succeed, and quietly changed the owner
+            // or split the links. Anything else that cannot be replaced is
+            // refused, as before. The new text is kept beside it meanwhile.
+            Err(SaveError::NeedsInPlace(why @ (InPlace::Owner | InPlace::HardLinks))) => {
+                let copy = edit_disk::save_copy(&target, content.as_bytes())?;
+                let written = edit_disk::save_in_place(&target, content.as_bytes(), &expect);
+                if !matches!(written, Err(SaveError::Io(_))) {
+                    let _ = std::fs::remove_file(copy);
+                }
+                written.map(|_| Some(why.why()))
             }
             saved => saved.map(|_| None),
         }
@@ -618,6 +640,7 @@ mod tests {
         let why = write_back(&p, "two\n", base(&p)).unwrap();
         assert!(why.is_some_and(|w| w.contains("hard links")), "{why:?}");
         assert_eq!(fs::read_to_string(&other).unwrap(), "two\n");
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2, "no copy left");
     }
 
     /// Only one file opens the editor; the exact edit keeps its three.

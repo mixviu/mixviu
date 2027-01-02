@@ -127,7 +127,9 @@ pub struct Saved {
 
 impl SaveSnapshot {
     pub fn write(self) -> Result<Saved, Error> {
-        let done = edit_disk::save(&edit_disk::resolve(&self.path)?, &self.bytes, &self.disk)?;
+        let target = edit_disk::resolve(&self.path)?;
+        respect_read_only(&target)?;
+        let done = edit_disk::save(&target, &self.bytes, &self.disk)?;
         Ok(Saved {
             identity: self.identity,
             revision: self.revision,
@@ -496,9 +498,7 @@ impl Document {
     /// person's agreement. `false`: saved, but not yet safe from a power cut.
     pub fn save_to(&mut self, path: &Path, expect: Expect, in_place: bool) -> Result<bool, Error> {
         let target = edit_disk::resolve(path)?;
-        if target.exists() && !edit_disk::can_write(&target) {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
+        respect_read_only(&target)?;
         let bytes = self.bytes();
         let saved = if in_place {
             edit_disk::save_in_place(&target, &bytes, &expect)?
@@ -512,6 +512,14 @@ impl Document {
         }
         Ok(saved.durable)
     }
+}
+
+/// A save replaces the file, which its own write permission would not stop.
+fn respect_read_only(target: &Path) -> Result<(), Error> {
+    if target.exists() && !edit_disk::can_write(target) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    Ok(())
 }
 
 fn is_makefile(path: &Path) -> bool {

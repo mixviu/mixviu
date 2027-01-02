@@ -275,3 +275,76 @@ fn copies_are_private_and_never_replace_one_another() {
     assert_eq!(fs::read(&two).unwrap(), b"two");
     assert_eq!(fs::metadata(&one).unwrap().mode() & 0o777, 0o600);
 }
+
+#[test]
+fn a_new_link_mode_or_file_during_the_save_is_caught() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let race = |by: &dyn Fn()| {
+        let (base, _) = read(&path, MAX).unwrap();
+        let by = || {
+            // The file system's clock moves in steps of a few milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            by();
+        };
+        for expect in [Expect::Base(base), Expect::Anything] {
+            assert!(matches!(
+                save_with(&path, b"mine", &expect, by),
+                Err(SaveError::Changed)
+            ));
+        }
+    };
+    let mode = std::cell::Cell::new(0o600);
+    race(&|| {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode.get())).unwrap();
+        mode.set(mode.get() ^ 0o044);
+    });
+    // The same text in another file, as another editor's save leaves it.
+    race(&|| {
+        fs::write(dir.path().join("b"), "old").unwrap();
+        fs::rename(dir.path().join("b"), &path).unwrap();
+    });
+    let links = std::cell::Cell::new(0);
+    let (base, _) = read(&path, MAX).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let raced = save_with(&path, b"mine", &Expect::Base(base), || {
+        links.set(links.get() + 1);
+        fs::hard_link(&path, dir.path().join("link")).unwrap();
+    });
+    assert!(matches!(raced, Err(SaveError::Changed)));
+    assert_eq!(names(dir.path()), ["a", "link"]);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+}
+
+#[test]
+fn a_replaced_temporary_file_is_never_taken_for_ours() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let raced = save_with(&path, b"mine", &Expect::Anything, || {
+        let temp = names(dir.path()).into_iter().find(|n| n != "a").unwrap();
+        fs::remove_file(dir.path().join(&temp)).unwrap();
+        fs::write(dir.path().join(&temp), "someone else").unwrap();
+    });
+    assert!(matches!(raced, Err(SaveError::Io(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+}
+
+#[test]
+fn a_copy_of_the_longest_name_still_has_a_name() {
+    let dir = scratch();
+    let path = dir.path().join("n".repeat(255));
+    let copy = save_copy(&path, b"text").unwrap();
+    assert_eq!(fs::read(copy).unwrap(), b"text");
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_still_saves() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "old");
+    let (base, _) = read(&path, MAX).unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    let saved = save(&path, b"new", &Expect::Base(base));
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    saved.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+}

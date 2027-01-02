@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use edit::limits::MAX_REQUEST_TEXT_BYTES;
+use edit::limits::{MAX_OPS_PER_TXN, MAX_REQUEST_TEXT_BYTES};
 use edit::text::Text;
 use edit::view::{MeasureCfg, Round, next_grapheme, offset_at, prev_grapheme, visual_of};
 use editor_model::document::{Document, Error, Expect, SaveError};
@@ -119,6 +119,10 @@ pub struct Editor {
     mode: Mode,
     message: String,
     finished: bool,
+    /// Said after leaving: the last save may not survive a power cut.
+    warning: Option<String>,
+    /// Whether the key just handled put a new question on the screen.
+    asks: bool,
     /// Characters in the text, at a revision.
     total: Option<(u64, usize)>,
 }
@@ -265,6 +269,8 @@ impl Editor {
             mode: Mode::Edit,
             message,
             finished: false,
+            warning: None,
+            asks: false,
             total: None,
         }
     }
@@ -285,6 +291,17 @@ impl Editor {
     /// The text as a save would write it.
     pub fn bytes(&self) -> Vec<u8> {
         self.doc.bytes()
+    }
+
+    /// For after the screen is gone.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
+    /// The last key raised a yes or no question, which keys typed before it
+    /// was drawn must not answer.
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// The last thing said on the status row.
@@ -318,6 +335,7 @@ impl Editor {
     pub fn key(&mut self, key: &Key) -> bool {
         self.message.clear();
         self.found = None;
+        self.asks = false;
         if *key == Key::Control(0x0c) {
             self.centre = true;
             if let Mode::Replace(r) = &self.mode {
@@ -332,6 +350,8 @@ impl Editor {
             Mode::Replace(r) => self.replace_key(r, key),
             Mode::Help(top) => self.help_key(top, key),
         }
+        // An unrelated key leaves the same question standing.
+        self.asks = matches!(self.mode, Mode::Ask(..)) && std::mem::take(&mut self.asks);
         false
     }
 
@@ -585,7 +605,7 @@ impl Editor {
             leave,
         };
         if exists && !mine {
-            self.mode = Mode::Ask(
+            self.ask(
                 format!("{name} exists. Overwrite it? [y/N]"),
                 Yes::Save(saving),
             );
@@ -600,9 +620,8 @@ impl Editor {
         if self.doc.is_dirty() && !text.is_empty() && !ends_with_newline(text) {
             let (end, caret) = (text.len(), self.caret());
             let eol = self.doc.eol().to_string();
-            if let Err(e) = self.doc.replace(vec![(end..end, eol)], caret) {
-                return self.not_saved(s.leave, &e.to_string());
-            }
+            // Refused only at the largest size: then it is saved without.
+            let _ = self.doc.replace(vec![(end..end, eol)], caret);
         }
         let mut copy = None;
         if s.in_place {
@@ -624,13 +643,16 @@ impl Editor {
         match saved {
             Ok(durable) => {
                 self.message = format!("Wrote {}", plural(lines(self.doc.text()), "line"));
-                if !durable {
-                    self.message.push_str(" (a power cut now could lose them)");
+                self.warning = (!durable).then(|| {
+                    "saved, but the disk did not confirm it: a power cut now could lose it".into()
+                });
+                if let Some(warning) = &self.warning {
+                    self.message = warning.clone();
                 }
                 self.finished = s.leave;
             }
             Err(Error::Disk(SaveError::NeedsInPlace(why))) if !s.in_place => {
-                self.mode = Mode::Ask(
+                self.ask(
                     format!(
                         "This file cannot be replaced safely: {}. Write over it instead? \
                          A crash meanwhile could damage it. [y/N]",
@@ -645,7 +667,7 @@ impl Editor {
             Err(Error::Disk(
                 e @ (SaveError::Changed | SaveError::Gone | SaveError::Appeared),
             )) if s.expect != Expect::Anything => {
-                self.mode = Mode::Ask(
+                self.ask(
                     format!("Careful: {e}. Write yours over it? [y/N]"),
                     Yes::Save(Saving {
                         expect: Expect::Anything,
@@ -664,10 +686,15 @@ impl Editor {
         }
     }
 
+    fn ask(&mut self, question: String, yes: Yes) {
+        self.mode = Mode::Ask(question, yes);
+        self.asks = true;
+    }
+
     /// Never a dead end: a failed ^X offers the way out.
     fn not_saved(&mut self, leave: bool, why: &str) {
         if leave {
-            self.mode = Mode::Ask(
+            self.ask(
                 format!("Not saved: {why}. Leave and lose the changes? [y/N]"),
                 Yes::Discard,
             );
@@ -866,9 +893,8 @@ impl Editor {
             .take()
             .map_or(0..text.len(), |m| m.at.min(caret)..m.at.max(caret));
         let all = pattern
-            .find_iter(&text)
-            .map(|m| m.range())
-            .filter(|r| r.start >= within.start && r.end <= within.end);
+            .find_iter(&text[within.clone()])
+            .map(|m| m.start() + within.start..m.end() + within.start);
         // From the caret to the end, then once around.
         let (after, before): (VecDeque<_>, VecDeque<_>) = all.partition(|r| r.start >= caret);
         let mut rest = after;
@@ -933,6 +959,13 @@ impl Editor {
             Key::Char('n' | 'N') => {
                 r.rest.pop_front();
                 self.next_replacement(r);
+            }
+            Key::Char('a' | 'A')
+                if r.rest.len() > MAX_OPS_PER_TXN
+                    || r.rest.len().saturating_mul(r.with.len()) > MAX_REQUEST_TEXT_BYTES =>
+            {
+                self.stop_replacing(&r);
+                self.message = "Too much to replace at once (10000 places or 1 MB)".into();
             }
             Key::Char('a' | 'A') => {
                 let mut ranges: Vec<_> = r.rest.drain(..).collect();
@@ -1084,6 +1117,12 @@ impl Editor {
         self.rows = rows
             .saturating_sub(usize::from(title) + bottom.len())
             .max(1);
+        if rows <= 1 && !matches!(self.mode, Mode::Edit) {
+            return Frame {
+                rows: bottom.into_iter().take(1).collect(),
+                cursor: Some((cursor.map_or(0, |c| c.0).min(columns - 1), 0)),
+            };
+        }
 
         let mut out = Vec::with_capacity(rows);
         if title {
@@ -1121,7 +1160,10 @@ impl Editor {
                 ));
             }
             if cursor.is_none() {
-                cursor = Some((here.cells - first, here.line - self.top + usize::from(title)));
+                cursor = Some((
+                    (here.cells - first).min(columns - 1),
+                    here.line - self.top + usize::from(title),
+                ));
                 out.extend(bottom);
                 out.truncate(rows);
                 return Frame { rows: out, cursor };
@@ -1132,7 +1174,7 @@ impl Editor {
         out.truncate(rows);
         Frame {
             rows: out,
-            cursor: cursor.map(|(column, row)| (column, edge + row)),
+            cursor: cursor.map(|(column, row)| (column.min(columns - 1), (edge + row).min(rows - 1))),
         }
     }
 }

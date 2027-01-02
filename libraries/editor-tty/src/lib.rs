@@ -47,7 +47,8 @@ impl Target {
         };
         let path = match rest {
             [] => None,
-            [dashes, path] if dashes == "--" => Some(path),
+            // Not with a position too: three arguments are the exact edit.
+            [dashes, path] if dashes == "--" && position.is_none() => Some(path),
             [path] if !path.is_empty() && (!path.starts_with('-') || path.len() == 1) => Some(path),
             _ => return None,
         };
@@ -69,8 +70,8 @@ pub fn available() -> bool {
 }
 
 /// Edit until the person leaves. Errors are for the caller to print, after the
-/// terminal is back to normal.
-pub fn run(target: &Target) -> Result<(), String> {
+/// terminal is back to normal, as is a warning about a save that succeeded.
+pub fn run(target: &Target) -> Result<Option<String>, String> {
     let shown = |path: &Path| path.display().to_string();
     let doc = match &target.path {
         Some(path) => {
@@ -87,8 +88,8 @@ pub fn run(target: &Target) -> Result<(), String> {
     let ended = catch_unwind(AssertUnwindSafe(|| session(&mut editor, &mut screen)));
     drop(screen);
     let why = match ended {
-        Ok(Ok(true)) => return Ok(()),
-        Ok(Ok(false)) => "the terminal went away".to_string(),
+        Ok(Ok(true)) => return Ok(editor.warning().map(str::to_string)),
+        Ok(Ok(false)) => "interrupted, or the terminal went away".to_string(),
         Ok(Err(e)) => format!("the terminal failed: {e}"),
         Err(_) => "the editor failed (a bug)".to_string(),
     };
@@ -117,6 +118,9 @@ fn session(editor: &mut Editor, screen: &mut Screen) -> io::Result<bool> {
             Input::Key(key) => {
                 if editor.key(&key) {
                     screen.repaint();
+                }
+                if editor.asks() {
+                    screen.forget_input();
                 }
             }
             Input::Resize => {}
