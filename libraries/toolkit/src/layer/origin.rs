@@ -32,11 +32,17 @@ pub(super) struct Origin {
     released: bool,
 }
 
+/// Input behind this pass's actions, recorded before egui merges the seats.
 #[derive(Clone, Copy, Default)]
-struct Activation {
-    down: Option<u32>,
-    up: Option<u32>,
-    key: Option<u32>,
+pub struct Activation {
+    /// The person's pointer press in this pass.
+    pub down: Option<u32>,
+    /// The press completed by the person's pointer release in this pass.
+    pub up: Option<u32>,
+    /// Enter or Space.
+    pub key: Option<u32>,
+    /// A button or key from another seat could also have fired a control.
+    pub other_action: bool,
 }
 
 impl Origin {
@@ -49,20 +55,32 @@ impl Origin {
     }
 
     /// An event was queued for the next pass, from the seat of this name.
-    pub(super) fn queued(&mut self, seat: Option<&str>) {
-        self.pending |= seat != Some(HUMAN_SEAT);
+    pub(super) fn queued(&mut self, seat: Option<&str>, event: &egui::Event, button: Option<u32>) {
+        if seat != Some(HUMAN_SEAT) {
+            self.pending = true;
+            self.activation.other_action |= matches!(
+                event,
+                egui::Event::PointerButton { .. } | egui::Event::Key { .. }
+            );
+        } else if let (egui::Event::PointerButton { pressed, .. }, Some(serial)) = (event, button) {
+            if *pressed {
+                self.pressed(serial);
+            } else {
+                self.released();
+            }
+        }
     }
 
     /// A button press was queued, with its Wayland serial. Behind a release in
     /// the same pass, that pass can't tell which press a click came from.
-    pub(super) fn pressed(&mut self, serial: u32) {
+    fn pressed(&mut self, serial: u32) {
         self.press = (!self.released).then_some(serial);
         self.button = Some(serial);
         self.pointer_keyboard |= self.human_enter == Some(serial);
         self.activation.down.get_or_insert(serial);
     }
 
-    pub(super) fn released(&mut self) {
+    fn released(&mut self) {
         self.released = true;
         self.activation.up = self.activation.up.or(self.button.take());
     }
@@ -93,6 +111,9 @@ impl Origin {
         set_other_seat_input(ctx, self.held);
         self.released = false;
         let press = self.press;
+        // A release and the next press make only this pass ambiguous.
+        // The button still down owns the next release.
+        self.press = self.press.or(self.button);
         ctx.data_mut(|data| {
             data.insert_temp(press_key(), press);
             data.insert_temp(escape_key(), self.escape.take());
@@ -145,12 +166,16 @@ pub fn pointer_keyboard(ctx: &egui::Context) -> bool {
         && ctx.data(|data| data.get_temp(pointer_keyboard_key()).unwrap_or(false))
 }
 
+/// Button and key transitions in this pass only.
+pub fn activation(ctx: &egui::Context) -> Activation {
+    ctx.data(|data| data.get_temp(activation_key()))
+        .unwrap_or_default()
+}
+
 /// A release and the next press can share a frame. A control that fires
 /// on press uses the down event, a normal click uses the completed pair.
 pub fn activation_serial(ctx: &egui::Context, on_press: bool) -> Option<u32> {
-    let event = ctx
-        .data(|data| data.get_temp::<Activation>(activation_key()))
-        .unwrap_or_default();
+    let event = activation(ctx);
     if on_press {
         event.down.or_else(|| press_serial(ctx))
     } else {
@@ -193,7 +218,7 @@ mod tests {
         let events = events
             .into_iter()
             .map(|(seat, event)| {
-                origin.queued(seat);
+                origin.queued(seat, &event, None);
                 event
             })
             .collect();
@@ -236,13 +261,34 @@ mod tests {
     fn hiding_forgets_dropped_events_but_not_a_press() {
         let ctx = egui::Context::default();
         let mut origin = Origin::default();
-        origin.queued(Some("agent"));
+        origin.queued(Some("agent"), &button(true), Some(1));
         origin.dropped();
         assert!(!pass(&ctx, &mut origin, vec![]));
         assert!(pass(&ctx, &mut origin, vec![(Some("agent"), button(true))]));
         origin.dropped();
         let release = vec![(Some(HUMAN_SEAT), button(false))];
         assert!(pass(&ctx, &mut origin, release));
+    }
+
+    #[test]
+    fn only_the_persons_release_completes_their_press() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        let human = Some(HUMAN_SEAT);
+        origin.queued(human, &button(true), Some(11));
+        origin.queued(Some("agent"), &button(true), Some(12));
+        origin.queued(Some("agent"), &button(false), Some(13));
+        origin.begin(&ctx);
+        assert_eq!(activation(&ctx).down, Some(11));
+        assert_eq!(activation(&ctx).up, None);
+        assert!(activation(&ctx).other_action);
+
+        origin.queued(Some("agent"), &egui::Event::PointerGone, None);
+        origin.queued(human, &button(false), Some(14));
+        origin.begin(&ctx);
+        assert!(other_seat_input(&ctx));
+        assert!(!activation(&ctx).other_action);
+        assert_eq!(activation(&ctx).up, Some(11));
     }
 
     #[test]
@@ -263,6 +309,28 @@ mod tests {
         assert!(pointer_keyboard(&ctx));
         set_human_keyboard(&ctx, false);
         assert!(!pointer_keyboard(&ctx));
+    }
+
+    #[test]
+    fn a_second_release_has_its_serial_after_a_shared_pass() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        let human = Some(HUMAN_SEAT);
+        origin.pressed(11);
+        pass(&ctx, &mut origin, vec![(human, button(true))]);
+        origin.released();
+        origin.pressed(12);
+        pass(
+            &ctx,
+            &mut origin,
+            vec![(human, button(false)), (human, button(true))],
+        );
+        assert_eq!(press_serial(&ctx), None);
+        assert_eq!(activation(&ctx).up, Some(11));
+        origin.released();
+        pass(&ctx, &mut origin, vec![(human, button(false))]);
+        assert_eq!(press_serial(&ctx), Some(12));
+        assert_eq!(activation(&ctx).up, Some(12));
     }
 
     #[test]

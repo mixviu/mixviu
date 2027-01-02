@@ -419,6 +419,20 @@ fn is_bar(edge: &str) -> bool {
     matches!(edge, "top" | "bottom")
 }
 
+// A close without a serial must never turn a guarded return into an
+// unconditional one. Wayland serials wrap at the end of the u32 range.
+fn newest_release(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) if b.wrapping_sub(a) < 1 << 31 => Some(b),
+        _ => a.or(b),
+    }
+}
+
+fn queue_release(queue: &mut BTreeMap<Key, Option<u32>>, key: Key, serial: Option<u32>) {
+    let waiting = queue.entry(key).or_default();
+    *waiting = newest_release(*waiting, serial);
+}
+
 impl State {
     fn release_panel_keyboard(&mut self, key: &Key) {
         if self.keyboard_requested.remove(key) {
@@ -1583,7 +1597,9 @@ impl LayerProgram for Program {
             .page_keyboard_returns
             .remove(&key)
             .filter(|_| toolkit::layer::has_human_keyboard(ctx));
-        if let Some(serial) = state.keyboard_releases.remove(&key).or(page_return) {
+        let keyboard = state.keyboard_releases.remove(&key);
+        if keyboard.is_some() || page_return.is_some() {
+            let serial = newest_release(keyboard.flatten(), page_return.flatten());
             let _ = self.send.send(Outgoing::PanelRelease(key.clone(), serial));
         }
         if let Some(ticket) = acquire {
@@ -2359,24 +2375,44 @@ async fn request_launch_token(
 
 impl Program {
     fn finish_bar_press(&self, ctx: &egui::Context, key: &Key, activated: bool) {
-        if toolkit::drive::input_request(ctx).is_some()
-            || toolkit::layer::other_seat_input(ctx)
-            || !toolkit::layer::pointer_keyboard(ctx)
-        {
+        let deferred = egui::Id::unique("bar-deferred-release");
+        if !toolkit::layer::pointer_keyboard(ctx) {
+            ctx.data_mut(|data| data.remove::<u32>(deferred));
             return;
         }
-        let Some(serial) = toolkit::layer::press_serial(ctx) else {
+        if toolkit::drive::input_request(ctx).is_some() {
             return;
-        };
+        }
+        let event = toolkit::layer::activation(ctx);
+        let waiting = ctx.data_mut(|data| data.remove_temp::<u32>(deferred));
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
         let used = egui::Id::unique("bar-activated-press");
-        if activated {
+        if activated
+            && !event.other_action
+            && let Some(serial) = event.down
+        {
             ctx.data_mut(|data| data.insert_temp(used, serial));
         }
-        if !ctx.input(|i| i.pointer.any_released())
-            || ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial)
+        let Some(serial) = event.up.or(waiting.filter(|_| event.down.is_none())) else {
+            return;
+        };
+        if ctx.data(|data| data.get_temp::<u32>(used)) == Some(serial) {
+            return;
+        }
+        if activated && event.up.is_some() && !event.other_action {
+            return;
+        }
+        // If both seats could have fired a control, recheck the person's
+        // release against the holds on a clean pass. While a button is
+        // held its release will wake us.
+        if (activated && event.other_action)
+            || (event.up.is_none() && toolkit::layer::other_seat_input(ctx))
         {
+            ctx.data_mut(|data| data.insert_temp(deferred, serial));
+            if !ctx.input(|i| i.pointer.any_down()) {
+                ctx.request_repaint();
+            }
             return;
         }
         let state = self.state.lock().unwrap();
@@ -3936,7 +3972,7 @@ fn dispatch_inner(
                             .content(&output, edge)
                             .is_some_and(|(_, content)| view::autofocus(&content.tree).is_some())
                 {
-                    shared.keyboard_releases.insert(key.clone(), serial);
+                    queue_release(&mut shared.keyboard_releases, key.clone(), serial);
                 }
                 shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
@@ -3949,11 +3985,13 @@ fn dispatch_inner(
                             target_output == &output && hold.page.is_some()
                         })
                     {
-                        shared.page_keyboard_returns.extend([
-                            (key, serial),
-                            ((output.clone(), "top".into()), serial),
-                            ((output.clone(), "bottom".into()), serial),
-                        ]);
+                        for target in [
+                            key,
+                            (output.clone(), "top".into()),
+                            (output.clone(), "bottom".into()),
+                        ] {
+                            queue_release(&mut shared.page_keyboard_returns, target, serial);
+                        }
                     }
                     let now = shared.started.elapsed();
                     // A popup only borrows visibility. Dismiss the panel live,
@@ -4954,6 +4992,50 @@ mod idle_tests {
                 scale: 1.0,
             },
         );
+    }
+
+    #[test]
+    fn a_waiting_keyboard_release_keeps_the_newest_serial() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        let key = ("example".into(), "right".into());
+        for (serial, expected) in [
+            (Some(u32::MAX), u32::MAX),
+            (None, u32::MAX),
+            (Some(1), 1),
+            (Some(u32::MAX), 1),
+        ] {
+            state.keyboard_requested.insert(key.clone());
+            page_hold(&mut state, json!({"held":false,"release_serial":serial}));
+            assert_eq!(state.keyboard_releases[&key], Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_page_return_and_keyboard_release_send_the_newest_serial() {
+        for (keyboard, page, expected) in [
+            (None, Some(18), Some(18)),
+            (Some(17), Some(18), Some(18)),
+            (Some(19), Some(18), Some(19)),
+            (Some(19), None, Some(19)),
+            (None, None, None),
+        ] {
+            let (mut bar, mut receive) = bar_with_calendar();
+            let key = ("example".into(), "top".into());
+            {
+                let mut state = bar.state.lock().unwrap();
+                state.keyboard_releases.insert(key.clone(), keyboard);
+                page_hold(&mut state, json!({"held":false,"release_serial":page}));
+            }
+            paint_bar(&mut bar, true, false);
+            assert!(matches!(receive.try_recv(), Ok(Outgoing::Register(..))));
+            let Ok(Outgoing::PanelRelease(edge, serial)) = receive.try_recv() else {
+                panic!("expected one keyboard return");
+            };
+            assert_eq!(edge, key);
+            assert_eq!(serial, expected);
+            assert!(receive.try_recv().is_err());
+        }
     }
 
     #[test]

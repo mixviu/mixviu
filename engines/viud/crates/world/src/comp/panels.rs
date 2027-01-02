@@ -74,6 +74,8 @@ pub struct Panels {
     pub released_returns: BTreeMap<SurfaceId, u64>,
     /// Independent of one-shot grant authority. Typing and pointer motion
     /// cannot supersede a close, even if they consume that authority.
+    /// The sole caller of `note_press` in `native_press/press.rs` fixes
+    /// `SeatKind::Human`, so agent presses never enter this map.
     pub(super) button_presses: BTreeMap<SurfaceId, Serial>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
