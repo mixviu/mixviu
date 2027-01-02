@@ -323,7 +323,17 @@ pub async fn event_get(
                 let mut value = event_response(event, zone, status, &addresses).ok()?;
                 let history = histories.get(&event.id);
                 if value["kind"] == "event" {
-                    value["told"] = history.map(|h| h.public_told("")).unwrap_or_default();
+                    value["told"] = history
+                        .map(|h| {
+                            // Only an answer to single dates needs a look at the document.
+                            let single = !h.told.is_empty() && !h.told.contains_key("");
+                            let raw = event.document().ok().filter(|_| single);
+                            h.public_told(
+                                &raw.map(|raw| super::invitation::main_key(&raw, zone))
+                                    .unwrap_or_default(),
+                            )
+                        })
+                        .unwrap_or_default();
                     if let Some(changes) = value["item"]["changes"].as_object_mut() {
                         for (key, change) in changes {
                             if let Some(history) = history.filter(|h| h.told.contains_key(key)) {
@@ -620,9 +630,12 @@ async fn event_set_inner(
                 match answer::set(db, mail, account_id, Some(id_str), patch, expected.clone())
                     .await?
                 {
-                    Ok(_) => {
+                    Ok(answered) => {
                         expected = None;
-                        updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                        updated_map.insert(
+                            id_str.clone(),
+                            serde_json::json!({"sent": answered["sent"]}),
+                        );
                     }
                     Err(error) => {
                         not_updated.insert(id_str.clone(), error);

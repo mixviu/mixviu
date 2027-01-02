@@ -299,8 +299,9 @@ Send a `CalendarEvent/set` create with the mail ID and an event calendar.
 {"create":{"visit":{"invitation":"6cd90773-ba7a-4cac-a71a-9f1814097b83","calendarId":"f5a48211-b782-4f3f-84c3-4fd301ce89a3","answer":"yes"}}}
 ```
 
-The result gives `id`, `uid` and `calendarId`, using the existing calendar
-if you already hold the event. Use `yes`, `maybe` or `no` to reply.
+The result gives `id`, `uid`, `calendarId` and `sent` (whether a mail went to
+the organiser), using the existing calendar if you already hold the event.
+An update gives `sent` alone. Use `yes`, `maybe` or `no` to reply.
 Only create accepts `add`, which saves quietly. To change your answer,
 update the event ID with `answer`. Either call can name one `occurrence`
 by its original local start. Series answers skip dates answered separately.

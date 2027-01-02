@@ -503,7 +503,8 @@ fn key_for(
 }
 
 fn remember(history: &mut History, source: &Source, id: &str, doc: &itip::Stored, inserted: bool) {
-    if history.mail.is_none() {
+    // Who forwards an invitation isn't trusted with changes to the event.
+    if history.mail.is_none() && source.mail.me.is_some() {
         history.sender = source.sender.clone();
         history.mail = Some(id.to_owned());
     }
@@ -753,12 +754,15 @@ fn plan(
     if let (Some(source), Some(mail)) = (&snapshot.source, &req.mail) {
         remember(&mut history, source, mail, &doc, inserted);
         history.me = source.mail.me.clone().or(history.me);
-    } else if history
+    }
+    // The invited alias may be gone since. Another guest line may still be ours.
+    if !history
         .me
         .as_ref()
-        .is_none_or(|a| guests.guest(&[a]).is_none())
+        .is_some_and(|a| addresses.contains(a) && guests.guest(&[a]).is_some())
+        && let Some(guest) = guests.guest(addresses)
     {
-        history.me = guests.guest(addresses).map(|g| g.address.clone());
+        history.me = Some(guest.address.clone());
     }
     let target = Target {
         doc: &doc,
@@ -841,7 +845,8 @@ async fn attempt(
     } else {
         None
     };
-    let result = json!({"id":change.id,"calendarId":change.calendar,"uid":change.uid});
+    let result = json!({"id":change.id,"calendarId":change.calendar,"uid":change.uid,
+        "sent":submission.is_some()});
     #[cfg(test)]
     crate::jmap::state_write::pause(crate::jmap::state_write::Point::BeforeAnswer).await;
     let effects = queue::enqueue_transaction(db, move |tx| {

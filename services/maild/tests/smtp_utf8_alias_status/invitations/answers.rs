@@ -164,12 +164,14 @@ fn reply(bytes: &[u8]) -> Result<davproto::ical::invitation::Reply> {
 #[tokio::test]
 async fn three_changes_have_strictly_increasing_stamps() -> Result<()> {
     let g = Guest::new(document(PRIMARY)).await?;
-    let id = g.answer("yes").await?;
-    for answer in ["no", "yes"] {
+    let first = g.call(g.create("yes")).await?;
+    assert_eq!(first["created"]["a"]["sent"], true, "{first}");
+    let id = first["created"]["a"]["id"].as_str().unwrap().to_owned();
+    for (answer, sent) in [("yes", false), ("no", true), ("yes", true)] {
         let result = g
             .call(json!({"update":{(id.as_str()):{"answer":answer}}}))
             .await?;
-        assert!(result["updated"].get(&id).is_some(), "{result}");
+        assert_eq!(result["updated"][&id], json!({"sent":sent}), "{result}");
     }
     assert_eq!(g.counts()?, [1, 1, 3, 3, 3]);
     let mut stamp = 0;
@@ -343,6 +345,57 @@ async fn detached_invitation_joins_only_the_missing_date() -> Result<()> {
             .contains("PARTSTAT=DECLINED")
     );
     assert_eq!(g.counts()?, [1, 1, 1, 1, 1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_date_says_what_was_told() -> Result<()> {
+    let doc = document(PRIMARY).replace("DTSTART:", "RECURRENCE-ID:20990102T100000Z\r\nDTSTART:");
+    let g = Guest::new(doc).await?;
+    let id = g.answer("maybe").await?;
+    let event = g.event(&id).await?;
+    assert_eq!(event["answer"], "maybe", "{event}");
+    assert_eq!(event["told"]["answer"], "maybe", "{event}");
+    assert_eq!(g.card().await?["event"]["told"]["answer"], "maybe");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_an_invitation_to_the_account_names_a_trusted_sender() -> Result<()> {
+    for (guest, trusted) in [(HOST, false), (PRIMARY, true)] {
+        let g = Guest::new(document(guest)).await?;
+        let id = g.answer("add").await?;
+        let data: String = g.built.app_state.db.conn.lock().unwrap().query_row(
+            "SELECT data FROM calendar_invitations WHERE event_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let data: Value = serde_json::from_str(&data)?;
+        assert_eq!(data["sender"] == "alice@example.com", trusted, "{data}");
+        assert_eq!(data["mail"].is_string(), trusted, "{data}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_by_id_uses_a_guest_line_that_is_still_ours() -> Result<()> {
+    let second = format!("ATTENDEE:mailto:{PRIMARY}\r\nSUMMARY:");
+    let g = Guest::new(document(PRIMARY)).await?;
+    let id = g.answer("add").await?;
+    g.upload(
+        &davproto::ical::invitation::prepare(&document("gone@example.com"), None)?
+            .replace("SUMMARY:", &second),
+    )
+    .await?;
+    g.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE calendar_invitations SET data=json_set(data,'$.me','gone@example.com')",
+        [],
+    )?;
+    let result = g
+        .call(json!({"update":{(id.as_str()):{"answer":"yes"}}}))
+        .await?;
+    assert_eq!(result["updated"][&id]["sent"], true, "{result}");
+    assert_eq!(reply(&g.replies().await?[0])?.guest, PRIMARY);
     Ok(())
 }
 

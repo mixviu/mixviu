@@ -348,6 +348,14 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     (state, reference)
 }
 
+/// The key of the event itself: empty, or its date if it is one date of a series.
+pub(super) fn main_key(raw: &str, zone: Option<&str>) -> String {
+    itip::stored(raw, zone)
+        .ok()
+        .and_then(|doc| date_key(&doc, &doc.main))
+        .unwrap_or_default()
+}
+
 fn date_key(doc: &itip::Stored, event: &itip::Event) -> Option<String> {
     let base = doc.main.original.as_ref().or(doc.main.start.as_ref())?;
     doc.zones.original_key(event.original.as_ref()?, base)
