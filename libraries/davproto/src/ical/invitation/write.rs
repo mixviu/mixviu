@@ -109,8 +109,7 @@ fn answered(p: &Property, answer: Answer, reply: bool) -> String {
             if reply {
                 matches!(
                     key.as_str(),
-                    "CN"
-                        | "CUTYPE"
+                    "CN" | "CUTYPE"
                         | "ROLE"
                         | "MEMBER"
                         | "DELEGATED-TO"
