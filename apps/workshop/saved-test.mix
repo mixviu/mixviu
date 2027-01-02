@@ -21,4 +21,11 @@ $state.window.theme.mode="dark";$s=$saved.load($m.initial(),{state:$state,app_lo
 check($s.theme_choice.mode==nil,"legacy saved mode never pins the app")
 $s.theme_choice.mode="light";$s=$saved.load($s,{state:$state,app_loaded:false})
 check($s.theme_choice.mode=="light","saved notice preserves a running app choice")
+$s.services_open=false;$s.dock_open=false
+$state.app.value=$saved.capture($s)
+$restored=$saved.load($m.initial(),{state:$state,app_loaded:true})
+check(not $restored.services_open and not $restored.dock_open,"closed panes survive restart")
+$state.app.value=delete($state.app.value,"services_open")
+$restored=$saved.load($m.initial(),{state:$state,app_loaded:true})
+check($restored.services_open and not $restored.dock_open,"old arrangements retain Traffic visibility")
 print("Workshop saved arrangement contracts PASS")

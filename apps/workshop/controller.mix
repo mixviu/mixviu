@@ -98,7 +98,7 @@ fn execute($s,$id,$origin)
   elif $id=="macro.new" then $s.dialog="new_macro";$s.macro_new_title=""
   elif starts_with($id,"macro.") then $s=$macros.ui_command($s,replace_first($id,"macro.","macros."))
   elif $id=="help.macros" then $s.macros_open=not $s.macros_open
-  elif $id=="view.search" then $s.focus_id="filter";$s.focus_serial=$s.focus_serial+1
+  elif $id=="view.search" then $s.services_open=true;$s.focus_id="filter";$s.focus_serial=$s.focus_serial+1
   elif $id=="help.about" then $s.dialog="about"
   elif $id=="help.shortcuts" then $s.dialog="shortcuts"
   elif $id=="view.traffic" then $s.dock_open=not $s.dock_open
