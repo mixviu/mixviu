@@ -363,7 +363,7 @@ pub fn attach_lines(
             let card = Card::layout(
                 ctx,
                 bounds.width(),
-                crate::ui_scale::of(ctx).text_scale as f32,
+                crate::chrome::Chrome::of(ctx).text_scale,
                 lines.iter().map(|&(text, bold)| Line {
                     text,
                     bold,
@@ -497,6 +497,27 @@ mod tests {
             assert!(tooltip_frame(&ctx, 1.1, blank, false).is_none());
             assert!(tooltip_frame(&ctx, 1.5, first, false).is_none());
         }
+    }
+
+    #[test]
+    fn the_text_follows_the_interface_size() {
+        let width = |size| {
+            let ctx = Context::default();
+            let overlay = crate::theme::Overlay {
+                size,
+                ..Default::default()
+            };
+            crate::install(
+                &ctx,
+                &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+            );
+            let at = pos2(40.0, 20.0);
+            assert!(tooltip_frame(&ctx, 0.0, at, false).is_none());
+            assert!(tooltip_frame(&ctx, 0.1, at, false).is_none());
+            tooltip_frame(&ctx, 0.75, at, false).unwrap().1.width()
+        };
+        let (plain, large) = (width(None), width(Some(28.0)));
+        assert!(large > 1.4 * plain, "{plain} {large}");
     }
 
     #[test]

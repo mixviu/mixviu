@@ -36,7 +36,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         "tooltip_preview_width" | "tooltip_preview_height" => (32., 640.),
         "tooltip_width" | "tooltip_menu_side_room" => (80., 800.),
         "tooltip_shadow_margin" | "pane_inset" => (0., 32.),
-        "settings_page_width" | "settings_condensed_width" => (320., 1600.),
+        "settings_page_width" | "settings_condensed_width" => (320., 1000.),
         "settings_sidebar_width" | "settings_drawer_width" => (160., 640.),
         "settings_append_button_slot" => (32., 320.),
         "settings_swatch_size" => (16., 96.),
@@ -91,6 +91,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         | "tooltip_delay"
         | "tooltip_grace"
         | "animation_time" => (0., 5.),
+        "slider_halo_radius" | "slider_track_radius" => (0., 32.),
         _ if name.starts_with("slider_") && max == 1000. => (1., 32.),
         "tabs_pro_min" | "tabs_pro_pad" | "tabs_studio_pad" => (12., 180.),
         "tabs_chevron_inset_x" | "tabs_chevron_inset_y" | "tabs_marker_gap" => (0., 12.),
@@ -106,6 +107,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         _ if name.starts_with("space_") => (0., 48.),
         _ if name.starts_with("settings_") && name.ends_with("_width") => (16., 800.),
         _ if name.starts_with("settings_") && name.ends_with("_height") => (6., 640.),
+        _ if name.starts_with("settings_") && name.ends_with("_radius") => (0., 128.),
         _ if name.starts_with("settings_") => (1., 128.),
         _ if name.starts_with("header_padding_") => (0., 32.),
         _ if name.starts_with("spacing_") => (0., 192.),
@@ -122,7 +124,9 @@ pub(crate) fn style_entry(
     max: f64,
     variants: Option<Vec<String>>,
 ) -> Tunable {
-    let (min, max) = size_limits(name, min, max);
+    // Never wider than the style itself reads, or an app skips the value.
+    let (low, high) = size_limits(name, min, max);
+    let (min, max) = (low.max(min), high.min(max));
     let kind = if variants.is_some() {
         "choice"
     } else {
@@ -220,6 +224,7 @@ pub(crate) fn style_entry(
         | "push_shape"
         | "secondary_button"
         | "menu_highlight_radius"
+        | "control_radius"
         | "radius_sm"
         | "radius"
         | "radius_lg"
@@ -361,7 +366,6 @@ pub(crate) fn style_entry(
         | "notification_summary_height"
         | "calendar_column_min"
         | "calendar_week_height"
-        | "control_radius"
         | "icon_tiny"
         | "icon_minor"
         | "space_mid"

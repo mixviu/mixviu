@@ -1501,7 +1501,7 @@ impl SceneView {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
                         hit.enabled(),
-                        clickable_name(node, nodes, false),
+                        clickable_name(node, nodes, route.is_some()),
                     )
                 });
             }
@@ -1577,6 +1577,7 @@ impl SceneView {
                                     }
                                 let shown=toolkit::pane_scroll::show(ui,scroll,draw);
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
+                                self.press_bar(ui,&shown);
                             }else{draw(ui);}
                         });
                     },
@@ -1664,9 +1665,14 @@ impl SceneView {
                         if text(node,"frame")=="sidebar" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             if titles.len()==1 && text(node,"leading").is_empty() && !node.ports.get("actions").is_some_and(Value::is_array) {
-                                crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
+                                let heading=crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
                                     for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
                                 });
+                                if let Some(c)=&mut capture {
+                                    if let Some(r)=heading { c.add("header",r,None); }
+                                    let content=children(node).filter_map(|id| self.widgets.geometry.get(id).or_else(||self.geometry.get(id))).copied().filter(|r|r.is_positive()).reduce(egui::Rect::union);
+                                    if let Some(r)=content { c.add("content",r,None); }
+                                }
                             }else{
                                 crate::settings_browser::sidebar_section(ui,&key,focused,None,draw);
                             }
@@ -1694,7 +1700,9 @@ impl SceneView {
                         };
                         let rect=if node.ports.get("scroll").and_then(Value::as_bool)==Some(true) {
                             let mut draw=draw;
-                            egui::ScrollArea::vertical().id_salt((&key,"group-scroll")).auto_shrink([false,false]).show(ui,|ui| draw(ui)).inner
+                            let shown=egui::ScrollArea::vertical().id_salt((&key,"group-scroll")).auto_shrink([false,false]).show(ui,|ui| draw(ui));
+                            self.press_bar(ui,&shown);
+                            shown.inner
                         } else { let mut draw=draw; draw(ui) };
                         ui.interact(rect,ui.scope_id().with((&key,"group")),Sense::hover());
                     }
@@ -1712,6 +1720,7 @@ impl SceneView {
                         if let Some(c) = &mut capture {
                             c.scroll(ui, &shown, children(node));
                         }
+                        self.press_bar(ui,&shown);
                         #[cfg(test)]
                         self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                         shown.inner_rect
@@ -1939,7 +1948,10 @@ impl SceneView {
                                         ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32)), egui::Layout::top_down(egui::Align::Min), |ui| {
                                             if widths.is_some() {
                                                 ui.set_width(width);
-                                                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                                                // Only the width is shared out: a cell taller
+                                                // than its row keeps its whole height.
+                                                let clip = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.clip_rect().y_range());
+                                                ui.set_clip_rect(ui.clip_rect().intersect(clip));
                                             }
                                             self.node(ui, template, instance, Some((list_id, node, item)), depth + 1, events);
                                         });
@@ -1996,7 +2008,7 @@ impl SceneView {
                                 .show(ui, |ui| draw(ui));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
-                            let _=shown;
+                            self.press_bar(ui,&shown);
                         } else {
                             draw(ui);
                         }
@@ -2407,6 +2419,7 @@ impl SceneView {
                                         ui.data_mut(|d| d.insert_temp(overflow_key,overflow));
                                         ui.ctx().request_discard("scene scroll gutter");
                                     }
+                                    self.press_bar(ui,&shown);
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }
@@ -3406,6 +3419,16 @@ impl SceneView {
         self.child_rect(ui, child[0], a, nodes, route, depth, events);
         self.child_rect(ui, child[1], b, nodes, route, depth, events);
         ui.allocate_rect(area, Sense::hover());
+    }
+
+    /// A scroll bar keeps the presses on it from a clickable node around it.
+    fn press_bar<R>(&mut self, ui: &egui::Ui, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
+        if self.presses.active()
+            && let Some(bar) = toolkit::pane_scroll::vertical_track(ui, shown)
+        {
+            let layer = ui.ctx().layer_transform_to_global(ui.layer_id());
+            self.presses.bar(layer.unwrap_or_default().mul_rect(bar));
+        }
     }
 
     #[expect(

@@ -28,9 +28,8 @@ fn ask($s)
     $request=body($s,"screenshot-"..uuid(),viu_window_handle())
     send "files" "files.choose" body=$request timeout=3
     if $rc==0 and type($reply?.request)=="string" then
-      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,deadline:monotonic()+90,polls:0,missed:0,window:{app_id:"mix.dopus.choose",title:$request.title}}
+      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,window:{app_id:"mix.dopus.choose",title:$request.title}}
       wait_for($reply.request)
-      $fc.arm_deadline(90000,{kind:"file-chooser-deadline",request:$reply.request})
     end
   catch $message
     eprint("Screenshot file requester: "..$message)
@@ -39,7 +38,7 @@ fn ask($s)
 end
 fn withdraw($s,$set_timer=nil)
   $id=$s.chooser.id;$s.chooser=nil
-  $fc.disarm(true,$set_timer)
+  $fc.disarm(false,$set_timer)
   $fc.cancel($id,2)
   return $s
 end
@@ -71,33 +70,30 @@ end
 fn chosen($s,$outcome)
   if not $fc.matches($s.chooser,$outcome) then return $s end
   $kind=$s.chooser.kind;$s.chooser=nil
-  $fc.disarm(true)
+  $fc.disarm()
   return apply($s,$kind,$outcome)
 end
-fn expire($s,$id,$set_timer=nil)
-  if $s.chooser==nil or $s.chooser.id!=$id then return $s end
-  $s=withdraw($s,$set_timer)
-  return failed($s,"The file requester did not answer. Enter the full path.")
+-- One answer to a poll. An open requester may stay open: a person is choosing.
+fn polled($s,$rc,$reply,$set_timer=nil)
+  $id=$s.chooser.id
+  $step=$fc.classify_poll($rc,$reply,$s.chooser.missed ?? 0,5)
+  if $step.action=="done" then
+    $s=chosen($s,$step.outcome)
+    if $s.chooser==nil then return $s end
+  elif $step.action=="wait" then
+    $s.chooser.missed=$step.missed
+    $fc.arm_poll(2000,{kind:"file-chooser",request:$id},$set_timer);return $s
+  end
+  return failed(withdraw($s,$set_timer),"The file requester did not answer. Enter the full path.")
 end
 -- The answer comes as an event. This finds one that was missed, and gives up on
 -- a requester that stopped answering or whose answer is not ours.
 fn poll($s,$id,$set_timer=nil)
   if $s.chooser==nil or $s.chooser.id!=$id then return $s end
-  $polls=($s.chooser.polls ?? 0)+1
-  if ($s.chooser.deadline!=nil and monotonic()>=$s.chooser.deadline) or $polls>45 then
-    return expire($s,$id,$set_timer)
-  end
-  $s.chooser.polls=$polls
+  $answer={rc:10,body:nil}
   try
     send "files" "files.choose.result" body={request:$id} timeout=2
-    $step=$fc.classify_poll($rc,$reply,$s.chooser.missed ?? 0,5)
-    if $step.action=="done" then
-      $s=chosen($s,$step.outcome)
-      if $s.chooser==nil then return $s end
-    elif $step.action=="wait" then
-      $s.chooser.missed=$step.missed
-      $fc.arm_poll(2000,{kind:"file-chooser",request:$id},$set_timer);return $s
-    end
+    $answer={rc:$rc,body:$reply}
   catch $message end
-  return expire($s,$id,$set_timer)
+  return polled($s,$answer.rc,$answer.body,$set_timer)
 end

@@ -58,8 +58,8 @@ pub fn options<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResp
     let frame = frame(
         ui,
         Margin::symmetric(
-            crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
-            Chrome::of(ui.ctx()).style.bar_padding_y as i8,
+            crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+            Chrome::of(ui.ctx()).style.bar_padding_y.round() as i8,
         ),
     );
     Panel::top("toolkit-options-bar")
@@ -78,8 +78,8 @@ pub fn status<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespo
     let frame = frame(
         ui,
         Margin::symmetric(
-            crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
-            Chrome::of(ui.ctx()).style.bar_padding_y as i8,
+            crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+            Chrome::of(ui.ctx()).style.bar_padding_y.round() as i8,
         ),
     );
     Panel::bottom("toolkit-status-bar")
