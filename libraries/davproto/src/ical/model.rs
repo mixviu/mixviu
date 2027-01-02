@@ -67,6 +67,10 @@ impl Schedule {
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
+        Ok(Self::from_document(&doc, master, zones))
+    }
+
+    pub(super) fn from_document(doc: &Document<'_>, master: &Component, zones: Zones) -> Self {
         let timestamp = |component, name| {
             time_property(component, name).and_then(|time| zones.instant(&time, false))
         };
@@ -128,7 +132,7 @@ impl Schedule {
             }
         }
         let duration = duration(master, &zones);
-        Ok(Self {
+        Self {
             event: master.kind == "VEVENT",
             kind: kind(master),
             start,
@@ -146,7 +150,7 @@ impl Schedule {
             cancelled: cancelled(master),
             unsupported,
             unknown_zone,
-        })
+        }
     }
 }
 
@@ -169,7 +173,7 @@ pub(super) fn time_property(component: &Component, name: &str) -> Option<Written
     component.property(name).and_then(WrittenTime::property)
 }
 
-fn duration(component: &Component, zones: &Zones) -> Option<String> {
+pub(super) fn duration(component: &Component, zones: &Zones) -> Option<String> {
     component
         .value("DURATION")
         .map(str::to_owned)
@@ -215,6 +219,10 @@ pub(super) fn validate_item(
             "an event requires a valid DTSTART"
         );
     }
+    validate_components(document, zones)
+}
+
+pub(super) fn validate_components(document: &Document<'_>, zones: &Zones) -> Result<()> {
     for component in document.items() {
         if component.kind != "VTODO" {
             ensure!(

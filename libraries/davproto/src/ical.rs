@@ -8,6 +8,7 @@ use icalendar::{Calendar, Component, Event, EventLike};
 
 mod alarm;
 mod document;
+pub mod invitation;
 mod model;
 mod time;
 mod zones;

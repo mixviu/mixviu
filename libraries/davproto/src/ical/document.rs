@@ -22,7 +22,7 @@ pub(super) struct Property {
     pub name: String,
     pub head: String,
     pub value: String,
-    span: Range<usize>,
+    pub(super) span: Range<usize>,
 }
 
 impl Property {
@@ -37,26 +37,27 @@ impl Property {
             .map(|(_, value)| value)
     }
 
-    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(super) fn head_parts(&self) -> impl Iterator<Item = &str> {
         let mut quoted = false;
-        self.head
-            .split(move |ch| {
-                if ch == '"' {
-                    quoted = !quoted;
-                }
-                ch == ';' && !quoted
-            })
-            .skip(1)
-            .map(|part| {
-                let (key, value) = part.split_once('=').unwrap_or((part, ""));
-                (
-                    key,
-                    value
-                        .strip_prefix('"')
-                        .and_then(|value| value.strip_suffix('"'))
-                        .unwrap_or(value),
-                )
-            })
+        self.head.split(move |ch| {
+            if ch == '"' {
+                quoted = !quoted;
+            }
+            ch == ';' && !quoted
+        })
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.head_parts().skip(1).map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            (
+                key,
+                value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value),
+            )
+        })
     }
 }
 
@@ -64,9 +65,9 @@ pub(super) struct Component {
     pub kind: String,
     pub parent: Option<usize>,
     pub properties: Vec<Property>,
-    start: usize,
-    end: usize,
-    after_end: usize,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) after_end: usize,
 }
 
 impl Component {
@@ -360,7 +361,7 @@ fn value_separator(line: &str) -> Option<usize> {
     None
 }
 
-fn fold(out: &mut String, line: &str) {
+pub(super) fn fold(out: &mut String, line: &str) {
     let mut bytes = 0;
     for ch in line.chars() {
         if bytes + ch.len_utf8() > 75 {
