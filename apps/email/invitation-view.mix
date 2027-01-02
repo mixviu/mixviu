@@ -29,15 +29,38 @@ fn repeat_line($i)
   if contains($rule,"BYDAY=") then return "Repeats" end
   return ({"FREQ=DAILY":"Every day","FREQ=MONTHLY":"Every month","FREQ=YEARLY":"Every year"})[$freq]
 end
--- Only infer an end for a single event. The first date cannot end a series.
+-- The calendar doesn't give a series end. Use an upper bound for simple
+-- finite rules. An exception or a complex rule needs the server's decision.
+fn series_over($i,$at,$now)
+  if $i.rule==nil or len($i.added ?? [])>0 or len(keys($i.changes ?? {}))>0 then return false end
+  $rule=upper($i.rule)
+  $span=$item.seconds($i.duration ?? ($i.start?.date!=nil ? "P1D" : "PT0S"))
+  $until=re_find($rule,";UNTIL=([0-9]{4})([0-9]{2})([0-9]{2})(T[0-9]{6}Z?)?(;|$)")[0]?.groups
+  if $until!=nil then
+    $day=date_parse(join(slice($until,0,3),"-").."T00:00:00Z")
+    return $day+2*86400+$span<=$now
+  end
+  $parts=re_find($rule,"^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY);COUNT=([1-9][0-9]{0,6})$")[0]?.groups
+  if $parts==nil then return false end
+  $date=$i.start?.date
+  if $date!=nil then $at=date_parse($date.."T00:00:00Z");$now=$when.wall($now) end
+  if $at==nil then return false end
+  -- A short month or a leap day can skip dates.
+  if $parts[0]=="MONTHLY" and to_number(substr($date ?? $i.start.local,8,2))>28 then return false end
+  if $parts[0]=="YEARLY" and substr($date ?? $i.start.local,5,5)=="02-29" then return false end
+  $days=({DAILY:1,WEEKLY:7,MONTHLY:31,YEARLY:366})[$parts[0]]
+  $margin=if $date!=nil or $i.start?.zone=="UTC" then 0 else 86400 end
+  return $at+$span+$margin+(to_number($parts[1])-1)*$days*86400<=$now
+end
 fn over($i,$at,$now)
   if $i.over!=nil then return $i.over==true end
-  if $item.repeats($i) then return false end
   try
+    if $item.repeats($i) then return series_over($i,$at,$now) end
     if $i.start?.date!=nil then
       $end=date_parse($i.start.date.."T00:00:00Z")+$item.seconds($i.duration ?? "P1D")
       return $end<=$when.wall($now)
     end
+    if type($i.end)=="string" then return date_parse($i.end)<=$now end
     return $at!=nil and $at+$item.seconds($i.duration ?? "PT0S")<=$now
   catch $invalid return false end
 end
@@ -45,6 +68,7 @@ fn event_card($row,$can,$now=floor(time()))
   if $row==nil or len($can)==0 then return nil end
   $i=$row.item ?? $row
   if $i.organiser?.me!=false or (not has_key($i,"answer") and not has_key($row,"answer")) then return nil end
+  if $row.end!=nil then $i.end=$row.end end
   $at=nil
   try $at=if $row.at!=nil then floor($row.at/1000) else date_parse($row.start) end catch $invalid nil end
   $answer=$i.answer ?? $row.answer

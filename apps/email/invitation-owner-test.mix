@@ -109,6 +109,9 @@ for $action in ["change","yes"]
 end
 equal([last_job().args.kind,last_job().args.card.event.id,last_job().args.answer],["event","e","yes"])
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$registry=require("actions.mix")
+equal(any($registry.for_agents(action_context()),fn($a)=$a.id=="email.invitation.answer" and $a.enabled),true)
+equal(any($registry.palette(action_context()),fn($a)=$a.id=="email.invitation.answer"),false)
 equal(contains($contract.host.commands,"email.invitation.answer"),true)
 equal(any($contract.host.bus_surface.commands,fn($c)=$c.name=="email.invitation.answer" and contains($c.description,"organiser")),true)
 print("Invitation ownership, push and mail flags pass")

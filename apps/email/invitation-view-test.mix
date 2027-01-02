@@ -67,5 +67,8 @@ same([$series.event.id,$v.card($series,{},$can,$one).series],["series","For ever
 same($v.event_card(delete($row,"answer"),$can),nil)
 same($v.event_card(merge($row,{organiser:{me:true}}),$can),nil)
 same($v.allowed($v.event_card(delete($row,"rule"),$can),$can),[])
+for $rule in ["FREQ=DAILY;COUNT=3","FREQ=WEEKLY;UNTIL=20000131"]
+  same($v.allowed($v.event_card(merge($row,{start:{date:"2000-01-01"},rule:$rule}),$can),$can),[])
+end
 same($v.allowed($v.event_card(merge($row,{status:"CANCELLED"}),$can),$can),[])
 print("Invitation lines, buttons and rows pass")
