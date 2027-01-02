@@ -379,14 +379,18 @@ impl Capture {
                     let name = item["id"].as_str().unwrap_or(prefix);
                     if let Some(&rect) = geometry.get(&format!("{id}.{prefix}.{name}")) {
                         if divider && let Some(before) = previous {
-                            self.add(
-                                "separator",
+                            let gap = if props["vertical"] == true {
+                                Rect::from_min_max(
+                                    egui::pos2(rect.left(), before.bottom()),
+                                    egui::pos2(rect.right(), rect.top()),
+                                )
+                            } else {
                                 Rect::from_min_max(
                                     egui::pos2(before.right().min(rect.right()), rect.top()),
                                     egui::pos2(before.left().max(rect.left()), rect.bottom()),
-                                ),
-                                None,
-                            );
+                                )
+                            };
+                            self.add("separator", gap, None);
                         }
                         divider = false;
                         previous = Some(rect);
