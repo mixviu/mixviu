@@ -656,6 +656,18 @@ fn an_answer_to_one_date_never_answers_the_series() {
 }
 
 #[test]
+fn an_open_date_follows_the_series_that_arrives_later() {
+    let open = YES.replace("ACCEPTED", "NEEDS-ACTION");
+    for guest in [GUEST, &open] {
+        let only = request(&format!("{SECOND}{STAMP}{MOVED}{HOST}{guest}"));
+        let stored = prepare(&only, None).unwrap();
+        let mail = request(&format!("{LATER}{FIRST}{RULE}{HOST}{GUEST}"));
+        let saved = apply(&stored, &mail, Some(ME), None).unwrap();
+        assert!(saved.contains(RULE) && !saved.contains("RECURRENCE-ID"));
+    }
+}
+
+#[test]
 fn a_cancellation_without_a_stamp_keeps_the_stored_one() {
     let mail = request(&format!("{STAMP}SEQUENCE:1\r\n{FIRST}{RULE}{HOST}{GUEST}"));
     let stored = prepare(&mail, None).unwrap();

@@ -229,10 +229,14 @@ fn replace(
         }
         if series {
             let keep_answer = if let Some(me) = me {
+                // No PARTSTAT and no stored series both mean: not answered.
+                let answer = |p: Option<&Property>| {
+                    p.and_then(|p| person(p).answer)
+                        .unwrap_or(Answer::Unanswered)
+                };
                 let usual = master.map(|m| guest(m, me)).transpose()?.flatten();
                 let own = guest(c, me)?;
-                version.sequence == previous.sequence
-                    && own.and_then(|p| person(p).answer) != usual.and_then(|p| person(p).answer)
+                version.sequence == previous.sequence && answer(own) != answer(usual)
             } else {
                 false
             };
