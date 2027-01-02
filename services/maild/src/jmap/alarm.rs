@@ -63,8 +63,7 @@ fn decode(value: &str) -> Option<(Uuid, Option<String>)> {
 fn value(
     key: &str,
     item: Uuid,
-    model: &Value,
-    detached: bool,
+    (model, detached): (&Value, bool),
     ring: &Ringing,
     zones: &Zones,
     zone: Option<&str>,
@@ -146,8 +145,7 @@ fn read(
             let value = value(
                 &key,
                 item,
-                &model,
-                detached,
+                (&model, detached),
                 ring,
                 &zones,
                 zone,

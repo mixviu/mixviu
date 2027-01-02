@@ -139,13 +139,18 @@ impl ParticipationByItem {
     }
 
     pub fn decode(json: &str) -> serde_json::Result<Self> {
-        #[derive(serde::Deserialize)]
-        struct Saved(Option<String>, bool, #[serde(default)] bool);
-        let items: Vec<Saved> = serde_json::from_str(json)?;
+        let items: Vec<(Option<String>, bool, bool)> = serde_json::from_str(json).or_else(|_| {
+            let old: Vec<(Option<String>, bool)> = serde_json::from_str(json)?;
+            Ok::<_, serde_json::Error>(
+                old.into_iter()
+                    .map(|(answer, declined)| (answer, declined, false))
+                    .collect(),
+            )
+        })?;
         Ok(Self(
             items
                 .into_iter()
-                .map(|Saved(answer, declined, open_invitation)| Participation {
+                .map(|(answer, declined, open_invitation)| Participation {
                     answer: answer.as_deref().and_then(Answer::parse),
                     declined,
                     open_invitation,
