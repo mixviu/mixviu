@@ -219,7 +219,9 @@ in the sender's `item` as plain text. Links and alarms are omitted.
 `ask`; `unread` stays the Seen flag of the mail. `changed` is a request
 or cancellation newer than the event in your calendar: nothing has been
 applied. Other states are `yes`, `maybe`, `no`, `added` (held, and you
-are not on its guest list), `cancelled`, `old` and `view`. Refresh on
+are not on its guest list), `cancelled`, `old` (a lower `SEQUENCE`; a
+phone may rewrite the stored stamp) and `view`. `title` is the sender's
+text, cut at 200 characters. Refresh on
 changes to the returned calendar and mail states.
 For an event with an organiser, `CalendarEvent/get` reads the account's
 answer from its guest line and sets `item.organiser.me`.

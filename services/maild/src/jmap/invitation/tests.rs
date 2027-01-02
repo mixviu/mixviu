@@ -103,12 +103,40 @@ fn conflicting_or_uncertain_ownership() {
 fn old_versions() {
     let events = calendar(HOST, "SEQUENCE:1\r\nDTSTAMP:20260102T000000Z\r\n");
     check(&mail(""), &events, "old");
-    check(
-        &mail("SEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n"),
-        &events,
-        "old",
-    );
     check(&mail("SEQUENCE:1\r\n"), &events, "added");
+}
+
+#[test]
+fn an_answer_on_a_phone_never_makes_its_mail_old() {
+    // The phone wrote the event with a stamp of its own.
+    let held = calendar(HOST, &format!("SEQUENCE:1\r\nDTSTAMP:20260109T000000Z\r\n{YES}"));
+    let sent = "SEQUENCE:1\r\nDTSTAMP:20260101T000000Z\r\n";
+    check(&mail(sent), &held, "yes");
+    // One date changed before the phone answered: not in the calendar yet.
+    check(&mail(&format!("{DATE}{sent}")), &held, "changed");
+}
+
+#[test]
+fn another_time_at_the_same_version_is_not_what_was_answered() {
+    let held = calendar(HOST, YES);
+    let mut other = mail("");
+    let at = |local: &str, zone: &str| Some(json!({"local":local,"zone":zone}));
+    other.start = at("2030-01-01T05:00:00", "America/New_York");
+    check(&other, &held, "yes");
+    other.start = at("2030-01-01T11:00:00", "UTC");
+    check(&other, &held, "view");
+}
+
+#[test]
+fn sender_text_is_bounded() {
+    let long = "x".repeat(300);
+    assert_eq!(mail(&format!("SUMMARY:{long}\r\n")).title.unwrap().len(), 200);
+    let raw = format!(
+        "Content-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\nUID:{long}\r\n{START}{HOST}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+    assert!(read(&parsed, || Ok(None)).is_none());
 }
 
 #[test]
@@ -206,6 +234,8 @@ fn first_change_of_a_date_goes_by_its_stamp() {
         let date = format!("{DATE}SEQUENCE:1\r\nDTSTAMP:{stamp}T000000Z\r\n");
         check(&mail(&date), &held, expected);
     }
+    let same = format!("{DATE}SEQUENCE:4\r\nDTSTAMP:20260102T000000Z\r\n");
+    check(&mail(&same), &held, "changed");
 }
 
 #[test]

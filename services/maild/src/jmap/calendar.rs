@@ -293,7 +293,20 @@ pub async fn event_get(
         events.iter().map(|event| event.id.clone()).collect(),
     )
     .await?;
-    let addresses = super::invitation::account_addresses(db, account_id).await?;
+    // Only an event with an organiser needs to know who the account is.
+    let organised = events.iter().any(|event| {
+        event.document().is_ok_and(|raw| {
+            raw.lines().any(|line| {
+                line.get(..9)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("ORGANIZER"))
+            })
+        })
+    });
+    let addresses = if organised {
+        super::invitation::account_addresses(db, account_id).await?
+    } else {
+        Vec::new()
+    };
     // Reading up to a page of calendar documents is no work for the async thread.
     let list: Vec<_> = tokio::task::spawn_blocking(move || {
         events

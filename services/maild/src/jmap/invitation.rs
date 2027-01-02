@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use crate::{calendar_occurrence, db::Db, mailstore::SqliteMailStore};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/mail:invitation";
+const MAX_UID: usize = 255;
+const MAX_TITLE: usize = 200;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +114,9 @@ pub(crate) fn read(
         let Ok(invite) = itip::read(&raw, zone) else {
             continue;
         };
+        if invite.uid.len() > MAX_UID {
+            continue;
+        }
         let event = invite.event;
         let host = event.organiser.as_ref();
         let method = match invite.method {
@@ -130,7 +135,10 @@ pub(crate) fn read(
             sent_by: host.and_then(|p| p.sent_by.clone()),
             me: None,
             start: event.start.as_ref().map(WrittenTime::json),
-            title: event.title.clone(),
+            title: event
+                .title
+                .as_ref()
+                .map(|t| t.chars().take(MAX_TITLE).collect()),
             original: event.original.as_ref().map(WrittenTime::json),
             end: last_end(&raw, zone, invite.last_end),
             part,
@@ -143,10 +151,15 @@ pub(crate) fn read(
 /// A fault is an error, never an empty list: without its addresses an
 /// account would look like a stranger to its own events.
 async fn addresses(db: &Db, email: &str) -> Result<Vec<String>> {
-    match db.aliases.get() {
-        Some(store) => crate::props::aliases::sender_addresses(store.as_ref(), email).await,
-        None => Ok(vec![email.to_owned()]),
-    }
+    let listed = match db.aliases.get() {
+        Some(store) => crate::props::aliases::sender_addresses(store.as_ref(), email).await?,
+        None => vec![email.to_owned()],
+    };
+    // A guest line may have either form of an international domain.
+    Ok(listed
+        .iter()
+        .flat_map(|a| crate::smtp::envelope::mailbox_addresses(a))
+        .collect())
 }
 
 impl Incoming {
@@ -207,6 +220,20 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Option<Matche
     }))
 }
 
+/// Another time at the version we hold is not the event the person answered.
+fn same_start(mail: &Summary, held: &itip::Stored, event: &itip::Event) -> bool {
+    let sent = mail.start.as_ref().and_then(WrittenTime::from_json);
+    let (Some(sent), Some(start)) = (sent, &event.start) else {
+        return true;
+    };
+    sent == *start
+        || held
+            .zones
+            .instant(&sent, false)
+            .zip(event.start_at)
+            .is_none_or(|(a, b)| a == b)
+}
+
 /// First matching row wins. Junk and Trash are removed by the mail query.
 /// Nothing here applies a change: `changed` says the calendar is behind the mail.
 ///
@@ -216,14 +243,18 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Option<Matche
 /// | Ambiguous, unreadable, ours or different organiser       | view             |
 /// | One date, and only other dates of its series are held    | as if absent     |
 /// | Neither REQUEST nor CANCEL                               | view             |
-/// | Older than the held series or date                       | old              |
+/// | Lower SEQUENCE, and not a later stamp for a first change | old              |
 /// | Newer, or a CANCEL of what is not cancelled              | changed          |
 /// | Cancelled series or matching date                        | cancelled        |
+/// | First change of one date, which the series lacks         | changed          |
+/// | Same version, another start                              | view             |
 /// | ACCEPTED / TENTATIVE / DECLINED on our guest line        | yes / maybe / no |
 /// | Our guest line is open                                   | ask              |
 /// | We are not on the guest list                             | added            |
 ///
 /// `ask` and `changed` become `view` once the mail's own event is over.
+/// The stored DTSTAMP may be a phone's, written when it answered: a stamp can
+/// show that a mail is newer, never that it is older.
 fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
     let over = mail.end.is_some_and(|end| end <= now);
     let open = mail.method == "REQUEST"
@@ -269,18 +300,23 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
         sequence: mail.sequence,
         stamp: mail.stamp,
     };
-    let order = if matched.first_change {
+    let newer = if matched.first_change {
         version.compare_to_series(event.version)
     } else {
         version.compare(event.version)
-    };
+    }
+    .is_gt();
     let cancelled = main.cancelled || event.cancelled;
-    let state = if order.is_lt() {
+    let state = if !newer && mail.sequence < event.version.sequence {
         "old"
-    } else if order.is_gt() || cancel && !cancelled {
+    } else if newer || cancel && !cancelled {
         "changed"
     } else if cancelled {
         "cancelled"
+    } else if matched.first_change {
+        "changed"
+    } else if !same_start(mail, &held.event, event) {
+        "view"
     } else if let Some(answer) = answer {
         answer
     } else if guest.is_some() {
@@ -326,15 +362,45 @@ fn summaries(
     })?)
 }
 
+struct Row {
+    uid: String,
+    id: String,
+    calendar: String,
+    data: Option<String>,
+    zone: Option<String>,
+}
+
 struct CalendarPage {
     email: String,
     zone: Option<String>,
-    events: Events,
+    rows: Vec<Row>,
+}
+
+/// A UID is unique only within a calendar. Never select an arbitrary winner,
+/// or treat an unreadable document as an empty calendar.
+fn held(rows: Vec<Row>) -> Events {
+    let mut events = Events::new();
+    for row in rows {
+        if let Some(duplicate) = events.get_mut(&row.uid) {
+            *duplicate = None;
+            continue;
+        }
+        let data = row.data.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let event = data
+            .as_ref()
+            .and_then(|v| ical::raw_ical(v).ok().flatten())
+            .and_then(|raw| itip::stored(raw, row.zone.as_deref()).ok());
+        let event = event.map(|event| Held {
+            id: row.id,
+            calendar: row.calendar,
+            event,
+        });
+        events.insert(row.uid, event);
+    }
+    events
 }
 
 fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<CalendarPage> {
-    // A UID is unique only within a calendar. Never select an arbitrary
-    // winner, or treat an unreadable document as an empty calendar.
     let mut stmt = conn.prepare_cached(
         "SELECT a.email,a.zone,e.uid,e.id,e.calendar_id,e.data,coalesce(c.timezone,a.zone)
          FROM accounts a LEFT JOIN calendar_events e ON e.account_id=a.id
@@ -346,7 +412,7 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
     let mut page = CalendarPage {
         email: String::new(),
         zone: None,
-        events: HashMap::new(),
+        rows: Vec::new(),
     };
     while let Some(row) = rows.next()? {
         page.email = row.get(0)?;
@@ -354,30 +420,13 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
         let Some(uid) = row.get::<_, Option<String>>(2)? else {
             continue;
         };
-        if let Some(duplicate) = page.events.get_mut(&uid) {
-            *duplicate = None;
-            continue;
-        }
-        let data = row
-            .get_ref(5)?
-            .as_str()
-            .ok()
-            .and_then(|s| serde_json::from_str(s).ok());
-        let zone = row.get::<_, Option<String>>(6)?;
-        let event = data
-            .as_ref()
-            .and_then(|v| ical::raw_ical(v).ok().flatten())
-            .and_then(|raw| itip::stored(raw, zone.as_deref()).ok());
-        let id = row.get(3)?;
-        let calendar = row.get(4)?;
-        page.events.insert(
+        page.rows.push(Row {
             uid,
-            event.map(|event| Held {
-                id,
-                calendar,
-                event,
-            }),
-        );
+            id: row.get(3)?,
+            calendar: row.get(4)?,
+            data: row.get_ref(5)?.as_str().ok().map(str::to_owned),
+            zone: row.get(6)?,
+        });
     }
     Ok(page)
 }
@@ -408,17 +457,22 @@ pub(super) async fn cards(
             return Ok((mail, None));
         }
         let uids = serde_json::to_string(&mail.values().map(|m| &m.uid).collect::<Vec<_>>())?;
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok((mail, Some(calendars(&conn, account, &uids)?)))
+        let mut page = {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            calendars(&conn, account, &uids)?
+        };
+        // The documents are read after the connection is free again.
+        let events = held(std::mem::take(&mut page.rows));
+        Ok((mail, Some((page, events))))
     })
     .await??;
-    let Some(page) = page else {
+    let Some((page, events)) = page else {
         return Ok(HashMap::new());
     };
     let addresses = addresses(db, &page.email).await?;
     let mut cards = HashMap::new();
     for (id, mail) in mail {
-        let (state, event) = state(&mail, &page.events, &addresses, now);
+        let (state, event) = state(&mail, &events, &addresses, now);
         cards.insert(
             id,
             Card {

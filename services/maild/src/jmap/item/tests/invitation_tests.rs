@@ -163,6 +163,22 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     assert_eq!(card["event"]["id"], get["list"][0]["id"]);
     assert_eq!(card["event"]["answer"], "yes");
 
+    // Both forms of an international domain are the same guest.
+    let forms = ["owner@b\u{fc}cher.example", "owner@xn--bcher-kva.example"];
+    for (guest, mailbox) in [(forms[0], forms[1]), (forms[1], forms[0])] {
+        let raw = format!(
+            "Content-Type: text/calendar; charset=utf-8\r\n\r\n{}",
+            doc(60)
+                .replace("BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT")
+                .replace("owner@example.org", guest)
+        );
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let read = crate::jmap::invitation::read(&message, || Ok(None)).unwrap();
+        let summary = read.for_mailbox(&db, mailbox).await.unwrap();
+        let summary: Value = serde_json::from_str(&summary)?;
+        assert_eq!(summary["me"], guest);
+    }
+
     // Without the account's addresses every state would be wrong: fail instead.
     let conn = rusqlite::Connection::open_in_memory()?;
     let broken = ::props::sqlite::SqliteStore::new("maild", conn)?;
