@@ -109,11 +109,11 @@ impl Origin {
 }
 
 fn key() -> egui::Id {
-    egui::Id::new("toolkit-other-seat-input")
+    egui::Id::unique("toolkit-other-seat-input")
 }
 
 fn press_key() -> egui::Id {
-    egui::Id::new("toolkit-press-serial")
+    egui::Id::unique("toolkit-press-serial")
 }
 
 /// The Wayland serial of this surface's last button press, if this pass can
@@ -123,7 +123,7 @@ pub fn press_serial(ctx: &egui::Context) -> Option<u32> {
 }
 
 fn escape_key() -> egui::Id {
-    egui::Id::new("toolkit-escape-serial")
+    egui::Id::unique("toolkit-escape-serial")
 }
 
 /// The Escape press in this pass, even if another key followed it.
@@ -132,11 +132,11 @@ pub fn escape_serial(ctx: &egui::Context) -> Option<u32> {
 }
 
 fn activation_key() -> egui::Id {
-    egui::Id::new("toolkit-activation")
+    egui::Id::unique("toolkit-activation")
 }
 
 fn pointer_keyboard_key() -> egui::Id {
-    egui::Id::new("toolkit-pointer-keyboard")
+    egui::Id::unique("toolkit-pointer-keyboard")
 }
 
 /// Whether a button brought the person's keyboard to this surface.

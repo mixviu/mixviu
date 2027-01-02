@@ -249,8 +249,8 @@ fn clock_and_escape_name_their_own_press() {
     let pos = bar.program.views["test"].1.layout().nodes["clock"].center();
     bar.draw(vec![egui::Event::PointerMoved(pos)]);
     bar.ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::new("toolkit-pointer-keyboard"), true);
-        data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(37_u32));
+        data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+        data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(37_u32));
     });
     let calls = bar.draw(vec![egui::Event::PointerButton {
         pos,
@@ -269,7 +269,7 @@ fn clock_and_escape_name_their_own_press() {
     assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
     bar.calendar_hold(true);
     bar.ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::new("toolkit-escape-serial"), Some(42_u32));
+        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(42_u32));
     });
     assert_eq!(bar.escape()[0].2["release_serial"], 42);
 }
@@ -279,9 +279,13 @@ fn empty_press_and_cancelled_button_return_on_release() {
     for on_button in [false, true] {
         let mut bar = Bar::new(PanelInput::Pin);
         toolkit::layer::set_human_keyboard(&bar.ctx, true);
-        let empty = egui::pos2(640.0, 1.0);
+        let layout = bar.program.views["test"].1.layout();
+        let empty = egui::pos2(
+            (layout.nodes["settings_btn"].right() + layout.nodes["clock"].left()) / 2.0,
+            18.0,
+        );
         let start = if on_button {
-            bar.program.views["test"].1.layout().nodes["term_btn"].center()
+            layout.nodes["term_btn"].center()
         } else {
             empty
         };
@@ -293,14 +297,25 @@ fn empty_press_and_cancelled_button_return_on_release() {
         };
         bar.draw(vec![egui::Event::PointerMoved(start)]);
         bar.ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::new("toolkit-pointer-keyboard"), true);
-            data.insert_temp(egui::Id::new("toolkit-press-serial"), Some(51_u32));
+            data.insert_temp(egui::Id::unique("toolkit-pointer-keyboard"), true);
+            data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(51_u32));
         });
         let down = bar.draw(vec![button(start, true)]);
         assert!(!down.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
-        let up = bar.draw(vec![egui::Event::PointerMoved(empty), button(empty, false)]);
+        bar.draw(vec![egui::Event::PointerMoved(empty)]);
+        assert!(toolkit::layer::pointer_keyboard(&bar.ctx));
+        let up = bar.draw(vec![button(empty, false)]);
         let release = up.iter().find(|(_, cmd, _)| cmd == "comp.panel.focus");
-        assert_eq!(release.expect("return on button up").2["release_serial"], 51);
+        let release = release.unwrap_or_else(|| panic!("{start:?} to {empty:?}: {down:?} {up:?}"));
+        assert_eq!(release.2["release_serial"], 51);
+
+        bar.calendar_hold(true);
+        bar.ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(52_u32));
+        });
+        bar.draw(vec![button(empty, true)]);
+        let up = bar.draw(vec![button(empty, false)]);
+        assert!(!up.iter().any(|(_, cmd, _)| cmd == "comp.panel.focus"));
     }
 }
 
@@ -523,10 +538,7 @@ fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
     hold_launcher(&mut bar, "scene-topbar");
     present_launcher(&mut bar);
     assert!(
-        matches!(
-            bar.receive.try_recv(),
-            Ok(Outgoing::PanelAcquire(_, _))
-        ),
+        matches!(bar.receive.try_recv(), Ok(Outgoing::PanelAcquire(_, _))),
         "hover cleared the click"
     );
 }

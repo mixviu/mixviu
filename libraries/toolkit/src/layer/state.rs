@@ -2102,7 +2102,13 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
             return;
         }
         self.input.keyboard_focus = Some(surface.id());
-        let human = self.human_keyboard_focus() == Some(&surface.id());
+        let human = self
+            .active_seat
+            .as_ref()
+            .and_then(|seat| self.seat.info(seat))
+            .and_then(|info| info.name)
+            .as_deref()
+            == Some(origin::HUMAN_SEAT);
         let allowed = self.input_allowed(&surface.id());
         if let Some(s) = self.by_wl(&surface.id()) {
             if human {

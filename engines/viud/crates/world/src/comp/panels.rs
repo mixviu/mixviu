@@ -259,15 +259,30 @@ pub fn note_key_press(comp: &mut super::CompState, surface: &WlSurface, serial: 
     note_panel_input(comp, surface, serial, true);
 }
 
-/// Confirm an ungrabbed button press or touch down delivered to a layer.
+/// Confirm an ungrabbed button press delivered to a layer.
 pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
-    note_panel_input(comp, surface, serial, true);
-    if let Some(id) = comp.id_for_surface(surface)
-        && comp.panels.input_authority.get(&id).and_then(|a| a.press) == Some(serial)
-    {
+    if let Some(id) = note_contact(comp, surface, serial) {
         comp.panels.button_presses.insert(id, serial);
-        comp.panels.note_click(id, comp.focused() == Some(id));
     }
+}
+
+/// A touch still supersedes a parked release, but is not a pointer button.
+pub fn note_touch_down(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    note_contact(comp, surface, serial);
+}
+
+fn note_contact(
+    comp: &mut super::CompState,
+    surface: &WlSurface,
+    serial: Serial,
+) -> Option<SurfaceId> {
+    note_panel_input(comp, surface, serial, true);
+    let id = comp.id_for_surface(surface)?;
+    if comp.panels.input_authority.get(&id)?.press != Some(serial) {
+        return None;
+    }
+    comp.panels.note_click(id, comp.focused() == Some(id));
+    Some(id)
 }
 
 fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial, press: bool) {

@@ -1085,7 +1085,8 @@ fn scene_input(
     if input == "physical"
         && panel.is_some()
         && matches!(body["kind"].as_str(), Some("click" | "submit"))
-        && let Some(serial) = toolkit::layer::activation_serial(ctx, body["activation"] == "pointer")
+        && let Some(serial) =
+            toolkit::layer::activation_serial(ctx, body["activation"] == "pointer")
     {
         body["release_serial"] = json!(serial);
     }
@@ -2375,7 +2376,7 @@ impl Program {
         };
         // Some controls fire on press. Their hold may still be travelling
         // through the loader when the button comes up.
-        let used = egui::Id::new("bar-activated-press");
+        let used = egui::Id::unique("bar-activated-press");
         if activated {
             ctx.data_mut(|data| data.insert_temp(used, serial));
         }
