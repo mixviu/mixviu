@@ -255,3 +255,31 @@ async fn slow_real_bus_intent_keeps_egui_frames_running_and_cancel_is_final() {
     task.abort();
     provider.close().await;
 }
+
+#[test]
+fn only_files_on_this_node_answers() {
+    let event = |headers: &[(&str, &str)]| bus::IncomingCommand {
+        generation: 1,
+        from: "files".into(),
+        command: "files.chosen".into(),
+        id: None,
+        args: json!({}),
+        body: "{}".into(),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+    };
+    let topic = ("topic", "files.chosen");
+    let files = ("broker_service", "files");
+    assert!(native::from_files(&event(&[topic, files])));
+    for headers in [
+        &[][..],
+        &[topic],
+        &[files],
+        &[topic, ("broker_service", "example")],
+        &[topic, files, ("broker_peer", "node2")],
+    ] {
+        assert!(!native::from_files(&event(headers)), "{headers:?}");
+    }
+}
