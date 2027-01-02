@@ -383,8 +383,18 @@ pub fn refuse_open_quote(source: &str) -> Result<(), String> {
 }
 
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
-/// their newlines. Substitutions own their contents.
+/// their newlines, and join the lines that a backslash at a line end joins.
+/// Substitutions own their contents. Every shell command comes through here
+/// before it is split, so an operator, a `$(` or a name may go over two lines.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
+    let clean = strip_comments(source);
+    match join_lines(&clean) {
+        Some(joined) => Cow::Owned(joined),
+        None => clean,
+    }
+}
+
+fn strip_comments(source: &str) -> Cow<'_, str> {
     let bytes = source.as_bytes();
     let mut clean = None;
     let mut start = 0;
@@ -394,16 +404,19 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
     while i < bytes.len() {
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
-                if bytes.get(i + 1) != Some(&b'\n') {
+                let end = skip_joins(bytes, i);
+                if end == i {
                     word_start = false;
+                    i += 2;
+                } else {
+                    i = end;
                 }
-                i += 2;
                 continue;
             }
             b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
             b if quote == Some(b) => quote = None,
-            b'$' if quote != Some(b'\'') && bytes.get(i + 1) == Some(&b'(') => {
-                i = cmdsubst_span_end(bytes, i + 2);
+            b'$' if quote != Some(b'\'') && bytes.get(skip_joins(bytes, i + 1)) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, skip_joins(bytes, i + 1) + 1);
                 word_start = false;
                 continue;
             }
@@ -437,6 +450,62 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
             Cow::Owned(clean)
         }
         None => Cow::Borrowed(source),
+    }
+}
+
+/// `source` without each backslash at a line end and that line end, unless it
+/// stands in single quotes, as in a POSIX shell. `None` if there is none.
+///
+/// Most joins outside quotes are made already (`mix::continuation`), but that
+/// scan reads quotes as Mix does, where `'C:\'` is still open. This one reads
+/// them as [`lex_literal`] does. A `$(...)` is left as it is: the shell that
+/// runs it joins its lines.
+fn join_lines(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut joined = String::new();
+    let mut quote = None;
+    // The character before, in the joined text, is a `$` that isn't escaped.
+    let mut dollar = false;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_dollar = std::mem::take(&mut dollar);
+        match bytes[i] {
+            b'\\' if quote != Some(b'\'') => {
+                let end = skip_joins(bytes, i);
+                if end == i {
+                    i += 2;
+                    continue;
+                }
+                joined.push_str(&source[start..i]);
+                i = end;
+                start = end;
+                dollar = after_dollar;
+                continue;
+            }
+            b'$' => dollar = quote != Some(b'\''),
+            // `$((` is plain text to Mix.
+            b'(' if after_dollar && bytes.get(skip_joins(bytes, i + 1)) != Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 1);
+                continue;
+            }
+            b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
+            b if quote == Some(b) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    (start > 0).then(|| joined + &source[start..])
+}
+
+/// The place after the joins that stand at `at`: `at` itself if there is none.
+fn skip_joins(bytes: &[u8], mut at: usize) -> usize {
+    loop {
+        at += match bytes.get(at..) {
+            Some([b'\\', b'\n', ..]) => 2,
+            Some([b'\\', b'\r', b'\n', ..]) => 3,
+            _ => return at,
+        };
     }
 }
 
@@ -3890,6 +3959,56 @@ mod redirect_tests {
             lex_literal("$(oops"),
             vec![word(vec![lit("$(oops", Raw)], false)]
         );
+    }
+
+    #[test]
+    fn a_backslash_at_a_line_end_joins_the_lines() {
+        for (source, joined) in [
+            ("echo \"a\\\nb\"", "echo \"ab\""),
+            ("echo \"a\\\r\nb\"", "echo \"ab\""),
+            ("echo \"a\\\n\\\nb\"", "echo \"ab\""),
+            ("echo \"é\\\né\"", "echo \"éé\""),
+            ("\\\necho", "echo"),
+            ("echo \"$HO\\\nME\"", "echo \"$HOME\""),
+            // Two backslashes are one plain backslash; a third one joins.
+            ("echo \"a\\\\\nb\"", "echo \"a\\\\\nb\""),
+            ("echo \"a\\\\\\\nb\"", "echo \"a\\\\b\""),
+            // Single quotes keep it, and a `'` inside double quotes is no quote.
+            ("echo 'a\\\nb'", "echo 'a\\\nb'"),
+            ("echo \"it's\\\nb\"", "echo \"it'sb\""),
+            ("echo 'C:\\' \\\nx", "echo 'C:\\' x"),
+            // The command in `$(...)` stays as it is.
+            (
+                "echo \"$(echo 'a\\\nb')\\\nc\"",
+                "echo \"$(echo 'a\\\nb')c\"",
+            ),
+            ("echo \"$\\\n(echo 'a\\\nb')\"", "echo \"$(echo 'a\\\nb')\""),
+            ("echo \"\\$(a\\\nb\"", "echo \"\\$(ab\""),
+            ("echo $(a\\\nb", "echo $(a\\\nb"),
+            ("echo \\", "echo \\"),
+            ("echo \\é", "echo \\é"),
+            ("", ""),
+            // An operator may go over two lines, and a comment follows a join.
+            ("a 'C:\\' &\\\n& b", "a 'C:\\' && b"),
+            ("a \\\n# note \\\nb", "a \nb"),
+            ("a\\\n#b", "a#b"),
+            ("a\\\r\n#b \\\r\n# note", "a#b "),
+            // Mix keeps both of these as text.
+            ("echo \"$((1 +\\\n 2))\"", "echo \"$((1 + 2))\""),
+            ("echo \"$(\\\n(a\\\nb))\"", "echo \"$((ab))\""),
+            ("echo \"`a\\\nb\\`\\\n`\"", "echo \"`ab\\``\""),
+            ("echo `a\\", "echo `a\\"),
+            ("a $((1 # \\\n))#b # c", "a $((1 # ))#b "),
+            ("\"$\\\n(b \"c # d\")\" # e", "\"$(b \"c # d\")\" "),
+            ("a `$(b \"`\" 'c\\\nd')", "a `$(b \"`\" 'c\\\nd')"),
+            // A command in them runs, so its single quotes count.
+            ("a $(( $(b 'c\\\nd') +\\\n1))", "a $(( $(b 'c\\\nd') +1))"),
+            ("a `b 'c\\\nd' \\\ne`", "a `b 'c\\\nd' e`"),
+        ] {
+            let clean = strip_shell_comments(source);
+            assert_eq!(clean, joined, "source: {source:?}");
+            assert_eq!(strip_shell_comments(&clean), joined, "again: {source:?}");
+        }
     }
 
     // --- lex_literal: the `$(...)` span scan is quote-aware ---
