@@ -16,7 +16,7 @@ fn date_label($summary,$stamp)
   end
   if $summary.all_day==true then return substr($stamp,0,10) end
   try
-    return $dates.display($stamp,"%d %b %H:%M")
+    return $dates.display($stamp,"%d %b "..$clock.time_format())
   catch $invalid
     return ""
   end

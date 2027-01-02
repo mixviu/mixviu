@@ -5,7 +5,7 @@
 $wire_chat_owner=false
 $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",order:"descending"};$mail_widths={};$mail_hidden_columns=[];$mail_density="compact"
 $pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
-$mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
+$mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix");$surface_clock=require("one-list-clock.mix")
 $reader_detected=false;$reader_auto=true
 $message_view=require("message-view.mix")
 $chat_view=require("chat-view.mix")
@@ -78,9 +78,10 @@ end
 fn compact_date($stamp)
   if $stamp==nil or $stamp=="" then return "" end
   try
+    $hm=$surface_clock.time_format()
     $t=date_parse($stamp);$today=date_format(time(),"%Y-%m-%d");$day=date_format($t,"%Y-%m-%d")
     $days=floor((date_parse($today)-date_parse($day))/86400)
-    return date_format($t,if $days==0 then "%H:%M" elif $days>=1 and $days<=6 then "%a %H:%M" elif date_format($t,"%Y")==date_format(time(),"%Y") then "%-d %b" else "%d/%m/%Y" end)
+    return date_format($t,if $days==0 then $hm elif $days>=1 and $days<=6 then "%a "..$hm elif date_format($t,"%Y")==date_format(time(),"%Y") then "%-d %b" else "%d/%m/%Y" end)
   catch $error
     return ""
   end
@@ -97,7 +98,8 @@ fn gold_rows($emails)
   end
   $stamps=rows_project($emails,fn($m)=$m.receivedAt ?? $m.date ?? "")
   $instants=viu_instants($stamps);$now=$instants.now;$times=$instants.values
-  $dates=rows_project($stamps,fn($stamp)=$times[$stamp]==nil ? "" : date_format($times[$stamp].unix,$times[$stamp].day==$now.day ? "%H:%M" : ($now.day-$times[$stamp].day>=1 and $now.day-$times[$stamp].day<=6 ? "%a %H:%M" : ($times[$stamp].year==$now.year ? "%-d %b" : "%d/%m/%Y"))))
+  $hm=$surface_clock.time_format()
+  $dates=rows_project($stamps,fn($stamp)=$times[$stamp]==nil ? "" : date_format($times[$stamp].unix,$times[$stamp].day==$now.day ? $hm : ($now.day-$times[$stamp].day>=1 and $now.day-$times[$stamp].day<=6 ? "%a "..$hm : ($times[$stamp].year==$now.year ? "%-d %b" : "%d/%m/%Y"))))
   $parts=rows_project($emails,fn($m,$i)={id:$m.id,subject:$display[$i].subject,sender:$display[$i].sender,date:$dates[$i],
     unread:($m.keywords ?? {})["$seen"]!=true,attachment:$m.hasAttachment==true,flagged:($m.keywords ?? {})["$flagged"]==true})
   return map($parts,fn($r)=$surface_kinds.row($active,"mail",$r))
@@ -230,7 +232,7 @@ fn surface_model($m)
   $m.values["message-date"]=""
   if $head.date!=nil then
     -- Like the list, use the session's local zone (including TZ).
-    $m.values["message-date"]=$email_dates.display($head.date,"%b %d %H:%M")
+    $m.values["message-date"]=$email_dates.display($head.date,"%b %d "..$surface_clock.time_format())
   end
   $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then ($state.error ?? "Connection failed")..(if $wire_retry[$active]!=nil then ". Email keeps trying to connect." else "" end) elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
   $m.values["connection-state"]=$m.account_state;$m.values["message-subject"]=$m.message_subject;$m.values["message-from"]=$m.message_from;$m.values["message-to"]=$m.message_to

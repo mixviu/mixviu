@@ -73,6 +73,7 @@ $mail_settings.clock={h24:false,first_day:"sunday"}
 message_clock_changed()
 check(contains(email_scene_model().chat.start.label,"2:30 pm"),"Desk clock")
 check($chat_state.form.when.at==$at,"Same time")
+check(re_match(compact_date(date_format(time(),"%Y-%m-%dT%H:%M:%S%:z")),"^[0-9]{1,2}:[0-9]{2} (am|pm)$"),"Rows use the desk clock")
 message_actions()
 check(any($actions.shortcuts(action_context()),fn($a)=$a.shortcut=="Ctrl+Shift+L" and $a.enabled),"Shortcut")
 check(chat_owner_intent({id:"chat-start",context:$initial.start.properties.context,action:"activate"}).rc!=0,"Stale submit")

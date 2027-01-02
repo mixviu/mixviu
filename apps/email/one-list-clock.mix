@@ -6,6 +6,8 @@ fn settings()
   -- Standalone row renderers have no session yet.
   try return $mail_settings.clock ?? {} catch $absent return {} end
 end
+-- For date_format: hours and minutes as the desk shows them.
+fn time_format($opts=settings())=$opts.h24==false ? "%-I:%M %P" : "%H:%M"
 fn date_only($date)
   try
     return date_format(date_parse($date.."T00:00:00Z"),"%a %-d %b",{utc:true})

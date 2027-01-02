@@ -416,8 +416,9 @@ fn wire_session($update)
     if not deep_eq($mail_settings.clock,$clock) then
       $mail_settings.clock=$clock
       $page=$wire_data[$active] ?? {}
-      if $page.one_list!=nil then
-        $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$page.items)
+      if $page.one_list!=nil or len($mail_emails)>0 then
+        $mixed=$page.one_list==nil and $chat_view.availability($wire_sessions[$active]).read ? $page.mixed : nil
+        $rows=$one_list_items.rows($active,$mixed,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$page.items)
         $revision=$revision+1
       end
       if $wire_chat_owner then message_clock_changed() end
