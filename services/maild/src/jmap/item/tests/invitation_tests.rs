@@ -19,7 +19,9 @@ impl<'a> Reads<'a> {
             // SAFETY: SQLite owns the live statement. Reads owns the counter.
             let sql = unsafe { ffi::sqlite3_sql(statement.cast()) };
             if !sql.is_null()
-                && unsafe { CStr::from_ptr(sql) }.to_bytes().starts_with(b"SELECT")
+                && unsafe { CStr::from_ptr(sql) }
+                    .to_bytes()
+                    .starts_with(b"SELECT")
             {
                 unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::Relaxed);
             }
@@ -62,15 +64,18 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
             extra: json!({}),
         },
     )?;
-    let doc = |i| format!(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u{i}\r\n\
+    let doc = |i| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u{i}\r\n\
          DTSTART:20990101T100000Z\r\nORGANIZER:mailto:host@example.org\r\n\
          ATTENDEE;PARTSTAT=ACCEPTED:mailto:owner@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    );
+        )
+    };
     for i in 0..50 {
-        let raw = format!("Content-Type: text/calendar\r\n\r\n{}", doc(i).replace(
-            "BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT"
-        ));
+        let raw = format!(
+            "Content-Type: text/calendar\r\n\r\n{}",
+            doc(i).replace("BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT")
+        );
         let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
         let invitation = crate::jmap::invitation::read(&message, || None)
             .unwrap()
@@ -88,10 +93,20 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
                 received_at: i,
             },
             None,
-            Some(&DeliveryMetadata { verified_from: None, invitation }),
+            Some(&DeliveryMetadata {
+                verified_from: None,
+                invitation,
+            }),
         )?;
     }
-    let page = |limit| query(&db, &store, 1, json!({"sides":["past"],"show":["mail"],"limit":limit}));
+    let page = |limit| {
+        query(
+            &db,
+            &store,
+            1,
+            json!({"sides":["past"],"show":["mail"],"limit":limit}),
+        )
+    };
     let reads = Reads::trace(&db);
     let single = page(1).await?;
     let one = reads.1.swap(0, Ordering::Relaxed);
@@ -102,7 +117,10 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     let rows = before["past"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 50);
     assert_eq!(single["past"]["rows"][0], rows[0]);
-    assert!(rows.iter().all(|row| row["invitation"]["state"] == "ask" && row["unread"] == true));
+    assert!(
+        rows.iter()
+            .all(|row| row["invitation"]["state"] == "ask" && row["unread"] == true)
+    );
 
     crate::db::calendar::conditional_upsert_event_by_uid(
         &db.conn,
@@ -115,7 +133,10 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     .await?;
     let after = page(50).await?;
     assert_eq!(before["states"]["Email"], after["states"]["Email"]);
-    assert_ne!(before["states"]["CalendarEvent"], after["states"]["CalendarEvent"]);
+    assert_ne!(
+        before["states"]["CalendarEvent"],
+        after["states"]["CalendarEvent"]
+    );
     assert_eq!(after["past"]["rows"][0]["invitation"]["state"], "yes");
     assert_eq!(after["past"]["rows"][0]["unread"], false);
     let get = crate::jmap::calendar::event_get(&db, 1, json!({})).await?;
@@ -123,8 +144,12 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     assert_eq!(get["list"][0]["answer"], "yes");
     let prop = crate::jmap::invitation::PROPERTY;
     let mail = crate::jmap::email::get(
-        &db, &store, 1, json!({"ids":[rows[0]["id"]],"properties":[prop]}),
-    ).await?;
+        &db,
+        &store,
+        1,
+        json!({"ids":[rows[0]["id"]],"properties":[prop]}),
+    )
+    .await?;
     let card = &mail["list"][0][prop];
     assert_eq!(card["state"], "yes");
     assert_eq!(card["event"]["id"], get["list"][0]["id"]);

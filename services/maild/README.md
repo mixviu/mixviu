@@ -202,6 +202,32 @@ download may take ten minutes and the time that the bytes sent so far need at
 minutes. The client can go on with a range. Until a download ends, its file
 counts in the account's share, also when it has been deleted.
 
+## Calendar invitations in mail
+
+The PIM account capability advertises `mailInvitation.property`. Ask for
+`https://mixviu.ai/jmap/mail:invitation` by name in `Email/get`. The value
+is null when there is no invitation or the mail is in Junk or Trash.
+Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
+`occurrence`, `organiser`, `sentBy`, `me`, `start`, `title` and `state`.
+`me` is the invited mailbox or sender alias, or null. Treat every string
+in the sender's `item` as plain text. Links and alarms are omitted.
+`event` identifies a matching saved event by `id`, `calendarId` and
+`answer`, or is null. `can` is empty. Reading never schedules or replies.
+
+`Item/query` includes just `method`, `state`, `start` and `title` under
+`invitation` on matching mail rows. A current request for you is `ask`
+and keeps the row bold through `unread` without changing the Seen flag.
+Other states are `yes`, `maybe`, `no`, `added`, `cancelled`, `old` and
+`view`. Refresh on changes to the returned calendar and mail states.
+`CalendarEvent/get` reads the account's answer from its guest line and
+marks the organiser with `item.organiser.me` when present.
+
+Only local delivery records invitations. It takes the first readable
+method document among the first 20 MIME parts, excluding attached mail.
+Copies and moves retain the summary. A redirect checks the destination's
+addresses again. Sent copies, APPEND, uploads, imports and old mail have
+no summary. An invitation by itself says nothing about sender verification.
+
 ## Ingress authentication
 
 Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`

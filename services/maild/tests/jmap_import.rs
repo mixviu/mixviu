@@ -2309,9 +2309,13 @@ async fn uploaded_calendar_mail_has_no_invitation_and_cannot_supply_one() {
     let result = f.call("Email/import", json!({"emails":{"a":entry}})).await;
     let id = result["created"]["a"]["id"].as_str().unwrap();
     let patch = format!("{}/me", prop.replace('/', "~1"));
-    let result = f.call("Email/set", json!({"update":{(id):{(patch):null}}})).await;
+    let result = f
+        .call("Email/set", json!({"update":{(id):{(patch):null}}}))
+        .await;
     assert_eq!(result["notUpdated"][id]["type"], "invalidProperties");
-    let result = f.call("Email/get", json!({"ids":[id],"properties":[prop]})).await;
+    let result = f
+        .call("Email/get", json!({"ids":[id],"properties":[prop]}))
+        .await;
     assert_eq!(result["list"][0].get(prop), Some(&Value::Null));
 }
 

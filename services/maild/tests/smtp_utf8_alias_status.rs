@@ -19,6 +19,7 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "smtp_utf8_alias_status/invitations.rs"]
 mod invitations;
 
 async fn fixture(

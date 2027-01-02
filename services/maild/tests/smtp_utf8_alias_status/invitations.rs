@@ -78,17 +78,57 @@ async fn invitation_parts_never_gate_delivery_or_fill_a_calendar() -> Result<()>
     parts.push(part.clone());
     let twentieth = mixed(&parts);
     parts.insert(0, "Content-Type: text/plain\r\n\r\nMore\r\n".into());
-    let too_many = doc.replace("SUMMARY:", &format!("{}SUMMARY:", "ATTENDEE:mailto:x@example.org\r\n".repeat(129)));
-    let duplicate = doc.replace("END:VCALENDAR", "BEGIN:VEVENT\r\nUID:other\r\nDTSTART:20990101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR");
+    let too_many = doc.replace(
+        "SUMMARY:",
+        &format!(
+            "{}SUMMARY:",
+            "ATTENDEE:mailto:x@example.org\r\n".repeat(129)
+        ),
+    );
+    let duplicate = doc.replace(
+        "END:VCALENDAR",
+        "BEGIN:VEVENT\r\nUID:other\r\nDTSTART:20990101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    );
     let cases = [
         ("primary", part.clone(), Some(PRIMARY)),
-        ("alias", calendar(&document("TEAM@EXAMPLE.COM")), Some(ALIAS)),
-        ("forward", calendar(&document("someone@example.net")), Some("")),
+        (
+            "alias",
+            calendar(&document("TEAM@EXAMPLE.COM")),
+            Some(ALIAS),
+        ),
+        (
+            "forward",
+            calendar(&document("someone@example.net")),
+            Some(""),
+        ),
         ("twice", mixed(&[part.clone(), part.clone()]), Some(PRIMARY)),
-        ("named", format!("Content-Disposition: attachment; filename=Lunch.ICS\r\n\r\n{doc}"), Some(PRIMARY)),
-        ("base64", format!("Content-Type: application/ics\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n"), Some(PRIMARY)),
-        ("quoted", format!("Content-Transfer-Encoding: quoted-printable\r\n{}", calendar(&doc.replace('=', "=3D").replace("Lunch", "L=75nch"))), Some(PRIMARY)),
-        ("attached", mixed(&[format!("Content-Type: message/rfc822\r\n\r\nFrom: {HOST}\r\n{part}")]), None),
+        (
+            "named",
+            format!("Content-Disposition: attachment; filename=Lunch.ICS\r\n\r\n{doc}"),
+            Some(PRIMARY),
+        ),
+        (
+            "base64",
+            format!(
+                "Content-Type: application/ics\r\nContent-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n"
+            ),
+            Some(PRIMARY),
+        ),
+        (
+            "quoted",
+            format!(
+                "Content-Transfer-Encoding: quoted-printable\r\n{}",
+                calendar(&doc.replace('=', "=3D").replace("Lunch", "L=75nch"))
+            ),
+            Some(PRIMARY),
+        ),
+        (
+            "attached",
+            mixed(&[format!(
+                "Content-Type: message/rfc822\r\n\r\nFrom: {HOST}\r\n{part}"
+            )]),
+            None,
+        ),
         ("twentieth", twentieth, Some(PRIMARY)),
         ("late", mixed(&parts), None),
         ("uids", calendar(&duplicate), None),
@@ -96,8 +136,16 @@ async fn invitation_parts_never_gate_delivery_or_fill_a_calendar() -> Result<()>
         ("limit", calendar(&too_many), None),
         ("charset", part.replace("utf-8", "unknown-test"), None),
         ("broken", calendar("BEGIN:VCALENDAR\r\n"), None),
-        ("no method", calendar(&doc.replace("METHOD:REQUEST\r\n", "")), None),
-        ("ordinary", "Content-Type: text/plain\r\n\r\nBody\r\n".into(), None),
+        (
+            "no method",
+            calendar(&doc.replace("METHOD:REQUEST\r\n", "")),
+            None,
+        ),
+        (
+            "ordinary",
+            "Content-Type: text/plain\r\n\r\nBody\r\n".into(),
+            None,
+        ),
     ];
     for (subject, body, _) in &cases {
         deliver(&mut io, subject, body).await?;
@@ -119,28 +167,41 @@ async fn invitation_parts_never_gate_delivery_or_fill_a_calendar() -> Result<()>
             assert!(value.is_null(), "{subject}: {value}");
             continue;
         };
-        let item = value.as_object_mut().unwrap_or_else(|| panic!("{subject}")).remove("item").unwrap();
+        let item = value
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("{subject}"))
+            .remove("item")
+            .unwrap();
         assert_eq!(item["title"], "Lunch");
         assert_eq!(item["text"], "<b>plain</b>");
         assert!(item.get("links").is_none());
         let me = (!me.is_empty()).then_some(*me);
-        assert_eq!(value, json!({
-            "uid":"lunch","method":"REQUEST","sequence":3,"stamp":1767225600,
-            "occurrence":null,"organiser":HOST,"sentBy":"desk@example.org","me":me,
-            "title":"Lunch","start":{"local":"2099-01-01T10:00:00","zone":"UTC"},
-            "state":if me.is_some() {"ask"} else {"view"},"event":null,"can":[]
-        }), "{subject}");
+        assert_eq!(
+            value,
+            json!({
+                "uid":"lunch","method":"REQUEST","sequence":3,"stamp":1767225600,
+                "occurrence":null,"organiser":HOST,"sentBy":"desk@example.org","me":me,
+                "title":"Lunch","start":{"local":"2099-01-01T10:00:00","zone":"UTC"},
+                "state":if me.is_some() {"ask"} else {"view"},"event":null,"can":[]
+            }),
+            "{subject}"
+        );
         if subject == "primary" {
-            let default = maild::jmap::email::get(&state.db, ms, bob, json!({"ids":[row.id.0]})).await?;
+            let default =
+                maild::jmap::email::get(&state.db, ms, bob, json!({"ids":[row.id.0]})).await?;
             assert!(default["list"][0].get(PROPERTY).is_none());
-            let appended = ms.append_emails(bob, inbox, vec![maild::mailstore::EmailImport {
-                blob: record.blob_hash,
-                envelope: record.envelope,
-                in_reply_to: vec![],
-                flags: mds::Flags(0),
-                tags: mds::Tags::new(),
-                received_at: record.received_at,
-            }])?;
+            let appended = ms.append_emails(
+                bob,
+                inbox,
+                vec![maild::mailstore::EmailImport {
+                    blob: record.blob_hash,
+                    envelope: record.envelope,
+                    in_reply_to: vec![],
+                    flags: mds::Flags(0),
+                    tags: mds::Tags::new(),
+                    received_at: record.received_at,
+                }],
+            )?;
             assert!(card(&built, bob, appended[0].0).await?.is_null());
         }
     }
@@ -166,7 +227,8 @@ async fn invitation_follows_filings_and_redirect_rechecks_the_guest() -> Result<
     .await?;
     maild::sieve::store::activate(&state.db, bob, "file").await?;
     let mut io = authenticated(&built, &tls, "alice@example.com").await?;
-    let raw = document(PRIMARY).replace("SUMMARY:", "ATTENDEE:mailto:carol@example.com\r\nSUMMARY:");
+    let raw =
+        document(PRIMARY).replace("SUMMARY:", "ATTENDEE:mailto:carol@example.com\r\nSUMMARY:");
     deliver(&mut io, "filings", &calendar(&raw)).await?;
     for (owner, role, me) in [
         (bob, MailboxRole::Inbox, PRIMARY),
