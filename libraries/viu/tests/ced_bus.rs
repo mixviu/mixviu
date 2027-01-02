@@ -1563,6 +1563,7 @@ fn typing_across_an_edit_restart_reaches_the_untouched_scratch() {
     assert_eq!(state["dirty"], false);
     ced_frame(&ctx, &mut view, vec![egui::Event::Text("d".into())]);
     app.event("ced.intent", json!({"id":"editor"}));
+    assert!(app.jobs("classify").is_empty());
     let lost = app.job("io");
     assert_eq!(lost["payload"]["request"]["command"], "edit.insert");
 

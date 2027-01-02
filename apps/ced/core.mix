@@ -250,7 +250,12 @@ fn refresh_tabs($s)
     -- Guard the draft through the last replay acknowledgement, including
     -- the interval between the final snapshot page and that acknowledgement.
     $s.tabs[$i].unconfirmed=$t.detached_copy or ($t.pending>0 and ($t.reattaching or $old.unconfirmed))
-    if $t.document==$s.placeholder and not $session.pristine($t) then $s.placeholder=nil end
+    if $t.document==$s.placeholder and not $session.pristine($t) then
+      -- A first key cannot contain the mail header opener "---\n".
+      -- Avoid making the pane read-only for a classify job during typing.
+      if $t.bytes<4 then $s.classified[$t.document]=true end
+      $s.placeholder=nil
+    end
     $m=$s.mail[$t.document]
     if $m!=nil then
       $s.tabs[$i].path=$m.path
