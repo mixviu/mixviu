@@ -185,12 +185,14 @@ impl Bar {
     }
 
     pub(crate) fn open_apps_menu(&self) {
+        toolkit::layer::set_human_keyboard(&self.ctx, true);
         let mut state = self.program.state.lock().unwrap();
         let (_, content) = state.content("test", "top").unwrap();
         let tree = &content.tree;
         let route = view::Route::new(tree, "apps_btn", &tree.nodes["apps_btn"]);
         window_menu::open_scene(
             &mut state,
+            &self.ctx,
             "o_test".into(),
             egui::Pos2::ZERO,
             &route,
@@ -253,6 +255,7 @@ fn row_menu(bar: &Bar) {
     let leaf = |id, label, enabled| Entry::Row(Row::command(id, label, None, enabled));
     window_menu::open_scene(
         &mut state,
+        &bar.ctx,
         "o_test".into(),
         egui::Pos2::ZERO,
         &route,
@@ -267,7 +270,7 @@ fn row_menu(bar: &Bar) {
     );
 }
 
-fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::Current> + use<> {
+pub(crate) fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::Current> + use<> {
     let mut menu = window_menu::test_program(bar.program.state.clone(), bar.program.send.clone());
     let ctx = egui::Context::default();
     menu.setup(&ctx);
@@ -364,7 +367,10 @@ fn row_menu_paths_and_serial_belong_to_one_opening() {
     let (next, _) = drive(json!({"op":"list"})).unwrap();
     assert_ne!(next["serial"], *serial);
     for op in ["open", "pick", "close"] {
-        assert!(drive(json!({"op":op,"serial":serial,"path":["Last"]})).is_err());
+        assert!(matches!(
+            drive(json!({"op":op,"serial":serial,"path":["Last"]})),
+            Err(window_menu::STALE)
+        ));
     }
     drive(json!({"op":"close","serial":next["serial"]})).unwrap();
     assert!(!bar.menu_open());

@@ -436,10 +436,7 @@ impl State {
         (mount::page_id(&content.tree) == *page).then_some(name)
     }
 
-    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
-        if window_menu::dismiss_scene(self, output, name) {
-            return None;
-        }
+    fn escape_edge(&mut self, output: &str, edge: &str) -> Option<String> {
         let mode = self.panel(output, edge).snapshot().mode;
         let bar = is_bar(edge);
         if !bar
@@ -1434,6 +1431,7 @@ impl LayerProgram for Program {
     }
     fn setup(&mut self, ctx: &egui::Context) {
         toolkit::install(ctx, &toolkit::Theme::embedded());
+        ctx.add_plugin(window_menu::SceneKeys::default());
     }
     fn frame_interval(&self) -> Duration {
         Duration::from_millis(16)
@@ -1794,7 +1792,7 @@ impl LayerProgram for Program {
                     && let Some(origin) = origin
                 {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
-                    window_menu::open_scene(&mut state, key, anchor, &route, entries);
+                    window_menu::open_scene(&mut state, ui.ctx(), key, anchor, &route, entries);
                 }
                 continue;
             }
@@ -1822,7 +1820,7 @@ impl LayerProgram for Program {
                     .state
                     .lock()
                     .unwrap()
-                    .escape_edge(&output, &self.edge, &name);
+                    .escape_edge(&output, &self.edge);
                 if let Some(scene) = close {
                     let (command, mut body) = popup_close(&scene);
                     if let Some(serial) = toolkit::layer::escape_serial(ui.ctx()) {
@@ -3455,7 +3453,13 @@ async fn worker_connected(
                                 _ => (0,body),
                             }
                         }
-                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
+                        Err((message,hint)) => {
+                            let mut refusal = json!({"error_code":"MENU_REFUSED","message":message,"hint":hint});
+                            if (message,hint) == window_menu::STALE {
+                                refusal["reason"] = json!("STALE");
+                            }
+                            (10,refusal)
+                        }
                     }
                 } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await

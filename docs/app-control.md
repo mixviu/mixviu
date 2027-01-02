@@ -19,6 +19,21 @@ with `{"op":"list"}` to inspect it. Include the returned `serial` with
 after **Loading…** clears. Picking `["App Menu","File","Open"]` runs the
 app's own `<app>.execute` once viud verifies the menu and window target.
 
+The same local command reads a scene menu opened on a panel row. Right-click
+a workspace, app button or notification card, then call `shell.ui.menu` with
+`{"op":"list"}`. Its `target` identifies the `scene`, `node`, `output` and,
+for a list row, the original `item`. Use the returned labels in `path`.
+`open` expands a submenu, `pick` runs an enabled action and `close` dismisses
+the menu. Each opening has its own serial, even for identical rows. A stale
+serial returns `MENU_REFUSED` with reason `STALE`. List again before acting.
+
+The citizen receives `driver: "local:NAME"` on a program's pick, where NAME
+is the caller's Bus name. A driven pick grants no keyboard focus or autofocus.
+A person's pick omits `driver`. When the opening bar or page holds the person's
+keyboard, use Up, Down, Home or End to highlight a row, Right or Left to
+enter or leave a submenu, Return or Space to choose, and Escape to back out
+one level. A page without keyboard focus keeps pointer and Bus control.
+
 ## App host
 
 App-host deadline replies retain `TIMEOUT` (deferred behaviour) or

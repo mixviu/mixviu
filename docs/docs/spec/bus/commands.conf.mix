@@ -1061,7 +1061,7 @@
   },
   "shell.ui.menu": {
     "params": {"op":"list | open | pick | close", "serial?":"integer", "path?":"string[]"},
-    "reply": "List returns the window target, popup serial, menus and a nullable hint. Pass that serial with open, pick or close. Open a submenu or pick an enabled action by its path of row labels. Refusals return rc10 MENU_REFUSED with a hint. Mesh callers get rc10 FORBIDDEN and a hint to call from the local broker.",
+    "reply": "List returns menus, a nullable hint, a serial for this opening and target. A window target has id and generation. A panel scene menu target has scene, node, kind, output and optional item. Pass the serial with open, pick or close. Open a submenu or pick an enabled action by its path of row labels. Driven scene picks carry driver local:NAME to the citizen and grant no keyboard focus or autofocus. Human picks omit driver. Refusals return rc10 MENU_REFUSED with a hint and reason STALE for a stale serial. Mesh callers get rc10 FORBIDDEN and a hint to call from the local broker.",
     "source": "engines/viu/src/runtime/window_menu.rs"
   },
   "shell.ui.stats": {
