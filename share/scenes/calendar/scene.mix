@@ -14,7 +14,7 @@ cal_nav: {"align":"center","align_self":"stretch","children":["cal_title","cal_p
 cal_title: {"bold":true,"color":"panel.foreground","fill":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
 cal_prev: {"align":"center","children":["cal_prev_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_prev","padding":"design.space_md","widget":"row"}
 cal_prev_t: {"h":"design.icon_small","src":"mix:prefix/share/icons/mix/scalable/actions/chevron-left-symbolic.svg","w":"design.icon_small","widget":"image"}
-cal_today: {"align":"center","background":"panel.raised","children":["cal_today_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_today","padding":"design.space_md","widget":"row"}
+cal_today: {"align":"center","background":"panel.raised","children":["cal_today_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_today","padding":"design.space_md","radius":"design.control_radius","widget":"row"}
 cal_today_t: {"color":"panel.foreground","size":"design.text_small","text":"Today","widget":"text"}
 cal_next: {"align":"center","children":["cal_next_t"],"height":"design.row","hover":"panel.hover","justify":"center","on_click":"cal_next","padding":"design.space_md","widget":"row"}
 cal_next_t: {"h":"design.icon_small","src":"mix:prefix/share/icons/mix/scalable/actions/chevron-right-symbolic.svg","w":"design.icon_small","widget":"image"}

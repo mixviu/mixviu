@@ -985,7 +985,8 @@ pub(crate) fn draw(
                         } else {
                             let gap = toolkit::panel::item_gap(ui);
                             if widget.properties["vertical"] == true {
-                                ui.spacing_mut().item_spacing.y = gap;
+                                ui.spacing_mut().item_spacing.y =
+                                    toolkit::chrome::Chrome::of(ui.ctx()).style.space_xs as f32;
                             } else {
                                 ui.spacing_mut().item_spacing.x = gap;
                             }

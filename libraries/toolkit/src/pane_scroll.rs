@@ -66,6 +66,21 @@ pub fn show<R>(
     show_viewport(ui, scroll, None, |ui, _| draw(ui))
 }
 
+/// The full-width vertical scrollbar target that egui allocates for this
+/// viewport. It includes the space the thumb can occupy when hovered.
+pub fn vertical_track<R>(ui: &Ui, shown: &ScrollAreaOutput<R>) -> Option<Rect> {
+    if shown.content_size.y <= shown.inner_rect.height().ceil() {
+        return None;
+    }
+    // egui keys its scrollbar response by the scroll axis (0 = x, 1 = y).
+    let rect = ui
+        .ctx()
+        .read_response(shown.id.with(1_usize))?
+        .rect
+        .intersect(ui.clip_rect());
+    rect.is_positive().then_some(rect)
+}
+
 /// Keep any gutter already reserved by the caller, and ensure the widest
 /// scrollbar fits even when the pane itself has very little padding.
 pub fn show_viewport<R>(
