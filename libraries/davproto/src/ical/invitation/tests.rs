@@ -351,6 +351,78 @@ fn full_change_keeps_local_alarm_and_only_sequence_reopens_answer() {
 }
 
 #[test]
+fn series_cancel_covers_older_moves_and_leaves_newer_moves_alone() {
+    let older = component(&format!(
+        "{SECOND}{STAMP}SEQUENCE:1\r\nDTSTART:20260102T110000Z\r\nSTATUS:CONFIRMED\r\n{ALARM}"
+    ));
+    let newer = component(concat!(
+        "RECURRENCE-ID:20260103T100000Z\r\nDTSTART:20260103T120000Z\r\n",
+        "SEQUENCE:2\r\nDTSTAMP:20251203T000000Z\r\nSTATUS:TENTATIVE\r\n"
+    ));
+    let append = |raw: &str, date: &str| {
+        raw.replace("END:VCALENDAR", &format!("{date}{newer}END:VCALENDAR"))
+    };
+    let stored = append(&series(), &older);
+    let stamp = "DTSTAMP:20251202T000000Z\r\n";
+    let cancel = calendar("CANCEL", &component(&format!("{stamp}SEQUENCE:2\r\n")));
+    let result = apply(&stored, &cancel, Some(ME), None).unwrap();
+    let master = series().replace(STAMP, stamp).replace(
+        "END:VEVENT",
+        "STATUS:CANCELLED\r\nSEQUENCE:2\r\nEND:VEVENT",
+    );
+    let cancelled = older
+        .replace(STAMP, stamp)
+        .replace("SEQUENCE:1", "SEQUENCE:2")
+        .replace("CONFIRMED", "CANCELLED");
+    assert_eq!(result, append(&master, &cancelled));
+    assert_eq!(apply(&result, &cancel, Some(ME), None).unwrap(), result);
+}
+
+#[test]
+fn full_request_replaces_one_detached_date_without_spreading_its_alarm() {
+    let only = request(&format!("{SECOND}{STAMP}{FIRST}{GUEST}{HOST}"));
+    let stored = prepare(&only, Some((ME, Answer::Yes)))
+        .unwrap()
+        .replace("END:VEVENT", &format!("{ALARM}END:VEVENT"));
+    for (version, answer) in [
+        ("DTSTAMP:20251202T000000Z", Answer::Yes),
+        ("SEQUENCE:1", Answer::Unanswered),
+    ] {
+        let full = request(&format!("{version}\r\n{FIRST}{RULE}{HOST}{GUEST}"));
+        assert_eq!(compare(&stored, &full, None).unwrap(), Ordering::Greater);
+        let result = apply(&stored, &full, Some(ME), None).unwrap();
+        let master = prepare(&full, Some((ME, answer))).unwrap();
+        assert!(result.starts_with(master.strip_suffix("END:VCALENDAR\r\n").unwrap()));
+        let alarms = ical::alarms(&result, None).unwrap();
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(alarms[0].original.as_deref(), Some(KEY));
+        let schedule = Schedule::read(&result, None).unwrap();
+        assert_eq!(schedule.changes.len(), 1);
+        assert_eq!(schedule.changes[0].start.as_ref().unwrap().key(), KEY);
+    }
+    let stale = request(&format!("{STAMP}{FIRST}{RULE}{HOST}{GUEST}"));
+    assert_eq!(apply(&stored, &stale, Some(ME), None).unwrap(), stored);
+}
+
+#[test]
+fn detached_date_after_the_last_repeat_is_an_explicit_change() {
+    let stored = series();
+    let extra = request(concat!(
+        "SEQUENCE:1\r\nRECURRENCE-ID:20260201T100000Z\r\n",
+        "DTSTART:20260201T140000Z\r\nATTENDEE:mailto:guest@example.org\r\n"
+    ));
+    let result = apply(&stored, &extra, Some(ME), None).unwrap();
+    assert!(result.starts_with(stored.strip_suffix("END:VCALENDAR\r\n").unwrap()));
+    let schedule = Schedule::read(&result, None).unwrap();
+    assert_eq!(schedule.rule.as_deref(), Some("FREQ=DAILY;COUNT=3"));
+    assert_eq!(schedule.changes.len(), 1);
+    let change = &schedule.changes[0];
+    assert_eq!(change.original.key(), "2026-02-01T10:00:00");
+    assert_eq!(change.start.as_ref().unwrap().key(), "2026-02-01T14:00:00");
+    assert_eq!(apply(&result, &extra, Some(ME), None).unwrap(), result);
+}
+
+#[test]
 fn thunderbird_cancel_then_newer_change_of_same_date() {
     let stored = series();
     let cancel = calendar("CANCEL", &component(&format!("{SECOND}SEQUENCE:1\r\n")));

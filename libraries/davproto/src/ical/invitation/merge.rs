@@ -8,7 +8,9 @@ fn previous<'a>(old: &'a Calendar<'_>, key: Option<&str>) -> Result<&'a Componen
     if let Some(c) = old.find(key) {
         return Ok(c);
     }
-    ensure!(key.is_some(), "missing stored master");
+    if key.is_none() && old.dates.len() == 1 {
+        return Ok(old.main());
+    }
     old.doc.master()
 }
 
@@ -47,18 +49,18 @@ fn reminders(old: &Calendar<'_>, event: &Component, inherited: bool) -> String {
 fn restore(
     old: &Calendar<'_>,
     event: &Component,
-    key: Option<&str>,
+    matched: Option<&Component>,
     me: Option<&str>,
     edits: &mut Edits,
 ) -> Result<usize> {
-    let prior = previous(old, key)?;
-    let inherited = key.is_some() && prior.property("RECURRENCE-ID").is_none();
-    let mut alarms = reminders(old, prior, inherited);
+    let prior = matched.unwrap_or(old.main());
+    let mut alarms = matched.map_or_else(String::new, |c| reminders(old, c, false));
     if alarms.is_empty()
-        && key.is_some()
-        && prior
-            .value("STATUS")
-            .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
+        && old.main().property("RECURRENCE-ID").is_none()
+        && (matched.is_none()
+            || prior
+                .value("STATUS")
+                .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED")))
     {
         alarms = reminders(old, old.main(), true);
     }
@@ -88,13 +90,22 @@ fn replace(
 ) -> Result<String> {
     let mut edits = Edits::default();
     let mut size = 0;
+    let series = new.main().property("RRULE").is_some() || new.main().property("RDATE").is_some();
+    // Match in the new series zone even when the stored invitation was a UTC date.
+    let mut prior = HashMap::new();
+    for c in old.doc.items() {
+        prior.insert(new.key(c)?, c);
+    }
+    if !series {
+        prior.entry(None).or_insert(old.main());
+    }
     for c in new.doc.items() {
-        let key = old.key(c)?;
-        size += restore(old, c, key.as_deref(), me, &mut edits)?;
+        let matched = prior.get(&new.key(c)?).copied();
+        size += restore(old, c, matched, me, &mut edits)?;
         check_size(size)?;
     }
     // Keep local alarms and per-date answers, but discard superseded moves.
-    if new.main().property("RRULE").is_some() || new.main().property("RDATE").is_some() {
+    if series {
         for c in old.doc.items() {
             let Some(key) = new.key(c)? else { continue };
             if new.find(Some(&key)).is_some() {
@@ -112,7 +123,7 @@ fn replace(
             }
             let mut date = Edits::default();
             new.new_date(&key, &mut date)?;
-            restore(old, new.main(), Some(&key), me, &mut date)?;
+            restore(old, new.main(), Some(c), me, &mut date)?;
             let main = new.main();
             let text = date.render(new.doc.raw, main.start..main.after_end)?;
             size += text.len();
@@ -123,44 +134,77 @@ fn replace(
     edits.finish(&new.doc, zone)
 }
 
-fn cancel(old: &Calendar<'_>, c: &Component, key: Option<&str>, edits: &mut Edits) -> Result<()> {
-    edits.set(c, "STATUS", "STATUS:CANCELLED");
-    if let Some(key) = key
-        && c.property("RECURRENCE-ID").is_none()
+fn cancel(c: &Component, version: Version, edits: &mut Edits) -> Result<()> {
+    let prior = Version::read(c)?;
+    if !c
+        .value("STATUS")
+        .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
     {
-        old.new_date(key, edits)?;
-        for a in old.alarms(c) {
-            edits.replace(a.start..a.after_end, String::new());
-        }
+        edits.set(c, "STATUS", "STATUS:CANCELLED");
+    }
+    if version.sequence != prior.sequence {
+        edits.set(c, "SEQUENCE", &format!("SEQUENCE:{}", version.sequence));
+    }
+    if let Some(stamp) = version.stamp
+        && prior.stamp != Some(stamp)
+    {
+        let time = super::super::utc_time(stamp)?;
+        edits.set(c, "DTSTAMP", &time.line("DTSTAMP"));
     }
     Ok(())
 }
 
-fn changed_date(
-    old: &Calendar<'_>,
-    new: &Calendar<'_>,
-    c: &Component,
-    key: Option<&str>,
-    me: Option<&str>,
-    cancelled: bool,
-) -> Result<String> {
+fn cancel_date(old: &Calendar<'_>, key: &str, version: Version) -> Result<String> {
+    let master = old.doc.master()?;
     let mut edits = Edits::default();
-    if cancelled {
-        let prior = previous(old, key)?;
-        cancel(old, prior, key, &mut edits)?;
-        let version = Version::read(c)?;
-        edits.set(prior, "SEQUENCE", &format!("SEQUENCE:{}", version.sequence));
-        if let Some(stamp) = version.stamp {
-            edits.set(
-                prior,
-                "DTSTAMP",
-                &super::super::utc_time(stamp)?.line("DTSTAMP"),
-            );
-        }
-        return edits.render(old.doc.raw, prior.start..prior.after_end);
+    cancel(master, version, &mut edits)?;
+    old.new_date(key, &mut edits)?;
+    for a in old.alarms(master) {
+        edits.replace(a.start..a.after_end, String::new());
     }
-    restore(old, c, key, me, &mut edits)?;
-    edits.render(new.doc.raw, c.start..c.after_end)
+    edits.render(old.doc.raw, master.start..master.after_end)
+}
+
+fn cancellations(old: &Calendar<'_>, new: &Calendar<'_>, zone: Option<&str>) -> Result<String> {
+    let mut edits = Edits::default();
+    let mut whole = None;
+    let mut dates = HashMap::new();
+    let mut size = 0;
+    for c in new.doc.items() {
+        if order(old, new, c)? != Ordering::Greater {
+            continue;
+        }
+        let version = Version::read(c)?;
+        let Some(key) = old.key(c)? else {
+            whole = Some(version);
+            continue;
+        };
+        if old.find(Some(&key)).is_none() {
+            let text = cancel_date(old, &key, version)?;
+            size += text.len();
+            check_size(size)?;
+            edits.append(&old.doc.components[0], text);
+        }
+        ensure!(
+            dates.insert(key, version).is_none(),
+            "duplicate stored recurrence date"
+        );
+    }
+    // A CANCEL can name both the series and individual dates. Edit each span once.
+    for c in old.doc.items() {
+        let prior = Version::read(c)?;
+        let mut version = whole.filter(|v| v.compare(prior) != Ordering::Less);
+        if let Some(key) = old.key(c)?
+            && let Some(date) = dates.get(&key)
+            && version.is_none_or(|v| date.compare(v) == Ordering::Greater)
+        {
+            version = Some(*date);
+        }
+        if let Some(version) = version {
+            cancel(c, version, &mut edits)?;
+        }
+    }
+    edits.finish(&old.doc, zone)
 }
 
 fn merge_dates(
@@ -168,7 +212,6 @@ fn merge_dates(
     new: &Calendar<'_>,
     me: Option<&str>,
     zone: Option<&str>,
-    cancelled: bool,
 ) -> Result<String> {
     let mut edits = Edits::default();
     let mut seen = HashSet::new();
@@ -179,16 +222,19 @@ fn merge_dates(
         if order(old, new, c)? != Ordering::Greater {
             continue;
         }
-        let text = changed_date(old, new, c, key.as_deref(), me, cancelled)?;
+        let prior = old.find(key.as_deref());
+        let mut date = Edits::default();
+        restore(old, c, prior, me, &mut date)?;
+        let text = date.render(new.doc.raw, c.start..c.after_end)?;
         size += text.len();
         check_size(size)?;
-        if let Some(prior) = old.find(key.as_deref()) {
+        if let Some(prior) = prior {
             edits.replace(prior.start..prior.after_end, text);
         } else {
             edits.append(&old.doc.components[0], text);
         }
     }
-    if !cancelled && size > 0 {
+    if size > 0 {
         for c in new.doc.components.iter().filter(|c| c.kind == "VTIMEZONE") {
             let name = c.value("TZID").context("missing zone name")?;
             if !old.doc.components.iter().any(|prior| {
@@ -214,7 +260,7 @@ pub fn apply(stored: &str, incoming: &str, me: Option<&str>, zone: Option<&str>)
     let old = Calendar::parse(stored, zone, false)?;
     let mail = Calendar::parse(incoming, zone, true)?;
     match mail.method {
-        Some(Method::Cancel) => merge_dates(&old, &mail, me, zone, true),
+        Some(Method::Cancel) => cancellations(&old, &mail, zone),
         Some(Method::Request) => {
             let full = mail.main().property("RECURRENCE-ID").is_none();
             if full && order(&old, &mail, mail.main())? != Ordering::Greater {
@@ -225,7 +271,7 @@ pub fn apply(stored: &str, incoming: &str, me: Option<&str>, zone: Option<&str>)
             if full {
                 replace(&old, &new, me, zone)
             } else {
-                merge_dates(&old, &new, me, zone, false)
+                merge_dates(&old, &new, me, zone)
             }
         }
         _ => bail!("expected REQUEST or CANCEL"),
