@@ -114,6 +114,12 @@
   `;` was taken without a word. `mix -c` takes a source that begins with `on`.
   A program of that name still runs by its path.
 
+- A shell command with an open quote no longer runs as if the quote were
+  closed. The prompt waits for the closing quote; `mix -c` and a sourced file
+  refuse the command and show the quote. A `mix -c '…'` typed over several
+  lines ran each line by itself, and an `exit(0)` among them ended the shell.
+  `echo it's` needs `it\'s` or `"it's"`.
+
 ### Added
 
 - `provide MAP … end` swaps builtins for fakes inside a test. One fake closes

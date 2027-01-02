@@ -328,6 +328,62 @@ fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+/// The text from the first quote that is never closed, read as [`lex_literal`]
+/// reads it. Comments must be gone ([`strip_shell_comments`]).
+fn open_quote(source: &str) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let mut open: Option<usize> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], open.map(|at| bytes[at])) {
+            (b'\'', Some(b'\'')) | (b'"', Some(b'"')) => open = None,
+            (_, Some(b'\'')) => {}
+            (b'\\', _) => i += 1,
+            (b'\'' | b'"', None) => open = Some(i),
+            (b'$', _) => match bytes.get(i + 1) {
+                Some(b'(') if bytes.get(i + 2) != Some(&b'(') => {
+                    let Some(end) = closed_span_end(bytes, i + 2) else {
+                        // Inside an open `$(` the quotes start afresh.
+                        return match open {
+                            Some(at) => Some(&source[at..]),
+                            None => open_quote(&source[i + 2..]),
+                        };
+                    };
+                    i = end;
+                    continue;
+                }
+                // A name in braces runs to its `}`, whatever is in it.
+                Some(b'{') => {
+                    i = source[i..].find('}').map_or(bytes.len(), |end| i + end);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    open.map(|at| &source[at..])
+}
+
+/// Refuse a shell line that ends inside a quote. It used to run as if the
+/// quote were closed there, and the rest of a longer text then ran as commands.
+/// A heredoc says so itself: an apostrophe in its text is no quote.
+pub fn refuse_open_quote(source: &str) -> Result<(), String> {
+    let Some(tail) = open_quote(source) else {
+        return Ok(());
+    };
+    refuse_bash_heredoc(source)?;
+    let quote = &tail[..1];
+    let first = tail.lines().next().unwrap_or(tail);
+    let shown: String = first.chars().take(40).collect();
+    let more = if shown.len() < tail.len() { "…" } else { "" };
+    Err(format!(
+        "{}the quote `{quote}` is never closed: `{shown}{more}`. Close it, or write `\\{quote}` \
+         for the character itself. None of it was run.",
+        line_prefix(Some(source), tail)
+    ))
+}
+
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
 /// their newlines. Substitutions own their contents.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
@@ -3005,6 +3061,52 @@ mod refusal_tests {
             assert_eq!(result, source, "{source:?}");
             assert!(matches!(result, Cow::Borrowed(_)), "{source:?}");
         }
+    }
+
+    #[test]
+    fn an_open_quote_is_found_where_the_word_splitting_sees_it() {
+        for (source, tail) in [
+            ("echo 'one two", "'one two"),
+            ("echo \"one two", "\"one two"),
+            ("echo it's fine", "'s fine"),
+            ("echo 'a' \"b' c", "\"b' c"),
+            ("echo 'a\nb", "'a\nb"),
+            ("echo a; echo 'b", "'b"),
+            // A backslash is plain text in single quotes and escapes in double.
+            (r"echo 'C:\' 'x", "'x"),
+            (r#"echo "a\""#, r#""a\""#),
+            // An open `$(` is plain text, but not a quote inside it.
+            ("echo $(echo 'a", "'a"),
+            ("echo \"$(echo 'a", "\"$(echo 'a"),
+            ("echo \"é$(echo a\"", "\"é$(echo a\""),
+            ("echo $((1+1)) 'a", "'a"),
+        ] {
+            assert_eq!(open_quote(source), Some(tail), "{source:?}");
+            assert!(refuse_open_quote(source).is_err(), "{source:?}");
+        }
+        for source in [
+            "",
+            "echo 'one two'",
+            "echo 'one\ntwo'",
+            r"echo it\'s",
+            r#"echo \"ok"#,
+            "echo \"it's\"",
+            r"echo 'C:\'",
+            r#"echo "a\"b""#,
+            "echo $(echo ')' \"'\") ok",
+            "echo \"$(echo 'a\"b')\"",
+            "echo $(echo a",
+            "echo ${x'y}",
+            "echo ${x'y",
+            "echo é\\é 'é'",
+            "echo a\\",
+        ] {
+            assert_eq!(open_quote(source), None, "{source:?}");
+            assert_eq!(refuse_open_quote(source), Ok(()), "{source:?}");
+        }
+        // A heredoc keeps its own refusal, whatever its text holds.
+        let refusal = refuse_open_quote("cat <<EOF\nit's\nEOF").unwrap_err();
+        assert!(refusal.contains("heredoc"), "{refusal}");
     }
 
     #[test]

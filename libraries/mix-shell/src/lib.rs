@@ -1456,6 +1456,7 @@ fn run_command_line(
             kind,
             shell::InputKind::Empty
                 | shell::InputKind::Incomplete
+                | shell::InputKind::OpenQuote(_)
                 | shell::InputKind::ParseError(_)
         );
         let mut timer = shell::TimeGuard::armed(timed && executing);
@@ -1467,6 +1468,10 @@ fn run_command_line(
             shell::InputKind::Empty => 0,
             shell::InputKind::ParseError(msg) => {
                 eprintln!("{}", msg);
+                1
+            }
+            shell::InputKind::OpenQuote(msg) => {
+                eprintln!("mix: -c: {msg}");
                 1
             }
             shell::InputKind::Incomplete => {
