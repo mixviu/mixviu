@@ -54,6 +54,7 @@ fn action_rows($s)
   for $i=0 to len($rows)-1
     $id=$rows[$i].id
     $rows[$i].enabled=$live
+    if $has and $t.restart_editable and contains(["edit.undo","edit.redo"],$id) then $rows[$i].enabled=true end
     if contains(["file.new","file.open","file.exit","file.save_all","help.keys","help.macros","help.about","view.zoom_in","view.zoom_out","view.zoom_reset","view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output","view.reload_settings"],$id) then $rows[$i].enabled=true end
     if contains(["view.clear_markers","edit.copy","edit.select_all"],$id) then $rows[$i].enabled=$has end
     if $id=="file.close" then $rows[$i].enabled=$has and not $ced_core.lone_placeholder($s) end

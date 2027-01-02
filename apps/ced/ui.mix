@@ -137,6 +137,10 @@ fn ced_ui_model($s,$model)
   $close_name=if len($close_tabs)>0 then basename($close_tabs[0].path ?? "untitled-"..$close_tabs[0].document) else "" end
   $disk_name=if len($disk_tabs)>0 then basename($disk_tabs[0].path ?? "untitled-"..$disk_tabs[0].document) else "" end
   $model.values["close-dialog"]={open:$s.close_dialog!=nil,title:"Unsaved changes",body:$close_name.." has changes that are not saved anywhere else. Save them before closing?",choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"discard",label:"Don't Save",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
+  if len($close_tabs)>0 and $close_tabs[0].unconfirmed then
+    $model.values["close-dialog"].body=$close_name.." has edits kept only in this window. Copy them before closing?"
+    $model.values["close-dialog"].choices=[{id:"copy",label:"Copy Text",enabled:true,default:true},{id:"discard",label:"Discard and Close",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]
+  end
   $model.values["disk-dialog"]={open:$s.disk_dialog!=nil,title:"The file changed on disk",body:$disk_name.." was changed on disk since it was opened. Save over it anyway?",choices:[{id:"save",label:"Save Anyway",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   $model.values["open-dialog"].title="Open";$model.values["open-dialog"].body="Path to a file, optionally :line[:col]"
   $model.values["open-dialog"].quick_entrance=true
@@ -165,7 +169,9 @@ fn ced_ui_model($s,$model)
       $choices=[{id:"reinsert:"..to_string($conflict.rev),label:"Re-insert at Caret",enabled:$t.phase=="live"},{id:"dismiss:"..to_string($conflict.rev),label:"Dismiss",enabled:true}]
       $model.values["notice-actions"]=push($model.values["notice-actions"],{icon:"info",label:$label,choices:$choices})
     end
-    if $t.detached_copy then
+    if $t.phase!="live" and $t.unconfirmed and not $t.restart_editable then
+      $model.values["notice-actions"]=push($model.values["notice-actions"],{icon:"unplug",label:"The edit service could not reopen this document. Your edits are kept here.",choices:[{id:"copy-draft",label:"Copy Text",enabled:true}]})
+    elif $t.detached_copy and $t.phase=="live" then
       $model.values["notice-actions"]=push($model.values["notice-actions"],{icon:"unplug",label:"This document is no longer attached to the edit service. Your copy is kept.",choices:[{id:"keep-mine",label:"Keep Mine",enabled:true},{id:"take-theirs",label:"Take the Service's",enabled:true}]})
     end
   end
@@ -217,7 +223,8 @@ fn ced_ui_intent($s,$a)
     $s=$dialogs.clear_busy($s)
     if $i>=0 and $a.value.choice!="cancel" then
       $s.active=$i
-      $s=$ced_actions.do_action($s,"file.close",if $a.value.choice=="save" then {save:true} else {force:true} end).state
+      if $a.value.choice=="copy" then $s=$ced_core.operation($s,"copy-draft",{})
+      elif contains(["save","discard"],$a.value.choice) then $s=$ced_actions.do_action($s,"file.close",if $a.value.choice=="save" then {save:true} else {force:true} end).state end
     end
   elif $a.id=="disk-dialog" then
     $i=$ced_bus.tab_index($s,{tab:to_number($s.disk_dialog)});$s.disk_dialog=nil
