@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$p=require("protocol.mix")
+$v=require("invitation-view.mix")
+$when=require("when.mix")
+
+-- WrittenTime carries a wall clock, not an instant. Resolve it once in the
+-- worker. Only pass a known zoneinfo name and an ISO local time to date.
+fn timed($card)
+  if $card==nil then return nil end
+  $start=$card.item?.start ?? $card.start
+  $local=$start?.local
+  if type($local)!="string" or not re_match($local,"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$") then return $card end
+  try
+    $zone=$start.zone
+    if len($local)==16 then $local=$local..":00" end
+    $wall=date_parse($local.."Z")
+    if $zone=="UTC" then $at=$wall
+    elif $zone==nil or $zone==require("one-list-clock.mix").desk_zone() then $at=$when.resolve($wall).at
+    elif re_match($zone,"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$") and exists("/usr/share/zoneinfo/"..$zone) then
+      $at=to_number(trim(run_argv_must(["date","-d",$local,"+%s"],{env:{TZ:$zone},timeout:1})))
+    else return $card end
+    if $at!=nil then $card.at=$at*1000 end
+  catch $unknown
+    -- The written time is still useful for a private VTIMEZONE.
+    nil
+  end
+  return $card
+end
+fn public_card($c)
+  return {method:$c.method,title:$c.title,start:$c.start,organiser:$c.organiser,me:$c.me,
+    state:$c.state,can:$c.can,told:$c.event?.told}
+end
+fn read_card($e,$s,$a,$cap,$transport)
+  if $a.kind=="event" then
+    $r=$p.call($e,$s,"CalendarEvent/get",{ids:[$a.id]},$transport)
+  else
+    $r=$p.call($e,$s,"Email/get",{ids:[$a.id],properties:[$cap.property]},$transport)
+  end
+  $row=($r.list ?? [])[0]
+  if $r.accountId!=$s.account or $row?.id!=$a.id then raise("NOT_FOUND","The invitation is unavailable.") end
+  if $a.kind=="event" then return {row:$row,card:$v.event_card($row,$cap.can)} end
+  return {card:timed($row[$cap.property])}
+end
+fn refused($code,$message,$hint="Read the invitation again and check the available answers.")
+  return {rc:10,body:{error_code:$code,message:$message,hint:$hint}}
+end
+fn reason($failure)
+  $message=$failure.description ?? $failure.type
+  if $failure.type=="forbiddenToSend" and len($failure.missingContacts ?? [])>0 then
+    $message="Add "..$v.plain($failure.missingContacts[0]).." to your contacts first, or add the event without telling the organiser."
+  end
+  return refused($failure.type,$message,$failure.hint ?? "Check the invitation and the organiser’s address.")
+end
+fn execute($e,$s,$a,$transport=nil)
+  $cap=$p.invitation_offer($s)
+  if $cap.property==nil then return refused("DISABLED","This account has no invitations.") end
+  if $a.answer==nil then return merge({rc:0,body:{}},read_card($e,$s,$a,$cap,$transport)) end
+  if not contains($cap.can,$a.answer) then return refused("DISABLED","This account cannot give that answer.") end
+  $card=$a.card ?? read_card($e,$s,$a,$cap,$transport).card
+  if not contains($v.allowed($card,$cap.can),$a.answer) then
+    return refused("DISABLED","This invitation does not offer that answer.")
+  end
+  $id=$card.event?.id
+  if $card.event==nil then
+    if $a.calendar==nil then return refused("DISABLED","This account has no calendar for events.") end
+    $patch={create:{c0:{invitation:$a.id,calendarId:$a.calendar,answer:$a.answer}}}
+  else
+    $patch={update:{}}
+    $patch.update[$id]=if $a.answer=="resend" then {resend:true} else {answer:$a.answer} end
+  end
+  $failure=nil;$confirmed=false
+  try
+    $r=$p.call($e,$s,"CalendarEvent/set",$patch,$transport)
+    if $r.accountId==$s.account then
+      if $id==nil then
+        $failure=$r.notCreated?.c0
+        $confirmed=type($r.created?.c0?.id)=="string"
+      else
+        $failure=($r.notUpdated ?? {})[$id]
+        $confirmed=has_key($r.updated ?? {},$id)
+      end
+    end
+  catch $message
+    if not $p.ambiguous() then return refused("REFUSED",$message) end
+  end
+  if $failure!=nil and not contains(["invitationChanged","eventOver"],$failure.type) then return reason($failure) end
+  -- No automatic second write, even when the connection dropped after set.
+  $fresh={}
+  try $fresh=read_card($e,$s,$a,$cap,$transport) catch $unavailable nil end
+  if $failure!=nil then return merge(reason($failure),$fresh) end
+  $c=$fresh.card
+  $match=if $a.answer=="resend" then $confirmed or ($c?.event?.told!=nil and not deep_eq($c.event.told,$card.event.told))
+    elif $a.answer=="add" then $c?.state=="added" or ($confirmed and $c?.event!=nil)
+    else $c?.state==$a.answer or $c?.event?.answer==$a.answer end
+  if $c?.event?.id==nil or not $match then
+    return merge(refused("OUTCOME_UNKNOWN","The server didn't confirm. Try again.","Retry the same answer."),$fresh)
+  end
+  return merge({rc:0,body:{event:$c.event.id,state:$c.state}},$fresh)
+end

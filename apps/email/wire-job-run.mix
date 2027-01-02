@@ -8,6 +8,7 @@ $chat_wire=require("chat-wire.mix")
 $chat_files=require("chat-files.mix")
 $one_list=require("one-list-wire.mix")
 $held=require("held-wire.mix")
+$invitation=require("invitation-wire.mix")
 $targets=require("item-arguments.mix")
 fn execute($a,$transport=nil)
   try
@@ -20,6 +21,10 @@ fn execute($a,$transport=nil)
     if $e.password_file==nil and $accounts.password($e.id)=="" then raise("NO_PASSWORD","No password is saved for "..$e.user) end
     $s=$a.session ?? $protocol.connect($e)
     $command=$a.command;$p=$a.args
+    if $command=="invitation" then
+      $out=$invitation.execute($e,$s,$p,$transport)
+      return merge($out,{session:$protocol.receipt($e,$s)})
+    end
     if contains(["held.stop","held.change-time"],$command) then
       $out=$held.execute($e,$s,$command,$p)
       return merge($out,{session:$protocol.session($s)})
@@ -89,7 +94,12 @@ fn execute($a,$transport=nil)
         return merge($mixed,{session:$protocol.receipt($e,$s)})
       end
       $answer=$protocol.list($e,$s,$p)
-    elif contains(["email.get","email.open","email.reply","email.forward"],$command) then $answer=$protocol.get($e,$s,$p.id)
+    elif contains(["email.get","email.open","email.reply","email.forward"],$command) then
+      $answer=$protocol.get($e,$s,$p.id,$transport,contains(["email.get","email.open"],$command))
+      if $answer.invitation!=nil then
+        if $command=="email.open" then $answer.invitation=$invitation.timed($answer.invitation)
+        else $answer.invitation=$invitation.public_card($answer.invitation) end
+      end
     elif $command=="email.print" then $answer=$printing.execute($protocol.get($e,$s,$p.id),$p.markdown ?? false)
     elif $command=="contacts.auto" then $answer=$chat_contacts_job.execute($e,$s,$p)
     elif $command=="contacts.cache" then $answer=$contact_cache.read_cards($e,$s,$p)

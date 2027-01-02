@@ -3,6 +3,7 @@
 -- lint: globals active wire_data wire_start wire_refuse chat_owner_open chat_owner_pane wire_chat_owner message
 -- lint: globals wire_open_targets selected chat_owner_close mail_everything selection_cancel
 -- lint: globals mode mail_focus mail_selection surface_account wire_sessions wire_entry chat_owner_command
+-- lint: globals invitation_event_open
 $owner_kinds=require("item-kinds.mix")
 $owner_key=require("item-key.mix")
 $owner_chat_view=require("chat-view.mix")
@@ -94,6 +95,7 @@ fn item_open_local($key,$summary)
   if $data.waiting?.key==$key then $data.waiting=nil end
   $wire_data[$active]=merge($data,{message:nil,open_ticket:nil,open_key:$key,open_item:$summary})
   $message=nil;$selected=nil
+  if $summary.kind=="event" then invitation_event_open($active,$summary) end
   return {rc:0,body:{key:$key,kind:$summary.kind,id:$summary.id,account:$active,occurrence:$summary.occurrence}}
 end
 fn item_open_key()

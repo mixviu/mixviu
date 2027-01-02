@@ -29,6 +29,7 @@ fn registry($s)
   $mail={}
   for $action in $kinds.catalogue("mail") $mail[$action.id]=$action end
   for $a in $base
+    if $a.id=="email.invitation.answer" then $a.enabled=$s.invitations==true end
     if $mail[$a.id]!=nil then $a.label=$mail[$a.id].label end
     if $s.bindings[$a.id]!=nil then $a.shortcut=$s.bindings[$a.id].shortcut end
     -- The initial flags are a gold no-account readback. Connection-dependent

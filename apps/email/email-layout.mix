@@ -30,6 +30,36 @@ fn bound($id,$definition,$command=nil,$hidden=nil)
   return $out
 end
 
+fn invitation_nodes($kind)
+  $prefix="invite-"..$kind
+  $path="$model.invite_"..$kind
+  $lines=if $kind=="mail" then ["title","when","written","repeat","where","organiser","warning"] else [] end
+  $lines=concat($lines,["state","error"])
+  $actions=$prefix.."-actions"
+  $buttons=["change","yes","maybe","no","add","resend"]
+  if $kind=="mail" then push($buttons,"calendar") end
+  $children=concat(map($lines,fn($name)=$prefix.."-"..$name),[$actions])
+  if $kind=="event" then
+    push($lines,"series")
+    push($children,$prefix.."-series")
+  end
+  $nodes=merge($layout.card($prefix,$children,{hidden:"= !"..$path..".visible",spacing:"compact",inset:"body"}),
+    $layout.tool_row($actions,map($buttons,fn($name)=$prefix.."-"..$name),
+      {hidden:"= !"..$path..".actions",spacing:"compact",wrap:true,cross_align:"center"}))
+  for $name in $lines
+    $id=$prefix.."-"..$name
+    $props={wrap:true}
+    if $name=="title" then $props.role="heading" end
+    if contains(["written","warning","series"],$name) then $props.weak=true end
+    $nodes[$id]={widget:"control",definition:{id:$id,kind:"label",label:"",initial:"",properties:$props},
+      hidden:"= !"..$path..".show_"..$name}
+  end
+  for $name in $buttons
+    $nodes[$prefix.."-"..$name]={widget:"control",definition:"= "..$path.."."..$name,
+      hidden:"= !"..$path..".show_"..$name,on_intent:"email.intent"}
+  end
+  return $nodes
+end
 fn workspace()
   return $layout.document("email", "email", [
     $layout.card("root",["no-accounts","workspace","legacy-core"],{"spacing":"joined"}),
@@ -81,7 +111,8 @@ fn workspace()
     button("held-stop","Stop",{"button_size":"toolbar","icon":"x","style":"icon"}),
     button("held-time","Change time",{"button_size":"toolbar","icon":"calendar-clock","style":"icon"}),
     $layout.empty_state("pim-empty","",{"hidden":"= $model.pim_open"}),
-    $layout.card("pim-detail",["pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3","recurrence-note","pim-rule","pim-body-scroll"],{"hidden":"= !$model.pim_open"}),
+    $layout.card("pim-detail",["pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3","recurrence-note","invite-event","pim-rule","pim-body-scroll"],{"hidden":"= !$model.pim_open"}),
+    invitation_nodes("event"),
     $layout.notice("recurrence-note","Not all repeats are shown.",{"hidden":"= $model.reader_kind != 'event' or !$model.mail_mode or !($model.now_list.recurrence_limited ?? false)"}),
     $layout.card("pim-body-scroll",["pim-body"],{"scroll":true}),
     {"pim-title":{"definition":{"id":"pim-title","initial":"","kind":"label","label":"","properties":{"role":"section"}},"widget":"control"}},
@@ -98,7 +129,8 @@ fn workspace()
     $layout.notice("selection-line","",{"tone":"quiet"}),
     $layout.rule("selection-rule"),
     $layout.empty_state("reader-empty","Select an email to read it.",{"hidden":"= !$model.no_message"}),
-    $layout.card("message-content",["message-heading","message-headers","message-rule","message-surface"],{"hidden":"= $model.no_message"}),
+    $layout.card("message-content",["message-heading","message-headers","invite-mail","message-rule","message-surface"],{"hidden":"= $model.no_message"}),
+    invitation_nodes("mail"),
     {"message-heading":{"children":["message-subject","message-date"],"widget":"sides","wrap":true}},
     {"message-subject":{"definition":{"id":"message-subject","initial":"","kind":"label","label":"","properties":{"role":"heading","wrap":true}},"widget":"control"}},
     $layout.notice("message-date","",{"tone":"quiet"}),

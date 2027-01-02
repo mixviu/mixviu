@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$v=require("invitation-view.mix")
+$mail_kind=require("kind-mail.mix")
+$events=require("kind-event.mix")
+$can=["yes","maybe","no","add","resend"]
+$one=[{id:"cal"}]
+$reply=["yes","maybe","no"]
+$mail={subject:"Re: Lunch",from:[{email:"assistant@example.org"}]}
+$base={method:"REQUEST",me:"me@example.org",organiser:"host@example.org",state:"ask",can:$can,
+  item:{title:"Lunch",place:"Hall",start:{date:"2099-02-02"},duration:"P2D",organiser:{name:"Pat",address:"mailto:host@example.org"}}}
+fn same($a,$b)
+  if not deep_eq($a,$b) then raise("TEST",json_encode([$a,$b])) end
+end
+fn show($patch,$edit={})=$v.card(merge($base,$patch),$mail,$can,$one,$edit)
+$cases=[
+  [{state:"ask"},"Answers go to host@example.org.",["yes","maybe","no","add"],"Invitation"],
+  [{state:"yes"},"You said yes.",["change"],"Yes"],
+  [{state:"maybe"},"You said maybe.",["change"],"Maybe"],
+  [{state:"no"},"You said no.",["change"],"No"],
+  [{state:"added"},"In your calendar. Organiser not told.",$reply,"Added"],
+  [{state:"changed"},"Your calendar has the earlier version.",[],"Change"],
+  [{state:"changed",method:"CANCEL"},"Cancelled by Pat.",[],"Cancellation"],
+  [{state:"cancelled"},"Cancelled by Pat.",[],"Cancelled"],
+  [{state:"old"},"An older version.",[],""],
+  [{state:"view",conflict:"own"},"Has the id of one of your own events.",[],""],
+  [{state:"view",conflict:"organiser"},"Your calendar has this id from another organiser.",[],""],
+  [{state:"view",item:{start:{date:"2000-01-01"}},can:["add"]},"This event is over.",["add"],""],
+  [{state:"view",can:["maybe"]},"",["maybe"],""]
+]
+for $case in $cases
+  $view=show($case[0])
+  same([$view.state,$view.buttons],[$case[1],$case[2]])
+  $row=$mail_kind.row({subject:"Site visit",invitation:$case[0],unread:false})
+  same([$row.cells[0],$row.strong,$row.markers[0]],[if $case[3]=="" then "Site visit" else $case[3].." · Site visit" end,$case[0].state=="ask",["calendar"]])
+end
+$view=show({})
+same([$view.title,$view.where,$view.organiser,$view.warning],["","Where: Hall","From Pat, sent by assistant@example.org","Sender not confirmed."])
+same($view.when,"When: "..require("event-item.mix").days_label("2099-02-02","P2D"))
+same(show({me:nil}).buttons,["add"])
+same(show({state:"yes",event:{id:"e",told:nil}},{change:true}).buttons,["yes","maybe","no","resend"])
+same(show({state:"maybe",event:{id:"e"},can:["no"]},{change:true}).buttons,["no"])
+same(show({},{busy:true}).state,"Sending your answer…")
+same($v.card($base,$mail,[],$one).buttons,[])
+same($v.card($base,$mail,$can,[]).state,"This account has no calendar for events.")
+same($v.card($base,$mail,$can,concat($one,[{id:"other"}])).choose,true)
+same($v.calendars([{allowedKinds:["todo"]},{id:"cal"}]),$one)
+$text="**Heading**\n[site](https://example.org)\u{202e}"..repeat("雪",5000)
+$view=show({item:{title:$text,place:$text}})
+same(starts_with($view.title,"**Heading**[site](https://example.org)雪"),true)
+same(len($view.title),1023)
+same(byte_length($view.where)<=4096,true)
+same($view.organiser,"From host@example.org, sent by assistant@example.org")
+for $pair in [["DAILY","Every day"],["WEEKLY;BYDAY=MO","Every Monday"],["MONTHLY","Every month"],["YEARLY","Every year"],["DAILY;INTERVAL=2","Repeats"]]
+  same($v.repeat_line({rule:"FREQ="..$pair[0]}),$pair[1])
+end
+for $zone in ["UTC","America/New_York"]
+  $c=require("invitation-wire.mix").timed(merge($base,{item:{start:{local:"2027-02-01T10:00:00",zone:$zone}}}))
+  same($c.at,date_parse($zone=="UTC" ? "2027-02-01T10:00:00Z" : "2027-02-01T15:00:00Z")*1000)
+  $view=show($c)
+  same(contains($view.written,$zone),$zone!=require("one-list-clock.mix").desk_zone())
+  same(starts_with($view.when,"When: "),true)
+end
+$row={id:"series",title:"Lunch",answer:"maybe",rule:"FREQ=DAILY",organiser:{me:false,address:"Pat"},at:0}
+same($events.row($row).cells[0],"Maybe · Lunch")
+$series=$v.event_card($row,$can)
+same([$series.event.id,$v.card($series,{},$can,$one).series],["series","For every date."])
+same($v.event_card(delete($row,"answer"),$can),nil)
+same($v.event_card(merge($row,{organiser:{me:true}}),$can),nil)
+same($v.allowed($v.event_card(delete($row,"rule"),$can),$can),[])
+same($v.allowed($v.event_card(merge($row,{status:"CANCELLED"}),$can),$can),[])
+print("Invitation lines, buttons and rows pass")

@@ -201,6 +201,7 @@ fn project($body,$mail)
     if $row.kind=="mail" then
       $summary={id:$row.id,subject:$row.title,from:$row.who ?? [],receivedAt:stamp($row.at),keywords:{"$seen":$row.unread!=true}}
       $m=merge($summary,$by[$row.id] ?? {})
+      if $row.invitation!=nil then $m.invitation=$row.invitation end
       $m.hasAttachment=$m.hasAttachment==true or len($row.attachments ?? [])>0 or $row.attachmentsPartial==true
       push($emails,$m)
     elif $row.kind=="chat" then

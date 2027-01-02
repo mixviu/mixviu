@@ -5,6 +5,7 @@
 -- lint: globals people_read contacts_refresh push_contact_cache wire_start wire_refresh_boxes
 -- lint: globals push_chat_event push_chat_reconnected
 -- lint: globals one_list_push_state
+-- lint: globals invitation_push
 $email_protocol_transport={tokens:{},ambiguous:true}
 $push_contact_cache=require("contact-cache.mix")
 $push_protocol=require("protocol.mix")
@@ -63,6 +64,8 @@ fn push_open($now)
     if $push.item_query and not $push.background then
       if not $push.chat then $types=$types..",Chat" end
       $types=$types..",CalendarEvent,Calendar,EmailSubmission"
+    elif not $push.background and $push_protocol.invitation_offer($s).property!=nil then
+      $types=$types..",CalendarEvent"
     end
     if $push_contact_cache.supported($s) then $types=$types..",ContactCard,AddressBook" end
     $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:$types,closeafter:"no",ping:"30"})
@@ -181,6 +184,9 @@ fn push_event($event,$now)
               contacts_refresh($push.account)
               if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
             end
+          end
+          if not $push.background and $push_protocol.invitation_offer(push_session()).property!=nil then
+            invitation_push($push.account,$state)
           end
           $item_push=$push.item_query and not $push.background and one_list_push_state($push.account,$state)
           if $item_push then

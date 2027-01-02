@@ -3,13 +3,13 @@
 $events=require("event-wire.mix")
 $p=require("protocol.mix");$arg=require("arguments.mix");$identity=require("identity.mix")
 fn calendars($rows)
-  return jq($rows,'map({id,name,color:(.color // null),description:(.description // null),isVisible:(if has("isVisible") then .isVisible else null end),sortOrder:(.sortOrder // 0)})')
+  return jq($rows,'map({id,name,color:(.color // null),description:(.description // null),isVisible:(if has("isVisible") then .isVisible else null end),sortOrder:(.sortOrder // 0)} + (if has("allowedKinds") then {allowedKinds} else {} end))')
 end
 fn books($rows)
   return jq($rows,'map({id,name,isDefault:(.isDefault // false),description:(.description // null),sortOrder:(.sortOrder // 0)})')
 end
 fn events($rows)
-  return jq($rows,'map({id,calendarId,item,uid:(.uid // null),data:(.data // null),title:(.title // null),start:(.start // null),end:(.end // null),updated:(.updated // null)})')
+  return jq($rows,'map({id,calendarId,item,uid:(.uid // null),data:(.data // null),title:(.title // null),start:(.start // null),end:(.end // null),updated:(.updated // null)} + (if has("answer") then {answer,told} else {} end))')
 end
 fn starts_at($is_event)
   try return date_parse($is_event.start) catch $invalid return -62135596800 end

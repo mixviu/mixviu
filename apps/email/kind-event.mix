@@ -27,6 +27,7 @@ fn row($summary)
   if $summary.occurrence!=nil or $summary.rule!=nil or $summary.repeats==true then push($markers,"repeat") end
   $place=if type($summary.place)=="string" then substr($groups.clean($summary.place),0,1023) else "" end
   $row=$view.row($summary.key,substr(title($summary),0,1023),$place,date_label($summary,$summary.start),false,$markers)
+  if contains(["yes","maybe"],$summary.answer) then $row.cells[0]=$view.invitation_title($row.cells[0],$summary.answer) end
   if $place!="" then $row.weak_cells[1]=true end
   return $row
 end

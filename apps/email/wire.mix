@@ -40,6 +40,7 @@ fn wire_receipt($step,$token,$answer)=viu_reply($step,$token,$answer)
 include "wire-items.mix"
 include "one-list-owner.mix"
 include "held-owner.mix"
+include "invitation-owner.mix"
 include "one-list-live.mix"
 fn wire_schedule($command,$args,$event,$purpose,$target)
   global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
@@ -548,6 +549,19 @@ fn wire_apply_completed($d)
     return
   end
   if $job.purpose=="bulk-ids" then selection_completed($job,$answer);return end
+  if $job.command=="invitation" then
+    if $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
+    if $d.rc!=0 and $job.purpose=="invitation-answer" then
+      $answer=$invite_wire.refused("OUTCOME_UNKNOWN","The server didn't confirm. Try again.","Retry the same answer.")
+      $job.invitation_dirty=true
+    end
+    invitation_finished($job,$answer)
+    if $job.token!=nil then
+      if $answer.rc!=0 and $answer.body.hint==nil then $answer.body.hint="Read the invitation and try again." end
+      wire_receipt("finish",$job.token,{rc:$answer.rc,body:$answer.body})
+    end
+    return
+  end
   if $job.purpose=="group-edit" and $answer.rc!=0 then $status=$answer.body.message end
   if $job.purpose=="reader-transfer" then reader_transfer_completed($job,$answer) end
   if $job.purpose=="compose-send" then composer_sent($job.args.window,$answer) end
@@ -693,6 +707,10 @@ fn wire_apply_completed($d)
     $key=$wire_data[$job.account].open_key
     if $mail_settings.mark_read_on_open and ($m.keywords ?? {})["$seen"]!=true then wire_start("email.mark",{key:$key,read:true},nil,"mutation") end
     $answer.body={account:$job.account,id:$m.id,subject:$m.subject,kind:"mail",key:$key}
+    if $m.invitation!=nil then
+      $wire_data[$job.account].invitation_edit=nil
+      $answer.body.invitation=$invite_wire.public_card($m.invitation)
+    end
   end
   if $answer.rc==0 and $job.purpose=="settings" then
     if $answer.settings!=nil then wire_session({state:merge($answer.settings,{binding:$mail_settings.binding,lost:false}),confirmed:true}) end

@@ -5,6 +5,13 @@ fn row($key,$subject,$sender,$date,$unread,$markers)
   return {key:$key,depth:0,branch:false,expanded:false,selected:false,focused:false,
     cells:[$subject,$sender,$date],strong:$unread,weak_cells:[false,false,not $unread],markers:[$markers,[],[]]}
 end
+-- Gold reserves space for icons, but has no pinned text suffix.
+fn invitation_title($title,$state,$method=nil)
+  $word=({ask:"Invitation",yes:"Yes",maybe:"Maybe",no:"No",added:"Added",cancelled:"Cancelled",
+    changed:if $method=="CANCEL" then "Cancellation" else "Change" end})[$state]
+  if $word==nil then return $title end
+  return substr($word.." · "..$title,0,1023)
+end
 fn action($id,$caption,$icon,$enabled=true)
   return {id:$id,label:$caption,icon:$icon,enabled:$enabled}
 end

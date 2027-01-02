@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the window with its fixture clock and local job queue.
+if args()[0]!="invitation-fixture" then
+  $mix=env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix")
+  $child=run_argv([$mix,script_path(),"invitation-fixture"])
+  if not $child.ok then raise("TEST",$child.stderr) end
+  print_raw($child.stdout)
+  return
+end
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$wire_sessions.one=one_list_offer($session)
+$can=["yes","maybe","no","add","resend"]
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$one.capability()].mailInvitation={property:"invitation",can:$can}
+$wire_data.one.calendars=[{id:"todo",allowedKinds:["todo"]},{id:"a",name:"Work"},{id:"b",name:"Home"}]
+$wire_data.one.calendar="b"
+$card={method:"REQUEST",me:$me.email,state:"ask",organiser:$ann.email,can:$can,event:nil,item:{title:"Visit"}}
+$yes=merge($card,{state:"yes",event:{id:"e",answer:"yes",told:nil}})
+$maybe=merge($yes,{state:"maybe",event:{id:"e",answer:"maybe",told:nil}})
+$key=$surface_key.make("one","mail","m")
+$chrome={bindings:{},theme_choice:{}}
+$connected=true;$mail_form=nil
+fn viu_markdown_detect($text)=false
+fn open_letter($id,$invitation)
+  equal(wire_start("email.open",{id:$id}).rc,0)
+  finish_job(last_job(),{id:$id,text:"Body",subject:"Visit",keywords:{"$seen":true},invitation:$invitation})
+end
+fn finish_invite($job,$card,$out={rc:0,body:{}})
+  global $wire_waiting
+  $wire_waiting=filter($wire_waiting,fn($id)=$id!=$job.id)
+  wire_completed({tag:{owner:{id:$job.id}},rc:0,body:merge($out,{card:$card})})
+end
+fn press_answer($id)
+  return invitation_input({action:"activate",id:"invite-mail-"..$id,context:invitation_current().edit.context})
+end
+fn read_list($state,$unread)
+  $row={id:"m",kind:"mail",title:"Visit",unread:$unread,at:1000,invitation:{state:$state,method:"REQUEST"}}
+  $body={now:2000,states:{Email:"m1",CalendarEvent:$state},ahead:{rows:[],total:0},past:{rows:[$row],total:1}}
+  $page=$one.project($body,[])
+  equal(require("item-list.mix").public_page("one",$page).rows[0].invitation,$row.invitation)
+  equal(wire_start("email.list",{mailbox:"in"},nil,"list").rc,0)
+  finish_job(last_job(),$page)
+end
+read_list("ask",false)
+open_letter("m",$card)
+equal([$rows[0].strong,action_context().some_unread],[true,false])
+equal(selection_act("read",[$key]).rc,0)
+equal([last_job().command,last_job().args.read],["email.mark",false])
+$wire_pending={};$wire_waiting=[]
+equal(invitation_current().edit.calendar,"b")
+$context=invitation_current().edit.context
+equal(invitation_input({id:"invite-mail-calendar",context:$context,value:"1 · Work"}).rc,0)
+equal(press_answer("yes").rc,0)
+$send=last_job()
+equal([$send.args.calendar,$send.args.answer],["a","yes"])
+equal(press_answer("maybe").rc,10)
+equal(invitation_command({key:$key,answer:"yes"},nil).body.error_code,"BUSY")
+equal(len($wire_waiting),1)
+equal(invitation_current().view.state,"Sending your answer…")
+equal($message.invitation.state,"ask")
+invitation_push("one",{CalendarEvent:"phone"})
+equal(len($wire_waiting),1)
+open_letter("other",nil)
+finish_invite($send,$yes)
+equal([$message.id,$message.invitation,invitation_current(),$wire_waiting],["other",nil,nil,[]])
+equal(invitation_command({key:$key,answer:"resend"},nil).rc,10)
+equal(invitation_command({id:"m",answer:"yes",occurrence:"one"},nil).rc,10)
+equal(invitation_command({key:$key,answer:"yes",calendar:"todo"},nil).rc,10)
+equal(invitation_command({key:$key,answer:"maybe"},nil).rc,0)
+equal([last_job().args.id,last_job().args.card],["m",nil])
+finish_invite(last_job(),$maybe)
+equal($message.id,"other")
+open_letter("m",$yes)
+equal(invitation_input({action:"activate",id:"invite-mail-yes",context:$context}).rc,10)
+equal(press_answer("change").rc,0)
+equal(invitation_current().view.buttons,["yes","maybe","no","resend"])
+equal(press_answer("maybe").rc,0)
+$send=last_job()
+invitation_push("one",{CalendarEvent:"new"})
+finish_invite($send,$maybe)
+equal([$message.invitation.state,last_job().purpose],["maybe","invitation-read"])
+finish_invite(last_job(),$yes)
+equal(invitation_current().view.state,"You said yes.")
+invitation_push("one",{CalendarEvent:"new"})
+invitation_push("one",{Mailbox:"new"})
+equal(len($wire_waiting),0)
+invitation_push("one",{Email:"m2"})
+equal([last_job().args.id,last_job().args.answer],["m",nil])
+finish_invite(last_job(),$maybe)
+equal(invitation_current().view.state,"You said maybe.")
+read_list("maybe",false)
+equal([$rows[0].strong,$rows[0].cells[0],action_context().some_unread],[false,"Maybe · Visit",false])
+read_list("maybe",true)
+$mail_selection=[$key]
+equal([$rows[0].strong,action_context().some_unread],[true,true])
+equal(press_answer("change").rc,0)
+equal(press_answer("no").rc,0)
+finish_invite(last_job(),$maybe,{rc:10,body:{message:"Refused"}})
+equal([invitation_current().view.error,$message.invitation.state],["Refused","maybe"])
+item_open_local($surface_key.make("one","event","e"),{id:"e",kind:"event",at:2000,repeats:true})
+equal([last_job().purpose,last_job().args.kind],["invitation-read","event"])
+$row={id:"e",item:{organiser:{me:false,address:$ann.email},answer:"maybe",rule:"FREQ=DAILY"}}
+finish_invite(last_job(),$maybe,{rc:0,body:{},row:$row})
+equal(invitation_current().view.series,"For every date.")
+for $action in ["change","yes"]
+  equal(invitation_input({id:"invite-event-"..$action,action:"activate",context:invitation_current().edit.context}).rc,0)
+end
+equal([last_job().args.kind,last_job().args.card.event.id,last_job().args.answer],["event","e","yes"])
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+equal(contains($contract.host.commands,"email.invitation.answer"),true)
+equal(any($contract.host.bus_surface.commands,fn($c)=$c.name=="email.invitation.answer" and contains($c.description,"organiser")),true)
+print("Invitation ownership, push and mail flags pass")

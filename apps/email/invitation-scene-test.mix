@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+connect_mail_fixture()
+$can=["yes","maybe","no","add","resend"]
+$wire_sessions.a.raw.accounts.a.accountCapabilities["https://mixviu.ai/jmap/pim"]={mailInvitation:{property:"invitation",can:$can}}
+$wire_data.a.calendars=[{id:"work",name:"Work"},{id:"home",name:"Home"}]
+$wire_data.a.calendar="home"
+$message.invitation={state:"ask",method:"REQUEST",me:"me@example.org",can:$can,organiser:"host@example.org",
+  item:{title:"Site visit",start:{date:"2099-01-02"},place:"The hall",organiser:{name:"Pat"}}}
+$wire_data.a.message=$message
+$children=$nodes["message-content"].children
+check(index_of($children,"message-headers")<index_of($children,"invite-mail") and
+  index_of($children,"invite-mail")<index_of($children,"message-surface"),"below the addresses, before the body")
+check($nodes["invite-mail-actions"].wrap,"actions wrap")
+for $ratio in [0.28,0.77]
+  $list_ratio=$ratio
+  verify_scene("invitation "..to_string($ratio),true)
+  $model=email_scene_model()
+  $inv=$model.invite_mail
+  check($inv.visible and not $model.invite_event.visible and $inv.show_calendar,"mail invitation and calendar choice")
+  check($inv.calendar.initial=="2 · Home","same default as the event form")
+  $visible=filter($nodes["invite-mail-actions"].children,fn($id)=$inv["show_"..after($id,"invite-mail-")])
+  $names=map($visible,fn($id)=resolve_definition($nodes[$id].definition,$model).label)
+  check(deep_eq($names,["Yes","Maybe","No","Add, organiser isn't told","Calendar"]),"button names and order")
+  if $native then
+    send "viu-local" "scene.validate" body={source:$source,model:$model,draw:true,paint_text:"Maybe"}
+    check($rc==0 and $reply.painted,"Maybe is drawn")
+  end
+end
+$mode="calendar"
+$wire_data.a.open_event="e"
+$wire_data.a.events=[{id:"e",start:"2099-01-01T00:00:00Z",end:"2099-01-01T01:00:00Z",calendarId:"home",title:"Site visit",
+  item:{kind:"event",answer:"yes",organiser:{me:false,address:"host@example.org"},rule:"FREQ=WEEKLY"}}]
+verify_scene("event answer",true)
+$model=email_scene_model()
+check($model.invite_event.show_change and $model.values["invite-event-series"]=="For every date.","series answer")
+check(not $model.invite_mail.visible,"mail actions hidden")
+print("Invitation reader scenes pass")
