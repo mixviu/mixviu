@@ -888,11 +888,18 @@ fn volume($snap, $ui = nil)
     $status = text("vol_none_plugged_out")
   elif $ok and $snap.default_sink_found != true then
     $status = text("vol_no_default_out")
-  elif $ok then
-    $status = vol_default($sinks) != nil ? vol_default($sinks).description : ""
+  end
+  $status_text = $status
+  if $status == "" and $ok then
+    $status = vol_default($sinks).description ?? ""
+    if $sink == nil then $status_text = $status end
   end
   -- An empty microphone socket is normal, so it is not reported.
-  if $ok and $snap.sources_plugged != false and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then $status = $status .. " · " .. text("vol_no_default_in") end
+  if $ok and $snap.sources_plugged != false and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then
+    $warning = text("vol_no_default_in")
+    $status_text = $status_text == "" ? $warning : $status_text .. " · " .. $warning
+    $status = $status == "" ? $warning : $status .. " · " .. $warning
+  end
   $rows = []
   for each $s in $streams
     push($rows, {id: "si_" .. to_string($s.index), cells: [], name: $s.name, sub: $s.media,
@@ -904,7 +911,7 @@ fn volume($snap, $ui = nil)
   -- set it.
   $pick_out = length($sinks) > 1 or (length($sinks) == 1 and $snap.default_sink_found != true)
   $pick_in = length($sources) > 1 or (length($sources) == 1 and $snap.default_source_found != true)
-  return {title: text("volume_title"), status: $status, note: $note, has_note: $note != "",
+  return {title: text("volume_title"), status: $status, status_text: $status_text, note: $note, has_note: $note != "",
     down_label: text("vol_down"), up_label: text("vol_up"),
     out_label: text("vol_output"), has_out: $sink != nil,
     out: vol_control($sink, $sink != nil ? $sink.description : ""),
