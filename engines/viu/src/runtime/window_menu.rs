@@ -667,14 +667,16 @@ impl egui::Plugin for SceneKeys {
             } = event
             {
                 let hold = (seat, *key);
-                if !pressed && self.held.remove(&hold) {
-                    return false;
+                if !pressed {
+                    // egui saw the press of a key held from before the menu,
+                    // so only the release of a swallowed press is dropped.
+                    return !self.held.remove(&hold);
                 }
                 if *repeat && popup.is_none() && self.held.contains(&hold) {
                     drop_text = Some(seat);
                     return false;
                 }
-                if *pressed && !repeat {
+                if !repeat {
                     if popup.is_some() {
                         self.held.insert(hold);
                         accept |= escape && *key == egui::Key::Escape;
