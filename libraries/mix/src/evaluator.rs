@@ -22,7 +22,7 @@ use crate::error::{MixError, MixResult, Span};
 use crate::numeric::{
     InputPolicy, as_duration, as_loop_bound, as_loop_step, as_signed_index, extract_number,
 };
-use crate::scope::{FibOp, MixFunction, Scope};
+use crate::scope::{FibOp, HANDLER_GLOBALS, MixFunction, Scope};
 use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
@@ -8053,41 +8053,10 @@ impl Evaluator {
             // in a handler should affect the outer producer loop).
             self.scope.enter_handler_frame();
             self.scope.set("event".to_string(), event_value.clone());
-            // 0.63.0 — $event has DYNAMIC EXTENT across the dispatch: a
-            // fn called from the handler body must see it too. Function
-            // frames only fall through to GLOBALS, so the frame-local
-            // binding above is invisible one call deep — the historical
-            // failure was a helper raising NAME_UNDEFINED on $event,
-            // fault isolation swallowing it, and the citizen staying
-            // "healthy" while its side effects silently never happened
-            // (an hour of live bisection, hub 2133f4b). So the event is
-            // ALSO bound into the global frame for the dispatch and
-            // restored after (prior value, or Nil when there was none —
-            // Scope has no remove; a post-dispatch top-level $event
-            // reads nil, documented in bus.md). A fn-local $event
-            // param/binding still shadows it — normal resolution order.
-            // The name-based readonly guard (check_event_readonly,
-            // in_handler > 0) covers this binding exactly as it covered
-            // the frame-local one. Save/restore nests correctly for
-            // handler-within-handler dispatch.
-            let saved_global_event: Option<Value> = self.scope.get_global_only("event");
-            self.scope.set_global("event", event_value.clone());
-            // 0.103.10 (2026-09-25 entry): $rc/$result/$reply are the SAME
-            // saved-global shape as $event. They used to ride the shared
-            // global (update_or_set with no frame binding), so handler A
-            // sending and then yielding let handler B's send overwrite the
-            // value A would read on resume. Saving them per invocation and
-            // restoring after — exactly as $event does — isolates each
-            // handler's reply; a send inside a fn called from the handler
-            // still lands in the global (functions fall through to globals),
-            // so this keeps the dynamic-extent behaviour that the
-            // frame-only binding would have broken.
-            let saved_global_rc: Option<Value> = self.scope.get_global_only("rc");
-            let saved_global_result: Option<Value> = self.scope.get_global_only("result");
-            let saved_global_reply: Option<Value> = self.scope.get_global_only("reply");
-            self.scope.set_global("rc", Value::Nil);
-            self.scope.set_global("result", Value::Nil);
-            self.scope.set_global("reply", Value::Nil);
+            // Functions skip the handler frame. Keep their dynamic bindings
+            // on this activation so even a cancelled wait leaves no shared
+            // values to restore. The local $event above also feeds captures.
+            self.scope.bind_handler_globals(&event_value);
 
             // `AssertUnwindSafe`: the `execute` future borrows `&mut
             // self`, which is `!UnwindSafe`. The assertion is sound here
@@ -8205,18 +8174,6 @@ impl Evaluator {
             }
 
             self.ctx.current_file = baseline_file;
-
-            // Restore the dispatch-scoped global $event (all arms,
-            // including panic — the rewind above does not know about it).
-            self.scope
-                .set_global("event", saved_global_event.unwrap_or(Value::Nil));
-            // Same restore for the per-invocation $rc/$result/$reply.
-            self.scope
-                .set_global("rc", saved_global_rc.unwrap_or(Value::Nil));
-            self.scope
-                .set_global("result", saved_global_result.unwrap_or(Value::Nil));
-            self.scope
-                .set_global("reply", saved_global_reply.unwrap_or(Value::Nil));
 
             // End-of-iteration permit release.
             // - Writer: RAII via drop(entry_permit) — releases the
@@ -8498,7 +8455,7 @@ impl Evaluator {
     #[inline(never)]
     fn exec_global_declaration(&mut self, names: &[String]) -> MixResult<Value> {
         for name in names {
-            if matches!(name.as_str(), "event" | "rc" | "result" | "reply") {
+            if HANDLER_GLOBALS.contains(&name.as_str()) {
                 return Err(self.coded_err(
                     "GLOBAL_RUNTIME_NAME",
                     format!("${name} is set by the runtime"),

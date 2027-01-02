@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use mix::error::{MixError, MixResult};
 use mix::evaluator::{
@@ -170,6 +171,129 @@ end
     assert_eq!(s.eval.get_global("observed").unwrap().to_mix_string(), "7");
     // ...and the outer value was restored afterwards, not clobbered.
     assert_eq!(s.eval.get_global("rc").unwrap().to_mix_string(), "42");
+}
+
+struct OverlapBus {
+    started: tokio::sync::Notify,
+    by_send: bool,
+    early: &'static str,
+}
+
+impl BusHandler for OverlapBus {
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        _: &'a str,
+        _: &'a Value,
+    ) -> BusFuture<'a, MixResult<(i32, Value)>> {
+        Box::pin(async move {
+            self.started.notify_one();
+            if self.by_send {
+                let delay = if target == self.early { 1 } else { 2 };
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+            let rc = if target == "first" { 1 } else { 2 };
+            Ok((rc, Value::Number(10.0 * f64::from(rc))))
+        })
+    }
+
+    fn emit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> BusFuture<'a, MixResult<()>> {
+        unreachable!()
+    }
+
+    fn port_exists<'a>(&'a self, _: &'a str) -> BusFuture<'a, MixResult<bool>> {
+        unreachable!()
+    }
+
+    fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<IncomingEvent>> {
+        unreachable!()
+    }
+}
+
+async fn overlap(by_send: bool, early: &'static str) {
+    let mut s = setup(
+        r#"
+$event = {headers: {caller: "outer"}}
+$rc = 42
+$result = "saved"
+$reply = "original"
+fn details() = [$event.headers.caller, $rc, $result, $reply]
+on overlap.ask async
+  $name = $event.body
+  send $name fetch
+  if $event.headers.wait == "short" then sleep(1) end
+  if $event.headers.wait == "long" then sleep(2) end
+  print [$name, $event.body, $rc, $result, $reply, details()]
+  if $name == "first" then raise("TEST", "expected fault") end
+end
+"#,
+    )
+    .await;
+    let bus = Rc::new(OverlapBus {
+        started: Default::default(),
+        by_send,
+        early,
+    });
+    s.eval.set_bus_handler(bus.clone());
+    for name in ["first", "second"] {
+        let wait = match (by_send, name == early) {
+            (true, _) => "none",
+            (false, true) => "short",
+            (false, false) => "long",
+        };
+        let event = mk_event("overlap.ask", name, &[("caller", name), ("wait", wait)]);
+        s.eval.dispatch_event(event).await.unwrap();
+        // Time is paused. Each task runs to its first pending send or sleep.
+        tokio::time::timeout(Duration::from_secs(5), bus.started.notified())
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.eval.class_c_task_count(), 2);
+    let globals = || {
+        ["event", "rc", "result", "reply"]
+            .map(|key| s.eval.get_global(key).unwrap().to_mix_string())
+    };
+    let during = globals();
+    let outcome = s
+        .eval
+        .drain_class_c_for_shutdown(Duration::from_secs(5), true)
+        .await;
+    assert_eq!(outcome.drained_clean, 2);
+    let first = "[first, first, 1, 10, 10, [first, 1, 10, 10]]";
+    let second = "[second, second, 2, 20, 20, [second, 2, 20, 20]]";
+    let expected = if early == "first" {
+        format!("{first}\n{second}\n")
+    } else {
+        format!("{second}\n{first}\n")
+    };
+    assert_eq!(
+        s.stdout.to_string_lossy(),
+        expected,
+        "{}",
+        s.stderr.to_string_lossy()
+    );
+    assert!(s.stderr.to_string_lossy().contains("expected fault"));
+    let outer = ["{headers: {caller: outer}}", "42", "saved", "original"];
+    assert_eq!(during, outer);
+    assert_eq!(globals(), outer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn overlapping_sleep_preserves_handler_bindings() {
+    for early in ["first", "second"] {
+        tokio::task::LocalSet::new()
+            .run_until(overlap(false, early))
+            .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn overlapping_send_preserves_handler_bindings() {
+    for early in ["first", "second"] {
+        tokio::task::LocalSet::new()
+            .run_until(overlap(true, early))
+            .await;
+    }
 }
 
 #[tokio::test]

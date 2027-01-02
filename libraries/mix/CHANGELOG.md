@@ -4,6 +4,10 @@
 
 ### Runtime behaviour
 
+- Overlapping `async` handlers and their functions now keep their own
+  `$event`, `$rc`, `$result` and `$reply` across waits. A helper could
+  previously read another caller's headers or send result.
+
 - A Bus message named like an event of the process itself (`timer.tick`,
   `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
   of `proc.*`) no longer runs that event's handler. Any client could start a

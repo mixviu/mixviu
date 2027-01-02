@@ -713,7 +713,7 @@ the handler→fn hop lost it — function frames only fall through to globals
 the blind-but-healthy citizen.) A fn's own `$event` parameter or local
 still shadows it; `$event` stays read-only inside the dispatch; after the
 dispatch a top-level `$event` global is restored (or reads `nil` if there
-was none).
+was none). While a handler waits, top-level code keeps its own values.
 
 `$event.args` is a convenience view of the body: when the sender used the
 JSON-body path — a **positional** `send svc cmd "a" "b"` (which arrives as
@@ -806,6 +806,9 @@ on aggregate.report async
   reply($result)
 end
 ```
+
+Across each wait, the handler and its functions keep their own `$event`,
+`$rc`, `$result` and `$reply`, even when other handlers finish first.
 
 `async` is a *contextual* modifier, not a reserved word — variables/keys named
 `async` elsewhere are unaffected. **Synchronous request cycles (A→B→A) are
