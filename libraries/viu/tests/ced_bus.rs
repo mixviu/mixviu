@@ -1096,6 +1096,50 @@ fn an_unused_document_saved_while_empty_can_be_closed() {
 }
 
 #[test]
+fn restart_failure_blocks_more_typing_and_offers_the_draft_before_exit() {
+    let mut app = App::new();
+    app.event(
+        "noded.props.changed",
+        json!({"path":"services.registered","new":["edit"]}),
+    );
+    let probe = app.job("probe");
+    app.complete_job(&probe, 0, json!({"epoch":"87654321"}));
+    let reopen = app.job("reattach");
+    assert_eq!(app.model["editor"]["properties"]["read_only"], false);
+    assert_eq!(app.answered("ced.type", json!({"text":"draft"})).0, 0);
+    app.complete_job(&reopen, 10, json!({"message":"file gone"}));
+    assert_eq!(app.model["editor"]["properties"]["read_only"], true);
+    assert_ne!(app.answered("ced.type", json!({"text":"lost"})).0, 0);
+    assert_eq!(app.model["show_notice"], true);
+    assert_ne!(app.answered("app.quit", json!({})).0, 0);
+    app.event("viu.frame.close", json!({}));
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["window_close"], false);
+    assert_eq!(state["close_dialog"], "1");
+    let (_, tab) = app.answered("ced.state", json!({"text":true}));
+    assert!(tab["text"].as_str().unwrap().contains("draft"));
+}
+
+#[test]
+fn restart_does_not_write_the_session_for_each_key() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    app.docs.call("epoch", "0", json!({})).unwrap();
+    let mut saved = Value::Null;
+    for key in ["a", "b", "c"] {
+        assert_eq!(app.answered("ced.type", json!({"text":key})).0, 0);
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        if key == "a" {
+            saved = state["session_seen"].clone();
+        }
+        assert_eq!(state["session_seen"], saved);
+        assert_eq!(app.jobs("reattach").len(), 1);
+        assert!(app.jobs("io").is_empty());
+    }
+}
+
+#[test]
 fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
     fn finish(app: &mut App, kind: &str, rc: u8, body: Value) {
         app.event("test.job", json!({"kind":kind}));

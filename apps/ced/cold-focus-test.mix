@@ -26,6 +26,15 @@ fn empty_state()
   return {tabs:[],active:0,session_loaded:false,restore:{},next_tab:0,queue:[],running:{},serial:0,mail:{}}
 end
 
+-- A busy editor must get the next worker slot for each step of a restart.
+for $kind in ["probe","reattach","io"]
+  $s=empty_state()
+  $s.tabs=[{document:"1",reattaching:$kind!="probe"}]
+  for $other in ["lex","preview","caret","classify"] $s=$core.queue_job($s,$other,{document:"2"}) end
+  $s=$core.queue_job($s,$kind,{document:"1",request:{command:"edit.get"}})
+  if $core.front_first($s).queue[0].kind!=$kind then raise("RESTART","Waiting behind background jobs: "..$kind) end
+end
+
 for $order in ["before","during","during with late completion","after","select","select with late completion","close"]
   $s=empty_state()
   if contains(["before","close"],$order) then $s=complete_open(request_open($s)) end
