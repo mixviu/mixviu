@@ -45,6 +45,40 @@ fn until(condition: impl Fn() -> bool) {
 }
 
 #[test]
+fn pre_spawn_interrupt_cancels_the_unfinished_line() {
+    let mut terminal = Terminal::empty(80, 24, 100);
+    terminal.hold_launch();
+    let type_line = |line: &str| {
+        for c in line.chars() {
+            terminal.key(Key::Char(c), Instant::now()).unwrap();
+        }
+    };
+    type_line(r#"print("DO_" .. "KEEP")"#);
+    terminal.key(Key::Enter, Instant::now()).unwrap();
+    type_line(r#"print("DO_" .. "CANCEL")"#);
+    terminal.key(Key::Control('c'), Instant::now()).unwrap();
+    terminal.key(Key::Enter, Instant::now()).unwrap();
+    type_line(r#"print("DO_" .. "NEXT")"#);
+    terminal.key(Key::Enter, Instant::now()).unwrap();
+    terminal
+        .launch_in(
+            crate::terminal::config::Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+            Some("/".into()),
+        )
+        .unwrap();
+    until(|| terminal.snapshot().contains("DO_NEXT"));
+    let screen = terminal.snapshot();
+    terminal.shutdown();
+    assert!(screen.contains("DO_KEEP"), "{screen}");
+    assert!(!screen.contains("DO_CANCEL"), "{screen}");
+}
+
+#[test]
 fn non_mix_in_shell_slot_remains_interruptible() {
     let mut terminal = launch(|_| {});
     until(|| {
