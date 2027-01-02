@@ -114,7 +114,7 @@ fn inner_gap_context_keeps_the_flat_outer_item() {
 fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
     for key in ["", ", scroll_key:page"] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[pane], height:240, on_click:card, motion:false}}\npane: {{widget:column, scroll:true, height:200, min_width:390, children:[tile]{key}}}\ntile: {{widget:row, children:[caption], min_width:300, height:900, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[pane], height:240, on_click:card, motion:false}}\npane: {{widget:column, scroll:true, height:200, min_height:200, max_height:200, shrink:0, min_width:390, children:[tile]{key}}}\ntile: {{widget:row, children:[caption], min_width:300, min_height:900, shrink:0, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();

@@ -36,7 +36,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         "tooltip_preview_width" | "tooltip_preview_height" => (32., 640.),
         "tooltip_width" | "tooltip_menu_side_room" => (80., 800.),
         "tooltip_shadow_margin" | "pane_inset" => (0., 32.),
-        "settings_page_width" | "settings_condensed_width" => (320., 1600.),
+        "settings_page_width" | "settings_condensed_width" => (320., 1000.),
         "settings_sidebar_width" | "settings_drawer_width" => (160., 640.),
         "settings_append_button_slot" => (32., 320.),
         "settings_swatch_size" => (16., 96.),
@@ -124,7 +124,9 @@ pub(crate) fn style_entry(
     max: f64,
     variants: Option<Vec<String>>,
 ) -> Tunable {
-    let (min, max) = size_limits(name, min, max);
+    // Never wider than the style itself reads, or an app skips the value.
+    let (low, high) = size_limits(name, min, max);
+    let (min, max) = (low.max(min), high.min(max));
     let kind = if variants.is_some() {
         "choice"
     } else {
