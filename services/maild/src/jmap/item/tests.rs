@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod declined;
+mod invitation_tests;
 mod pim_tests;
 
 #[test]
@@ -486,7 +488,7 @@ async fn index_ready_push_has_the_item_query_token_without_changed_events() {
         "example.org",
     ));
     let push = crate::jmap::StateChannels::default();
-    calendar::set_index_push(&db.conn, push.clone());
+    calendar::set_index_push(&db, push.clone());
     let mut changes = push.subscribe(1).unwrap();
     let first = query(&db, &store, 1, json!({"sides":["ahead"]}))
         .await

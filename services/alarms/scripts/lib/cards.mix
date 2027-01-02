@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- rows are live only. shown survives the session, including dismissals.
+fn fresh($shown = {})
+  return {rows: {}, shown: $shown, first: true, more: false, delay: nil}
+end
+
+-- One alarm with a date nobody can read must not keep the others away.
+fn readable($r)
+  try
+    $unused = date_parse($r.due)
+    $unused = start_text($r)
+    return type($r.id) == "string"
+  catch $ignored
+    return false
+  end
+end
+
+fn snapshot($a, $page, $now, $followup = false)
+  $partial = $page.pending == true
+  -- maild pushes when an empty pending list is done; the slow read is for a
+  -- push that gets lost.
+  $a.delay = if not $partial then nil elif $followup or len($page.list) == 0 then 900 else 60 end
+  if $partial and len($page.list) == 0 then return $a end
+  $rows = if $partial then $a.rows else {} end
+  $shown = if $partial then $a.shown else {} end
+  for $r in filter($page.list, fn($r) = readable($r))
+    $key = json_encode([$r.id, $r.due])
+    $rows[$key] = $r
+    $mode = $a.shown[$key] ?? "ready"
+    if $a.first and $mode == "ready" and date_parse($r.due) < $now - 3600 then $mode = "old" end
+    $shown[$key] = $mode
+  end
+  $a.rows = $rows
+  $a.shown = $shown
+  $a.more = $page.more == true or ($partial and $a.more)
+  $a.first = $partial
+  return $a
+end
+
+fn plain($text, $limit)
+  if type($text) != "string" then return "" end
+  return slice(trim(re_replace($text, '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+', " ")), 0, $limit)
+end
+
+-- The event's own start on this desk's clock, however it was written; a whole
+-- day is only a date. Without a start it is the time of the alarm.
+fn start_text($row)
+  $day = ($row.start ?? {}).date
+  if $day != nil then return date_format(date_parse($day), "%a %-d %b %Y", {utc: true}) end
+  return date_format(date_parse($row.at ?? $row.due), "%a %-d %b %Y, %H:%M")
+end
+
+fn card($row, $more, $failed)
+  $title = plain($row.title, 120)
+  $parts = []
+  if $failed then push($parts, "Couldn't mark as seen.") end
+  if $row.limited != true then
+    push($parts, start_text($row))
+  end
+  $place = plain($row.place, 240)
+  if $place != "" then push($parts, $place) end
+  if $more then push($parts, "and others") end
+  return {summary: if $title == "" then "Calendar alarm" else $title end,
+    body: join($parts, " · "), actions: [{id: "seen", label: "Seen"}]}
+end
+
+-- Only the explicit button may cause a write, even when history expired.
+fn seen($outcome)
+  return $outcome != nil and $outcome.kind == "action" and $outcome.action == "seen"
+end
+
+fn total($n, $label, $more)
+  return {summary: to_string($n) .. $label .. (if $n == 1 then "" else "s" end),
+    body: if $more then "and others" else "" end, actions: []}
+end
+
+-- One budget across all accounts. Keep current slots before filling vacancies.
+-- A card's key is independent of its text and of notifyd's sequence number.
+fn plan($accounts, $open, $slots = 3)
+  $keep = []
+  $queue = []
+  $rest = []
+  $old = []
+  $more = false
+  for $id in keys($accounts)
+    $a = $accounts[$id]
+    $more = $more or $a.more
+    for $pair in keys($a.shown)
+      $key = $id .. "/" .. $pair
+      $mode = $a.shown[$pair]
+      if $mode == "quiet" then continue end
+      if $mode == "marking" then
+        $slots = $slots - 1
+      elif $mode == "old" then
+        push($old, $key)
+      elif $open[$key] != nil then
+        push($keep, $key)
+      elif $a.rows[$pair] != nil then
+        push($queue, $key)
+      elif contains(($open.rest ?? {}).members ?? [], $key) then
+        -- A restart can recover the count before the first complete read.
+        push($rest, $key)
+      end
+    end
+  end
+  $want = {}
+  for $key in concat($keep, $queue)
+    if $slots <= 0 then
+      push($rest, $key)
+      continue
+    end
+    $slots = $slots - 1
+    $id = split($key, "/")[0]
+    $pair = substr($key, len($id) + 1)
+    $a = $accounts[$id]
+    $want[$key] = {members: [$key]}
+    if $open[$key] == nil then
+      $want[$key].post = card($a.rows[$pair], $a.more, $a.shown[$pair] == "failed")
+    end
+  end
+  if len($old) > 0 then $want.old = {members: $old, post: total(len($old), " overdue alarm", $more)} end
+  if len($rest) > 0 then $want.rest = {members: $rest, post: total(len($rest), " more alarm", $more)} end
+  $close = []
+  for $key in keys($open)
+    -- A count stands only for the alarms it was shown for, open or closed.
+    $new = any(($want[$key] ?? {}).members ?? [], fn($m) = not contains($open[$key].members, $m))
+    if $want[$key] == nil or (contains(["old", "rest"], $key) and ($new or not deep_eq($open[$key].post, $want[$key].post))) then
+      push($close, $key)
+    else
+      $want[$key].post = nil
+    end
+  end
+  return {want: $want, close: $close}
+end

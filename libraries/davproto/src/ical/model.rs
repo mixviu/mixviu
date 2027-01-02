@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::document::{Component, Document, Property, Splice};
 use super::{
-    ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_RECURRENCE_DATES, WrittenTime, Zones,
-    esc_text, unescape_text,
+    ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_RECURRENCE_DATES, Participation,
+    ParticipationByItem, WrittenTime, Zones, esc_text, unescape_text,
 };
 
 const TEXT: [(&str, &str); 4] = [
@@ -19,17 +19,20 @@ const TEXT: [(&str, &str); 4] = [
     ("status", "STATUS"),
 ];
 const TIMES: [(&str, &str); 3] = [("start", "DTSTART"), ("due", "DUE"), ("done", "COMPLETED")];
-const ALARM_FIELDS: [&str; 6] = [
+const ALARM_FIELDS: [&str; 8] = [
     "ACTION",
     "TRIGGER",
     "DESCRIPTION",
     "SUMMARY",
     "REPEAT",
     "DURATION",
+    "ACKNOWLEDGED",
+    "UID",
 ];
 
 pub struct Schedule {
     pub event: bool,
+    pub detached: bool,
     pub kind: &'static str,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
@@ -44,6 +47,7 @@ pub struct Schedule {
     pub added: Vec<WrittenTime>,
     pub changes: Vec<Change>,
     pub cancelled: bool,
+    pub participation: Participation,
     pub unsupported: bool,
     pub unknown_zone: bool,
 }
@@ -53,6 +57,7 @@ pub struct Change {
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
     pub cancelled: bool,
+    pub participation: Participation,
     pub finished: bool,
     pub completed_at: Option<i64>,
     pub modified_at: Option<i64>,
@@ -61,15 +66,53 @@ pub struct Change {
 
 impl Schedule {
     pub fn read(raw: &str, calendar_zone: Option<&str>) -> Result<Self> {
+        Self::read_for(raw, calendar_zone, &ParticipationByItem::default())
+    }
+
+    pub fn read_for(
+        raw: &str,
+        calendar_zone: Option<&str>,
+        participation: &ParticipationByItem,
+    ) -> Result<Self> {
         let doc = Document::parse(raw)?;
-        let master = doc.master()?;
+        let (master, detached) = doc.schedule_item()?;
         let zones = Zones::from_document(&doc, calendar_zone);
-        validate_item(&doc, master, &zones)?;
+        if detached {
+            validate_components(&doc, &zones)?;
+        } else {
+            validate_item(&doc, master, &zones)?;
+        }
+        Ok(Self::from_items(
+            &doc,
+            master,
+            zones,
+            participation,
+            detached,
+        ))
+    }
+
+    pub(super) fn from_document(doc: &Document<'_>, master: &Component, zones: Zones) -> Self {
+        Self::from_items(doc, master, zones, &ParticipationByItem::default(), false)
+    }
+
+    fn from_items(
+        doc: &Document<'_>,
+        master: &Component,
+        zones: Zones,
+        participation: &ParticipationByItem,
+        detached: bool,
+    ) -> Self {
         let timestamp = |component, name| {
             time_property(component, name).and_then(|time| zones.instant(&time, false))
         };
-        let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
-        let rule = master.value("RRULE").map(str::to_owned);
+        let start = if detached {
+            time_property(master, "RECURRENCE-ID")
+        } else {
+            time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"))
+        };
+        let rule = (!detached)
+            .then(|| master.value("RRULE").map(str::to_owned))
+            .flatten();
         let mut unsupported = master
             .properties
             .iter()
@@ -80,6 +123,9 @@ impl Schedule {
         let mut excluded = Vec::new();
         let mut added = Vec::new();
         for (name, dates) in [("EXDATE", &mut excluded), ("RDATE", &mut added)] {
+            if detached {
+                break;
+            }
             for property in master.properties.iter().filter(|p| p.name == name) {
                 for value in property.value.split(',') {
                     match WrittenTime::from_ical(value, property.parameter("TZID")) {
@@ -101,7 +147,12 @@ impl Schedule {
             .iter()
             .chain(&added)
             .any(|time| !zones.zone_known(time));
-        for component in doc.items() {
+        let mut main = Participation::default();
+        for (index, component) in doc.items().enumerate() {
+            let participation = participation.at(index);
+            if std::ptr::eq(component, master) {
+                main = participation;
+            }
             let Some(id) = component.property("RECURRENCE-ID") else {
                 continue;
             };
@@ -110,11 +161,22 @@ impl Schedule {
                 continue;
             }
             if let Some(original) = WrittenTime::property(id) {
+                let start = time_property(component, "DTSTART");
+                let duration = duration(component, &zones).or_else(|| {
+                    (detached && component.property("DTEND").is_none()).then(|| {
+                        if matches!(start.as_ref().unwrap_or(&original), WrittenTime::Date(_)) {
+                            "P1D".into()
+                        } else {
+                            "PT0S".into()
+                        }
+                    })
+                });
                 changes.push(Change {
                     original,
-                    start: time_property(component, "DTSTART"),
-                    duration: duration(component, &zones),
+                    start,
+                    duration,
                     cancelled: cancelled(component),
+                    participation,
                     finished: finished(component),
                     completed_at: timestamp(component, "COMPLETED"),
                     modified_at: timestamp(component, "LAST-MODIFIED")
@@ -125,9 +187,9 @@ impl Schedule {
                 unsupported = true;
             }
         }
-        let duration = duration(master, &zones);
-        Ok(Self {
+        Self {
             event: master.kind == "VEVENT",
+            detached,
             kind: kind(master),
             start,
             due: time_property(master, "DUE"),
@@ -135,16 +197,17 @@ impl Schedule {
             completed_at: timestamp(master, "COMPLETED"),
             modified_at: timestamp(master, "LAST-MODIFIED"),
             stamp: timestamp(master, "DTSTAMP"),
+            duration: (!detached).then(|| duration(master, &zones)).flatten(),
             zones,
-            duration,
             rule,
             excluded,
             added,
             changes,
-            cancelled: cancelled(master),
+            cancelled: !detached && cancelled(master),
+            participation: main,
             unsupported,
             unknown_zone,
-        })
+        }
     }
 }
 
@@ -157,17 +220,17 @@ fn finished(component: &Component) -> bool {
             ))
 }
 
-fn cancelled(component: &Component) -> bool {
+pub(super) fn cancelled(component: &Component) -> bool {
     component
         .value("STATUS")
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
 }
 
-fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
+pub(super) fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
     component.property(name).and_then(WrittenTime::property)
 }
 
-fn duration(component: &Component, zones: &Zones) -> Option<String> {
+pub(super) fn duration(component: &Component, zones: &Zones) -> Option<String> {
     component
         .value("DURATION")
         .map(str::to_owned)
@@ -213,6 +276,10 @@ pub(super) fn validate_item(
             "an event requires a valid DTSTART"
         );
     }
+    validate_components(document, zones)
+}
+
+pub(super) fn validate_components(document: &Document<'_>, zones: &Zones) -> Result<()> {
     for component in document.items() {
         if component.kind != "VTODO" {
             ensure!(
@@ -402,7 +469,11 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     let document = Document::parse(raw)?;
     let master = document.master()?;
     let zones = Zones::from_document(&document, calendar_zone);
-    let mut item = fields(&document, master, &zones);
+    Ok(project(&document, master, &zones))
+}
+
+pub(super) fn project(document: &Document<'_>, master: &Component, zones: &Zones) -> Value {
+    let mut item = fields(document, master, zones);
     item["kind"] = json!(kind(master));
     item["uid"] = json!(master.value("UID").map(unescape_text));
     item["sequence"] = json!(
@@ -412,7 +483,8 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
             .unwrap_or(0)
     );
     let mut changes = Map::new();
-    let master_start = time_property(master, "DTSTART");
+    let master_start =
+        time_property(master, "RECURRENCE-ID").or_else(|| time_property(master, "DTSTART"));
     // The calendar's display name says nothing about the item; our own writer adds it.
     if document.components[0].properties.iter().any(|p| {
         !matches!(
@@ -440,7 +512,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         {
             item["more"] = json!(true);
         }
-        let fields = fields(&document, component, &zones);
+        let fields = fields(document, component, zones);
         if fields["more"] == true {
             item["more"] = json!(true);
         }
@@ -456,7 +528,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         changes.insert(key, change);
     }
     item["changes"] = json!(changes);
-    Ok(item)
+    item
 }
 
 fn time_model(time: &WrittenTime, zones: &Zones) -> Value {
@@ -561,7 +633,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 more |= extra_parameters(
                     p,
                     if p.name == "TRIGGER" {
-                        &["RELATED"]
+                        &["RELATED", "VALUE"]
                     } else {
                         &[]
                     },
@@ -569,7 +641,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 if p.name == "TRIGGER"
                     && let Some(related) = p.parameter("RELATED")
                 {
-                    alarm.insert("related".to_owned(), json!(related));
+                    alarm.insert("related".to_owned(), json!(related.to_ascii_uppercase()));
                 }
             } else {
                 more = true;
@@ -913,7 +985,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     }
     let mut spans = Vec::new();
     Document::patch_properties(master, &edits, &mut spans);
-    if let Some(alarms) = patch.get("alarms") {
+    let alarms = if let Some(alarms) = patch.get("alarms") {
         let alarms = alarms.as_array().context("expected calendar alarms")?;
         ensure!(alarms.len() <= MAX_ALARMS, ItemLimit("alarm"));
         let mut blocks = Vec::new();
@@ -929,11 +1001,17 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                     ALARM_FIELDS.contains(&name.as_str()),
                     "unknown alarm property"
                 );
+                ensure!(
+                    name != "TRIGGER" || super::alarm::can_ring(token(value)?),
+                    "an alarm needs a length of time such as -PT10M or -P1D, or a UTC moment such as 20270105T090000Z"
+                );
                 if matches!(name.as_str(), "DESCRIPTION" | "SUMMARY") {
                     block.push(format!(
                         "{name}:{}",
                         esc_text(value.as_str().context("expected alarm text")?)
                     ));
+                } else if name == "TRIGGER" && super::alarm::fixed(token(value)?) {
+                    block.push(format!("{name};VALUE=DATE-TIME:{}", token(value)?));
                 } else if name == "TRIGGER"
                     && let Some(related) = alarm.get("related")
                 {
@@ -945,12 +1023,21 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
                 }
             }
             block.push("END:VALARM".to_owned());
-            blocks.extend(block);
+            blocks.push(block);
         }
-        doc.replace_children(master, "VALARM", blocks, &mut spans);
-    }
+        doc.replace_children(master, "VALARM", blocks.concat(), &mut spans);
+        blocks
+    } else {
+        super::alarm::blocks(&doc, master)
+    };
     if patch.get("changes").is_some() {
-        patch_changes(&doc, master, &zones, patch, &edits, &mut spans)?;
+        // A new changed occurrence rings like the others.
+        let alarms: Vec<_> = alarms
+            .into_iter()
+            .filter(|alarm| super::alarm::relative(alarm))
+            .flatten()
+            .collect();
+        patch_changes(&doc, master, &zones, patch, &edits, &alarms, &mut spans)?;
     }
     let result = doc.splice(spans);
     Document::parse(&result)?.master()?;
@@ -981,6 +1068,7 @@ fn patch_changes(
     zones: &Zones,
     patch: &Value,
     master_edits: &[(&str, Vec<String>)],
+    alarms: &[String],
     spans: &mut Vec<Splice>,
 ) -> Result<()> {
     let changes = patch["changes"]
@@ -1024,7 +1112,8 @@ fn patch_changes(
     }
 
     let mut seen = HashSet::new();
-    let mut appended = Vec::new();
+    let mut appended = Vec::<String>::new();
+    let mut size = 0;
     for (key, change) in changes {
         let original = if matches!(start, WrittenTime::Date(_)) {
             WrittenTime::Date(key.parse()?)
@@ -1112,6 +1201,7 @@ fn patch_changes(
                 &mut edits,
             )?;
         }
+        let from = appended.len();
         appended.extend([
             format!("BEGIN:{}", master.kind),
             format!("UID:{uid}"),
@@ -1129,7 +1219,13 @@ fn patch_changes(
             appended.push(format!("DURATION:{duration}"));
         }
         appended.extend(edits.into_iter().flat_map(|(_, lines)| lines));
+        if !cancel {
+            appended.extend_from_slice(alarms);
+        }
         appended.push(format!("END:{}", master.kind));
+        // Each new date copies the alarms: stop before they fill the memory.
+        size += appended[from..].iter().map(String::len).sum::<usize>();
+        super::check_size(size)?;
     }
     if !appended.is_empty() {
         Document::append_lines(&doc.components[0], appended, spans);
@@ -1269,6 +1365,101 @@ mod tests {
                 Some(WrittenTime::Utc(_))
             ));
         }
+    }
+
+    #[test]
+    fn calendar_alarm_edit_keeps_its_uid_and_seen_mark() {
+        let alarm = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "UID:bell\r\nACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarm}END:VEVENT"), 1);
+        let item = item_model(&raw).unwrap();
+        assert_eq!(item["more"], false);
+        let mut alarms = item["alarms"].clone();
+        alarms[0]["description"] = json!("New");
+        let patched = patch_item(&raw, &json!({"alarms": alarms})).unwrap();
+        for line in [
+            "UID:bell\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\n",
+            "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            "DESCRIPTION:New\r\n",
+        ] {
+            assert!(patched.contains(line), "{patched}");
+        }
+    }
+
+    #[test]
+    fn calendar_alarm_trigger_is_written_as_what_it_is() {
+        let raw = series("");
+        for (alarm, line) in [
+            (
+                json!({"trigger":"20260101T000000Z","related":"START"}),
+                "TRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\n",
+            ),
+            (json!({"trigger":"-P1D"}), "TRIGGER:-P1D\r\n"),
+            (
+                json!({"trigger":"-PT5M","related":"END"}),
+                "TRIGGER;RELATED=END:-PT5M\r\n",
+            ),
+        ] {
+            let mut alarm = alarm;
+            alarm["action"] = json!("DISPLAY");
+            let patched = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap();
+            assert!(patched.contains(line), "{patched}");
+        }
+        // These never ring: a date, a time without a zone, something else.
+        for trigger in ["20260101", "20260101T090000", "tomorrow", "-P1M"] {
+            let alarm = json!({"action":"DISPLAY","trigger":trigger});
+            let error = patch_item(&raw, &json!({"alarms":[alarm]})).unwrap_err();
+            assert!(error.to_string().contains("-PT10M"), "{error}");
+        }
+        // Another client may write the name in small letters.
+        let small = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\n",
+            "trigger;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{small}END:VEVENT"), 1);
+        let moved = json!({"changes":{"2026-01-02T09:00:00":{"patch":{"title":"Moved"}}}});
+        let patched = patch_item(&raw, &moved).unwrap();
+        assert!(patched.contains("RECURRENCE-ID"), "{patched}");
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 1, "{patched}");
+    }
+
+    #[test]
+    fn calendar_moved_occurrence_keeps_the_alarms_of_its_series() {
+        let alarms = concat!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nX-NOTE:kept\r\n",
+            "ACKNOWLEDGED:20260101T000100Z\r\nEND:VALARM\r\n",
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260101T000000Z\r\nEND:VALARM\r\n"
+        );
+        let raw = series("").replacen("END:VEVENT", &format!("{alarms}END:VEVENT"), 1);
+        let key = "2026-01-02T09:00:00";
+        let moved = json!({"changes":{(key):{"patch":{
+            "start":{"local":"2026-01-02T15:00:00","zone":"Australia/Sydney"}
+        }}}});
+        let its = |raw: &str| item_model(raw).unwrap()["changes"][key]["patch"]["alarms"].clone();
+        let patched = patch_item(&raw, &moved).unwrap();
+        // The alarm at a fixed moment stays with the series.
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT10M","acknowledged":"20260101T000100Z"}])
+        );
+        assert_eq!(patched.matches("X-NOTE:kept\r\n").count(), 2);
+        // Moved again, it keeps what it has.
+        let again = patch_item(&patched, &moved).unwrap();
+        assert_eq!(its(&again), its(&patched));
+        // Alarms set in the same edit are the ones it gets.
+        let mut both = moved.clone();
+        both["alarms"] = json!([{"action":"DISPLAY","trigger":"-PT5M"}]);
+        let patched = patch_item(&raw, &both).unwrap();
+        assert_eq!(
+            its(&patched),
+            json!([{"action":"DISPLAY","trigger":"-PT5M"}])
+        );
+        let cancelled = json!({"changes":{(key):{"cancelled":true}}});
+        let patched = patch_item(&raw, &cancelled).unwrap();
+        assert_eq!(patched.matches("BEGIN:VALARM").count(), 2);
     }
 
     #[test]

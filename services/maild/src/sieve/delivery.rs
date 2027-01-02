@@ -4,7 +4,7 @@
 use super::{Context, Plan, Vacation, compile, store};
 use crate::{
     db::{self, Db},
-    mailstore::{MailStore, SqliteMailStore},
+    mailstore::{DeliveryMetadata, EmailImport, MailStore, SqliteMailStore},
 };
 use anyhow::{Result, ensure};
 use mail_parser::MessageParser;
@@ -13,6 +13,11 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FILING_HOOK: Arc<dyn Fn() -> Result<()> + Send + Sync>;
+}
 
 pub(crate) fn strip_headers(data: &[u8], remove: impl Fn(&str) -> bool) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data.len());
@@ -250,6 +255,22 @@ impl ScheduledAttempt {
             key: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &source.to_be_bytes()),
         }
     }
+
+    /// The same bytes can be sent again after restoring an older queue.
+    pub(crate) fn of_submission(source: i64, submission: &str) -> Self {
+        Self {
+            source,
+            key: uuid::Uuid::new_v5(&Self::new(source).key, submission.as_bytes()),
+        }
+    }
+
+    /// Rows without a submission can still distinguish different messages.
+    pub(crate) fn of_message(source: i64, message: &mds::BlobHash) -> Self {
+        Self {
+            source,
+            key: uuid::Uuid::new_v5(&Self::new(source).key, &message.0),
+        }
+    }
 }
 
 pub(crate) async fn deliver_with_key(
@@ -262,6 +283,48 @@ pub(crate) async fn deliver_with_key(
     let mut remaining = super::MAX_REDIRECTS;
     let hops = own_received(delivery.data, &db.sieve_hostname);
     deliver_inner(db, ms, delivery, &mut remaining, hops, attempt, submitter).await
+}
+
+async fn prepare_filings(
+    db: &Db,
+    ms: &Arc<SqliteMailStore>,
+    delivery: &Delivery<'_>,
+    verified_from: Option<crate::mailstore::VerifiedFrom>,
+) -> Result<(EmailImport, DeliveryMetadata)> {
+    let data = delivery.data.to_vec();
+    let conn = db.conn.clone();
+    let account = delivery.account.id;
+    let ms = ms.clone();
+    let (message, invitation) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let message = MessageParser::default()
+            .parse(&data)
+            .ok_or_else(|| anyhow::anyhow!("parse message"))?;
+        let invitation = crate::jmap::invitation::read(&message, || {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            db::account::zone(&conn, account)
+        });
+        let message = EmailImport {
+            blob: ms.mds().put_blob(&data)?,
+            envelope: crate::jmap::email::build_envelope(&message),
+            in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
+            flags: Flags(0),
+            tags: Tags::new(),
+            received_at: datetime::Utc::now().timestamp_millis(),
+        };
+        Ok((message, invitation))
+    })
+    .await??;
+    let invitation = match invitation {
+        Some(invite) => invite.for_mailbox(db, &delivery.account.email).await,
+        None => None,
+    };
+    let metadata = DeliveryMetadata {
+        verified_from: verified_from
+            .map(|v| serde_json::to_string(&v))
+            .transpose()?,
+        invitation,
+    };
+    Ok((message, metadata))
 }
 
 async fn deliver_inner(
@@ -321,6 +384,9 @@ async fn deliver_inner(
     let validation = validate(db, &delivery, &plan, external).await;
     let redirects = match validation {
         Ok(redirects) => redirects,
+        Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>() => {
+            return Err(error);
+        }
         Err(error) => {
             tracing::warn!(account=delivery.account.id, %error, "Sieve action refused; keeping message");
             plan = Plan {
@@ -453,6 +519,11 @@ async fn deliver_inner(
         }
     };
     let verified_from = crate::smtp::inbound::verified_from(&delivery, submitter).await;
+    let prepared = if resolved.is_empty() {
+        None
+    } else {
+        Some(prepare_filings(db, ms, &delivery, verified_from).await?)
+    };
     let mut first = None;
     for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global
@@ -463,28 +534,27 @@ async fn deliver_inner(
             }
         }
         let ms = ms.clone();
-        let data = delivery.data.to_vec();
-        let verified_from = verified_from.clone();
+        let Some((source, metadata)) = &prepared else {
+            break;
+        };
+        let mut message = source.clone();
+        message.flags = flags;
+        message.tags = tags;
+        let metadata = metadata.clone();
+        #[cfg(test)]
+        let hook = FILING_HOOK.try_with(Arc::clone).ok();
         let item = tokio::task::spawn_blocking(move || -> Result<ItemId> {
-            let message = MessageParser::default()
-                .parse(&data)
-                .ok_or_else(|| anyhow::anyhow!("parse message"))?;
-            let hash = ms.mds().put_blob(&data)?;
-            let message = crate::mailstore::EmailImport {
-                blob: hash,
-                envelope: crate::jmap::email::build_envelope(&message),
-                in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags,
-                tags,
-                received_at: datetime::Utc::now().timestamp_millis(),
-            };
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                hook()?;
+            }
             // Resolution folds repeated filings to one occurrence per mailbox.
             let filing = attempt.map(|attempt| crate::mailstore::ScheduledFiling {
                 key: uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes()),
                 owner: crate::mailstore::FilingOwner::Queue(attempt.source),
             });
             Ok(ms
-                .append_delivery(id, target, message, filing, verified_from.as_ref())?
+                .append_delivery(id, target, message, filing, Some(&metadata))?
                 .0)
         })
         .await?;
@@ -690,7 +760,7 @@ async fn validate(
         .map(|(target, local)| (target.clone(), local.is_some()))
         .collect();
     if !targets.is_empty()
-        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets).await
+        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets).await?
     {
         anyhow::bail!("account submission guard refused redirects");
     }

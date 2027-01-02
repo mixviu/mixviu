@@ -6,12 +6,15 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use davproto::ical::{Schedule, item_addresses, zone_data_version};
+use davproto::ical::{
+    ParticipationByItem, Schedule, invitation::Answer, item_addresses, zone_data_version,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
+pub(crate) mod alarm;
 pub(crate) mod item;
 pub(crate) mod pim;
 mod rebuild;
@@ -32,23 +35,37 @@ pub(in crate::db) fn migrate_item_index(conn: &mut Connection, had_pim_index: bo
              ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
         )?;
     }
-    for (column, sql) in [
+    for (table, column, declaration) in [
+        ("calendar_item_index", "retry_at", "INTEGER"),
         (
-            "retry_at",
-            "ALTER TABLE calendar_item_index ADD COLUMN retry_at INTEGER",
-        ),
-        (
+            "calendar_item_index",
             "retries",
-            "ALTER TABLE calendar_item_index ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("calendar_item_index", "participation", "TEXT"),
+        ("calendar_item_index", "answer", "TEXT"),
+        (
+            "calendar_item_index",
+            "hidden",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("calendar_item_occurrence", "answer", "TEXT"),
+        (
+            "calendar_item_occurrence",
+            "open_invitation",
+            "INTEGER NOT NULL DEFAULT 0",
         ),
     ] {
         let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name=?1)",
-            [column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
             |row| row.get(0),
         )?;
         if !exists {
-            tx.execute(sql, [])?;
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+                [],
+            )?;
         }
     }
     if !had_pim_index {
@@ -142,7 +159,7 @@ pub struct Page {
 
 fn index_version() -> String {
     format!(
-        "9/{}/{}",
+        "12/{}/{}",
         zone_data_version(),
         davproto::ical::system_zone_name().unwrap_or("")
     )
@@ -175,7 +192,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9", _))
+        Some(("3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -229,9 +246,11 @@ pub(super) fn write(
     id: &str,
     raw: &str,
     zone: Option<&str>,
-) -> Result<bool> {
+) -> Result<alarm::Write> {
     let window = window(tx, account)?;
-    write_window(tx, account, calendar, id, raw, zone, &window)
+    let previous = alarm::first(tx, id)?;
+    let retry = write_window(tx, account, calendar, id, raw, zone, &window)?;
+    alarm::Write::new(tx, account, id, previous, retry, window.ready)
 }
 
 fn address(value: &str) -> String {
@@ -248,7 +267,8 @@ fn write_window(
     zone: Option<&str>,
     window: &Window,
 ) -> Result<bool> {
-    let built = prepare(raw, zone, window, None);
+    let participation = participation(tx, account, raw)?;
+    let built = prepare(raw, zone, window, None, participation);
     let timed_out = built.timed_out();
     write_prepared(tx, account, calendar, id, window, built)?;
     Ok(timed_out)
@@ -258,11 +278,36 @@ fn write_window(
 /// `address` lower-cases, so no guest and no query can have this address.
 const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
+fn participation(conn: &Connection, account: i32, raw: &str) -> Result<ParticipationByItem> {
+    ParticipationByItem::read(raw, |mut addresses| {
+        let email: String = conn
+            .prepare_cached("SELECT email FROM accounts WHERE id=?1")?
+            .query_row([account], |row| row.get(0))?;
+        let primary = crate::smtp::envelope::mailbox_addresses(&email.to_lowercase());
+        let mut ranks = HashMap::new();
+        for (rank, email) in primary.iter().enumerate() {
+            if addresses.remove(email.as_str()) {
+                ranks.insert(email.clone(), rank);
+            }
+        }
+        for alias in
+            crate::props::aliases::calendar_aliases(conn, addresses.into_iter(), &primary[0])?
+        {
+            ranks.insert(alias.to_owned(), primary.len());
+        }
+        Ok(ranks)
+    })
+}
+
 struct Prepared {
+    alarm: Option<alarm::Times>,
     expanded: Option<(bool, Expanded)>,
     pim: Option<pim::Projection>,
     /// `None` when the item's guests could not be read.
     people: Option<Vec<String>>,
+    participation: ParticipationByItem,
+    answer: Option<Answer>,
+    hidden: bool,
 }
 
 impl Prepared {
@@ -273,31 +318,54 @@ impl Prepared {
     }
 }
 
-fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
+fn prepare(
+    raw: &str,
+    zone: Option<&str>,
+    window: &Window,
+    deadline: Option<Instant>,
+    participation: ParticipationByItem,
+) -> Prepared {
     let people = item_addresses(raw).ok();
     let mut pim = None;
-    let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
-        let (projection, status) = pim::project(&schedule, deadline);
-        pim = projection;
-        let mut expanded = expand_until(
-            &schedule,
-            window.after,
-            window.before,
-            MAX_OCCURRENCES,
-            deadline,
-        );
-        if status == ExpansionStatus::TimedOut
-            || status != ExpansionStatus::Complete && expanded.status != ExpansionStatus::TimedOut
-        {
-            expanded.status = status;
-        }
-        (schedule.event, expanded)
-    });
+    let mut answer = None;
+    let mut hidden = false;
+    let expanded = Schedule::read_for(raw, zone, &participation)
+        .ok()
+        .map(|schedule| {
+            answer = schedule.participation.answer;
+            hidden = schedule.event
+                && (schedule.cancelled
+                    || (schedule.detached || schedule.participation.declined)
+                        && !schedule
+                            .changes
+                            .iter()
+                            .any(|change| !change.cancelled && !change.participation.declined));
+            let deadline = deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME);
+            let (projection, status) = pim::project(&schedule, deadline);
+            pim = projection;
+            let mut expanded = expand_until(
+                &schedule,
+                window.after,
+                window.before,
+                MAX_OCCURRENCES,
+                deadline,
+            );
+            if status == ExpansionStatus::TimedOut
+                || status != ExpansionStatus::Complete
+                    && expanded.status != ExpansionStatus::TimedOut
+            {
+                expanded.status = status;
+            }
+            (schedule.event, expanded)
+        });
     Prepared {
+        alarm: alarm::prepare(raw, zone, deadline, &participation),
         expanded,
         people,
         pim,
+        participation,
+        answer,
+        hidden,
     }
 }
 
@@ -309,6 +377,7 @@ fn write_prepared(
     window: &Window,
     built: Prepared,
 ) -> Result<()> {
+    alarm::store(tx, account, id, built.alarm)?;
     let status = built
         .expanded
         .as_ref()
@@ -324,7 +393,8 @@ fn write_prepared(
     if let Some((event, expanded)) = built.expanded {
         let mut insert = tx.prepare_cached(
             "INSERT INTO calendar_item_occurrence(event_id, original, account_id, generation, calendar_id,
-                 instant, end_at, written_start, written_duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 instant, end_at, written_start, written_duration, answer, open_invitation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         for occurrence in expanded.occurrences {
             insert.execute(params![
@@ -336,7 +406,9 @@ fn write_prepared(
                 occurrence.instant,
                 occurrence.end,
                 event.then(|| occurrence.start.json().to_string()),
-                occurrence.duration
+                occurrence.duration,
+                occurrence.answer.and_then(Answer::label),
+                occurrence.open_invitation
             ])?;
             duration = duration.max(occurrence.end.saturating_sub(occurrence.instant));
             if event {
@@ -367,12 +439,16 @@ fn write_prepared(
         }
     }
     tx.execute(
-        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span, retry_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END) ON CONFLICT(event_id) DO UPDATE SET
+        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span,
+             retry_at, participation, answer, hidden)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3='timedOut' THEN 0 END, ?7, ?8, ?9) ON CONFLICT(event_id) DO UPDATE SET
          generation = excluded.generation, expansion = excluded.expansion, first_end = excluded.first_end,
-         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0",
+         last_end = excluded.last_end, span = excluded.span, retry_at = excluded.retry_at, retries = 0,
+         participation = excluded.participation, answer = excluded.answer, hidden = excluded.hidden",
         params![id, window.generation, serde_json::to_value(status)?.as_str(),
-            ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration],
+            ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration,
+            built.participation.encode()?,
+            built.answer.and_then(Answer::label), built.hidden],
     )?;
     Ok(())
 }
@@ -432,31 +508,43 @@ fn scan_batch(
 type RefreshKey = (usize, i32);
 static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
 static RETRY_WAKES: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
-type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
+#[derive(Clone)]
+struct IndexPush {
+    conn: Weak<Mutex<Connection>>,
+    push: crate::jmap::StateChannels,
+    wake: Arc<tokio::sync::Notify>,
+}
 static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn set_index_push(conn: &Arc<Mutex<Connection>>, push: crate::jmap::StateChannels) {
+pub(crate) fn set_index_push(db: &crate::db::Db, push: crate::jmap::StateChannels) {
     if let Ok(mut connections) = INDEX_PUSH.lock() {
-        let conn = Arc::downgrade(conn);
-        connections.retain(|(old, _)| old.strong_count() > 0 && !old.ptr_eq(&conn));
-        connections.push((conn, push));
+        let conn = Arc::downgrade(&db.conn);
+        connections.retain(|old| old.conn.strong_count() > 0 && !old.conn.ptr_eq(&conn));
+        connections.push(IndexPush {
+            conn,
+            push,
+            wake: db.scheduled_wake.clone(),
+        });
     }
 }
 
-fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, state: String) {
+fn index_push(conn: &Arc<Mutex<Connection>>) -> Option<IndexPush> {
     let conn = Arc::downgrade(conn);
-    let push = INDEX_PUSH.lock().ok().and_then(|connections| {
-        connections
-            .iter()
-            .find(|(db, _)| db.ptr_eq(&conn))
-            .map(|(_, push)| push.clone())
-    });
-    if let Some(push) = push {
-        let _ = push.send(crate::jmap::StateChange::single(
-            account,
-            "CalendarEvent".into(),
-            state,
-        ));
+    INDEX_PUSH
+        .lock()
+        .ok()?
+        .iter()
+        .find(|db| db.conn.ptr_eq(&conn))
+        .cloned()
+}
+
+fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, (event, alarm): (i64, i64)) {
+    if let Some(db) = index_push(conn) {
+        let mut change =
+            crate::jmap::StateChange::single(account, "CalendarEvent".into(), event.to_string());
+        change.changed.insert("Alarm".into(), alarm.to_string());
+        let _ = db.push.send(change);
+        db.wake.notify_one();
     }
 }
 
@@ -550,7 +638,8 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                             uuid::Uuid::nil(),
                             "indexReady",
                         )?;
-                        Some(state.to_string())
+                        let alarm = alarm::record(&tx, account, uuid::Uuid::nil())?;
+                        Some((state, alarm))
                     } else {
                         None
                     };
@@ -677,7 +766,9 @@ fn read_page(
     if filter.after.is_none() && filter.before.is_none() {
         let source = if person.is_some() {
             "calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
-             WHERE p.account_id = ?1 AND e.account_id = ?1 AND p.address = ?3 AND (?2 IS NULL OR e.calendar_id = ?2)"
+             LEFT JOIN calendar_item_index i ON i.event_id=e.id
+             WHERE p.account_id = ?1 AND e.account_id = ?1 AND p.address = ?3
+               AND COALESCE(i.hidden,0)=0 AND (?2 IS NULL OR e.calendar_id = ?2)"
         } else {
             "calendar_events e WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2) AND ?3 IS NULL"
         };
@@ -793,7 +884,7 @@ fn read_page(
 fn read_outside_row(
     row: &rusqlite::Row<'_>,
     person: Option<&str>,
-) -> Result<Option<(String, Schedule)>> {
+) -> Result<Option<(String, Option<Schedule>)>> {
     let event = super::row_to_event(row)?;
     let zone: Option<String> = row.get(10)?;
     let raw = event.document()?;
@@ -804,7 +895,23 @@ fn read_outside_row(
     {
         return Ok(None);
     }
-    Ok(Some((event.id, Schedule::read(&raw, zone.as_deref())?)))
+    let saved: Option<String> = row.get(11)?;
+    // A pre-upgrade row may need alias resolution before it can be expanded.
+    if saved.is_none() && ParticipationByItem::has_declines(&raw) {
+        return Ok(Some((event.id, None)));
+    }
+    let participation = read_participation(saved.as_deref())?;
+    Ok(Some((
+        event.id,
+        Some(Schedule::read_for(&raw, zone.as_deref(), &participation)?),
+    )))
+}
+
+fn read_participation(value: Option<&str>) -> Result<ParticipationByItem> {
+    Ok(value
+        .map(ParticipationByItem::decode)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 fn read_outside_window(
@@ -818,9 +925,10 @@ fn read_outside_window(
 ) -> Result<Page> {
     let mut stmt = conn.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone)
+                e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone), i.participation
          FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
          JOIN accounts a ON a.id=e.account_id
+         LEFT JOIN calendar_item_index i ON i.event_id=e.id
          WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2)",
     )?;
     let mut rows = stmt.query(params![account, filter.calendar])?;
@@ -843,7 +951,12 @@ fn read_outside_window(
         }
         let Some(row) = rows.next()? else { break };
         let (id, schedule) = match read_outside_row(row, person.as_deref()) {
-            Ok(Some(found)) => found,
+            Ok(Some((id, Some(schedule)))) => (id, schedule),
+            Ok(Some((_, None))) => {
+                page.pending = true;
+                page.total = 0;
+                return Ok(page);
+            }
             Ok(None) => continue,
             Err(_) => {
                 limited = true;
@@ -1353,6 +1466,7 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
 #[cfg(all(test, not(debug_assertions)))]
 #[test]
 fn calendar_write_measures_the_most_different_guests() {
+    use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
     use davproto::ical::{MAX_GUESTS, MAX_ITEM_BYTES};
     use std::fmt::Write;
 
@@ -1361,6 +1475,9 @@ fn calendar_write_measures_the_most_different_guests() {
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
         .unwrap();
     conn.execute_batch(super::super::SCHEMA).unwrap();
+    JsonValuesMapping::new(crate::props::aliases::namespace_name())
+        .bootstrap(&conn)
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused');
          INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test');",

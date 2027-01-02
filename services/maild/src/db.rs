@@ -121,6 +121,7 @@ pub struct Db {
     pub migration: Arc<tokio::sync::Semaphore>,
     pub conn: Arc<Mutex<Connection>>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
+    pub(crate) inline_ids: Arc<Mutex<BTreeSet<i64>>>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
     pub(crate) from_line: crate::from_line::Policy,
@@ -128,6 +129,7 @@ pub struct Db {
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
     pub sieve_hostname: Arc<String>,
+    pub(crate) aliases: Arc<std::sync::OnceLock<Arc<dyn ::props::store::PropertyStore>>>,
     pub inbound_filter: Option<String>,
 }
 
@@ -140,6 +142,7 @@ impl Db {
                 std::fs::create_dir_all(parent)?;
             }
             let conn = Connection::open(&path)?;
+            contact::register_mailbox(&conn)?;
             conn.execute_batch(
                 "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
             )?;
@@ -151,6 +154,7 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             queue_wake: Default::default(),
+            inline_ids: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
             from_line: Default::default(),
@@ -159,6 +163,7 @@ impl Db {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
         })
     }
@@ -179,6 +184,10 @@ impl Db {
             calendar::migrate_item_index(&mut conn, had_pim_index)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            // Admission reads exact aliases on this connection, including
+            // before the property runtime starts.
+            use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
+            JsonValuesMapping::new(crate::props::aliases::namespace_name()).bootstrap(&conn)?;
             {
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let has_authenticated: bool = tx.query_row(
@@ -194,6 +203,21 @@ impl Db {
                          WHERE id IN (SELECT id FROM scheduled_submissions);",
                     )?;
                 }
+                let has_key: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('email_submissions') WHERE name='submission_key')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_key {
+                    tx.execute_batch(
+                        "ALTER TABLE email_submissions ADD COLUMN submission_key TEXT;
+                         ALTER TABLE email_submissions ADD COLUMN payload_hash TEXT;",
+                    )?;
+                }
+                tx.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_submission_key
+                     ON email_submissions(account_id,submission_key) WHERE submission_key IS NOT NULL",
+                )?;
                 tx.commit()?;
             }
             // : smtp_queue.blob_hash column for CAS BlobHash
@@ -414,6 +438,7 @@ impl Db {
                 )?;
             }
             contact::migrate_carddav(&tx)?;
+            contact::index_emails(&tx)?;
             tx.commit()?;
             contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
@@ -666,6 +691,11 @@ CREATE TABLE IF NOT EXISTS calendar_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_account ON calendar_events (account_id);
+CREATE INDEX IF NOT EXISTS idx_events_uid ON calendar_events (account_id, uid);
+CREATE TABLE IF NOT EXISTS calendar_invitations (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_events_range ON calendar_events (calendar_id, start_dt, end_dt);
 CREATE INDEX IF NOT EXISTS idx_calendar_event_get ON calendar_events (account_id, start_dt, id);
 
@@ -696,6 +726,17 @@ CREATE TABLE IF NOT EXISTS calendar_item_window (
     ready INTEGER NOT NULL DEFAULT 0,
     max_duration INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS calendar_alarm (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    first INTEGER NOT NULL,
+    next INTEGER,
+    until INTEGER,
+    tries INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_alarm_get ON calendar_alarm(account_id, first);
+CREATE INDEX IF NOT EXISTS idx_alarm_next ON calendar_alarm(next) WHERE next IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_alarm_expiry ON calendar_alarm(until) WHERE next IS NULL;
 CREATE TABLE IF NOT EXISTS calendar_item_index (
     event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
@@ -704,7 +745,10 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     last_end INTEGER,
     span INTEGER NOT NULL DEFAULT 0,
     retry_at INTEGER,
-    retries INTEGER NOT NULL DEFAULT 0
+    retries INTEGER NOT NULL DEFAULT 0,
+    participation TEXT,
+    answer TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -718,6 +762,8 @@ CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
     end_at INTEGER NOT NULL,
     written_start TEXT,
     written_duration TEXT,
+    answer TEXT,
+    open_invitation INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(event_id, original)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_instant
@@ -827,6 +873,8 @@ CREATE TABLE IF NOT EXISTS email_submissions (
     email_id        TEXT NOT NULL,
     identity_id     TEXT,
     authenticated   INTEGER NOT NULL DEFAULT 0,
+    submission_key  TEXT,
+    payload_hash    TEXT,
     envelope_from   TEXT NOT NULL,
     envelope_to     TEXT NOT NULL DEFAULT '[]',
     send_at         TEXT NOT NULL DEFAULT (datetime('now')),

@@ -6,13 +6,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use davproto::ical::{Schedule, WrittenTime};
+use davproto::ical::invitation::Answer;
+use davproto::ical::{Change, Participation, Rule, Schedule, WrittenTime};
 use serde::Serialize;
 
-mod rule;
-
 pub const MAX_OCCURRENCES: usize = 1024;
-const MAX_DAYS: usize = 100_000;
 const EXPANSION_TIME: Duration = if cfg!(test) {
     Duration::from_secs(60)
 } else {
@@ -29,6 +27,10 @@ pub struct Occurrence {
     pub start: WrittenTime,
     #[serde(skip)]
     pub duration: Option<String>,
+    #[serde(skip)]
+    pub answer: Option<Answer>,
+    #[serde(skip)]
+    pub open_invitation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,7 +58,7 @@ pub fn status(schedule: &Schedule) -> ExpansionStatus {
             schedule
                 .start
                 .as_ref()
-                .is_none_or(|start| rule::Rule::parse(raw, start).is_none())
+                .is_none_or(|start| Rule::parse(raw, start).is_none())
         })
     {
         return ExpansionStatus::UnsupportedRule;
@@ -86,6 +88,29 @@ pub fn expand_until(
 
 pub(crate) fn first_open(schedule: &Schedule, deadline: Instant) -> Expanded {
     expand_schedule(schedule, i64::MIN, i64::MAX, 1, deadline, true)
+}
+
+/// When one date of a to-do is due, as written.
+pub(crate) fn written_due(
+    schedule: &Schedule,
+    change: Option<&Change>,
+    start: &WrittenTime,
+    duration: Option<&str>,
+) -> Option<WrittenTime> {
+    let zones = &schedule.zones;
+    if let Some(due) = change.and_then(|change| change.due.clone()) {
+        return Some(due);
+    }
+    if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
+        // Carry the written offset so DATE and local DUE keep their wall time across DST.
+        let offset = due.local().duration_since(anchor.local());
+        return start
+            .local()
+            .checked_add(offset)
+            .ok()
+            .map(|local| due.at(local));
+    }
+    zones.local_at(zones.end_after(start, duration?, false)?, start)
 }
 
 fn expand_schedule(
@@ -129,8 +154,12 @@ fn expand_schedule(
                    time: Option<&WrittenTime>,
                    duration: Option<&str>,
                    generated: bool,
-                   exclude: bool| {
-        if !seen.insert(original.clone()) || exclude && excluded.contains(&original) {
+                   exclude: bool,
+                   participation: Participation| {
+        if !seen.insert(original.clone())
+            || exclude && excluded.contains(&original)
+            || participation.declined
+        {
             return false;
         }
         let Some(time) = time else { return false };
@@ -150,6 +179,8 @@ fn expand_schedule(
                     end,
                     start: time.clone(),
                     duration: duration.map(str::to_owned),
+                    answer: participation.answer,
+                    open_invitation: participation.open_invitation,
                 },
             );
             if occurrences.len() > MAX_OCCURRENCES + 1 {
@@ -159,14 +190,25 @@ fn expand_schedule(
         }
         false
     };
-    if result.status == ExpansionStatus::UnsupportedRule && !first_only {
-        add(
-            start.key(),
-            Some(start),
-            schedule.duration.as_deref(),
-            false,
-            true,
-        );
+    if result.status == ExpansionStatus::UnsupportedRule
+        && !first_only
+        && !schedule.detached
+        && !schedule.participation.declined
+    {
+        let original = start.key();
+        if !schedule.changes.iter().any(|change| {
+            change.participation.declined
+                && key(&change.original).as_deref() == Some(original.as_str())
+        }) {
+            add(
+                original,
+                Some(start),
+                schedule.duration.as_deref(),
+                false,
+                true,
+                schedule.participation,
+            );
+        }
     } else {
         for change in &schedule.changes {
             if Instant::now() >= deadline {
@@ -185,7 +227,11 @@ fn expand_schedule(
                 change.duration.as_deref().or(schedule.duration.as_deref()),
                 false,
                 false,
+                change.participation,
             );
+        }
+        if schedule.detached || schedule.participation.declined {
+            return finish(result, occurrences, limit, first_only);
         }
         let anchored = add(
             start.key(),
@@ -193,6 +239,7 @@ fn expand_schedule(
             schedule.duration.as_deref(),
             false,
             true,
+            schedule.participation,
         );
         for time in &schedule.added {
             if Instant::now() >= deadline {
@@ -206,6 +253,7 @@ fn expand_schedule(
                     schedule.duration.as_deref(),
                     false,
                     true,
+                    schedule.participation,
                 );
             }
         }
@@ -213,78 +261,42 @@ fn expand_schedule(
             && let Some(rule) = schedule
                 .rule
                 .as_deref()
-                .and_then(|raw| rule::Rule::parse(raw, start))
+                .and_then(|raw| Rule::parse(raw, start))
         {
-            let first_day = start.local().date();
             let lookback = schedule
                 .duration
                 .as_deref()
                 .and_then(|d| zones.end_after(start, d, false))
                 .map_or(0, |end| end.saturating_sub(first).max(0));
             let earliest = after.saturating_sub(lookback).saturating_sub(172_800);
-            let mut day = if rule.count.is_none() {
-                zones
-                    .local_at(earliest, start)
-                    .map_or(first_day, |time| time.local().date().max(first_day))
-            } else {
-                first_day
-            };
-            let mut counted = 1;
-            let mut completed = false;
-            let mut selection = rule::PeriodSelection::default();
-            for _ in 0..MAX_DAYS {
-                if Instant::now() >= deadline {
-                    result.status = ExpansionStatus::TimedOut;
-                    break;
-                }
-                if rule.count.is_some_and(|count| counted >= count) {
-                    completed = true;
-                    break;
-                }
-                let local = day.to_datetime(start.local().time());
-                let candidate = start.at(local);
-                if rule.past_until(&candidate, zones)
-                    || zones
-                        .instant(&candidate, false)
-                        .is_some_and(|instant| instant >= before)
-                {
-                    completed = true;
-                    break;
-                }
-                if day > first_day {
-                    let Some(selected) = rule.selected(day, start, zones, &mut selection, deadline)
-                    else {
-                        if Instant::now() >= deadline {
-                            result.status = ExpansionStatus::TimedOut;
-                        }
-                        break;
-                    };
-                    if selected && zones.instant(&candidate, true).is_some() {
-                        counted += 1;
-                        let added = add(
-                            candidate.key(),
-                            Some(&candidate),
-                            schedule.duration.as_deref(),
-                            true,
-                            true,
-                        );
-                        if first_only && added {
-                            completed = true;
-                            break;
-                        }
-                    }
-                }
-                let Ok(next) = day.tomorrow() else {
-                    completed = true;
-                    break;
+            let complete = rule.visit(start, zones, earliest, before, deadline, |candidate| {
+                add(
+                    candidate.key(),
+                    Some(candidate),
+                    schedule.duration.as_deref(),
+                    true,
+                    true,
+                    schedule.participation,
+                ) && first_only
+            });
+            if !complete {
+                result.status = if Instant::now() >= deadline {
+                    ExpansionStatus::TimedOut
+                } else {
+                    ExpansionStatus::Limit
                 };
-                day = next;
-            }
-            if !completed && result.status != ExpansionStatus::TimedOut {
-                result.status = ExpansionStatus::Limit;
             }
         }
     }
+    finish(result, occurrences, limit, first_only)
+}
+
+fn finish(
+    mut result: Expanded,
+    occurrences: BTreeMap<(i64, String), Occurrence>,
+    limit: usize,
+    first_only: bool,
+) -> Expanded {
     let limit = limit.min(MAX_OCCURRENCES);
     if !first_only && occurrences.len() > limit && result.status != ExpansionStatus::TimedOut {
         result.status = ExpansionStatus::Limit;

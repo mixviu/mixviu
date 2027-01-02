@@ -52,6 +52,8 @@ pub(crate) struct EventRow {
     pub calendar: String,
     pub zone: Option<String>,
     pub data: String,
+    pub answer: Option<String>,
+    pub unread: bool,
 }
 
 pub(crate) struct EventPage {
@@ -161,6 +163,8 @@ pub(crate) fn event_page(
                 calendar: row.get(5)?,
                 zone: row.get(6)?,
                 data: row.get(7)?,
+                answer: row.get(8)?,
+                unread: row.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -176,7 +180,19 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
     let tx = conn.unchecked_transaction()?;
     let window = window(&tx, 1)?;
     for n in 0..10_000 {
-        let id = format!("event-{n:05}");
+        let id = uuid::Uuid::from_u128(n as u128 + 1).to_string();
+        let alarm = if n < 2_000 {
+            // One full page ringing and another 1,800 waiting.
+            let at = if n < 200 { now - 60 } else { now + 86_400 };
+            let trigger = datetime::DateTime::<datetime::Utc>::from_timestamp(at, 0)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ");
+            format!(
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n"
+            )
+        } else {
+            String::new()
+        };
         let (relative, rule) = match n {
             0..100 => (-120 * super::DAY, "RRULE:FREQ=DAILY;COUNT=725\r\n"),
             100..3334 => (-75 * super::DAY, "RRULE:FREQ=WEEKLY;COUNT=60\r\n"),
@@ -191,13 +207,13 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             "other@example.org"
         };
         let raw = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\n{alarm}END:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
         tx.prepare_cached(
             "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,'cal',1,?1,?2)",
         )?.execute(rusqlite::params![id,data])?;
-        let built = super::prepare(&raw, None, &window, None);
+        let built = super::prepare(&raw, None, &window, None, Default::default());
         super::write_prepared(&tx, 1, "cal", &id, &window, built)?;
     }
     for (kind, component) in [("todo", "VTODO"), ("note", "VJOURNAL")] {
@@ -239,7 +255,7 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             tx.prepare_cached(
                 "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,?2,1,?1,?3)",
             )?.execute(rusqlite::params![id,kind,data])?;
-            let built = super::prepare(&raw, None, &window, None);
+            let built = super::prepare(&raw, None, &window, None, Default::default());
             super::write_prepared(&tx, 1, kind, &id, &window, built)?;
         }
     }
@@ -266,13 +282,15 @@ fn page_sql(series: &str, pick: &str, comparison: &str, order: &str) -> String {
              ORDER BY o.instant {order}, o.event_id {order} LIMIT :take
          )
          SELECT e.id, page.instant*1000, page.original, o.written_start, o.written_duration,
-                e.calendar_id, COALESCE(c.timezone,a.zone), e.data
+                e.calendar_id, COALESCE(c.timezone,a.zone), e.data, o.answer,
+                o.open_invitation AND o.end_at>:now AND COALESCE(json_extract(h.data,'$.added'),0)=0
          FROM page
          JOIN calendar_events e ON e.id=page.event_id AND e.account_id=:account
          JOIN calendar_item_occurrence o ON o.event_id=page.event_id AND o.original=page.original
               AND o.account_id=:account AND o.generation=:generation
          JOIN calendars c ON c.id=e.calendar_id AND c.account_id=:account
          JOIN accounts a ON a.id=:account
+         LEFT JOIN calendar_invitations h ON h.event_id=e.id AND o.open_invitation AND o.end_at>:now
          ORDER BY page.instant {order}, e.id {order}"
     )
 }
@@ -302,6 +320,7 @@ fn combined_list_seeks_each_side_of_a_long_series() {
         None,
         &range,
         Some(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+        Default::default(),
     );
     super::write_prepared(&conn, 1, "cal", "series", &range, built).unwrap();
     let scope = event_window(&conn, 1, "[]", true).unwrap();

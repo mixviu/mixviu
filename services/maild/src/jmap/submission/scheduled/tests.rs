@@ -7,6 +7,9 @@ use crate::mailstore::{ListOpts, MailboxRole};
 use crate::runtime::{BuiltMaild, RuntimeOpts, build_runtime};
 use std::time::Duration;
 
+mod keywords;
+mod send_once;
+
 const MESSAGE: &[u8] = b"From: alice@example.com\r\nTo: bob@example.com\r\nBcc: hidden@example.net\r\nResent-Bcc: hidden@example.net\r\nSubject: original\r\nMessage-ID: <held@example.com>\r\n\r\nOriginal body.\r\n";
 
 fn config(dir: &tempfile::TempDir) -> crate::config::Config {
@@ -46,27 +49,29 @@ fn accounts(state: &AppState) {
     }
 }
 
-pub(super) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
+pub(in crate::jmap) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
     let dir = tempfile::tempdir().unwrap();
     let built = runtime(&config(&dir), false).await;
     accounts(&built.app_state);
     (dir, built)
 }
 
-pub(super) fn draft(state: &AppState) -> ItemId {
+pub(in crate::jmap) fn draft(state: &AppState) -> ItemId {
+    draft_of(state, MESSAGE)
+}
+
+fn draft_of(state: &AppState, data: &[u8]) -> ItemId {
     let store = &state.mailstore;
     let drafts = store
         .mailbox_by_role(1, MailboxRole::Drafts)
         .unwrap()
         .unwrap();
-    let message = mail_parser::MessageParser::default()
-        .parse(MESSAGE)
-        .unwrap();
+    let message = mail_parser::MessageParser::default().parse(data).unwrap();
     store
         .create_email(
             1,
             drafts,
-            store.put_blob(MESSAGE).unwrap(),
+            store.put_blob(data).unwrap(),
             crate::jmap::email::build_envelope(&message),
             &[],
             mds::Flags(0),
@@ -119,6 +124,83 @@ fn count(state: &AppState, sql: &str) -> i64 {
 
 fn execute(state: &AppState, sql: &str) {
     state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
+}
+
+#[tokio::test]
+async fn cancel_rejects_intervening_write() {
+    use crate::jmap::state_write::{Point, call_with_write};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let new_hold = || request(draft(state), "600", &["bob@example.com"]);
+    let (id, _) = hold(state, new_hold()).await;
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
+    let mut other = String::new();
+    let mut latest = String::new();
+    let result = call_with_write(
+        state,
+        "EmailSubmission/set",
+        json!({"ifInState":old,"update":{&id:{"undoStatus":"canceled"}}}),
+        Point::BeforeWrite,
+        async {
+            other = hold(state, new_hold()).await.0;
+            latest = changelog::current_state(&state.db.conn, 1, KIND)
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+    assert_ne!(old, latest);
+    let error = result.unwrap_err();
+    let typed = error
+        .downcast_ref::<crate::jmap::types::JmapMethodError>()
+        .unwrap();
+    assert_eq!(typed.error_type, "stateMismatch");
+    let conn = state.db.conn.lock().unwrap();
+    assert_eq!(
+        changelog::current_state_conn(&conn, 1, KIND).unwrap(),
+        latest
+    );
+    for key in [id, other] {
+        assert_eq!(
+            cancel_status(&conn, 1, &key).unwrap().as_deref(),
+            Some("pending")
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_with_matching_state() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let (id, _) = hold(state, request(draft(state), "600", &["bob@example.com"])).await;
+    let old = changelog::current_state(&state.db.conn, 1, KIND)
+        .await
+        .unwrap();
+    let (reply, extra) = crate::jmap::mutation::call(
+        state,
+        1,
+        "EmailSubmission/set",
+        json!({"ifInState":old,"update":{&id:{"undoStatus":"canceled"}}}),
+        &mut HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert!(extra.is_none());
+    assert_eq!(reply["oldState"], old);
+    assert_ne!(reply["newState"], old);
+    assert_eq!(reply["updated"], json!({&id:{"undoStatus":"canceled"}}));
+    let conn = state.db.conn.lock().unwrap();
+    assert_eq!(
+        reply["newState"],
+        changelog::current_state_conn(&conn, 1, KIND).unwrap()
+    );
+    assert_eq!(
+        cancel_status(&conn, 1, &id).unwrap().as_deref(),
+        Some("canceled")
+    );
 }
 
 fn items(state: &AppState, account: i32, role: MailboxRole) -> Vec<ItemId> {
@@ -584,6 +666,98 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
     assert_eq!(moved["created"]["a"]["undoStatus"], "pending");
 }
 
+fn allow_only_bob_as_contact(state: &AppState) {
+    execute(
+        state,
+        r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
+        INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+        INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        VALUES('b',1,'a','b','{"emails":{"a":{"address":"bob@example.com"}}}');"#,
+    );
+}
+
+#[tokio::test]
+async fn missing_contacts_in_immediate_held_and_replacement_submissions() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let email = draft(state);
+    allow_only_bob_as_contact(state);
+    let mut args = request(
+        email,
+        "600",
+        &["Zoe@example.net", "bob@example.com", "amy@example.org"],
+    );
+    let expected = json!({
+        "type":"forbiddenToSend",
+        "description":"recipientNotAllowed. Ask a person to add Zoe@example.net, amy@example.org in Contacts.",
+        "missingContacts":["Zoe@example.net","amy@example.org"]
+    });
+    let mut immediate = args.clone();
+    immediate["create"]["a"]["envelope"]["mailFrom"] = json!({"email":"alice@example.com"});
+    let result = crate::jmap::submission::set(
+        &state.db,
+        &state.mailstore,
+        &state.aliases_runtime,
+        1,
+        immediate,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["notCreated"]["a"], expected);
+    assert_eq!(
+        apply(state, args.clone()).await["notCreated"]["a"],
+        expected
+    );
+
+    let (id, _) = hold(state, request(email, "300", &["bob@example.com"])).await;
+    args["update"] = json!({&id:{"undoStatus":"canceled"}});
+    let result = apply(state, args).await;
+    assert_eq!(result["notCreated"]["a"], expected);
+    assert_eq!(
+        result["notUpdated"][&id],
+        json!({
+            "type":"forbiddenToSend",
+            "description":"Replacement submission was refused",
+            "missingContacts":expected["missingContacts"]
+        })
+    );
+}
+
+#[tokio::test]
+async fn contacts_only_held_mail_checks_again_at_release() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let email = draft(state);
+    allow_only_bob_as_contact(state);
+    let bad = apply(
+        state,
+        request(email, "300", &["bob@example.com", "outside@example.net"]),
+    )
+    .await;
+    assert_eq!(bad["notCreated"]["a"]["type"], "forbiddenToSend");
+    let (_, first) = hold(state, request(email, "300", &["bob@example.com"])).await;
+    let (id, second) = hold(state, request(email, "600", &["bob@example.com"])).await;
+    execute(state, "ALTER TABLE contact_emails RENAME TO unavailable");
+    assert!(release_due(state, move || first).await.is_err());
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
+    execute(state, "ALTER TABLE unavailable RENAME TO contact_emails");
+    assert_eq!(
+        release_due(state, move || first).await.unwrap(),
+        Outcome::Released
+    );
+    execute(state, "DELETE FROM contacts");
+    assert_eq!(
+        release_due(state, move || second).await.unwrap(),
+        Outcome::Refused
+    );
+    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
+        .await
+        .unwrap();
+    let reason = fetched["list"][0]["holdReason"].as_str().unwrap();
+    assert!(reason.contains("bob@example.com") && reason.contains("Contacts"));
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 1);
+}
+
 #[tokio::test]
 async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts() {
     let (_dir, built) = fixture().await;
@@ -595,6 +769,7 @@ async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts
     );
     let bad = apply(state, request(email, "300", &["outside@example.net"])).await;
     assert_eq!(bad["notCreated"]["a"]["type"], "forbiddenToSend");
+    assert!(bad["notCreated"]["a"].get("missingContacts").is_none());
     let (_, first) = hold(state, request(email, "300", &["bob@example.com"])).await;
     let (limited, second) = hold(state, request(email, "600", &["bob@example.com"])).await;
     assert_eq!(count(state, "SELECT count(*) FROM submission_rate"), 0);
@@ -724,12 +899,9 @@ async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
         SELECT id,1,4102444800000,x'00','\"None\"','{}','' FROM email_submissions WHERE id LIKE 'fixture-%'");
     hold(state, request(email, "600", &["bob@example.com"])).await;
     let limit = apply(state, request(email, "900", &["bob@example.com"])).await;
-    assert_eq!(limit["notCreated"]["a"]["type"], "forbiddenToSend");
-    assert!(
-        limit["notCreated"]["a"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("200")
+    assert_eq!(
+        limit["notCreated"]["a"],
+        json!({"type":"overQuota","description":"An account may hold at most 200 emails"})
     );
     apply(state, json!({"update":{first:{"undoStatus":"canceled"}}})).await;
     hold(state, request(email, "900", &["bob@example.com"])).await;
@@ -1223,7 +1395,7 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
     let state = &built.app_state;
     accounts(state);
     let mut push = state.state_tx.subscribe(1).unwrap();
-    let source = draft(state);
+    let source = keywords::marked_draft(state);
     let (later, _) = hold(state, request(source, "30", &["bob@example.com"])).await;
     let (earlier, _) = hold(state, request(source, "1", &["bob@example.com"])).await;
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -1248,12 +1420,10 @@ async fn scheduler_wakes_for_earlier_hold_and_delivers_locally() {
     assert_eq!(fetched["list"][0]["undoStatus"], "final");
     assert_eq!(fetched["list"][1]["undoStatus"], "pending");
     let copy = items(state, 2, MailboxRole::Inbox)[0];
-    let proof = state
-        .mailstore
-        .get_email(2, copy)
-        .unwrap()
-        .verified_from
-        .unwrap();
+    let record = state.mailstore.get_email(2, copy).unwrap();
+    assert_eq!(record.keywords, mds::Flags(0));
+    assert!(record.tags.is_empty());
+    let proof = record.verified_from.unwrap();
     assert_eq!(proof.address, "alice@example.com");
     assert_eq!(proof.how, crate::mailstore::VerificationMethod::Local);
 }

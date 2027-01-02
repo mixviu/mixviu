@@ -8,6 +8,7 @@
 //! never grant a sender identity. Keys and targets fold ASCII case without
 //! normalising Unicode. Writes use the Simple property lifecycle and CAS.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ::props::bus::mutation::PropsRouter;
@@ -343,8 +344,12 @@ fn targets_from_value(value: &PropValue) -> Result<Vec<String>> {
 
 /// Exact alias lookup only: catch-alls never grant a sender identity.
 async fn resolve_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec<String>>> {
+    exact_targets(runtime.store().as_ref(), addr).await
+}
+
+async fn exact_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<Vec<String>>> {
     for addr in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
-        if let Some(targets) = lookup_targets(runtime.store().as_ref(), &addr).await? {
+        if let Some(targets) = lookup_targets(store, &addr).await? {
             return Ok(Some(targets));
         }
     }
@@ -407,6 +412,113 @@ async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<P
     Ok(is_enabled(&snap.value.value)
         .unwrap_or(false)
         .then_some(snap.value.value))
+}
+
+/// Whether `addr` is an enabled alias that leads to `owner` and to nobody else.
+/// Read the same mapping on the admission transaction. Opening a second
+/// property-store transaction here would race an alias edit.
+pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) -> Result<bool> {
+    let owner = canon(owner);
+    Ok(alias_targets(conn, addr)?.is_some_and(|targets| {
+        !targets.is_empty() && targets.iter().all(|target| names(target, &owner))
+    }))
+}
+
+/// Resolve just the exact keys named by one calendar document.
+pub(crate) fn calendar_aliases<'a>(
+    conn: &rusqlite::Connection,
+    addresses: impl Iterator<Item = &'a str>,
+    owner: &str,
+) -> Result<HashSet<&'a str>> {
+    let mut domains = HashMap::new();
+    let choices: Vec<_> = addresses
+        .map(|address| {
+            // Invitation addresses have already been normalised by the codec.
+            let variants: Vec<_> = address
+                .rsplit_once('@')
+                .into_iter()
+                .flat_map(|(local, domain)| {
+                    domains
+                        .entry(domain)
+                        .or_insert_with(|| crate::smtp::envelope::mailbox_domains(domain))
+                        .as_ref()
+                        .into_iter()
+                        .flatten()
+                        .filter(|variant| variant.as_str() != domain)
+                        .map(|variant| format!("{local}@{variant}"))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            (address, variants)
+        })
+        .collect();
+    if choices.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let keys: HashSet<_> = choices
+        .iter()
+        .flat_map(|(address, variants)| {
+            std::iter::once(*address).chain(variants.iter().map(String::as_str))
+        })
+        .collect();
+    let mut stmt = conn.prepare_cached(
+        "SELECT key,value_json FROM __props_values
+         WHERE namespace=?1 AND key IN (SELECT value FROM json_each(?2))",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![NAMESPACE, serde_json::to_string(&keys)?])?;
+    let mut enabled = HashMap::new();
+    let mut unreadable = 0;
+    while let Some(row) = rows.next()? {
+        let value = row
+            .get_ref(1)?
+            .as_str()
+            .ok()
+            .and_then(|text| serde_json::from_str::<PropValue>(text).ok());
+        match value.as_ref().and_then(is_enabled) {
+            Some(false) => {}
+            Some(true) => match targets_from_value(value.as_ref().expect("enabled value")) {
+                Ok(targets) => {
+                    enabled.insert(
+                        row.get::<_, String>(0)?,
+                        targets.iter().any(|target| names(target, owner)),
+                    );
+                }
+                Err(_) => unreadable += 1,
+            },
+            None => unreadable += 1,
+        }
+    }
+    if unreadable != 0 {
+        tracing::warn!(count = unreadable, "ignored unreadable calendar alias keys");
+    }
+    Ok(choices
+        .into_iter()
+        .filter_map(|(address, keys)| {
+            enabled
+                .get(address)
+                .or_else(|| keys.iter().find_map(|key| enabled.get(key)))
+                .copied()
+                .unwrap_or(false)
+                .then_some(address)
+        })
+        .collect())
+}
+
+fn alias_targets(conn: &rusqlite::Connection, addr: &str) -> Result<Option<Vec<String>>> {
+    use ::props::sqlite::SqliteTableMapping;
+
+    if addr.starts_with('@') {
+        return Ok(None);
+    }
+    let mapping = JsonValuesMapping::new(namespace_name());
+    for key in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
+        if let Some(value) = mapping.read(conn, &key)?
+            && is_enabled(&value).unwrap_or(false)
+        {
+            return Ok(Some(targets_from_value(&value)?));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn is_enabled(value: &PropValue) -> Option<bool> {
@@ -534,22 +646,59 @@ pub async fn resolve_recipient(runtime: &Arc<Runtime>, addr: &str) -> Result<Str
         .unwrap_or_else(|| addr.to_string()))
 }
 
+fn names(address: &str, account: &str) -> bool {
+    crate::smtp::envelope::mailbox_addresses(&canon(address))
+        .iter()
+        .any(|a| a == account)
+}
+
+/// Primary first. Recheck each listed key against the live From rule.
+pub(crate) async fn sender_addresses(
+    store: &dyn PropertyStore,
+    account: &str,
+) -> Result<Vec<String>> {
+    let account = canon(account);
+    let mut addresses = std::collections::BTreeSet::new();
+    for record in store.list(&namespace_name()).await?.value {
+        let address = canon(&record.key.key);
+        // The list names every alias of the server: look up only those of this account.
+        if address != account
+            && (names(&address, &account)
+                || targets_from_value(&record.value)
+                    .is_ok_and(|targets| targets.iter().any(|t| names(t, &account))))
+            && may_send_as(store, &address, &account).await?
+        {
+            addresses.insert(address);
+        }
+    }
+    Ok(std::iter::once(account).chain(addresses).collect())
+}
+
 /// True if `from` is an authorized sender for the authenticated account
 /// `authed` — its own address, or an enabled alias whose target is that
 /// account. Both compared in canonical form. **Fails closed**: a
 /// transient alias-store error returns `false` (an unverifiable sender
 /// is not authorized — never lets a `From` through on a read fault).
 pub async fn sender_authorized(runtime: &Arc<Runtime>, from: &str, authed: &str) -> bool {
+    may_send_as(runtime.store().as_ref(), from, authed)
+        .await
+        .unwrap_or(false)
+}
+
+async fn may_send_as(store: &dyn PropertyStore, from: &str, authed: &str) -> Result<bool> {
     let from_c = canon(from);
     let authed_c = canon(authed);
     if crate::smtp::envelope::mailbox_addresses(&from_c).contains(&authed_c) {
-        return true;
+        return Ok(true);
     }
     if from_c.starts_with('@') {
-        return false;
+        return Ok(false);
     }
-    matches!(resolve_targets(runtime, &from_c).await, Ok(Some(targets))
-        if targets.iter().any(|target| crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c)))
+    Ok(exact_targets(store, &from_c).await?.is_some_and(|targets| {
+        targets
+            .iter()
+            .any(|target| crate::smtp::envelope::mailbox_addresses(target).contains(&authed_c))
+    }))
 }
 
 /// True if `email` (canonical) has a `maild.accounts` row. Best-effort:
@@ -1076,6 +1225,19 @@ mod tests {
 
         // Outbound: admin@ may send as itself and as its alias mc@; a
         // foreign / unrelated address may not.
+        let store = rt.store();
+        assert_eq!(
+            sender_addresses(store.as_ref(), "Admin@example.com")
+                .await
+                .unwrap(),
+            ["admin@example.com", "mc@example.com"]
+        );
+        assert_eq!(
+            sender_addresses(store.as_ref(), "other@example.com")
+                .await
+                .unwrap(),
+            ["other@example.com"]
+        );
         assert!(sender_authorized(&rt, "admin@example.com", "admin@example.com").await);
         assert!(sender_authorized(&rt, "MC@example.com", "admin@example.com").await);
         assert!(!sender_authorized(&rt, "mc@example.com", "someone@example.com").await);

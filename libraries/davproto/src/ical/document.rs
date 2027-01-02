@@ -22,7 +22,7 @@ pub(super) struct Property {
     pub name: String,
     pub head: String,
     pub value: String,
-    span: Range<usize>,
+    pub(super) span: Range<usize>,
 }
 
 impl Property {
@@ -37,26 +37,27 @@ impl Property {
             .map(|(_, value)| value)
     }
 
-    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(super) fn head_parts(&self) -> impl Iterator<Item = &str> {
         let mut quoted = false;
-        self.head
-            .split(move |ch| {
-                if ch == '"' {
-                    quoted = !quoted;
-                }
-                ch == ';' && !quoted
-            })
-            .skip(1)
-            .map(|part| {
-                let (key, value) = part.split_once('=').unwrap_or((part, ""));
-                (
-                    key,
-                    value
-                        .strip_prefix('"')
-                        .and_then(|value| value.strip_suffix('"'))
-                        .unwrap_or(value),
-                )
-            })
+        self.head.split(move |ch| {
+            if ch == '"' {
+                quoted = !quoted;
+            }
+            ch == ';' && !quoted
+        })
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.head_parts().skip(1).map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            (
+                key,
+                value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value),
+            )
+        })
     }
 }
 
@@ -64,9 +65,10 @@ pub(super) struct Component {
     pub kind: String,
     pub parent: Option<usize>,
     pub properties: Vec<Property>,
-    start: usize,
-    end: usize,
-    after_end: usize,
+    pub(super) start: usize,
+    pub(super) first_child: Option<usize>,
+    pub(super) end: usize,
+    pub(super) after_end: usize,
 }
 
 impl Component {
@@ -146,11 +148,15 @@ impl<'a> Document<'a> {
                         "expected one VCALENDAR"
                     );
                     let index = components.len();
+                    if let Some(&(parent, _)) = stack.last() {
+                        components[parent].first_child.get_or_insert(span.start);
+                    }
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
                         parent: stack.last().map(|&(index, _)| index),
                         properties: Vec::new(),
                         start: span.start,
+                        first_child: None,
                         end: 0,
                         after_end: 0,
                     });
@@ -239,6 +245,25 @@ impl<'a> Document<'a> {
                 .or_else(|| self.items().next())
                 .context("calendar document has no supported component")
         })
+    }
+
+    /// The master, or the first original date of an event saved without one.
+    pub(super) fn schedule_item(&self) -> Result<(&Component, bool)> {
+        if let Ok(master) = self.master() {
+            return Ok((master, false));
+        }
+        let first = self
+            .items()
+            .next()
+            .context("calendar item has no components")?;
+        ensure!(
+            first.kind == "VEVENT"
+                && self.items().all(|item| item.kind == "VEVENT"
+                    && item.value("UID") == first.value("UID")
+                    && item.property("RECURRENCE-ID").is_some()),
+            "invalid detached calendar event"
+        );
+        Ok((first, true))
     }
 
     /// Replace the physical lines of each edited property in the selected
@@ -360,7 +385,7 @@ fn value_separator(line: &str) -> Option<usize> {
     None
 }
 
-fn fold(out: &mut String, line: &str) {
+pub(super) fn fold(out: &mut String, line: &str) {
     let mut bytes = 0;
     for ch in line.chars() {
         if bytes + ch.len_utf8() > 75 {

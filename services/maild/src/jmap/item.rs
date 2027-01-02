@@ -375,19 +375,26 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
 fn event_value(row: &calendar::EventRow) -> Result<Row> {
     let data = serde_json::from_str(&row.data)?;
     let raw = davproto::ical::raw_ical(&data)?.context("indexed event has no document")?;
-    let item = davproto::ical::item_model_in(raw, row.zone.as_deref())?;
+    let (item, detached) = super::calendar::stored_event_item(raw, row.zone.as_deref())?;
     let patch = &item["changes"][&row.original]["patch"];
-    let field = |name: &str| patch.get(name).unwrap_or(&item[name]);
-    let repeats = !item["rule"].is_null()
+    let field = |name: &str| {
+        if detached {
+            &patch[name]
+        } else {
+            patch.get(name).unwrap_or(&item[name])
+        }
+    };
+    let repeats = detached
+        || !item["rule"].is_null()
         || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
     use_calendar_zone(&mut start, row.zone.as_deref());
     let who = people(field);
     let mut value = json!({
-        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
+        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": row.unread,
         "start": start, "duration": row.duration, "repeats": repeats,
-        "place": field("place"), "calendarId": row.calendar
+        "place": field("place"), "calendarId": row.calendar, "answer": row.answer
     });
     if repeats {
         value["occurrence"] = json!(row.original);
@@ -396,7 +403,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
 }
 
-fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
+pub(super) fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
     if time.get("local").is_some()
         && time.get("zone").is_none()
         && let Some(zone) = zone.or_else(|| davproto::ical::system_zone_name())
@@ -498,8 +505,9 @@ async fn query_with_past_reader(
 ) -> Result<Value> {
     let query = Query::parse(account, args, datetime::Utc::now().timestamp_millis())?;
     let conn = db.conn.clone();
+    let reader = mailstore.clone();
     let mailstore = mailstore.clone();
-    let (reply, pending) = tokio::task::spawn_blocking(move || {
+    let (mut reply, pending) = tokio::task::spawn_blocking(move || {
         let include_mail = query.past && query.filter.shows(Kind::Mail);
         let include_chat = query.past && query.filter.shows(Kind::Chat);
         let chat_state_before_scope = (include_chat && !query.filter.person.is_empty())
@@ -587,6 +595,7 @@ async fn query_with_past_reader(
     if pending {
         calendar::refresh(db.conn.clone(), account);
     }
+    super::invitation::decorate(db, &reader, account, &mut reply).await?;
     Ok(reply)
 }
 

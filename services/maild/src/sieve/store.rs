@@ -358,6 +358,9 @@ pub(crate) async fn reserve_automatic_reply(
         // host's UTC wall clock; backwards jumps retain future reservations.
         let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
         if let Err(error) = crate::submission_guard::reserve_on(&tx, account, std::slice::from_ref(&recipient), now, 1) {
+            if error.is::<crate::submission_guard::ContactsUnavailable>() {
+                return Err(error);
+            }
             tracing::warn!(account, %error, "Automatic reply suppressed by submission guard");
             return Ok(None);
         }
@@ -369,6 +372,37 @@ pub(crate) async fn reserve_automatic_reply(
 #[cfg(test)]
 mod automatic_reply_tests {
     use super::*;
+    #[tokio::test]
+    async fn contacts_only_unreadable_reply_rolls_back_suppression() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = Db::connect(":memory:", tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        db.conn.lock().unwrap().execute_batch(
+            r#"INSERT INTO accounts(id,email,password,allowed_recipients)
+               VALUES(1,'cast@example.com','x','"contacts"');
+               INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+               INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+               VALUES('b',1,'a','b','unreadable');"#,
+        )?;
+        let reply = || AutomaticReply {
+            account: 1,
+            sender: "sender@example.org".into(),
+            handle: "vacation".into(),
+            days: 1,
+            verified_sender: true,
+            guarded_only_suppression: false,
+        };
+        assert!(matches!(
+            reserve_automatic_reply(&db, reply()).await,
+            Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>()
+        ));
+        db.conn.lock().unwrap().execute_batch(
+            r#"UPDATE contacts SET data='{"emails":{"work":{"address":"sender@example.org"}}}';"#,
+        )?;
+        assert!(reserve_automatic_reply(&db, reply()).await?.is_some());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn guarded_proof_and_concurrent_suppression_precede_quota() -> Result<()> {
         let tmp = tempfile::tempdir()?;

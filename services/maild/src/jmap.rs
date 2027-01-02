@@ -4,6 +4,8 @@
 //! JMAP server (RFC 8620 + 8621).
 
 mod account_settings;
+mod alarm;
+pub(crate) mod invitation;
 mod item;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use item::benchmark::page_plan as item_query_page_plan;
@@ -15,6 +17,8 @@ pub mod email;
 pub mod mailbox;
 mod mutation;
 pub mod references;
+#[cfg(test)]
+mod state_write;
 pub mod submission;
 pub mod thread;
 pub mod types;
@@ -360,6 +364,7 @@ fn session_document_at(
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
             "itemQuery": true,
+            "mailInvitation": {"property": invitation::PROPERTY, "can": ["yes","maybe","no","add","resend"]},
             "maxItemQueryLimit": item::MAX_ROWS,
             "maxItemQueryPeople": item::MAX_PEOPLE,
         }),
@@ -591,7 +596,7 @@ pub async fn api(
                     || method == "ContactCard/copy")
                     && !matches!(
                         method.split('/').next(),
-                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                        Some("Email" | "Mailbox" | "Chat" | "Account" | "Alarm")
                     )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
@@ -779,9 +784,13 @@ async fn dispatch(
         "Calendar/set" => calendar::set(db, account_id, args).await,
         "Calendar/changes" => calendar::changes(db, account_id, args).await,
 
+        "Alarm/get" => alarm::get(db, account_id, args).await,
+        "Alarm/set" => alarm::set(db, account_id, args).await,
         "CalendarEvent/get" => calendar::event_get(db, account_id, args).await,
         "CalendarEvent/query" => calendar::event_query(db, account_id, args).await,
-        "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
+        "CalendarEvent/set" => {
+            calendar::event_set_with_mail(db, mailstore, aliases_runtime, account_id, args).await
+        }
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
         "AddressBook/get"
@@ -1407,6 +1416,7 @@ const PUSH_TYPES: &[&str] = &[
     "EmailDelivery",
     "Calendar",
     "CalendarEvent",
+    "Alarm",
     "AddressBook",
     "ContactCard",
     "Contact",

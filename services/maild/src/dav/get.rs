@@ -42,7 +42,7 @@ pub async fn handle(
     })
 }
 
-pub(super) async fn calendar_object(
+pub(crate) async fn calendar_object(
     database: &db::Db,
     account: i32,
     calendar_id: &str,

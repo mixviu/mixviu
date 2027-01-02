@@ -26,7 +26,9 @@ It gives one keyset-paged list of mail, chats and events on each requested
 side of the server's `now`. Ahead contains events until they end and held
 sends until they leave. Past contains mail and chats, with events for a
 person or for `show: ["event"]`. An event has one row per side, with the
-occurrence's original local start when the event repeats. An all-day event
+occurrence's original local start when the event repeats. Its `answer` is
+`yes`, `maybe`, `no` or null, from the account's guest line for that date.
+An all-day event
 has `start: {date}`. A text search covers mail and chats.
 
 The first page of each side includes a total, capped at 200 for text searches.
@@ -38,6 +40,54 @@ page includes `nextChange` in Unix milliseconds so the client can refresh
 when the earliest ahead event ends.
 Set the account's default calendar zone through `Account/set` with an IANA
 name or `null` to inherit the server zone.
+
+Cancelled dates and dates the account declined on someone else's event are
+omitted from both sides of `Item/query` and from windowed calendar queries.
+The person's list also omits these events unless another date is visible.
+Their documents remain in CalDAV and `CalendarEvent/get`.
+A changed date that lists guests without answers asks again and can appear
+even when the series was declined. A changed date without guest lines follows
+the series. A saved invitation can also contain just one or more dates of a
+series. Each date keeps its own time, answer and alarms.
+An event row is unread while its invitation awaits the account's answer,
+someone else organises it, it is still live and it has not been quietly added.
+An alias added or removed later may leave the index as it was until the
+event is written again.
+
+### Calendar alarms
+
+Subscribe to `Alarm` and call `Alarm/get` with `accountId` and `ids: null`
+on connection and after a push. The reply lists up to 200 ringing alarms,
+latest due first. `more` means there are others. Pass an array of IDs to
+check particular alarms. While the index rebuilds, `pending` is true and
+maild pushes again when it is ready. `pending` beside a list means that
+maild ran out of time: keep the alarms you know and ask again after a
+minute. Nothing in the answer says when an alarm stops: take it down when a
+read no longer lists it. After a clock was set back maild works every alarm
+out again, unless it was restarted in between; a mark made under the wrong
+clock stays. An alarm written with a date or a local time is refused by
+`CalendarEvent/set`, since it could never ring. The state only tracks pushes. An alarm can expire quietly between
+reads.
+
+Visible calendars ring for display and sound alarms. Cancelled dates and
+dates the account declined on someone else's event stay silent.
+Maild keeps email alarms without sending them. An event alarm
+stops an hour after the event ends or an hour after the alarm falls due,
+whichever is later. A to-do keeps ringing until seen or done. Repeats of
+the same reminder are ignored. Compare both `id` and `due` across pushes.
+The due time is UTC, and so is `at`, the start of the event, for a reader
+that shows its own local time. `at` is null for whole days. An item whose
+alarms take too long three times in a row is left out and tried every
+quarter of an hour until it works or is written again. A reminder set for a fixed moment in a series can
+have no occurrence dates, as can an undated to-do.
+
+Use `Alarm/set` with `accountId` and `update: {ID: {acknowledged: true}}`
+to mark a reminder seen. Maild writes `ACKNOWLEDGED` into the calendar
+document so other devices see it too. Add or remove reminders by editing
+the item with `CalendarEvent/set`.
+
+### Held sends and mail
+
 Held sends use the source Email id for the row and the submission id for
 `held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
 new Email id.
@@ -201,6 +251,100 @@ download may take ten minutes and the time that the bytes sent so far need at
 64 KiB a second, so one that the client doesn't read ends after about ten
 minutes. The client can go on with a range. Until a download ends, its file
 counts in the account's share, also when it has been deleted.
+
+## Retrying an EmailSubmission
+
+An `EmailSubmission/set` create may include `https://mixviu.ai/jmap/mail:key`,
+a case-sensitive string of 1 to 128 visible ASCII characters (`!` through
+`~`). Use one key per send per account. Retry with the same `emailId`,
+`identityId`, envelope (including hold parameters) and `sendAt`. A change
+returns `alreadyExists` with the first submission as `existingId`; a key of
+another form returns `invalidProperties`. So keep the draft with its key until
+the answer is there. A refused create leaves the key free.
+
+A retry returns the original create result even after the draft is gone or
+a hold has been released or cancelled. It costs no send allowance and repeats
+no filing actions. Ask for the key by name in `EmailSubmission/get` and use
+`undoStatus` and `deliveryStatus` there for the current outcome. Acceptance
+means maild has durable work for the recipients. Immediate local deliveries
+run before the reply and any deferred work resumes from the queue.
+
+The key expires with the submission. Deleting the account removes its rows.
+The delivery worker sweeps finished submissions after their receipts, history
+and pending work have cleared (`delivery_retention_days` defaults to 30,
+zero disables age-based removal). Cancelling a hold also trims cancelled
+submissions to the latest 200 per account.
+
+## Calendar invitations in mail
+
+The PIM account capability advertises `mailInvitation.property`. Ask for
+`https://mixviu.ai/jmap/mail:invitation` by name in `Email/get`. The value
+is null when there is no invitation or the mail is in Junk or Trash.
+Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
+`occurrence`, `organiser`, `sentBy`, `me`, `start`, `title` and `state`.
+`at` is the start in Unix milliseconds, as in `Item/query`, or null if its
+time zone is unknown. `over` says that the last date has ended.
+`me` is the invited mailbox or sender alias, or null. Treat every string
+in the sender's `item` as plain text. Links and alarms are omitted.
+`event` identifies a matching saved event by `id`, `calendarId` and
+`answer`, with `told` (the last answer queued here and its Unix time
+`at`, or null). Without a match, `event` is null. On REQUEST and CANCEL,
+`conflict` is `own`, `organiser` or null. Reading never schedules or replies.
+The PIM capability lists supported actions under `mailInvitation.can`.
+Use the card's `can` for the buttons. It also checks whether you may send
+to this organiser.
+
+`Item/query` includes just `method`, `state`, `start` and `title` under
+`invitation` on matching mail rows. A request you have not answered is
+`ask`; `unread` stays the Seen flag of the mail. `changed` is a request
+or cancellation awaiting a change to your calendar. Other states are
+`yes`, `maybe`, `no`, `added` (added quietly or outside the guest list),
+`cancelled`, `old` and `view`. A saved organiser version orders by
+`SEQUENCE`, then `DTSTAMP`. A date's first change compares stamps first.
+Without that history, or after a phone uploads a higher sequence, `old`
+needs a lower sequence and, for a first change, a stamp that isn't later.
+A phone may rewrite the document stamp. `title` is the sender's text,
+cut at 200 characters. Refresh on calendar and mail state changes.
+`CalendarEvent/get` reads `answer` from the guest line and sets
+`item.organiser.me`. It returns `told` for the series and
+`item.changes[occurrence].told` for a date answered separately.
+
+### Answering an invitation
+
+Send a `CalendarEvent/set` create with the mail ID and an event calendar.
+
+```json
+{"create":{"visit":{"invitation":"6cd90773-ba7a-4cac-a71a-9f1814097b83","calendarId":"f5a48211-b782-4f3f-84c3-4fd301ce89a3","answer":"yes"}}}
+```
+
+The result gives `id`, `uid`, `calendarId` and `sent` (whether a mail went to
+the organiser), using the existing calendar if you already hold the event.
+An update gives `sent` alone. Use `yes`, `maybe` or `no` to reply.
+Only create accepts `add`, which saves quietly. To change your answer,
+update the event ID with `answer`. Either call can name one `occurrence`
+by its original local start. Series answers skip dates answered separately.
+Keep item edits in a separate entry.
+
+A changed answer queues one reply from the invited address to the
+organiser. Repeating an answer, even one set on a phone, sends nothing.
+Use `{"resend":true}` on update to send the stored answer again. Replies
+stay out of Sent. Removing the event tells nobody. Answer `no` to decline.
+People sharing an alias each see `ask` and can answer as the same guest.
+The organiser keeps the last answer.
+
+A newer invitation gives `invitationChanged`. Apply the change first.
+An old one gives `invalidProperties`. Answer the event by ID instead.
+Conflicting organisers, cancellations, invalid dates and mixed fields
+also give `invalidProperties`. For `eventOver`, add quietly. Send
+restrictions give the same errors as EmailSubmission, including
+`forbiddenToSend` with `missingContacts` on contacts-only accounts.
+You can still add quietly. A refusal saves nothing.
+
+Only local delivery records invitations. It takes the first readable
+method document among the first 20 MIME parts, excluding attached mail.
+Copies and moves retain the summary. A redirect checks the destination's
+addresses again. Sent copies, APPEND, uploads, imports and old mail have
+no summary. An invitation by itself says nothing about sender verification.
 
 ## Ingress authentication
 

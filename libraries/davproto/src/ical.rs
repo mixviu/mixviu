@@ -6,15 +6,22 @@
 use datetime::{DateTime, Utc};
 use icalendar::{Calendar, Component, Event, EventLike};
 
+mod alarm;
 mod document;
+pub mod invitation;
+mod participation;
+pub use participation::{Participation, ParticipationByItem};
 mod model;
+mod rule;
 mod time;
 mod zones;
 
+pub use alarm::{Alarm, Trigger, acknowledge_alarm, alarms};
 pub use model::{
     Change, Schedule, component_kind, contact_address, create_item, dav_component, item_addresses,
     item_model, item_model_in, patch_item, patch_item_in, read_kind,
 };
+pub use rule::Rule;
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 pub use zones::{Zones, known_zone, system_zone_name, utc_time, weekday, zone_data_version};
 

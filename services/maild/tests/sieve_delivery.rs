@@ -412,6 +412,41 @@ async fn a_locked_mailbox_still_forwards_and_replies() -> Result<()> {
 }
 
 #[tokio::test]
+async fn contacts_only_redirects_and_vacation_use_live_cards() -> Result<()> {
+    let f = Fixture::new().await?;
+    let sql = |query: &str| f.db.conn.lock().unwrap().execute_batch(query);
+    sql(
+        r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
+        INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+        INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        VALUES('r',1,'a','r','{"emails":{"a":{"address":"remote@example.net"}}}');"#,
+    )?;
+    f.script(r#"redirect "remote@example.net"; redirect "outside@example.net";"#)
+        .await?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert!(maild::smtp::queue::list(&f.db.conn, 10).await?.is_empty());
+    f.script(r#"redirect "remote@example.net";"#).await?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 1);
+    sql("DELETE FROM contacts")?;
+    f.deliver(MESSAGE, true, false).await?;
+    f.script(r#"require "vacation"; vacation "Hello";"#).await?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 1);
+    sql(
+        r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        VALUES('s',1,'a','s','{"emails":{"a":{"address":"SENDER@example.org"}}}');"#,
+    )?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 2);
+    sql("DROP TABLE contact_emails")?;
+    f.script(r#"redirect "remote@example.net";"#).await?;
+    assert!(f.deliver(MESSAGE, true, false).await.is_err());
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn doorway_generated_replies_and_remote_redirects_obey_account_guards() -> Result<()> {
     assert!(
         maild::sieve::compile(r#"require "enotify"; notify "mailto:outside@example.org";"#)

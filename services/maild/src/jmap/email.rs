@@ -18,6 +18,7 @@ use mds::{BlobHash, ContainerId, Flags, ItemId, Mds, Tags};
 use uuid::Uuid;
 
 use self::header_property::{HeaderProperty, clean_name, project_headers};
+use super::invitation::{self, PROPERTY as INVITATION};
 use super::types::*;
 use crate::attachments::{MAX_HEADER_PROJECTION_BYTES, MAX_HEADER_PROPERTIES};
 use crate::db::{self, Db};
@@ -27,6 +28,17 @@ use crate::mailstore::{
 };
 
 const VERIFIED_FROM: &str = "https://mixviu.ai/jmap/mail:verifiedFrom";
+
+fn delivery_property(entry: &serde_json::Value) -> Option<&'static str> {
+    let fields = entry.as_object()?;
+    [VERIFIED_FROM, INVITATION].into_iter().find(|property| {
+        fields.keys().any(|key| {
+            key.replace("~1", "/")
+                .strip_prefix(*property)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    })
+}
 
 /// Project [`EmailRecord`] onto the JMAP `Email/get` wire shape (RFC
 /// 8621 §4.1).
@@ -559,7 +571,7 @@ pub(super) const MIME_LIMITS_MEMBER: &str = "maildMimeLimits";
 
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
-    _db: &Db,
+    db: &Db,
     mailstore: &Arc<SqliteMailStore>,
     account_id: i32,
     args: serde_json::Value,
@@ -649,6 +661,7 @@ pub async fn get(
                         | "spamScore"
                         | "spamVerdict"
                         | VERIFIED_FROM
+                        | INVITATION
                 ) {
                     return Err(JmapMethodError {
                         error_type: "invalidArguments".into(),
@@ -833,9 +846,27 @@ pub async fn get(
     } else {
         Default::default()
     };
+    let cards = if properties
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|key| key == INVITATION))
+    {
+        let ids = records.iter().map(|r| r.id.0.to_string()).collect();
+        invitation::cards(
+            db,
+            mailstore,
+            account_id,
+            ids,
+            datetime::Utc::now().timestamp(),
+            true,
+        )
+        .await?
+    } else {
+        Default::default()
+    };
     let mut remaining_header_bytes = MAX_HEADER_PROJECTION_BYTES;
     for record in records {
-        let inspection = if inspect_mime {
+        let card = cards.get(&record.id.0.to_string()).cloned();
+        let inspection = if inspect_mime || card.is_some() {
             // One message at a time bounds raw-buffer residency even for a
             // large Email/get. Parsing and file reads stay off the async loop.
             let ms = mailstore.clone();
@@ -857,6 +888,9 @@ pub async fn get(
                         ) else {
                             return Ok(None);
                         };
+                        if let Some(card) = card.and_then(|c| c.project(message)) {
+                            projection[INVITATION] = card;
+                        }
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -1760,10 +1794,10 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
-            if entry.get(VERIFIED_FROM).is_some() {
+            if let Some(property) = delivery_property(entry) {
                 not_created.insert(
                     client_id.clone(),
-                    classify_create_error(&invalid_property(VERIFIED_FROM)),
+                    classify_create_error(&invalid_property(property)),
                 );
                 continue;
             }
@@ -1801,18 +1835,13 @@ pub async fn set(
     // ---- update ----
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            if patch.as_object().is_some_and(|obj| {
-                obj.keys().any(|key| {
-                    let path = key.replace("~1", "/");
-                    path.strip_prefix(VERIFIED_FROM)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
-            }) {
+            if let Some(property) = delivery_property(patch) {
                 not_updated.insert(
                     id_str.clone(),
                     SetError {
                         error_type: "invalidProperties".into(),
-                        description: Some(format!("{VERIFIED_FROM} is set by the server")),
+                        description: Some(format!("{property} is set by the server")),
+                        ..Default::default()
                     },
                 );
                 continue;
@@ -1823,6 +1852,7 @@ pub async fn set(
                     SetError {
                         error_type: "invalidArguments".into(),
                         description: Some("Invalid id".into()),
+                        ..Default::default()
                     },
                 );
                 continue;
@@ -1878,6 +1908,7 @@ pub async fn set(
                                 "cannot mix top-level `keywords` and `keywords/*` pointer-paths"
                                     .into(),
                             ),
+                            ..Default::default()
                         });
                         break;
                     }
@@ -1887,6 +1918,7 @@ pub async fn set(
                             description: Some(format!(
                                 "keywords/{name}: pointer-path must address exactly one keyword segment"
                             )),
+                            ..Default::default()
                         });
                         break;
                     }
@@ -1910,6 +1942,7 @@ pub async fn set(
                                 description: Some(format!(
                                     "keywords/{name}: pointer-path value must be true or null"
                                 )),
+                                ..Default::default()
                             });
                             break;
                         }
@@ -1922,6 +1955,7 @@ pub async fn set(
                                 "cannot mix top-level `mailboxIds` and `mailboxIds/*` pointer-paths"
                                     .into(),
                             ),
+                            ..Default::default()
                         });
                         break;
                     }
@@ -1931,6 +1965,7 @@ pub async fn set(
                             description: Some(format!(
                                 "mailboxIds/{idstr}: pointer-path must address exactly one mailbox id segment"
                             )),
+                            ..Default::default()
                         });
                         break;
                     }
@@ -1940,6 +1975,7 @@ pub async fn set(
                             description: Some(format!(
                                 "mailboxIds/{idstr}: pointer-path key must be a UUID"
                             )),
+                            ..Default::default()
                         });
                         break;
                     };
@@ -1956,6 +1992,7 @@ pub async fn set(
                                 description: Some(format!(
                                     "mailboxIds/{idstr}: pointer-path value must be true or null"
                                 )),
+                                ..Default::default()
                             });
                             break;
                         }
@@ -1999,6 +2036,7 @@ pub async fn set(
                                         "keyword updates on multi-mailbox emails are not supported until per-membership JMAP keyword writes preserve IMAP-only flags"
                                             .into(),
                                     ),
+                                    ..Default::default()
                                 });
                             } else {
                                 // Apply each `keywords/<name>` delta starting
@@ -2037,6 +2075,7 @@ pub async fn set(
                                     patch_failed = Some(SetError {
                                         error_type: "invalidProperties".into(),
                                         description: Some(format!("invalid keyword in patch: {e}")),
+                                        ..Default::default()
                                     });
                                 } else if tags.len() > crate::keyword::MAX_KEYWORDS_PER_MESSAGE {
                                     patch_failed = Some(SetError {
@@ -2045,6 +2084,7 @@ pub async fn set(
                                             "{}",
                                             crate::keyword::KeywordError::TooMany
                                         )),
+                                        ..Default::default()
                                     });
                                 } else {
                                     new_keywords = Some((Flags(bits), tags));
@@ -2094,6 +2134,7 @@ pub async fn set(
                             patch_failed = Some(SetError {
                                 error_type: "invalidProperties".into(),
                                 description: Some("keywords must be an object".into()),
+                                ..Default::default()
                             });
                             None
                         }
@@ -2111,6 +2152,7 @@ pub async fn set(
                                     description: Some(format!(
                                         "Invalid keywords entry: {k} must map to true"
                                     )),
+                                    ..Default::default()
                                 });
                                 None
                             } else {
@@ -2126,6 +2168,7 @@ pub async fn set(
                                         patch_failed = Some(SetError {
                                             error_type: "invalidProperties".into(),
                                             description: Some(format!("{e}")),
+                                            ..Default::default()
                                         });
                                         None
                                     }
@@ -2151,6 +2194,7 @@ pub async fn set(
                             patch_failed = Some(SetError {
                                 error_type: "invalidProperties".into(),
                                 description: Some("mailboxIds must be an object".into()),
+                                ..Default::default()
                             });
                             None
                         }
@@ -2174,6 +2218,7 @@ pub async fn set(
                                 patch_failed = Some(SetError {
                                     error_type: "invalidProperties".into(),
                                     description: Some(format!("Invalid mailboxIds entry: {k}")),
+                                    ..Default::default()
                                 });
                                 None
                             } else {
@@ -2203,6 +2248,7 @@ pub async fn set(
                     patch_failed = Some(SetError {
                         error_type: "invalidArguments".into(),
                         description: Some(format!("mailbox not found: {}", id.0)),
+                        ..Default::default()
                     });
                     mailbox_replacement = None;
                 }
@@ -2240,6 +2286,7 @@ pub async fn set(
                             patch_failed = Some(SetError {
                                 error_type: "notFound".into(),
                                 description: Some("email not found".into()),
+                                ..Default::default()
                             });
                         } else if current_record.mailbox_ids.len() > 1 || new_mbox.len() > 1 {
                             patch_failed = Some(SetError {
@@ -2247,6 +2294,7 @@ pub async fn set(
                                 description: Some(
                                     "multi-mailbox replacement not yet supported".into(),
                                 ),
+                                ..Default::default()
                             });
                         } else if new_mbox.is_empty() {
                             // RFC 8621 §4.6: an email with zero
@@ -2261,6 +2309,7 @@ pub async fn set(
                                 description: Some(
                                     "mailboxIds must contain at least one mailbox".into(),
                                 ),
+                                ..Default::default()
                             });
                         } else {
                             let src = current_record.mailbox_ids[0];
@@ -2329,6 +2378,7 @@ pub async fn set(
                                         "keyword updates on multi-mailbox emails are not supported until per-membership JMAP keyword writes preserve IMAP-only flags"
                                             .into(),
                                     ),
+                                    ..Default::default()
                                 });
                                 None
                             } else {
@@ -2434,6 +2484,16 @@ pub async fn set(
 
     // ---- destroy ----
     if let Some(destroy) = args.get("destroy").and_then(|v| v.as_array()) {
+        // Carry the sequence checked at entry through missing ids. The first
+        // successful delete advances it, so later deletes must not recheck it.
+        let mut expected =
+            (args["ifInState"].is_string() && created_map.is_empty() && updated_map.is_empty())
+                .then_some(old_state_seq);
+        #[cfg(test)]
+        {
+            use super::state_write::{Point, pause};
+            pause(Point::BeforeEmailDestroy).await;
+        }
         for id_val in destroy {
             let Some(id_str) = id_val.as_str() else {
                 continue;
@@ -2444,15 +2504,28 @@ pub async fn set(
                     SetError {
                         error_type: "notFound".into(),
                         description: None,
+                        ..Default::default()
                     },
                 );
                 continue;
             };
             let item_id = ItemId(item_uuid);
             let ms = mailstore.clone();
-            match tokio::task::spawn_blocking(move || ms.delete_email(account_id, item_id)).await? {
-                Ok(()) => {
+            match tokio::task::spawn_blocking(move || {
+                ms.delete_email_if_state(account_id, item_id, expected)
+            })
+            .await?
+            {
+                Ok(true) => {
+                    expected = None;
                     destroyed_list.push(id_str.to_string());
+                }
+                Ok(false) => {
+                    return Err(JmapMethodError {
+                        error_type: "stateMismatch".into(),
+                        description: None,
+                    }
+                    .into());
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -2462,6 +2535,7 @@ pub async fn set(
                             SetError {
                                 error_type: "notFound".into(),
                                 description: None,
+                                ..Default::default()
                             },
                         );
                     } else {
@@ -2539,6 +2613,7 @@ fn classify_create_error(e: &anyhow::Error) -> serde_json::Value {
         SetError {
             error_type: "serverFail".into(),
             description: Some(rest.to_string()),
+            ..Default::default()
         }
     } else {
         // Includes the substrate's `"mailbox not found"` /
@@ -2548,6 +2623,7 @@ fn classify_create_error(e: &anyhow::Error) -> serde_json::Value {
         SetError {
             error_type: "invalidArguments".into(),
             description: Some(msg.clone()),
+            ..Default::default()
         }
     };
     serde_json::to_value(error).expect("SetError is serialisable")
@@ -2559,11 +2635,13 @@ fn classify_email_not_found(e: &anyhow::Error) -> SetError {
         SetError {
             error_type: "notFound".into(),
             description: None,
+            ..Default::default()
         }
     } else {
         SetError {
             error_type: "serverFail".into(),
             description: Some(msg),
+            ..Default::default()
         }
     }
 }
@@ -2574,6 +2652,7 @@ fn classify_move_error(e: &anyhow::Error) -> SetError {
         SetError {
             error_type: "notFound".into(),
             description: None,
+            ..Default::default()
         }
     } else if msg.starts_with("ambiguous source") {
         // Defensive: `move_email` rejects multi-membership sources,
@@ -2583,11 +2662,13 @@ fn classify_move_error(e: &anyhow::Error) -> SetError {
         SetError {
             error_type: "invalidArguments".into(),
             description: Some("multi-mailbox replacement not yet supported".into()),
+            ..Default::default()
         }
     } else {
         SetError {
             error_type: "serverFail".into(),
             description: Some(msg),
+            ..Default::default()
         }
     }
 }
@@ -3197,10 +3278,10 @@ pub async fn import(
     let mut created = serde_json::Map::new();
     let mut not_created = serde_json::Map::new();
     for (creation_id, entry) in emails {
-        if entry.get(VERIFIED_FROM).is_some() {
+        if let Some(property) = delivery_property(entry) {
             not_created.insert(
                 creation_id.clone(),
-                classify_create_error(&invalid_property(VERIFIED_FROM)),
+                classify_create_error(&invalid_property(property)),
             );
             continue;
         }
@@ -4598,12 +4679,14 @@ mod tests {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             queue_wake: Default::default(),
+            inline_ids: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
             from_line: Default::default(),
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            aliases: Default::default(),
             inbound_filter: None,
             blob_dir: tmp_blob.path().to_path_buf(),
         };

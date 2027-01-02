@@ -10,6 +10,9 @@ const MISSED: &str = "Release time missed by more than 24 hours. Cancel or choos
 const LOCKED: &str =
     "Account was locked at release time. Cancel or choose another time after unlocking.";
 
+#[cfg(test)]
+mod alarm_tests;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Released,
@@ -126,6 +129,9 @@ async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Rout
 fn refusal(error: anyhow::Error) -> Result<String> {
     let reason = match error.downcast_ref::<Refusal>() {
         Some(Refusal::Locked) => return Err(error),
+        Some(Refusal::Recipient) if error.is::<submission_guard::MissingContacts>() => {
+            return Ok(error.to_string());
+        }
         Some(Refusal::Recipient) => "An envelope recipient is no longer allowed",
         Some(Refusal::Rate) => "Send rate exceeded at release",
         None => match error.downcast_ref::<Rejected>() {
@@ -301,7 +307,7 @@ struct SentWork {
     account: i32,
     source: ItemId,
     snapshot: Vec<u8>,
-    filing: Filing,
+    filing: StoredFiling,
 }
 
 pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
@@ -333,7 +339,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
                 account,
                 source: ItemId(source.parse()?),
                 snapshot,
-                filing: serde_json::from_str(&filing)?,
+                filing: StoredFiling::decode(&filing)?,
             })
         })
         .transpose()
@@ -366,7 +372,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
 }
 
 async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
-    if matches!(work.filing, Filing::None) {
+    if matches!(work.filing.action, Filing::None) {
         return Ok(());
     }
     let SentWork {
@@ -374,11 +380,15 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
         account,
         source,
         snapshot,
-        filing,
+        filing: StoredFiling {
+            action,
+            flags,
+            tags,
+        },
     } = work;
     let store = state.mailstore.clone();
-    let destroy = matches!(filing, Filing::Destroy);
-    let legacy = matches!(filing, Filing::Sent);
+    let destroy = matches!(action, Filing::Destroy);
+    let legacy = matches!(action, Filing::Sent);
     let email = tokio::task::spawn_blocking(move || -> Result<_> {
         let hash = store.put_blob(&snapshot)?;
         let existing = match store.get_email(account, source) {
@@ -428,8 +438,11 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 blob: hash,
                 envelope: crate::jmap::email::build_envelope(&message),
                 in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags: mds::Flags(0),
-                tags: mds::Tags::new(),
+                // A draft that was marked for removal must not take the copy with it.
+                flags: mds::Flags(
+                    (flags.0 & !(mds::Flags::DRAFT | mds::Flags::DELETED)) | mds::Flags::SEEN,
+                ),
+                tags,
                 received_at: Utc::now().timestamp_millis(),
             },
             Some(crate::mailstore::ScheduledFiling {
@@ -442,7 +455,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     })
     .await??;
     let Some(item) = email else { return Ok(()) };
-    let args = match filing {
+    let args = match action {
         Filing::Update(patch) => json!({"update":{item.0.to_string():patch}}),
         Filing::Destroy => json!({"destroy":[item.0.to_string()]}),
         Filing::Sent | Filing::None => return Ok(()),
@@ -477,8 +490,9 @@ async fn next_work(db: &Db) -> Result<(Option<i64>, Option<i64>)> {
 pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>> {
     let timer = RealtimeTimer::new()?;
     Ok(tokio::spawn(async move {
+        let mut alarms = alarms::Pass::default();
         loop {
-            if let Err(error) = run_step(&state, &timer).await {
+            if let Err(error) = run_step(&state, &timer, &mut alarms).await {
                 tracing::error!(%error,"Scheduled submission work will retry");
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -486,7 +500,7 @@ pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>>
     }))
 }
 
-async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
+async fn send_step(state: &AppState) -> Result<Option<i64>> {
     let (next, filing) = next_work(&state.db).await?;
     let now = Utc::now().timestamp_millis();
     let filing_due = filing.is_some_and(|due| due <= now);
@@ -496,19 +510,33 @@ async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
         if filing_due {
             finish_filing(state).await?;
         }
-        return released;
+        return released.map(|()| Some(super::AT_ONCE));
     }
     if filing_due {
-        return finish_filing(state).await;
+        finish_filing(state).await?;
+        return Ok(Some(super::AT_ONCE));
     }
-    let next = next.into_iter().chain(filing).min();
-    timer.arm(next)?;
-    match next {
-        Some(due) => tokio::select! {
-            result = timer.wait(due) => result?,
-            _ = state.db.scheduled_wake.notified() => {},
-        },
-        None => state.db.scheduled_wake.notified().await,
+    Ok(next.into_iter().chain(filing).min())
+}
+
+async fn run_step(
+    state: &AppState,
+    timer: &RealtimeTimer,
+    alarms: &mut alarms::Pass,
+) -> Result<()> {
+    let now = Utc::now().timestamp_millis();
+    let (mail, alarm) = tokio::join!(send_step(state), alarms.step(state, now));
+    let next = mail?.into_iter().chain(alarm).min();
+    if next.is_some_and(|due| due <= Utc::now().timestamp_millis()) {
+        return Ok(());
+    }
+    let due = next.unwrap_or_else(|| Utc::now().timestamp_millis() + super::A_YEAR);
+    if timer.arm(due)? {
+        return Ok(());
+    }
+    tokio::select! {
+        result = timer.wait(due) => result?,
+        _ = state.db.scheduled_wake.notified() => {},
     }
     Ok(())
 }
@@ -537,9 +565,9 @@ impl RealtimeTimer {
             .map_err(std::io::Error::from)
     }
 
-    fn arm(&self, due: Option<i64>) -> std::io::Result<()> {
+    /// `true` when the clock was set since the last time: look again first.
+    fn arm(&self, due: i64) -> std::io::Result<bool> {
         use std::os::fd::AsRawFd;
-        let due = due.unwrap_or(0);
         let time = libc::itimerspec {
             it_interval: libc::timespec {
                 tv_sec: 0,
@@ -565,8 +593,9 @@ impl RealtimeTimer {
                 return Err(error);
             }
             // The new deadline is armed even if the prior timer was canceled.
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn wait(&self, _due: i64) -> std::io::Result<()> {
@@ -811,7 +840,8 @@ async fn idle_scheduler_waits_only_for_a_change() {
     let state = built.app_state.clone();
     // The explicit step owns the wake below, so stop the runtime's task first.
     drop(built);
-    let step = run_step(&state, &timer);
+    let mut alarms = alarms::Pass::default();
+    let step = run_step(&state, &timer, &mut alarms);
     tokio::pin!(step);
     assert!(
         tokio::time::timeout(Duration::from_secs(61), &mut step)
@@ -827,18 +857,18 @@ async fn idle_scheduler_waits_only_for_a_change() {
 
 #[cfg(all(test, target_os = "linux"))]
 #[tokio::test]
-async fn idle_scheduler_disarms_previous_kernel_deadline() {
+async fn idle_scheduler_keeps_only_the_watch_for_a_clock_change() {
     use std::os::fd::AsRawFd;
 
     let (_dir, built) = super::tests::fixture().await;
     let state = built.app_state.clone();
     drop(built);
     let timer = RealtimeTimer::new().unwrap();
-    timer
-        .arm(Some(Utc::now().timestamp_millis() + 60_000))
-        .unwrap();
+    timer.arm(Utc::now().timestamp_millis() + 60_000).unwrap();
     state.db.scheduled_wake.notify_one();
-    run_step(&state, &timer).await.unwrap();
+    run_step(&state, &timer, &mut alarms::Pass::default())
+        .await
+        .unwrap();
 
     let mut spec = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
     // SAFETY: the descriptor is owned by timer and spec is writable.
@@ -848,7 +878,7 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
     );
     // SAFETY: timerfd_gettime succeeded and filled spec.
     let remaining = unsafe { spec.assume_init() }.it_value;
-    assert_eq!((remaining.tv_sec, remaining.tv_nsec), (0, 0));
+    assert!(remaining.tv_sec > 364 * 86_400);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -859,8 +889,8 @@ impl RealtimeTimer {
     fn new() -> std::io::Result<Self> {
         Ok(Self)
     }
-    fn arm(&self, _due: Option<i64>) -> std::io::Result<()> {
-        Ok(())
+    fn arm(&self, _due: i64) -> std::io::Result<bool> {
+        Ok(false)
     }
     async fn wait(&self, due: i64) -> std::io::Result<()> {
         tokio::time::sleep(Duration::from_millis(

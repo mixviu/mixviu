@@ -12,6 +12,13 @@ Deleting and recreating an account also clears its guards: it is a new account.
 - `allowed_recipients: null` (or unset) permits any envelope recipient.
   A list contains anchored, ASCII case-insensitive globs: `*` matches any
   sequence and `?` one byte. An empty list permits none.
+- `allowed_recipients: "contacts"` permits the account's own mailbox, its
+  enabled aliases that lead to no other mailbox, and every EMAIL address on a
+  card in any of its own address books. Mailbox comparison folds ASCII case and uses the domain's
+  IDNA A-label. Names and group membership alone grant no permission.
+  A person adds missing addresses in Contacts. Anyone with the account
+  password can also change its contacts. This setting protects accounts
+  whose password only a service holds.
 - `send_rate: null` (or unset) is unlimited. A non-negative integer caps
   messages admitted in a rolling hour; zero permits none.
 
@@ -21,6 +28,14 @@ All envelope recipients must pass before any local delivery or queue write.
 JMAP's automatic envelope includes To, Cc and Bcc; delivery copies omit the
 Bcc and Resent-Bcc headers. An explicit JMAP envelope supplies its complete
 rcptTo list to admission. SMTP submission retains its existing header handling.
+
+Contacts are checked at submission and again when held mail is released.
+The same rule covers redirects, automatic replies and every chat line.
+All chat recipients must pass, including every other member of a group.
+Deleting an address takes effect on the next send. A contact read failure
+blocks sending with a temporary error. One damaged card does so only for
+addresses that are in no other card; the log names the card. Automatic replies that fail after
+inbound delivery are logged and suppressed.
 
 Rate reservations are atomic and persisted in SQLite, shared by all submission
 paths. SMTP/JMAP submissions cost one message slot even with multiple recipients;
@@ -39,7 +54,12 @@ their window if a cap is enabled later. Unguarded local redirects keep their
 previous behaviour and have no quota history before a guard is enabled.
 
 Recipient refusals return SMTP `550 5.7.1 recipientNotAllowed` or JMAP
-`notCreated` with type `forbiddenToSend`. Rate refusals return SMTP
+`notCreated` with type `forbiddenToSend`. When the sender's contacts rule
+refuses mail or chat, `missingContacts` lists only the missing recipient
+addresses in the same order and spelling as the description. Other refusals
+omit the field.
+
+Rate refusals return SMTP
 `451 4.7.0 sendRateExceeded` or JMAP type `tooManyRequests`.
 Storage failures refuse admission (JMAP `serverFail` for internal/storage errors).
 

@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -17,7 +16,18 @@ use mds::ItemId;
 use crate::mailstore::{MailStore, MailboxRole, SqliteMailStore};
 use crate::smtp::queue;
 
+mod key;
 pub(crate) mod scheduled;
+
+use key::{Creation, InvalidKey, Key};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+#[cfg(test)]
+tokio::task_local! {
+    static AFTER_FIRST: Arc<tokio::sync::Notify>;
+    static PANIC_IN_LOOP: ();
+}
 
 /// EmailSubmission/set — queue messages for outbound delivery.
 pub async fn set(
@@ -44,14 +54,32 @@ pub async fn set(
         )
         .await;
     }
+    Ok(
+        set_immediate(db, mailstore, aliases_runtime, account_id, args)
+            .await?
+            .0,
+    )
+}
+
+/// Return fresh creation references separately so implicit Email/set actions
+/// cannot run again for a replay, even within a single call.
+pub(super) async fn set_immediate(
+    db: &Db,
+    mailstore: &Arc<SqliteMailStore>,
+    aliases_runtime: &Arc<::props::Runtime>,
+    account_id: i32,
+    args: Value,
+) -> Result<(Value, HashSet<String>)> {
+    let mut fresh = HashSet::new();
     let acct = account_id.to_string();
     // Wontfix-by-design: EmailSubmission state stream stays on
     // db::changelog (mds tracks Mail items only). EmailSubmission
     // is its own JMAP type and has no MailStore-side surface.
     let old_state = db::changelog::current_state(&db.conn, account_id, "EmailSubmission").await?;
 
-    let mut not_created = std::collections::HashMap::new();
-    let mut created_map = std::collections::HashMap::new();
+    let mut not_created = Map::new();
+    let mut created_map = Map::new();
+    let mut committed_state = old_state.clone();
 
     // Handle create
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
@@ -59,86 +87,57 @@ pub async fn set(
             let legacy_sent_move = ["onSuccessUpdateEmail", "onSuccessDestroyEmail"]
                 .iter()
                 .all(|key| args.get(key).is_none_or(serde_json::Value::is_null));
-            let result = create_submission(
-                db,
-                mailstore,
-                aliases_runtime,
-                account_id,
-                obj,
-                legacy_sent_move,
-                true,
-            )
+            let result = key::create(db, account_id, obj, |key| {
+                create_submission(
+                    db,
+                    mailstore,
+                    aliases_runtime,
+                    account_id,
+                    obj,
+                    legacy_sent_move,
+                    true,
+                    key,
+                )
+            })
             .await;
             match result {
-                Ok(submission_id) => {
-                    created_map.insert(
-                        client_id.clone(),
-                        serde_json::json!({
-                            "id": submission_id.to_string(),
-                            "sendAt": datetime::Utc::now().to_rfc3339(),
-                        }),
-                    );
+                Ok(Creation::Fresh((id, send_at, state))) => {
+                    committed_state = state.to_string();
+                    fresh.insert(client_id.clone());
+                    created_map.insert(client_id.clone(), json!({"id":id,"sendAt":send_at}));
+                }
+                Ok(Creation::Replay(answer)) => {
+                    created_map.insert(client_id.clone(), answer);
                 }
                 Err(e) => {
-                    let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
-                        Some(
-                            crate::submission_guard::Refusal::Locked
-                            | crate::submission_guard::Refusal::Recipient,
-                        ) => "forbiddenToSend",
-                        Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
-                        None if e.is::<ChatSubmission>() => "forbiddenToSend",
-                        None if e.is::<ForbiddenMailFrom>() => "forbiddenMailFrom",
-                        None if matches!(
-                            e.downcast_ref::<crate::from_line::Error>(),
-                            Some(crate::from_line::Error::Forbidden(_))
-                        ) =>
-                        {
-                            "forbiddenFrom"
-                        }
-                        None => "serverFail",
-                    };
-                    let description = if kind == "serverFail" {
+                    if let Some(error) = e.downcast_ref::<InvalidKey>() {
+                        not_created.insert(client_id.clone(), error.response());
+                        continue;
+                    }
+                    let refusal = submission_error(&e);
+                    if refusal.error_type == "serverFail" {
                         tracing::warn!(error = %e, "EmailSubmission create failed");
-                        "Submission could not be completed".to_string()
-                    } else {
-                        e.to_string()
-                    };
-                    not_created.insert(
-                        client_id.clone(),
-                        SetError {
-                            error_type: kind.into(),
-                            description: Some(description),
-                        },
-                    );
+                    }
+                    not_created.insert(client_id.clone(), json!(refusal));
                 }
             }
         }
     }
 
-    // Wontfix-by-design: see comment on `old_state` above.
-    let new_state = db::changelog::current_state(&db.conn, account_id, "EmailSubmission").await?;
-
-    let resp = SetResponse {
-        account_id: acct,
-        old_state,
-        new_state,
-        created: if created_map.is_empty() {
-            None
-        } else {
-            Some(created_map)
-        },
-        updated: None,
-        destroyed: None,
-        not_created: if not_created.is_empty() {
-            None
-        } else {
-            Some(not_created)
-        },
-        not_updated: None,
-        not_destroyed: None,
-    };
-
-    Ok(serde_json::to_value(resp)?)
+    let new_state = db::changelog::current_state(&db.conn, account_id, "EmailSubmission")
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Using submission state from commit");
+            committed_state
+        });
+    let mut response = json!({"accountId":acct,"oldState":old_state,"newState":new_state});
+    if !created_map.is_empty() {
+        response["created"] = created_map.into();
+    }
+    if !not_created.is_empty() {
+        response["notCreated"] = not_created.into();
+    }
+    Ok((response, fresh))
 }
 
 /// Deliver a Bus submission without attributing it to a signed-in account.
@@ -149,7 +148,18 @@ pub(crate) async fn create_bus_submission(
     account_id: i32,
     obj: &serde_json::Value,
 ) -> Result<Uuid> {
-    create_submission(db, mailstore, aliases_runtime, account_id, obj, true, false).await
+    Ok(create_submission(
+        db,
+        mailstore,
+        aliases_runtime,
+        account_id,
+        obj,
+        true,
+        false,
+        Key::default(),
+    )
+    .await?
+    .0)
 }
 
 #[derive(Debug)]
@@ -174,6 +184,249 @@ impl std::fmt::Display for ForbiddenMailFrom {
 
 impl std::error::Error for ForbiddenMailFrom {}
 
+pub(super) fn submission_error(e: &anyhow::Error) -> SetError {
+    let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
+        Some(
+            crate::submission_guard::Refusal::Locked | crate::submission_guard::Refusal::Recipient,
+        ) => "forbiddenToSend",
+        Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
+        None if e.is::<ChatSubmission>() => "forbiddenToSend",
+        None if e.is::<ForbiddenMailFrom>() => "forbiddenMailFrom",
+        None if matches!(
+            e.downcast_ref::<crate::from_line::Error>(),
+            Some(crate::from_line::Error::Forbidden(_))
+        ) =>
+        {
+            "forbiddenFrom"
+        }
+        None => "serverFail",
+    };
+    SetError {
+        error_type: kind.into(),
+        description: Some(if kind == "serverFail" {
+            "Submission could not be completed".into()
+        } else {
+            e.to_string()
+        }),
+        missing_contacts: e
+            .downcast_ref::<crate::submission_guard::MissingContacts>()
+            .map(|m| m.0.clone())
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+async fn sender(
+    db: &Db,
+    aliases_runtime: &Arc<::props::Runtime>,
+    account_id: i32,
+    from_addr: &str,
+    to_addrs: &[String],
+) -> Result<String> {
+    if to_addrs.is_empty() {
+        anyhow::bail!("No recipients");
+    }
+
+    // RFC 6409 §6.1 — the envelope sender MUST be the authenticated
+    // identity (or an enabled alias of it). JMAP submission previously
+    // queued ANY envelope sender (an explicit `envelope.mailFrom` or a
+    // composed `From:`) with no check, letting an authenticated user
+    // spoof another sender — the SMTP submission path enforces this gate
+    // (smtp/session.rs MAIL FROM) but JMAP did not. Resolve the account's
+    // identity and authorize the sender the same way.
+    let authed_email = db::account::get_by_id(&db.conn, account_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("submitting account {account_id} not found"))?
+        .email;
+    if from_addr.is_empty()
+        || !crate::props::aliases::sender_authorized(aliases_runtime, from_addr, &authed_email)
+            .await
+    {
+        return Err(ForbiddenMailFrom.into());
+    }
+    // Reject control chars in any address before they reach the outbound
+    // SMTP `MAIL FROM` / `RCPT TO` command line (command injection).
+    for addr in std::iter::once(from_addr).chain(to_addrs.iter().map(String::as_str)) {
+        if addr.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+            anyhow::bail!("address contains an illegal control character");
+        }
+    }
+
+    Ok(authed_email)
+}
+
+struct Routes {
+    local: BTreeMap<i32, (String, Vec<String>)>,
+    remote: Vec<String>,
+}
+
+async fn routes(
+    db: &Db,
+    aliases_runtime: &Arc<::props::Runtime>,
+    to_addrs: &[String],
+) -> Result<Routes> {
+    // One queue id per physical mailbox, one receipt per address and target.
+    let mut remote = Vec::new();
+    let mut local = BTreeMap::<_, (_, Vec<_>)>::new();
+    let mut seen = HashSet::new();
+    for addr in to_addrs {
+        if !seen.insert(addr) {
+            continue;
+        }
+        let targets =
+            crate::props::aliases::recipient_accounts(aliases_runtime, &db.conn, addr).await?;
+        if targets.is_empty() {
+            remote.push(addr.clone());
+        }
+        for target in targets {
+            local
+                .entry(target.id)
+                .or_insert_with(|| (target.email, Vec::new()))
+                .1
+                .push(addr.clone());
+        }
+    }
+    Ok(Routes { local, remote })
+}
+
+pub(super) struct Prepared {
+    submission_id: Uuid,
+    account_id: i32,
+    email_uuid: Uuid,
+    authenticated: bool,
+    key: Key,
+    from_addr: String,
+    to_addrs: Vec<String>,
+    blob_hash: mds::BlobHash,
+    routes: Routes,
+}
+
+type Attempt = (queue::FirstAttempt, i32, String);
+
+impl Prepared {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn invitation(
+        db: &Db,
+        store: &Arc<SqliteMailStore>,
+        aliases: &Arc<::props::Runtime>,
+        account_id: i32,
+        from_addr: String,
+        to: String,
+        bytes: Vec<u8>,
+        key: String,
+    ) -> Result<Self> {
+        let to_addrs = vec![to];
+        let owner = sender(db, aliases, account_id, &from_addr, &to_addrs).await?;
+        crate::from_line::check(db, aliases, &owner, "jmap", &bytes).await?;
+        let routes = routes(db, aliases, &to_addrs).await?;
+        let ms = store.clone();
+        let conn = db.conn.clone();
+        let recipients = to_addrs.clone();
+        let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
+            // `enqueue` decides. Asking first keeps refused replies, which
+            // can be repeated without end, from leaving their bodies behind.
+            {
+                let conn = conn
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("submission DB lock poisoned"))?;
+                let now = datetime::Utc::now().timestamp();
+                crate::submission_guard::refuse_locked(&conn, account_id)?;
+                crate::submission_guard::check_on(&conn, account_id, &recipients, now, 1)?;
+            }
+            ms.put_blob(&bytes)
+        })
+        .await??;
+        Ok(Self {
+            submission_id: Uuid::new_v4(),
+            account_id,
+            email_uuid: Uuid::nil(),
+            authenticated: true,
+            key: Key {
+                value: Some(key),
+                hash: None,
+            },
+            from_addr,
+            to_addrs,
+            blob_hash,
+            routes,
+        })
+    }
+
+    pub(super) fn queue_reply(self, tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        let at = scheduled::utc_date(datetime::Utc::now().timestamp_millis());
+        self.enqueue(tx, &at, None)?;
+        Ok(())
+    }
+
+    fn enqueue(
+        self,
+        tx: &rusqlite::Transaction<'_>,
+        send_at: &str,
+        inline: Option<&Db>,
+    ) -> Result<(Vec<Attempt>, i64, bool)> {
+        let Self {
+            submission_id,
+            account_id,
+            email_uuid,
+            authenticated,
+            key,
+            from_addr,
+            to_addrs,
+            blob_hash,
+            routes: Routes { local, remote },
+        } = self;
+        if key.value.is_some() {
+            crate::submission_guard::refuse_locked(tx, account_id)?;
+            crate::submission_guard::reserve_on(
+                tx,
+                account_id,
+                &to_addrs,
+                datetime::Utc::now().timestamp(),
+                1,
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO email_submissions
+             (id,account_id,email_id,envelope_from,envelope_to,send_at,authenticated,submission_key,payload_hash)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr,
+                serde_json::to_string(&to_addrs)?, send_at, authenticated, key.value, key.hash],
+        )?;
+        let state =
+            db::changelog::record_tx(tx, account_id, "EmailSubmission", submission_id, "created")?;
+        let mut work = Vec::new();
+        for (account, (target, recipients)) in local {
+            let id = queue::enqueue_entry(
+                tx,
+                &from_addr,
+                &recipients,
+                blob_hash,
+                Some(submission_id),
+                Some((account, &target)),
+            )?;
+            if let Some(db) = inline {
+                let attempt = queue::FirstAttempt::begin(db, id);
+                work.push((attempt, account, recipients[0].clone()));
+            }
+        }
+        if !remote.is_empty() {
+            let id = queue::enqueue_entry(
+                tx,
+                &from_addr,
+                &remote,
+                blob_hash,
+                Some(submission_id),
+                None,
+            )?;
+            if inline.is_some() {
+                tracing::info!(queue_id=id,from=%from_addr,to=?remote,"EmailSubmission queued for remote delivery");
+            }
+        }
+        Ok((work, state, !remote.is_empty()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn create_submission(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
@@ -182,7 +435,8 @@ async fn create_submission(
     obj: &serde_json::Value,
     legacy_sent_move: bool,
     authenticated: bool,
-) -> Result<Uuid> {
+    key: Key,
+) -> Result<(Uuid, String, i64)> {
     #[derive(Deserialize)]
     struct SubmissionCreate {
         #[serde(rename = "emailId")]
@@ -258,35 +512,7 @@ async fn create_submission(
         (from, tos)
     };
 
-    if to_addrs.is_empty() {
-        anyhow::bail!("No recipients");
-    }
-
-    // RFC 6409 §6.1 — the envelope sender MUST be the authenticated
-    // identity (or an enabled alias of it). JMAP submission previously
-    // queued ANY envelope sender (an explicit `envelope.mailFrom` or a
-    // composed `From:`) with no check, letting an authenticated user
-    // spoof another sender — the SMTP submission path enforces this gate
-    // (smtp/session.rs MAIL FROM) but JMAP did not. Resolve the account's
-    // identity and authorize the sender the same way.
-    let authed_email = db::account::get_by_id(&db.conn, account_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("submitting account {account_id} not found"))?
-        .email;
-    if from_addr.is_empty()
-        || !crate::props::aliases::sender_authorized(aliases_runtime, &from_addr, &authed_email)
-            .await
-    {
-        return Err(ForbiddenMailFrom.into());
-    }
-    // Reject control chars in any address before they reach the outbound
-    // SMTP `MAIL FROM` / `RCPT TO` command line (command injection).
-    for addr in std::iter::once(&from_addr).chain(to_addrs.iter()) {
-        if addr.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
-            anyhow::bail!("address contains an illegal control character");
-        }
-    }
-
+    let authed_email = sender(db, aliases_runtime, account_id, &from_addr, &to_addrs).await?;
     let ms = mailstore.clone();
     let hash = record.blob_hash;
     let bytes = tokio::task::spawn_blocking(move || ms.read_blob(hash)).await??;
@@ -294,7 +520,9 @@ async fn create_submission(
     if authenticated {
         crate::from_line::check(db, aliases_runtime, &authed_email, "jmap", &bytes).await?;
     }
-    crate::submission_guard::admit(db, account_id, &to_addrs).await?;
+    if key.value.is_none() {
+        crate::submission_guard::admit(db, account_id, &to_addrs).await?;
+    }
     let ms = mailstore.clone();
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
         let (clean, _) = crate::smtp::headers::strip_own_results(&bytes, ms.authserv_id());
@@ -310,121 +538,109 @@ async fn create_submission(
     .await??;
     let submission_id = Uuid::new_v4();
 
-    // Separate local vs remote recipients
-    let mut remote_addrs = Vec::new();
-    let mut recipients_seen = std::collections::BTreeSet::new();
-    let mut routes = Vec::new();
-    for addr in &to_addrs {
-        if recipients_seen.insert(addr) {
-            let accounts =
-                crate::props::aliases::recipient_accounts(aliases_runtime, &db.conn, addr).await?;
-            routes.push((addr.clone(), accounts));
-        }
-    }
-    // One physical copy per mailbox, with a visible outcome for each envelope
-    // recipient/target pair. A failed target gets a durable local queue entry.
-    let mut local_outcomes = std::collections::BTreeMap::new();
-    let mut local_receipts = Vec::new();
-    for (addr, accounts) in routes {
-        if accounts.is_empty() {
-            remote_addrs.push(addr);
-            continue;
-        }
-        for account in accounts {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                local_outcomes.entry(account.id)
-            {
-                let submitter = authenticated.then_some(crate::smtp::inbound::LocalSubmitter {
-                    email: &authed_email,
-                    aliases: aliases_runtime,
-                });
-                let result = queue::deliver_local(
-                    db, mailstore, account.id, blob_hash, &from_addr, &addr, submitter,
-                )
-                .await;
-                entry.insert((result, None));
-            }
-            local_receipts.push((addr.clone(), account));
-        }
-    }
-    let to_json = serde_json::to_string(&to_addrs)?;
-    // Publish the submission, its initial receipts and queued work together.
-    // A worker can settle a recipient immediately after this commit.
-    let (remote_id, from_addr, remote_addrs) = queue::enqueue_transaction(db, move |tx| {
-        tx.execute(
-            "INSERT INTO email_submissions (id, account_id, email_id, envelope_from, envelope_to, undo_status, authenticated) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'final', ?6)",
-            rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr, to_json, authenticated],
-        )?;
-        db::changelog::record_tx(tx, account_id, "EmailSubmission", submission_id, "created")?;
-        let mut queued = false;
-        for (addr, account) in local_receipts {
-            let (result, queue_id) = local_outcomes.get_mut(&account.id).unwrap();
-            let (status, reply) = match result {
-                Ok(reply) => ("delivered", reply.to_string()),
+    let routes = routes(db, aliases_runtime, &to_addrs).await?;
+    let queue_db = db.clone();
+    let send_at = scheduled::utc_date(datetime::Utc::now().timestamp_millis());
+    let (work, from_addr, send_at, state) = queue::enqueue_transaction(db, move |tx| {
+        let prepared = Prepared {
+            submission_id,
+            account_id,
+            email_uuid,
+            authenticated,
+            key,
+            from_addr: from_addr.clone(),
+            to_addrs,
+            blob_hash,
+            routes,
+        };
+        let (work, state, remote) = prepared.enqueue(tx, &send_at, Some(&queue_db))?;
+        Ok(((work, from_addr, send_at, state), remote))
+    })
+    .await?;
+
+    // Acceptance is durable. Dropping the request detaches this task, so
+    // blocking mailbox work cannot outlive the guard protecting its row.
+    let db = db.clone();
+    let mailstore = mailstore.clone();
+    let aliases_runtime = aliases_runtime.clone();
+    #[cfg(test)]
+    let interrupt = AFTER_FIRST.try_with(|_| ()).is_ok();
+    #[cfg(test)]
+    let panic_in_loop = PANIC_IN_LOOP.try_with(|_| ()).is_ok();
+    let deliver = async move {
+        let submission = submission_id.to_string();
+        for (mut attempt, account, recipient) in work {
+            #[cfg(test)]
+            assert!(!panic_in_loop, "injected first attempt panic");
+            let id = attempt.id;
+            let submitter = authenticated.then_some(crate::smtp::inbound::LocalSubmitter {
+                email: &authed_email,
+                aliases: &aliases_runtime,
+            });
+            let mark = crate::sieve::delivery::ScheduledAttempt::of_submission(id, &submission);
+            let result = queue::deliver_local(
+                &db, &mailstore, account, blob_hash, &from_addr, &recipient, mark, submitter,
+            )
+            .await;
+            let reply = match result {
+                Ok(reply) => Some(reply),
                 Err(error) => {
-                    let reply = queue::LOCAL_DEFERRED_REPLY.to_string();
-                    if queue_id.is_none() {
-                        tracing::error!(recipient=%addr,target=%account.email,error=%error,"Local delivery deferred for retry");
-                        *queue_id = Some(queue::enqueue_local(
-                            tx, &from_addr, &addr, &account.email, account.id,
-                            blob_hash, submission_id, &reply,
-                        )?);
-                        queued = true;
-                    }
-                    ("deferred", reply)
+                    tracing::error!(queue_id=id,%error,"Local delivery deferred for retry");
+                    None
                 }
             };
-            queue::record_local(tx, submission_id, &addr, &account.email, *queue_id, status, &reply)?;
+            if let Err(error) = queue::finish_inline(&db, id, reply).await {
+                tracing::error!(queue_id=id,%error,"Local receipt pending recovery");
+            } else if reply.is_some() {
+                attempt.delivered();
+            }
+            #[cfg(test)]
+            if interrupt {
+                return;
+            }
         }
-        let remote_id = if remote_addrs.is_empty() {
-            None
-        } else {
-            queued = true;
-            Some(queue::enqueue_entry(
-                tx, &from_addr, &remote_addrs, blob_hash, Some(submission_id), None, None,
-            )?)
-        };
-        Ok(((remote_id, from_addr, remote_addrs), queued))
-    }).await?;
-    if let Some(queue_id) = remote_id {
-        tracing::info!(queue_id,from=%from_addr,to=?remote_addrs,"EmailSubmission queued for remote delivery");
+        if legacy_sent_move {
+            move_to_sent(mailstore, account_id, email_uuid).await;
+        }
+    };
+    #[cfg(test)]
+    let deliver = {
+        use crate::sieve::delivery::FILING_HOOK;
+        let hook = FILING_HOOK
+            .try_with(Arc::clone)
+            .unwrap_or_else(|_| Arc::new(|| Ok(())));
+        FILING_HOOK.scope(hook, deliver)
+    };
+    if let Err(error) = tokio::spawn(deliver).await {
+        tracing::error!(%error, %submission_id, "Accepted submission left for queue recovery");
+    }
+    #[cfg(test)]
+    if AFTER_FIRST.try_with(|signal| signal.notify_one()).is_ok() {
+        std::future::pending::<()>().await;
     }
 
-    // Move to Sent mailbox if one exists. The legacy path was
-    // `if let Ok(Some(sent_id)) = db::mailbox::get_by_role(...)` then
-    // a `let _ =` on the update — both lookup and move were
-    // best-effort; remote SMTP enqueue and local delivery have
-    // already happened above and a retry would duplicate sends. Treat
-    // every step here as best-effort: log and continue on lookup
-    // errors, missing role, and `move_email` errors (notably
-    // `"ambiguous source"` for multi-mailbox emails — legacy
-    // `update_mailboxes` would silently overwrite that case; the
-    // multi-mailbox migration moves under).
-    if legacy_sent_move {
-        let ms = mailstore.clone();
-        let move_outcome = tokio::task::spawn_blocking(move || {
-            let sent_id = ms.mailbox_by_role(account_id, MailboxRole::Sent)?;
-            Ok::<_, anyhow::Error>(
-                sent_id.map(|id| ms.move_email(account_id, ItemId(email_uuid), id)),
-            )
-        })
-        .await;
-        match move_outcome {
-            Ok(Ok(Some(Err(e)))) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox move skipped");
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox lookup failed");
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox spawn_blocking failed");
-            }
-            Ok(Ok(None)) | Ok(Ok(Some(Ok(())))) => {}
-        }
-    }
+    Ok((submission_id, send_at, state))
+}
 
-    Ok(submission_id)
+async fn move_to_sent(ms: Arc<SqliteMailStore>, account_id: i32, email_uuid: Uuid) {
+    // Best effort. A lookup or move error cannot undo acceptance.
+    let move_outcome = tokio::task::spawn_blocking(move || {
+        let sent_id = ms.mailbox_by_role(account_id, MailboxRole::Sent)?;
+        Ok::<_, anyhow::Error>(sent_id.map(|id| ms.move_email(account_id, ItemId(email_uuid), id)))
+    })
+    .await;
+    match move_outcome {
+        Ok(Ok(Some(Err(e)))) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox move skipped");
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox lookup failed");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, email_id = %email_uuid, "Sent-mailbox spawn_blocking failed");
+        }
+        Ok(Ok(None)) | Ok(Ok(Some(Ok(())))) => {}
+    }
 }
 
 /// EmailSubmission/get — query submission status.
@@ -445,6 +661,9 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         .into());
     }
 
+    let include_key = args["properties"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name == key::PROPERTY));
     let conn = db.conn.clone();
     let (submissions, not_found, state) = tokio::task::spawn_blocking(move || {
         let conn = conn
@@ -453,44 +672,17 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         let tx = conn.unchecked_transaction()?;
         let mut results = Vec::new();
         let mut not_found = Vec::new();
-        let read_row = |row: &rusqlite::Row<'_>| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-            ))
-        };
-        let mut append = |(
-            id,
-            email_id,
-            from,
-            to_json,
-            send_at,
-            undo_status,
-            identity,
-            thread,
-            parameters,
-            hold_reason,
-        ): (
-            String,
-            _,
-            _,
-            String,
-            _,
-            _,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )|
-         -> Result<()> {
+        let mut append = |row: &rusqlite::Row<'_>| -> Result<()> {
+            let id: String = row.get(0)?;
+            let email_id: String = row.get(1)?;
+            let from: String = row.get(2)?;
+            let to_json: String = row.get(3)?;
+            let send_at: String = row.get(4)?;
+            let undo_status: String = row.get(5)?;
+            let identity: Option<String> = row.get(6)?;
+            let thread: Option<String> = row.get(7)?;
+            let parameters: Option<String> = row.get(8)?;
+            let hold_reason: Option<String> = row.get(9)?;
             let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
             let rcpt_to: Vec<_> = to_addrs
                 .iter()
@@ -513,6 +705,9 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 "undoStatus": undo_status,
                 "deliveryStatus": delivery_status,
             });
+            if include_key {
+                item[key::PROPERTY] = json!(row.get::<_, Option<String>>(10)?);
+            }
             if let Some(parameters) = parameters {
                 item["identityId"] = serde_json::json!(identity);
                 item["threadId"] = serde_json::json!(thread);
@@ -528,15 +723,13 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         if let Some(ids) = ids {
             let mut stmt = tx.prepare(
                 "SELECT s.id, s.email_id, s.envelope_from, s.envelope_to, s.send_at, s.undo_status,
-                        s.identity_id,h.thread_id,h.parameters,h.hold_reason
+                        s.identity_id,h.thread_id,h.parameters,h.hold_reason,s.submission_key
                  FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
                  WHERE s.id = ?1 AND s.account_id = ?2",
             )?;
             for id in ids {
-                if let Some(row) = stmt
-                    .query_row(rusqlite::params![id, account_id], read_row)
-                    .optional()?
-                {
+                let mut rows = stmt.query(rusqlite::params![id, account_id])?;
+                if let Some(row) = rows.next()? {
                     append(row)?;
                 } else {
                     not_found.push(id);
@@ -545,15 +738,16 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         } else {
             let mut stmt = tx.prepare(
                 "SELECT s.id, s.email_id, s.envelope_from, s.envelope_to, s.send_at, s.undo_status,
-                        s.identity_id,h.thread_id,h.parameters,h.hold_reason
+                        s.identity_id,h.thread_id,h.parameters,h.hold_reason,s.submission_key
                  FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
                  WHERE s.account_id = ?1 AND (s.undo_status='pending' OR s.id IN (
                     SELECT id FROM email_submissions WHERE account_id=?1
                     ORDER BY created_at DESC LIMIT 100
                  )) ORDER BY s.created_at DESC",
             )?;
-            for row in stmt.query_map([account_id], read_row)? {
-                append(row?)?;
+            let mut rows = stmt.query([account_id])?;
+            while let Some(row) = rows.next()? {
+                append(row)?;
             }
         }
         let state = db::changelog::current_state_conn(&tx, account_id, "EmailSubmission")?;
@@ -725,12 +919,9 @@ pub async fn identity_get(
         return Ok(response);
     };
     let account = crate::props::aliases::canon(primary["email"].as_str().unwrap_or_default());
-    let snapshot = match aliases_runtime
-        .store()
-        .list(&crate::props::aliases::namespace_name())
-        .await
-    {
-        Ok(snapshot) => snapshot,
+    let store = aliases_runtime.store();
+    let addresses = match crate::props::aliases::sender_addresses(store.as_ref(), &account).await {
+        Ok(addresses) => addresses,
         Err(error) => {
             // Preserve the account identity on a store fault, but never
             // advertise an alias whose authorization cannot be checked.
@@ -738,16 +929,7 @@ pub async fn identity_get(
             return Ok(response);
         }
     };
-    let mut addresses = std::collections::BTreeSet::new();
-    for record in snapshot.value {
-        let address = crate::props::aliases::canon(&record.key.key);
-        if address != account
-            && crate::props::aliases::sender_authorized(aliases_runtime, &address, &account).await
-        {
-            addresses.insert(address);
-        }
-    }
-    for address in addresses {
+    for address in addresses.into_iter().skip(1) {
         let mut identity = primary.clone();
         // JMAP ids use URL-safe characters and must stay short even for
         // long email addresses. Keep the primary account's existing id.

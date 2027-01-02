@@ -99,12 +99,16 @@ pub struct SetResponse {
     pub not_destroyed: Option<HashMap<String, SetError>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct SetError {
     #[serde(rename = "type")]
     pub error_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(rename = "missingContacts", skip_serializing_if = "Vec::is_empty")]
+    pub missing_contacts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
 }
 
 /// Standard JMAP /query response.

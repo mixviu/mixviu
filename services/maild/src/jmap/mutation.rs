@@ -70,6 +70,9 @@ pub(super) async fn call(
         return Ok((invoke(state, account, method, args).await?, None));
     }
     validate_arguments(method, &args)?;
+    if method == "Alarm/set" {
+        return Ok((invoke(state, account, method, args).await?, None));
+    }
     // ContactCard/set is split into stages below, so count the original call.
     if method == "ContactCard/set" {
         super::contact_card::validate_request_size(method, &args)?;
@@ -185,12 +188,24 @@ pub(super) async fn call(
             merge(&mut response, result);
         }
     }
-    // Later stages retain the initial oldState and supply the final newState.
-    // This guard is a start-of-call precondition, not a transaction spanning
-    // stages: another request may write between them.
-    base.as_object_mut().unwrap().remove("ifInState");
+    #[cfg(test)]
+    {
+        use super::state_write::{Point, pause};
+        pause(Point::BeforeWrite).await;
+    }
+    // Count the original work, including entries consumed by scheduled holds.
+    // Each create runs separately. Only a sole stage can recheck ifInState
+    // without rejecting our own earlier writes. Atomicity depends on the
+    // handler checking inside its transaction. Mixed calls can interleave.
+    let stages = args["create"].as_object().map_or(0, Map::len)
+        + usize::from(args["update"].as_object().is_some_and(|m| !m.is_empty()))
+        + usize::from(!destroys.is_empty());
+    if stages > 1 {
+        base.as_object_mut().unwrap().remove("ifInState");
+    }
     let mut pending = creates;
     let mut submission_emails = HashMap::new();
+    let mut replayed = std::collections::HashSet::new();
     while !pending.is_empty() {
         // Mailbox creates may depend on a sibling that sorts later in JSON.
         let ready = pending
@@ -251,12 +266,27 @@ pub(super) async fn call(
                 HashMap::from([(key.clone(), filing)]),
             )
             .await?
+        } else if method == "EmailSubmission/set" {
+            let (result, fresh) = super::submission::set_immediate(
+                &state.db,
+                &state.mailstore,
+                &state.aliases_runtime,
+                account,
+                call,
+            )
+            .await?;
+            if !fresh.contains(&key) {
+                replayed.insert(format!("#{key}"));
+            }
+            result
         } else {
             invoke(state, account, method, call).await?
         };
         if let Some(id) = result["created"][&key]["id"].as_str() {
             ids.insert(key.clone(), id.to_owned());
-            if method == "EmailSubmission/set" && result["created"][&key]["undoStatus"] != "pending"
+            if method == "EmailSubmission/set"
+                && result["created"][&key]["undoStatus"] != "pending"
+                && !replayed.contains(&format!("#{key}"))
             {
                 submission_emails.insert(id.to_owned(), entry["emailId"].clone());
             }
@@ -325,7 +355,8 @@ pub(super) async fn call(
         let mut errors = json!({});
         if let Some(entries) = args.get("onSuccessUpdateEmail").and_then(Value::as_object) {
             for (key, patch) in entries {
-                if let Some(id) = resolve_id(key, ids)
+                if !replayed.contains(key)
+                    && let Some(id) = resolve_id(key, ids)
                     && let Some(email) = submission_emails.get(&id).and_then(Value::as_str)
                 {
                     let mut patch = patch.clone();
@@ -346,7 +377,8 @@ pub(super) async fn call(
         }
         if let Some(entries) = args.get("onSuccessDestroyEmail").and_then(Value::as_array) {
             for key in entries.iter().filter_map(Value::as_str) {
-                if let Some(id) = resolve_id(key, ids)
+                if !replayed.contains(key)
+                    && let Some(id) = resolve_id(key, ids)
                     && let Some(email) = submission_emails.get(&id)
                 {
                     destroy.push(email.clone());
