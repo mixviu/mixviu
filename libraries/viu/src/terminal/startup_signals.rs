@@ -98,6 +98,91 @@ fn status(caught: u64, ignored: u64) -> String {
     format!("Name:\tmix\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n")
 }
 
+// Choose which side of the shell's read gets the queued interrupt. The
+// marker gates only the test's procfs answer. Mix and the PTY are real.
+fn interrupt_complete_line(before_read: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let mut terminal = Terminal::empty(120, 24, 100);
+    terminal.default_shell = true;
+    terminal.hold_launch();
+    let command = r#"write_file("started","1"); sleep(0.5); write_file("finished","1")"#;
+    let marker = if before_read {
+        std::fs::write(
+            dir.join(".mixrc"),
+            "write_file(\"rc\",\"1\")\nwhile not exists(\"go\")\nsleep(0.01)\nend\n",
+        )
+        .unwrap();
+        terminal.paste(&format!("{command}\n")).unwrap();
+        dir.join("rc")
+    } else {
+        for c in command.chars() {
+            terminal.key(Key::Char(c), Instant::now()).unwrap();
+        }
+        terminal.key(Key::Enter, Instant::now()).unwrap();
+        dir.join("started")
+    };
+    terminal.key(Key::Control('c'), Instant::now()).unwrap();
+    let probe = move || status(if marker.exists() { u64::MAX } else { 0 }, 0);
+    terminal.listener.writes.lock().unwrap().test_status = Some(Box::new(probe));
+    let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+    let cwd = dir.to_string_lossy().into_owned();
+    terminal
+        .launch_with(
+            crate::terminal::config::Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+            LaunchSettings {
+                program: mix.to_str().unwrap(),
+                home: None,
+                cwd: Some(cwd.clone()),
+                environment: vec![("HOME".into(), cwd)],
+            },
+        )
+        .unwrap();
+    until(|| {
+        let writes = terminal.listener.writes.lock().unwrap();
+        writes.pending.is_empty()
+    });
+    std::fs::write(dir.join("go"), "").unwrap();
+    terminal.paste("print(\"NEXT_\" .. \"OK\")\n").unwrap();
+    until(|| terminal.snapshot().contains("NEXT_OK"));
+    let screen = terminal.snapshot();
+    terminal.shutdown();
+    eprintln!("before_read={before_read} {screen}");
+    assert!(!dir.join("finished").exists(), "cancelled command finished");
+    assert_eq!(dir.join("started").exists(), !before_read);
+}
+
+#[test]
+fn completed_paste_interrupted_before_read() {
+    interrupt_complete_line(true);
+}
+
+#[test]
+fn completed_typing_interrupted_during_execution() {
+    interrupt_complete_line(false);
+}
+
+#[test]
+fn blocked_interrupt_is_unsafe_but_the_wait_is_bounded() {
+    let blocked = format!("{}SigBlk:\t0000000000000002\n", status(0, 0));
+    assert_eq!(handled_signals(&blocked), Some(0));
+    let mut terminal = launch(|writes| {
+        writes.test_status = Some(Box::new(move || blocked.clone()));
+    });
+    wait_for_cat(terminal.pid);
+    let start = Instant::now();
+    terminal.key(Key::Interrupt, Instant::now()).unwrap();
+    until(|| terminal.stats.lock().unwrap().input_written == 1);
+    let delay = start.elapsed();
+    terminal.shutdown();
+    assert!(delay < Duration::from_secs(2), "blocked for {delay:?}");
+}
+
 #[test]
 fn interrupt_between_spawn_and_queue_flush_reaches_ready_child() {
     let mut terminal = launch(|writes| {
@@ -141,7 +226,7 @@ fn replacement_named_mix_cannot_hold_the_fifo_forever() {
     wait_for_cat(terminal.pid);
     {
         let mut writes = terminal.listener.writes.lock().unwrap();
-        writes.starting_shell.as_mut().unwrap().probes_left = 1;
+        writes.starting_shell.as_mut().unwrap().deadline = Instant::now();
     }
     terminal.key(Key::Interrupt, Instant::now()).unwrap();
     until(|| terminal.listener.quit.load(Ordering::Acquire));

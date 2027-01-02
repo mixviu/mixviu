@@ -290,7 +290,7 @@ struct Writes {
 
 struct StartingShell {
     pid: i32,
-    probes_left: usize,
+    deadline: Instant,
 }
 
 fn signal_bit(signal: i32) -> u64 {
@@ -310,6 +310,8 @@ fn handled_signals(status: &str) -> Option<u64> {
         return None;
     }
     let mask = |name| u64::from_str_radix(field(name)?, 16).ok();
+    // Mix briefly blocks signals while starting threads. SigBlk describes
+    // one thread and a pending signal can still kill Mix on unblock.
     Some(mask("SigCgt:")? | mask("SigIgn:")?)
 }
 
@@ -320,14 +322,15 @@ impl Writes {
         let mut line_start = Some(0);
         for (bytes, source) in std::mem::take(&mut self.launch_bytes) {
             if let Some(signal) = source.signal_key(&bytes) {
-                // No process to signal yet. Don't submit a cancelled line
-                // when the user follows Ctrl+C with Enter.
-                if signal == libc::SIGINT {
-                    if let Some(start) = line_start {
+                if signal == libc::SIGINT && !self.launch_bytes.is_empty() {
+                    if let Some(start) = line_start
+                        && start < self.launch_bytes.len()
+                    {
+                        // Cancel unfinished typing before Enter can submit it.
                         self.launch_bytes.truncate(start);
                     } else {
-                        // An unfinished paste is opaque. Leave cancellation
-                        // to the live PTY instead of editing the paste.
+                        // An entered command or an opaque paste needs the
+                        // interrupt itself, in order, at the live PTY.
                         self.launch_bytes.push_back((bytes, source));
                         line_start = Some(self.launch_bytes.len());
                     }
@@ -359,10 +362,10 @@ impl Writes {
     // Only the Machine thread probes the child. It is also the sole reaper
     // until it exits, so the pid cannot be reused between check and read.
     fn hold_signal(&mut self, signal: i32) -> bool {
-        let Some(mut shell) = self.starting_shell.take() else {
+        let Some(shell) = self.starting_shell.take() else {
             return false;
         };
-        if self.group != shell.pid || shell.probes_left == 0 {
+        if self.group != shell.pid || Instant::now() >= shell.deadline {
             return false;
         }
         let Some(handled) = self
@@ -375,7 +378,6 @@ impl Writes {
         };
         let all = signal_bit(libc::SIGINT) | signal_bit(libc::SIGQUIT) | signal_bit(libc::SIGTSTP);
         if handled & all != all {
-            shell.probes_left -= 1;
             self.starting_shell = Some(shell);
         }
         handled & signal_bit(signal) == 0
@@ -1678,11 +1680,11 @@ impl Terminal {
                 listener.enqueue(&mut writes, bytes, source, None, false)?;
             }
             writes.launch_size = 0;
-            // Fail open even for a broken replacement named mix that never
-            // installs handlers. Readiness itself has no grace period.
+            // Bound the whole startup guard by elapsed time, independent
+            // of retry scheduling. A ready signal goes through immediately.
             writes.starting_shell = self.default_shell.then_some(StartingShell {
                 pid,
-                probes_left: 4096,
+                deadline: Instant::now() + Duration::from_secs(1),
             });
         }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
