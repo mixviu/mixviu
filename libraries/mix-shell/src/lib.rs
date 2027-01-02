@@ -980,7 +980,12 @@ pub(crate) fn run_mesh_cli(args: &[String]) -> i32 {
 /// Run `mix NAME ARGS` with this same binary and return its exit code.
 fn run_this_mix(name: &str, args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
+        // An upgrade replaced the file this shell was started from: run the
+        // one that is there now.
+        Ok(exe) => exe
+            .to_str()
+            .and_then(|e| e.strip_suffix(" (deleted)"))
+            .map_or_else(|| exe.clone(), std::path::PathBuf::from),
         Err(error) => {
             eprintln!("mix {name}: cannot find this mix binary: {error}");
             return 1;
@@ -1011,7 +1016,14 @@ pub(crate) const RESERVED_COMMANDS: &[&str] = &[
 pub(crate) fn reserved_cli(name: &str) -> Option<fn(&[String]) -> i32> {
     Some(match name {
         "lint" => |args| lint::run_lint(args, VERSION),
-        "edit" => edit::run_edit,
+        // The editor in a child: whatever goes wrong there, the shell stays.
+        "edit" => |args| {
+            if edit::opens_editor(args) {
+                run_this_mix("edit", args)
+            } else {
+                edit::run_edit(args)
+            }
+        },
         "agent" => run_agent_cli,
         "peers" => run_peers_cli,
         "remote" => run_remote_cli,
@@ -1456,6 +1468,7 @@ fn run_command_line(
             kind,
             shell::InputKind::Empty
                 | shell::InputKind::Incomplete
+                | shell::InputKind::OpenQuote(_)
                 | shell::InputKind::ParseError(_)
         );
         let mut timer = shell::TimeGuard::armed(timed && executing);
@@ -1467,6 +1480,10 @@ fn run_command_line(
             shell::InputKind::Empty => 0,
             shell::InputKind::ParseError(msg) => {
                 eprintln!("{}", msg);
+                1
+            }
+            shell::InputKind::OpenQuote(msg) => {
+                eprintln!("mix: -c: {msg}");
                 1
             }
             shell::InputKind::Incomplete => {

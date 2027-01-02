@@ -72,5 +72,5 @@ end
 
 fn marker($socket, $topic, $command, $seq)
   write_message($socket, {type: "event", topic: $topic, command: $command,
-    topic_seq: to_string($seq), gap: "true", from: "noded"}, {gap: true, lost_count: 1})
+    topic_seq: to_string($seq), gap: "true", broker_origin: "local", from: "noded"}, {gap: true, lost_count: 1})
 end
