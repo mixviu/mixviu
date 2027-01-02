@@ -596,7 +596,9 @@ fn footer_range(kept: bool) {
         assert_eq!(h.state().selection, ["m2"]);
         // The link appears at seven selected keys. Six are on the other
         // page so the footer will change membership on this page too.
-        h.state_mut().selection.extend((8..=13).map(|n| format!("m{n}")));
+        h.state_mut()
+            .selection
+            .extend((8..=13).map(|n| format!("m{n}")));
         h.run();
         h.get_by_label("Select all 14").click();
         h.run();

@@ -505,7 +505,12 @@ impl<'a> DataTable<'a> {
                 action_focus = None;
                 ui.data_mut(|data| {
                     data.remove::<String>(action_id);
-                    data.remove::<RememberedAnchor>(viewport_id.with("range"));
+                    // A kept state may still supply the old viewport's key.
+                    let id = viewport_id.with("range");
+                    if let Some(mut prior) = data.get_temp::<RememberedAnchor>(id) {
+                        prior.expected = None;
+                        data.insert_temp(id, prior);
+                    }
                 });
             }
             let focused = ui.memory(|m| m.has_focus(focus));
@@ -642,12 +647,7 @@ impl<'a> DataTable<'a> {
                 }
                 events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
             }
-            if self.selection == SelectionMode::Multi
-                && events.iter().any(|event| matches!(event, TableEvent::Selected { .. } | TableEvent::SelectionChanged { .. }))
-            {
-                remember_selection(ui.ctx(), viewport_id.with("range"), self.state, &keys, &events);
-            }
-            if let Some((key, _, near_end)) = self.viewport
+            let viewport = if let Some((key, _, near_end)) = self.viewport
                 && !ui.is_sizing_pass()
                 && !ui.ctx().will_discard()
             {
@@ -656,16 +656,29 @@ impl<'a> DataTable<'a> {
                     events.push(TableEvent::NearEnd);
                     end_sent = true;
                 }
-                ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
-                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
-                }));
-            }
+                Some((key, end_sent))
+            } else {
+                None
+            };
             self.drag_preview(ui);
             let shown = forms.iter().filter(|form| **form == RowForm::Item).count();
             if self.pager {
                 self.footer(ui, shown, height, &mut events);
             } else if noted {
                 self.note_bar(ui, shown, height, &mut events);
+            }
+            // The footer can append SelectEverything after row input.
+            if self.selection == SelectionMode::Multi
+                && events.iter().any(|event| matches!(event,
+                    TableEvent::Selected { .. } | TableEvent::SelectionChanged { .. } | TableEvent::SelectEverything
+                ))
+            {
+                remember_selection(ui.ctx(), viewport_id.with("range"), self.state, &keys, &forms, &events);
+            }
+            if let Some((key, end_sent)) = viewport {
+                ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
+                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
+                }));
             }
         });
         events
@@ -1193,6 +1206,18 @@ struct RememberedAnchor {
     expected: Option<Vec<String>>,
 }
 
+/// Scan the app's selection without copying or indexing other pages.
+fn page_selection<'a>(
+    selection: &'a [String],
+    keys: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    let mut page: HashSet<_> = keys.iter().collect();
+    selection
+        .iter()
+        .filter(move |key| page.remove(*key))
+        .take(keys.len())
+}
+
 impl RememberedAnchor {
     fn matches(&self, selection: &[String], keys: &[String]) -> bool {
         let Some(expected) = &self.expected else {
@@ -1204,7 +1229,7 @@ impl RememberedAnchor {
         // Apps may reorder the selection and keep or prune filtered keys.
         // Only a membership change on this page ends the range.
         let expected: HashSet<_> = expected.iter().collect();
-        let actual: HashSet<_> = selection.iter().collect();
+        let actual: HashSet<_> = page_selection(selection, keys).collect();
         keys.iter()
             .all(|key| expected.contains(key) == actual.contains(key))
     }
@@ -1217,14 +1242,26 @@ fn remember_selection(
     id: Id,
     state: &TableState,
     keys: &[String],
+    forms: &[RowForm<'_>],
     events: &[TableEvent],
 ) {
     let mut next = TableState {
-        selection: state.selection.clone(),
+        selection: page_selection(&state.selection, keys).cloned().collect(),
         ..Default::default()
     };
     for event in events {
-        next.apply(event, SelectionMode::Multi);
+        if event == &TableEvent::SelectEverything {
+            // The app owns the whole set. Here only the items on this
+            // page become selected, without changing the range start.
+            next.selection = keys
+                .iter()
+                .zip(forms)
+                .filter(|(_, form)| **form == RowForm::Item)
+                .map(|(key, _)| key.clone())
+                .collect();
+        } else {
+            next.apply(event, SelectionMode::Multi);
+        }
     }
     ctx.data_mut(|data| {
         if let Some(key) = next.anchor {
@@ -1261,7 +1298,7 @@ fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String])
 #[test]
 fn range_start_remembers_only_selected_keys_on_this_page() {
     let ctx = egui::Context::default();
-    let id = Id::new("range");
+    let id = Id::unique("range");
     let state = TableState {
         selection: (1..=50_000).map(|n| format!("m{n}")).collect(),
         ..Default::default()
@@ -1272,7 +1309,8 @@ fn range_start_remembers_only_selected_keys_on_this_page() {
         key: keys[1].clone(),
         pick: Pick::Toggle,
     };
-    remember_selection(&ctx, id, &state, keys, &[toggle]);
+    let forms = [RowForm::Item; 3];
+    remember_selection(&ctx, id, &state, keys, &forms, &[toggle]);
     let remembered = ctx.data(|data| data.get_temp::<RememberedAnchor>(id).unwrap());
     let expected = remembered.expected.unwrap();
     assert_eq!(expected.len(), 2);
