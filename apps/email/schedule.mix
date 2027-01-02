@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$arg=require("arguments.mix")
+$when=require("when.mix")
+$item=require("item-key.mix")
+
+fn limit($session)
+  $member=(($session?.raw?.accounts ?? {})[$session?.account ?? ""] ?? {})
+  $cap=($member.accountCapabilities ?? {})["urn:ietf:params:jmap:submission"] ?? {}
+  $extensions=$cap.submissionExtensions
+  if type($extensions)!="map" or not contains(keys($extensions),"FUTURERELEASE") then return nil end
+  if type($cap.maxDelayedSend)!="number" or $cap.maxDelayedSend<=0 then return nil end
+  return $cap.maxDelayedSend
+end
+fn refused($code,$message,$hint)
+  return {rc:10,body:{error_code:$code,message:$message,hint:$hint}}
+end
+fn check_time($session,$args,$now)
+  if $args.way=="chat" then
+    return refused("INVALID_ARGUMENT","Chat is sent at once.","Omit send_at for chat.")
+  end
+  $max=limit($session)
+  if $max==nil then
+    return refused("DISABLED","This account can’t hold mail.","send now, or use an account on maild")
+  end
+  $hint="Use an RFC 3339 send_at with a time zone offset."
+  try
+    $stamp=$arg.instant($args.send_at)
+  catch $invalid
+    return refused("INVALID_ARGUMENT",$hint,"Include the date, time and offset.")
+  end
+  $problem=$when.check_send(date_parse($stamp),$now,$max)
+  if $problem!=nil then return refused("INVALID_ARGUMENT",$problem,$hint) end
+  return {rc:0,stamp:$stamp}
+end
+fn quota($failure)
+  $text=$failure.description ?? ""
+  if (($failure.type=="overQuota" and contains($text,"at most")) or
+      ($failure.type=="forbiddenToSend" and contains($text,"hold at most"))) then
+    $amount=(re_find($text,'at most ([0-9]+)')[0]?.groups ?? [])[0] ?? "200"
+    return $amount.." mails are waiting already. Stop one or let it go first."
+  end
+  if $failure.type=="overQuota" then return "Waiting mail is full. Stop one or let it go first." end
+  return nil
+end
+fn pending($created,$stamp)
+  if $created?.undoStatus!="pending" or type($created.id)!="string" or $created.id=="" then return false end
+  try return $arg.instant($created.sendAt)==$stamp catch $bad return false end
+end
+fn receipt($account,$attempt,$created)
+  if not pending($created,$attempt.send_at) then
+    return merge(refused("OUTCOME_UNKNOWN","The server didn’t confirm the send time.",
+      "Check the list and Sent before trying again."),{attempt:$attempt})
+  end
+  return {rc:0,attempt:$attempt,body:{held:true,key:$item.make($account,"mail",$attempt.email_id),
+    send_at:$attempt.send_at,submission:$attempt.submission_id}}
+end

@@ -46,7 +46,7 @@ fn execute($a,$transport=nil)
     end
     if $command=="email.send" then
       $attempt=$p.attempt ?? {}
-      if ($attempt.email_id!=nil and $one_list.support($s)!=nil and
+      if ($attempt.email_id!=nil and not ($attempt.send_at!=nil and ($attempt.ambiguous or $attempt.submitted)) and $one_list.support($s)!=nil and
           $held.pending_send($e,$s,[$attempt.email_id],$transport)) then
         return merge($held.refusal(),{attempt:$attempt,session:$protocol.receipt($e,$s)})
       end
