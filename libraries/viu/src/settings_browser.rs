@@ -5290,7 +5290,10 @@ mod search_input_tests {
                 "{text_scale}: {ink:?} in {clip:?}"
             );
             let (search, row) = (geometry["prefs.search"], geometry["prefs.page.one"]);
-            assert!(search.bottom() <= row.top(), "{text_scale}: {search:?} {row:?}");
+            assert!(
+                search.bottom() <= row.top(),
+                "{text_scale}: {search:?} {row:?}"
+            );
         }
     }
 
