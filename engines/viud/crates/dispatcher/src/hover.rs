@@ -29,12 +29,35 @@ pub enum Forwarding {
     Button(ButtonState, Serial),
 }
 
+/// One transfer from the keyboard enter caused by a launch or first map.
+/// Xwayland may only be able to deliver that enter at surface association.
+struct DialogGrant {
+    at: Instant,
+    enter: Option<Serial>,
+    owner: DialogOwner,
+}
+
+enum DialogOwner {
+    Wayland(ClientId),
+    X11 { window: u32, base: u32 },
+}
+
+impl DialogOwner {
+    fn accepts(&self, client: &ClientId, x11: Option<&smithay::xwayland::X11Surface>) -> bool {
+        match self {
+            Self::Wayland(owner) => client == owner,
+            Self::X11 { base, .. } => x11.and_then(|w| w.x_client_base()) == Some(*base),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Hover {
     pub target: Option<WlSurface>,
     pub pending: Option<Instant>,
     pub forwarding: Option<Forwarding>,
     pub last_press: Option<Press>,
+    dialog: Option<DialogGrant>,
 }
 
 impl Hover {
@@ -49,6 +72,47 @@ impl Hover {
     pub fn lock(&mut self) {
         self.clear();
         self.last_press = None;
+        self.dialog = None;
+    }
+
+    pub fn clear_dialog(&mut self) {
+        self.dialog = None;
+    }
+
+    pub fn grant_dialog(
+        &mut self,
+        window: &smithay::desktop::Window,
+        enter: Option<Serial>,
+        at: Instant,
+    ) {
+        let owner = if let Some(x11) = window.x11_surface() {
+            x11.x_client_base().map(|base| DialogOwner::X11 {
+                window: x11.window_id(),
+                base,
+            })
+        } else {
+            window
+                .toplevel()
+                .and_then(|top| top.wl_surface().client())
+                .map(|client| DialogOwner::Wayland(client.id()))
+        };
+        self.dialog = owner.map(|owner| DialogGrant { at, enter, owner });
+    }
+
+    pub(crate) fn dialog_associated(&mut self, id: u32, serial: Serial) {
+        if let Some(grant) = &mut self.dialog
+            && grant.enter.is_none()
+            && matches!(grant.owner, DialogOwner::X11 { window, .. } if window == id)
+        {
+            grant.enter = Some(serial);
+        }
+    }
+
+    pub fn permits_dialog(&self, enter: Serial, now: Instant) -> bool {
+        self.dialog.as_ref().is_some_and(|grant| {
+            grant.enter == Some(enter)
+                && now.duration_since(grant.at) < policy::window::ACTIVATION_MAX_AGE
+        })
     }
 
     fn delivered(&mut self, human: bool, client: ClientId, x11: Option<u32>) {
@@ -145,6 +209,11 @@ impl Hover {
     }
 
     pub(crate) fn forget_x11(&mut self, window: u32) {
+        if let Some(grant) = &self.dialog
+            && matches!(grant.owner, DialogOwner::X11 { window: id, .. } if id == window)
+        {
+            self.dialog = None;
+        }
         if let Some(press) = &mut self.last_press
             && press.x11 == Some(window)
         {
@@ -197,12 +266,20 @@ impl crate::state::Dispatch {
                 .get_pointer()
                 .is_some_and(|p| p.client_pointers(&client).next().is_some()),
         };
-        if bound {
-            self.hover.delivered(
-                human,
-                client.id(),
-                x11_wm::focus::indexed(surface).map(|w| w.window_id()),
-            );
+        if bound && human {
+            let x11 = x11_wm::focus::indexed(surface);
+            // Cancel at delivery. Looking at just the latest press would let
+            // a return to this client revive a cancelled transfer.
+            if matches!(
+                edge,
+                Forwarding::Key(KeyState::Pressed, _) | Forwarding::Button(ButtonState::Pressed, _)
+            ) && let Some(grant) = &self.hover.dialog
+                && !grant.owner.accepts(&client.id(), x11.as_ref())
+            {
+                self.hover.clear_dialog();
+            }
+            self.hover
+                .delivered(human, client.id(), x11.map(|w| w.window_id()));
         }
     }
 }
