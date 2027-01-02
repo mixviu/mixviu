@@ -125,6 +125,8 @@ check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read e
 $asked = []
 $moves = 1
 $held = 1
+$finals = 0
+$went_out = false
 fn moving($body)
   global $asked
   global $moves
@@ -133,10 +135,10 @@ fn moving($body)
   $status = ($c[1].filter ?? {}).undoStatus
   $now = to_string(min($moves,len(filter($asked,fn($n) = $n == "EmailSubmission/get"))))
   if $c[0] == "EmailSubmission/query" then
-    $ids = if $status == "pending" then map(range(1,min($held,50)),fn($n) = "s" .. $now .. "-" .. to_string($n)) elif $status == "canceled" then ["old"] else [] end
-    $value = {ids:$ids,queryState:$now,total:if $status == "canceled" then 60 elif $status == "pending" then $held else 0 end}
+    $ids = if $status == "pending" then map(range(1,min($held,50)),fn($n) = "s" .. $now .. "-" .. to_string($n)) elif $status == "canceled" then ["old"] else map(range(1,min($finals,50)),fn($n) = "f" .. to_string($n)) end
+    $value = {ids:$ids,queryState:$now,total:if $status == "canceled" then 60 elif $status == "pending" then $held else $finals end}
   else
-    $value = {list:map($c[1].ids,fn($id) = if $id == "old" then {id:$id,undoStatus:"canceled",sendAt:"at 0Z"} else {id:$id,undoStatus:"pending",sendAt:"at " .. $now .. "Z"} end),state:$now}
+    $value = {list:map($c[1].ids,fn($id) = if $id == "old" then {id:$id,undoStatus:"canceled",sendAt:"at 0Z"} elif starts_with($id,"f") then {id:$id,undoStatus:"final",sendAt:"at 0Z",holdReason:if $went_out and $id == "f7" then nil else "expired" end} else {id:$id,undoStatus:"pending",sendAt:"at " .. $now .. "Z"} end),state:$now}
   end
   return {status:200,body:json_encode({methodResponses:[[$c[0],$value,"a"]]})}
 end
@@ -154,6 +156,21 @@ $many = merge($box,{post:fn($body,$timeout) = moving($body)})
 try $M.read_item($many,{key:"mail:1",side:"ahead"},$contacts) catch $msg $why = $msg end
 check(contains($R.refusal_text($why),"nothing is stopped"),"no answer for 51 orders of one mail")
 check($M.perform($many,{act:"mail.stop",key:"mail:1"},{}).refused == "tooManyOrders" and not contains($asked,"EmailSubmission/set"),"nor a stop")
+-- Nothing held: what became of the finished orders, in the look and in a late stop.
+$held = 0
+$moves = 0
+fn asked_ahead()
+  try return $M.read_item($many,{key:"mail:1",side:"ahead"},$contacts).value.state catch $msg return $R.refusal_text($msg) end
+end
+fn late_stop() = $M.perform($many,{act:"mail.stop",key:"mail:1"},{}).refused
+$finals = 2
+check(asked_ahead() == "refused" and late_stop() == "holdRefused","maild let none go")
+$finals = 51
+check(contains(asked_ahead(),"Nothing of this mail is held") and not contains(asked_ahead(),"can still go out") and late_stop() == "tooManyFinal","51 finished orders: nothing is held, the rest isn't known")
+$went_out = true
+check(asked_ahead() == "sent" and late_stop() == "cannotUnsend","one that went out settles it")
+$finals = 0
+check(asked_ahead() == "stopped","only stops")
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
   $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}

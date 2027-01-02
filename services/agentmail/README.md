@@ -108,7 +108,8 @@ Only qualifying items carry `person: true`.
 
 - `read {}` lists up to 50 past items. Set `side` to `ahead` for upcoming
   events and held mail. Held mail shows the key, time, title and recipients
-  (`who`). Mail written while limited shows only the key and time.
+  (`who`). Mail written while limited shows only the key and time, and `sent`
+  where that applies.
   Filter by `show` (mail, chat, event), `person` addresses or `text`.
   Past mail without `person` is what is in the Inbox. With `person` it is every
   mail from or to those addresses outside Trash, Junk and Drafts. Mail that the
@@ -119,6 +120,8 @@ Only qualifying items carry `person: true`.
   (and `also_at` if it is ordered for more than one time), `stopped`, `sent`,
   `refused` if maild didn't let it go when its time came, or `no record`: never
   ordered, or longer ago than maild keeps. It opens no text and limits nothing.
+  For a mail with more than 50 orders it can refuse, and then says what is not
+  known.
   An `event:` key opens only an event.
 - `read {contacts: ""}` lists contacts. Give search text to narrow the list.
 - `do {act: "chat.send", chat, text}` answers a chat. For a new chat use

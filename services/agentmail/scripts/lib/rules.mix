@@ -528,9 +528,15 @@ fn event_fields($b)
   return $patch
 end
 
+-- One order that went out settles it. That all were refused is only known from all of them.
+fn went($final,$short)
+  if any($final,fn($o) = $o.holdReason == nil) then return "sent" end
+  return if $short then "unclear" else "refused" end
+end
+
 -- One mail can have several orders: maild keeps the stopped ones, and a person can
 -- order it for two times. `final` is also what maild refused to send when its time came.
-fn held_answer($key,$orders)
+fn held_answer($key,$orders,$short = false)
   -- Without the Z a whole second sorts before its fractions.
   $times = map(sort(unique(map(filter($orders,fn($o) = $o.undoStatus == "pending"),fn($o) = replace($o.sendAt,"Z","")))),fn($s) = $s .. "Z")
   if len($times) > 0 then
@@ -539,16 +545,16 @@ fn held_answer($key,$orders)
     return $answer
   end
   $final = filter($orders,fn($o) = $o.undoStatus == "final")
-  if any($final,fn($o) = $o.holdReason == nil) then return {key:$key,state:"sent"} end
-  if len($final) > 0 then return {key:$key,state:"refused"} end
+  if len($final) > 0 then return {key:$key,state:went($final,$short)} end
   return {key:$key,state:if any($orders,fn($o) = $o.undoStatus == "canceled") then "stopped" else "no record" end}
 end
 
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 $TOO_MANY_ORDERS = "This mail is ordered for more times than agentmail can check, so nothing was done and nothing is stopped. It can still go out. Ask a person to stop it in their mail program."
+$TOO_MANY_FINAL = "Nothing of this mail is held now. It was ordered more often than agentmail can check, so nobody can confirm here whether it went out. Ask a person to look in their mail program."
 -- What a refusal by maild means, where its type alone says too little.
 fn refusal_text($why)
-  return {"EmailSubmission/query: tooManyOrders":$TOO_MANY_ORDERS,"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Nothing was sent. If another mail is held and you may stop it, you can do that first. Send this one without at only if it may go out now."}[$why] ?? $why
+  return {"EmailSubmission/query: tooManyOrders":$TOO_MANY_ORDERS,"EmailSubmission/query: tooManyFinal":$TOO_MANY_FINAL,"EmailSubmission/set: overQuota":"There is no room to hold this mail for later. Nothing was sent. If another mail is held and you may stop it, you can do that first. Send this one without at only if it may go out now."}[$why] ?? $why
 end
 
 fn mail_failure($code, $message)
@@ -561,7 +567,7 @@ end
 -- is missing. A blind repeat would undo that.
 $LOOK_FIRST = {"mail.stop":"Nobody confirmed this. Ask with read: this key and side ahead. Stop it again only if its state is held, for the time that you know, and that is still wanted. Another time means that somebody changed it: leave it.",
   "event.change":"Nobody confirmed this. Open the event with read. Try again only if it did not happen and is still wanted.",
-  "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, the calendar no longer shows it and there is nothing to try again. Try again only if it is still there and that is still wanted."}
+  "event.remove":"Nobody confirmed this. Open the event with read. If it is not found, there is nothing left that you can remove. Try again only if it is still there and that is still wanted."}
 
 fn reply_to($e,$own = nil)
   $from = verified($e)
