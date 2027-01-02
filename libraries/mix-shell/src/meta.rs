@@ -3284,8 +3284,7 @@ fn print_name_in_mix(name: &str) -> bool {
         return false;
     };
     println!("'{name}' is not a name in Mix: {}", found.answer);
-    if let Some((n, cat, desc)) =
-        all_builtin_entries().find(|(n, _, _)| Some(*n) == found.builtin)
+    if let Some((n, cat, desc)) = all_builtin_entries().find(|(n, _, _)| Some(*n) == found.builtin)
     {
         println!("\n  {n}  ({cat})  — {}", first_line(desc));
     }

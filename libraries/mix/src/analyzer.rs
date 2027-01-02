@@ -6385,7 +6385,11 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("make_dirs", "mkdir", " (it makes the missing parents too)"),
     ("mv", "rename", " (within one filesystem)"),
     ("move_file", "rename", " (within one filesystem)"),
-    ("cp", "copy", " (one file; copy_tree(src, dst) for a directory)"),
+    (
+        "cp",
+        "copy",
+        " (one file; copy_tree(src, dst) for a directory)",
+    ),
     ("file_get_contents", "read_file", ""),
     ("slurp", "read_file", ""),
     ("file_put_contents", "write_file", ""),
@@ -6543,7 +6547,7 @@ pub fn name_in_mix(name: &str) -> Option<NameInMix> {
         .iter()
         .chain(crate::builtins_hof::HOF_NAMES.iter())
         .find(|n| **n != name && plain_spelling(n) == plain)
-        .and_then(|n| found(*n, ""))
+        .and_then(|n| found(n, ""))
 }
 
 /// The "did you mean" for an undefined function, WITHOUT framing — shared by

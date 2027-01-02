@@ -199,8 +199,5 @@ fn what_leaves_out_a_word_that_only_ends_like_the_request() {
     // The full search still has them, after the closer ones.
     let all = stdout(&["apropos", "pty"]);
     assert!(all.contains("  before  (string)"), "{all}");
-    assert!(
-        all.find("  is_empty  (") < all.find("  before  ("),
-        "{all}"
-    );
+    assert!(all.find("  is_empty  (") < all.find("  before  ("), "{all}");
 }
