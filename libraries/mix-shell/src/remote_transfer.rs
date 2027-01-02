@@ -231,6 +231,10 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
                         Err(code) => json!({"code": code}),
                     };
                     #[cfg(test)]
+                    if record["result"]["verified"].is_object() {
+                        fixture_fault("verified_copy");
+                    }
+                    #[cfg(test)]
                     if let Some(point) = fault {
                         if target_absent && record["result"]["outcome"] == "Refused" {
                             fixture_fault("replacement_refused");
