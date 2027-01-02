@@ -137,7 +137,7 @@ mod tests {
         }
         let policy =
             Preferences::prepare(&panels_of(&[("appearance.density", json!("spacious"))])).unwrap();
-        assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), 8);
+        assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), 0);
     }
 
     #[test]

@@ -13,7 +13,7 @@ nh: {"align":"center","children":["nh_t","nh_fill","nh_count"],"gap":"design.spa
 nh_t: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.text_heading","text":"= $model.title","widget":"text"}
 nh_fill: {"widget":"spacer"}
 nh_count: {"color":"panel.muted","elide":true,"size":"design.text_small","text":"= $model.count","widget":"text"}
-n_summary: {"color":"panel.muted","elide":true,"size":"design.text_label","text":"= $model.summary","widget":"text"}
+n_summary: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $model.summary","widget":"text"}
 n_values: {"children":["n_value_labels","n_value_text"],"gap":"design.space_md","hidden":"= not ($model.has_gateway or $model.has_dns)","widget":"row"}
 n_value_labels: {"children":["n_route_l","n_dns_l"],"gap":"design.space_mid","min_width":96,"shrink":0,"widget":"column"}
 n_value_text: {"children":["n_route_v","n_dns_v"],"fill":true,"gap":"design.space_mid","min_width":0,"widget":"column"}
@@ -53,7 +53,7 @@ f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","siz
 f_list: {"gap":"design.space_snug","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_fit":true,"row_height":1,"rows":"= $model.edit.networks","scroll":false,"widget":"list"}
 f_row: {"align":"center","background":"= $item.background","children":["f_col"],"hover":"panel.hover","padding_x":"design.space_md","padding_y":"design.space_snug","radius":"design.radius_s","widget":"row"}
 f_col: {"children":["f_ssid","f_info"],"fill":true,"gap":"design.space_xs","widget":"column"}
-f_ssid: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.text_label","text":"= $item.ssid","widget":"text"}
+f_ssid: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.body_size","text":"= $item.ssid","widget":"text"}
 f_info: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $item.info","widget":"text"}
 f_pass_l: {"color":"panel.muted","hidden":"= not $model.edit.show_pass","size":"design.text_caption","text":"= $model.edit.pass_label","widget":"text"}
 f_pass: {"hidden":"= not $model.edit.show_pass","on_submit":"net_wifi_connect","password":true,"placeholder":"= $model.edit.pass_hint","value":"= $model.edit.pass_value","field_style":"legacy","widget":"field","fill":true,"align_self":"stretch"}
@@ -77,14 +77,14 @@ n_list: {"fill":true,"gap":"design.space_snug","hidden":"= $model.empty","on_cli
 n_row: {"align":"center","background":"= $item.background","children":["n_dot","n_col","n_cta"],"gap":"design.space_md","hover":"panel.hover","padding_x":"design.space_roomy","padding_y":"= $item.has_detail ? 'design.space_md' : 'design.space_lg'","radius":"design.radius_s","widget":"row"}
 n_dot: {"color":"= $item.dot","size":"design.text_small","text":"●","widget":"text"}
 n_col: {"children":["n_name","n_sub","n_addr","n_detail"],"fill":true,"gap":"design.space_xs","widget":"column"}
-n_name: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.text_title","text":"= $item.display_name","widget":"text"}
-n_sub: {"color":"panel.muted","elide":true,"size":"design.text_small","text":"= $item.sub","widget":"text"}
+n_name: {"bold":true,"color":"panel.foreground","elide":true,"size":"design.body_size","text":"= $item.display_name","widget":"text"}
+n_sub: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $item.sub","widget":"text"}
 n_addr: {"align_self":"stretch","children":["n_addr_1","n_addr_2","n_addr_3","n_addr_4","n_addr_more"],"hidden":"= $item.address_lines[0] == nil","shrink":0,"widget":"column"}
-n_addr_1: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[0] == nil","min_height":"design.space_lg","size":"design.text_small","text":"= $item.address_lines[0] ?? ''","widget":"text"}
-n_addr_2: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[1] == nil","min_height":"design.space_lg","size":"design.text_small","text":"= $item.address_lines[1] ?? ''","widget":"text"}
-n_addr_3: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[2] == nil","min_height":"design.space_lg","size":"design.text_small","text":"= $item.address_lines[2] ?? ''","widget":"text"}
-n_addr_4: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[3] == nil","min_height":"design.space_lg","size":"design.text_small","text":"= $item.address_lines[3] ?? ''","widget":"text"}
-n_addr_more: {"color":"panel.muted","elide":true,"hidden":"= ($item.address_more ?? '') == ''","min_height":"design.space_lg","size":"design.text_small","text":"= $item.address_more ?? ''","widget":"text"}
+n_addr_1: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[0] == nil","min_height":"design.space_lg","size":"design.text_caption","text":"= $item.address_lines[0] ?? ''","widget":"text"}
+n_addr_2: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[1] == nil","min_height":"design.space_lg","size":"design.text_caption","text":"= $item.address_lines[1] ?? ''","widget":"text"}
+n_addr_3: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[2] == nil","min_height":"design.space_lg","size":"design.text_caption","text":"= $item.address_lines[2] ?? ''","widget":"text"}
+n_addr_4: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[3] == nil","min_height":"design.space_lg","size":"design.text_caption","text":"= $item.address_lines[3] ?? ''","widget":"text"}
+n_addr_more: {"color":"panel.muted","elide":true,"hidden":"= ($item.address_more ?? '') == ''","min_height":"design.space_lg","size":"design.text_caption","text":"= $item.address_more ?? ''","widget":"text"}
 n_detail: {"color":"panel.muted","elide":true,"hidden":"= not $item.has_detail","size":"design.text_caption","text":"= $item.detail","widget":"text"}
-n_cta: {"color":"panel.accent","elide":true,"hidden":"= not $item.editable","size":"design.text_small","text":"= $item.cta","widget":"text"}
+n_cta: {"color":"panel.accent","elide":true,"hidden":"= not $item.editable","size":"design.body_size","text":"= $item.cta","widget":"text"}
 ```

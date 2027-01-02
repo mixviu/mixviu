@@ -139,6 +139,72 @@ impl SceneView {
             Arc::new(drawing.lists),
         ));
         self.appearance.icons = drawing.icons;
+        self.prepare_hits();
+    }
+
+    pub(super) fn prepare_hits(&mut self) {
+        self.reservations.clear();
+        let (_, nodes, lists) = self.measurement_nodes.as_ref().unwrap().clone();
+        self.visit_hits("root", &nodes, &lists, None, 0);
+    }
+
+    // Scene validation rejects cycles and multiple parents. Walk each visible
+    // instance once, returning whether it or any descendant takes clicks.
+    fn visit_hits(
+        &mut self,
+        id: &str,
+        nodes: &BTreeMap<String, Node>,
+        lists: &PreparedLists,
+        route: Option<(&str, &Node, &Value)>,
+        depth: usize,
+    ) -> bool {
+        let Some(node) = nodes.get(id).filter(|n| self.node_visible(id, n)) else {
+            return false;
+        };
+        #[cfg(test)]
+        RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
+        let family = node.family.as_str();
+        let mut reserve = false;
+        if depth < Self::MAX_NODE_DEPTH {
+            if family == "list" {
+                let nested = route.map(|(list, _, item)| {
+                    crate::templates::nested_key(list, item["id"].as_str().unwrap_or_default(), id)
+                });
+                let list = nested.as_deref().unwrap_or(id);
+                if let Some(data) = lists.get(list) {
+                    for (key, instance) in &data.instances {
+                        if let Some(item) = data.item(node, key) {
+                            let row = Some((list, node, item));
+                            self.visit_hits(text(node, "row"), instance, lists, row, depth + 1);
+                        }
+                    }
+                }
+            } else if matches!(
+                family,
+                "row"
+                    | "column"
+                    | "grid"
+                    | "split"
+                    | "sides"
+                    | "dock"
+                    | "panes"
+                    | "section"
+                    | "content"
+                    | "band"
+            ) {
+                for child in children(node) {
+                    reserve |= self.visit_hits(child, nodes, lists, route, depth + 1);
+                }
+            }
+        }
+        if reserve && matches!(family, "row" | "column") {
+            let list = route.map_or("", |(list, _, _)| list);
+            self.reservations
+                .entry(list.to_owned())
+                .or_default()
+                .insert(instance_key(route, id));
+        }
+        reserve || matches!(family, "button" | "list") || node.ports.contains_key("on_click")
     }
 
     pub(super) fn sync_appearance(&mut self, ui: &egui::Ui) -> Result<(), String> {

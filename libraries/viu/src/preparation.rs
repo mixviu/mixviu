@@ -29,12 +29,42 @@ impl TextScale {
         if scale == 1.0 || node.ports.get("__design_size") != Some(&Value::Bool(true)) {
             return;
         }
+        // Only the body font size already contains the session text scale.
+        let body = node.ports.get("__design_body_size") == Some(&Value::Bool(true));
         for port in ["size", "line_height", "height"] {
+            if body && port == "size" {
+                continue;
+            }
             if let Some(value) = node.ports.get_mut(port)
                 && let Some(number) = value.as_f64()
             {
                 *value = json!(number * f64::from(scale));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_body_size_keeps_its_size_and_scales_its_other_ports() {
+        for scale in [1.5, 2.0] {
+            let mut node = Node {
+                family: "text".into(),
+                ports: serde_json::from_value(json!({
+                    "__design_size": true, "__design_body_size": true,
+                    "size": 14.0 * scale, "line_height": 18.0, "height": 20.0
+                }))
+                .unwrap(),
+                line: 1,
+                is_template: false,
+            };
+            TextScale::Panel(scale).apply(&mut node);
+            assert_eq!(node.ports["size"], json!(14.0 * scale));
+            assert_eq!(node.ports["line_height"], json!(18.0 * scale));
+            assert_eq!(node.ports["height"], json!(20.0 * scale));
         }
     }
 }

@@ -89,6 +89,18 @@ pub(crate) fn fixture(mode: &str, scale: f64) -> Arc<Look> {
     Arc::new(build(&snapshot_of(desktop)).unwrap())
 }
 
+#[cfg(test)]
+pub(crate) fn body_size_fixture(scale: f64) -> Arc<Look> {
+    let mut desktop = settings::Desktop::default();
+    desktop.appearance.mode = "dark".into();
+    desktop.ui.text_scale = scale;
+    let mut snapshot = snapshot_of(desktop);
+    snapshot
+        .values
+        .insert("tune.style.body_size".into(), serde_json::json!(14.667));
+    Arc::new(build(&snapshot).unwrap())
+}
+
 /// The snapshot settingsd serves for `desktop` once migrated: its v2
 /// values (key space v2 §4.1), resolved and projected as schema 3 carries
 /// them.
@@ -117,6 +129,43 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_body_text_is_22_points_at_one_and_a_half() {
+        let look = body_size_fixture(1.5);
+        let source = "---\nscene: 1\nname: body\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [text, button]}\ntext: {widget: text, text: Body, size: \"design.body_size\"}\nbutton: {widget: button, label: Save}\n```\n";
+        let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut view = crate::view::SceneUi::with_look(
+            Arc::new(crate::view::Content {
+                tree,
+                lists,
+                revision: 1,
+                frame: None,
+                dialog: false,
+            }),
+            look,
+        );
+        let ctx = egui::Context::default();
+        view.setup(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            view.show(ui, &mut Vec::new());
+        });
+        output.textures_delta.clear();
+        for label in ["Body", "Save"] {
+            let size = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.galley.job.sections[0].format.font_id.size)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!((size - 22.0).abs() < 0.001, "{label}: {size}");
+        }
+    }
 
     #[test]
     fn scene_measurement_and_paint_share_widget_tunes() {

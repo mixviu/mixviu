@@ -104,12 +104,12 @@ pub fn pair_style(theme: &Theme) -> Style {
     spacing.window_margin = Margin::same(tokens.space_lg.round() as i8);
     spacing.menu_margin = Margin::same(tokens.space_snug.round() as i8);
     let role = |r| theme::fonts::resolve(theme, r, theme.ui().text_scale as f32);
-    let ui = role(theme::fonts::Role::Body);
+    let body = crate::button::body_font(&tokens);
     let small = role(theme::fonts::Role::Caption);
     let display = role(theme::fonts::Role::Heading);
     let text = |size: f32| FontId::new(size, FontFamily::Proportional);
-    style.text_styles.insert(TextStyle::Body, text(ui.size));
-    style.text_styles.insert(TextStyle::Button, text(ui.size));
+    style.text_styles.insert(TextStyle::Body, body.clone());
+    style.text_styles.insert(TextStyle::Button, body);
     style.text_styles.insert(TextStyle::Small, text(small.size));
     style
         .text_styles
@@ -414,10 +414,9 @@ mod tests {
     fn sizes_come_from_the_design() {
         let theme = Theme::for_context(DesignContext::revision_one());
         let style = style(&theme);
-        let ui = design::active_typography(Some(theme.typography()), TypographyRole::Ui);
         assert_eq!(
             style.text_styles[&TextStyle::Body].size,
-            ui.font_size as f32
+            theme.style().body_size as f32
         );
         assert!(style.spacing.item_spacing.x > 0.0);
     }
