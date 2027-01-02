@@ -3,6 +3,11 @@
 use egui::{Align2, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Eq, Hash, PartialEq)]
 struct Key {
     family: FontFamily,
@@ -14,7 +19,7 @@ struct Key {
 type Galleys = HashMap<String, (Arc<Galley>, u64)>;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum LineMode {
+pub enum LineMode {
     Wrap(usize),
     Elide,
 }
@@ -40,11 +45,11 @@ struct Entries {
 }
 
 #[derive(Default)]
-pub(super) struct Text(RefCell<Entries>);
+pub struct Text(RefCell<Entries>);
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 impl Text {
-    pub(super) fn line_count(&self) -> usize {
+    pub fn line_count(&self) -> usize {
         self.0.borrow().lines.len()
     }
 }
@@ -58,7 +63,8 @@ impl Text {
             .unwrap_or_else(|| ctx.fonts_mut(|fonts| fonts.layout_job(Default::default())))
     }
 
-    pub(super) fn begin(&self, ctx: &Context, installing: bool) {
+    /// Return the held atlas marker so geometry measured with old fonts expires too.
+    pub fn begin(&self, ctx: &Context, installing: bool) -> Arc<Galley> {
         let pass = ctx.cumulative_pass_nr();
         let scale = ctx.pixels_per_point();
         let viewport = ctx.viewport_id();
@@ -82,7 +88,7 @@ impl Text {
             entries.viewport = viewport;
             entries.scale = scale;
         }
-        entries.atlas = Some(atlas);
+        entries.atlas = Some(atlas.clone());
         if entries.pass != pass {
             // Keep just the entries used in the previous pass.
             entries.galleys.retain(|_, galleys| {
@@ -92,9 +98,10 @@ impl Text {
             entries.lines.retain(|_, entry| entry.used + 1 >= pass);
             entries.pass = pass;
         }
+        atlas
     }
 
-    pub(super) fn layout(
+    pub fn layout(
         &self,
         ctx: &Context,
         text: &str,
@@ -115,15 +122,15 @@ impl Text {
             *used = pass;
             return galley.clone();
         }
-        #[cfg(test)]
-        super::work::LAYOUTS.update(|n| n + 1);
+        #[cfg(feature = "test-support")]
+        LAYOUTS.update(|n| n + 1);
         let galley = ctx.fonts_mut(|fonts| fonts.layout(text.into(), font, colour, width));
         galleys.insert(text.into(), (galley.clone(), pass));
         galley
     }
 
     // Keep only the resulting lines, never all the candidate prefixes.
-    pub(super) fn lines(
+    pub fn lines(
         &self,
         key: &str,
         text: &str,
@@ -158,7 +165,7 @@ impl Text {
         lines
     }
 
-    pub(super) fn draw(
+    pub fn draw(
         &self,
         painter: &Painter,
         pos: Pos2,

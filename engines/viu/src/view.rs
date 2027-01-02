@@ -23,12 +23,13 @@ use serde_json::{Value, json};
 use toolkit::theme::Theme;
 
 use crate::appearance::Look;
-use crate::templates::{children, rows};
+use crate::templates::children;
+pub use viu::flex::list_height;
+use viu::flex::{self, field_rows, text};
+pub(crate) use viu::flex::{flag, number};
 
-mod flex;
 mod paint;
 pub(crate) mod readback;
-mod text;
 pub(crate) mod tip;
 #[cfg(test)]
 pub(crate) mod work;
@@ -275,67 +276,6 @@ pub fn hex_of(c: Color32) -> String {
     format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
 }
 
-pub(crate) fn number(node: &Node, port: &str) -> Option<f32> {
-    node.ports.get(port).and_then(Value::as_f64).map(|v| {
-        let n = v as f32;
-        match port {
-            "letter_spacing" => n.clamp(-100., 4096.),
-            "padding" | "padding_x" | "padding_y" | "padding_top" | "padding_right"
-            | "padding_bottom" | "padding_left" | "outline_width" | "size" => n.clamp(0., 1e6),
-            _ => n,
-        }
-    })
-}
-
-pub(crate) fn flag(node: &Node, port: &str) -> bool {
-    node.ports
-        .get(port)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn field_rows(node: &Node) -> Option<usize> {
-    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
-        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
-}
-
-/// The vertical list's intrinsic viewport: gaps occur only between rows.
-pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
-    let count = rows(node).len();
-    let shown = if list_scrolls(node) {
-        count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
-    } else {
-        count
-    };
-    shown as f32 * fixed_height
-        + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
-}
-
-/// Lists scroll by default; an explicit false expands them into their parent.
-fn list_scrolls(node: &Node) -> bool {
-    node.ports
-        .get("scroll")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
-
-/// Where a node's ports are read from: the document, or one list row's
-/// instantiated template.
-#[derive(Clone, Copy)]
-pub(crate) enum Nodes<'a> {
-    Tree(&'a ResolvedScene),
-    Row(&'a BTreeMap<String, Node>),
-}
-
-impl<'a> Nodes<'a> {
-    pub(crate) fn get(self, id: &str) -> Option<&'a Node> {
-        match self {
-            Nodes::Tree(tree) => tree.nodes.get(id),
-            Nodes::Row(nodes) => nodes.get(id),
-        }
-    }
-}
-
 /// Optional host metadata: `window: { ..., "autofocus": "search" }` opts an
 /// edge into a keyboard request after a press or key reveal finishes.
 /// Hover reveals never request keyboard focus.
@@ -380,11 +320,37 @@ fn embedded(dialog: bool) -> Arc<Theme> {
     }
 }
 
+// Hold both identities. A binding or visibility edit through Arc::make_mut
+// detaches from this content even when the revision number stays the same.
+// refresh expires both slots on look or image visibility changes, setup on
+// font installation. Scroll and motion only transform the result in paint.
 struct CachedLayout {
+    content: Arc<Content>,
+    atlas: Arc<egui::Galley>,
     context: egui::Context,
+    viewport: egui::ViewportId,
     pixels_per_point: f32,
     bounds: egui::Rect,
-    layout: SceneLayout,
+    layout: Arc<SceneLayout>,
+}
+
+/// Paint can move hit rectangles. Detach on the first write so each pass
+/// starts from the solver's original coordinates.
+#[derive(Clone, Default)]
+struct PresentedLayout(Arc<SceneLayout>);
+
+impl std::ops::Deref for PresentedLayout {
+    type Target = SceneLayout;
+
+    fn deref(&self) -> &SceneLayout {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PresentedLayout {
+    fn deref_mut(&mut self) -> &mut SceneLayout {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 /// Resolved once per session look. The panel aliases and the page use
@@ -435,7 +401,7 @@ pub struct SceneUi {
     /// Catalogue sizes use the shared bounded half-point buckets.
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
     /// The latest pass's layout, as drawn.
-    layout: SceneLayout,
+    layout: PresentedLayout,
     // Overlay height probes and painted passes can alternate at different
     // bounds. Keep one fit result for each.
     responsive_layouts: RefCell<[Option<CachedLayout>; 2]>,
@@ -501,7 +467,7 @@ impl SceneUi {
             edits: BTreeMap::new(),
             toggles: BTreeMap::new(),
             textures: BTreeMap::new(),
-            layout: SceneLayout::default(),
+            layout: PresentedLayout::default(),
             responsive_layouts: RefCell::default(),
             fonts_pass: None,
             scroll: BTreeMap::new(),
@@ -535,6 +501,15 @@ impl SceneUi {
         self.refresh(None, Some(look));
     }
 
+    fn set_images(&mut self, images: crate::images::Prepared) {
+        // Layout only observes which keys resolved. Replacing pixels at
+        // the same key leaves the authored picture dimensions in force.
+        if self.images.keys().ne(images.keys()) {
+            self.responsive_layouts = RefCell::default();
+        }
+        self.images = images;
+    }
+
     /// Stage content and appearance together. A refused revision must not
     /// change the next restyle's source, local edits, scroll or live images.
     pub(crate) fn refresh(
@@ -544,6 +519,7 @@ impl SceneUi {
     ) -> bool {
         let authored = next.as_ref().unwrap_or(&self.authored);
         let look = appearance.as_ref().or(self.look.as_ref());
+        let look_changed = !crate::appearance::same_look(look, self.look.as_ref());
         let theme = look
             .map(|look| look.theme.clone())
             .or_else(|| self.fallback_theme.clone())
@@ -596,7 +572,7 @@ impl SceneUi {
             {
                 self.resolutions += 1;
             }
-            self.images = prepared.images;
+            self.set_images(prepared.images);
             self.lengths = Some(lengths);
             if let Some(next) = next {
                 self.forget_overridden(&next);
@@ -604,13 +580,17 @@ impl SceneUi {
             }
             if self.content.as_ref() != &draft {
                 self.content = Arc::new(draft);
+                self.responsive_layouts = RefCell::default();
+                self.text = text::Text::default();
             }
         } else {
-            self.images = images(&self.content.tree, &self.content.lists);
+            self.set_images(images(&self.content.tree, &self.content.lists));
         }
         self.panel = panel;
-        self.text = text::Text::default();
-        self.responsive_layouts = RefCell::default();
+        if look_changed {
+            self.text = text::Text::default();
+            self.responsive_layouts = RefCell::default();
+        }
         if let Some(look) = appearance {
             self.look = Some(look);
         }
@@ -762,23 +742,28 @@ impl SceneUi {
             }
             self.focused = Some(focused);
         }
-        self.layout = self.layout_at(&ctx, ui.max_rect());
+        self.layout = PresentedLayout(self.layout_at(&ctx, ui.max_rect()));
         paint::paint(self, ui, emit, readback);
     }
 
-    pub(crate) fn fit_layout(&self, ctx: &egui::Context, width: f32) -> SceneLayout {
+    pub(crate) fn fit_layout(&self, ctx: &egui::Context, width: f32) -> Arc<SceneLayout> {
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
         self.layout_at(ctx, bounds)
     }
 
-    fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
-        self.text
-            .begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
+    fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> Arc<SceneLayout> {
+        let installing = self.fonts_pass == Some(ctx.cumulative_pass_nr());
+        let atlas = self.text.begin(ctx, installing);
         let mut cache = self.responsive_layouts.borrow_mut();
         let slot = &mut cache[usize::from(bounds.height().is_finite())];
         let pixels_per_point = ctx.pixels_per_point();
-        if let Some(cached) = slot
+        let viewport = ctx.viewport_id();
+        if !installing
+            && let Some(cached) = slot
+            && Arc::ptr_eq(&cached.content, &self.content)
+            && Arc::ptr_eq(&cached.atlas, &atlas)
             && &cached.context == ctx
+            && cached.viewport == viewport
             && cached.pixels_per_point == pixels_per_point
             && cached.bounds == bounds
         {
@@ -786,17 +771,44 @@ impl SceneUi {
         }
         let styles = self.text_styles();
         let scroll = self.panel.scroll;
-        let layout = flex::layout(
-            &self.content,
-            bounds,
+        use egui::{Rect, Vec2, pos2};
+        let sizes = toolkit::chrome::Chrome::of(ctx).style;
+        let top = if self.content.frame.is_some() {
+            sizes.title_bar_height as f32
+        } else {
+            0.0
+        };
+        let body = Rect::from_min_max(
+            pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
+            bounds.max,
+        );
+        let close = self.content.frame.is_some().then(|| {
+            Rect::from_center_size(
+                pos2(
+                    bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32,
+                    bounds.top() + top / 2.0,
+                ),
+                Vec2::splat(sizes.control as f32),
+            )
+        });
+        #[cfg(test)]
+        work::SCENE_LAYOUTS.update(|n| n + 1);
+        let mut layout = flex::layout(
+            &self.content.tree,
+            &self.content.lists,
+            body,
             styles,
-            &self.images,
+            &|id| crate::images::picture(&self.content.tree, &self.images, id),
             scroll.allocated_width(),
             flex::Measurer(ctx, &self.text),
         );
-        let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
-        *slot = (settled && layout.responsive).then(|| CachedLayout {
+        layout.close = close;
+        let layout = Arc::new(layout);
+        *slot = (!installing).then(|| CachedLayout {
+            content: self.content.clone(),
+            atlas,
             context: ctx.clone(),
+            viewport,
             pixels_per_point,
             bounds,
             layout: layout.clone(),
