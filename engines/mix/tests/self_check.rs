@@ -74,7 +74,7 @@ fn a_shell_line_that_goes_on_is_checked_as_the_loader_reads_it() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("~/.mixrc: OK (mixed shell+Mix)\n"));
 
-    std::fs::write(&rc, "echo --all \\\n").unwrap();
+    std::fs::write(&rc, "echo --all \\").unwrap();
     let out = mix(home.path(), &["self", "check"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(

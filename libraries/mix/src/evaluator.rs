@@ -2232,7 +2232,7 @@ pub trait ShellHandler {
 
     /// Whether a `Shell` line ends in a `\` that joins it to the next one. The
     /// default reads quotes and comments as Mix does.
-    fn joins_next_line(&self, line: &str) -> bool {
+    fn joins_next_line(&self, line: &str, _aliases: &HashMap<String, String>) -> bool {
         crate::continuation::continuation_sites(line).is_err()
     }
 }
@@ -2242,6 +2242,9 @@ pub trait ShellHandler {
 /// Mix and a shell read quotes and comments differently (`'C:\'`, `--all`), so
 /// the language a line is in says whether its last `\` joins the next one. The
 /// joins stay in the text: the lexer and the shell handler make them.
+///
+/// Split the file on `\n`, not with `str::lines`: a `\` in front of the last
+/// line end joins an empty line, and only one with nothing behind it is open.
 pub fn logical_line(
     handler: &dyn ShellHandler,
     aliases: &HashMap<String, String>,
@@ -2253,7 +2256,7 @@ pub fn logical_line(
         && let Some(next) = lines.get(taken)
     {
         let joins = match handler.classify(&text, aliases) {
-            Ok(ShellLineKind::Shell) => handler.joins_next_line(&text),
+            Ok(ShellLineKind::Shell) => handler.joins_next_line(&text, aliases),
             _ => crate::continuation::continuation_sites(&text).is_err(),
         };
         if !joins {
@@ -2296,7 +2299,7 @@ pub fn joined_shell_lines(
             });
         let joined = logical.continued_lines.binary_search(&line_no).is_ok()
             || (logical.commented_lines.binary_search(&line_no).is_ok()
-                && handler.joins_next_line(line));
+                && handler.joins_next_line(line, &aliases));
         if joined && matches!(handler.classify(line, &aliases), Ok(ShellLineKind::Shell)) {
             shell_lines.push(line_no);
         }
@@ -19723,7 +19726,7 @@ impl Evaluator {
             .expect("exec_source_per_line called without shell_handler")
             .clone();
 
-        let lines: Vec<&str> = content.lines().collect();
+        let lines: Vec<&str> = content.split('\n').collect();
 
         // Phase 1: probe for an UNAMBIGUOUS shell line while
         // tracking alias evolution from literal `alias` statements
@@ -19749,7 +19752,7 @@ impl Evaluator {
                     crate::parser::Parser::new_speculative(tokens, &line).parse_program()
                 });
             // The last line of a file may lack the line it is joined to.
-            let joined = taken > 1 || handler.joins_next_line(&line);
+            let joined = taken > 1 || handler.joins_next_line(&line, &probe_aliases);
             if matches!(classified, Ok(ShellLineKind::Shell)) && (parsed.is_err() || joined) {
                 has_unambiguous_shell = true;
                 break;

@@ -1741,7 +1741,7 @@ fn check_mixrc(path: &str, label: &str) -> bool {
     // making `mix self check` lie about loadability.
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = source.split('\n').collect();
     let mut at = 0;
     while at < lines.len() {
         let (line, taken) = mix::evaluator::logical_line(&handler, &aliases, &lines[at..]);
@@ -1763,7 +1763,7 @@ fn check_mixrc(path: &str, label: &str) -> bool {
         match &classified {
             Ok(ShellLineKind::Empty) | Ok(ShellLineKind::Mix) => {}
             Ok(ShellLineKind::Shell) => {
-                if parsed.is_err() || taken > 1 || handler.joins_next_line(line) {
+                if parsed.is_err() || taken > 1 || handler.joins_next_line(line, &aliases) {
                     has_unambiguous_shell = true;
                 }
                 // Classify only checks the first word; some Shell

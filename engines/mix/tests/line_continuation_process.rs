@@ -167,7 +167,18 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
         ("-- a \\\n# b \\\nprint(1) -- c \\\nprint(2)\n", "1\n2\n"),
         ("alias sayit = \"echo --said\"\nsayit \\\nb\n", "--said b\n"),
         ("alias sayit = \"echo --said\"\nsay\\\nit b\n", "--said b\n"),
-        ("alias sayit = 'echo \"'\nsayit \\\n#hi\" --x\n", " #hi --x\n"),
+        (
+            "alias sayit = 'echo \"'\nsayit \\\n#hi\" --x\n",
+            " #hi --x\n",
+        ),
+        (
+            "alias sayit = 'echo \"'\nsayit # hi \\\nyou\" --x\n",
+            " # hi you --x\n",
+        ),
+        // A last line end is enough of a next line.
+        ("echo 'C:\\'\n$x = 1 \\\n", "C:\\\n"),
+        ("echo 'C:\\' \\\n", "C:\\\n"),
+        ("echo --all \\\r\n", "--all\n"),
     ] {
         let file = dir.write("lines.mix", source);
         let output = mix(&["-c", &format!("source {file:?}")]);
@@ -186,7 +197,7 @@ fn a_shell_line_of_a_sourced_file_is_joined_as_a_shell_joins_it() {
         ("echo --a \\\nb\necho 'x\n", "--a b\n", "line 3: the quote"),
         ("echo 'C:\\' \\", "", "line 1: the last line ends in a `\\`"),
         ("echo --all \\", "", "line 1: the last line ends in a `\\`"),
-        ("echo --all \\\r\n", "", "line 1: the last line ends in"),
+        ("echo a --x\necho --all \\", "a --x\n", "line 2: the last line"),
     ] {
         let file = dir.write("lines.mix", source);
         let output = mix(&["-c", &format!("source {file:?}")]);

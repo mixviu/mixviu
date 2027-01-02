@@ -239,8 +239,8 @@ impl Default for ReplShellHandler {
 }
 
 impl ShellHandler for ReplShellHandler {
-    fn joins_next_line(&self, line: &str) -> bool {
-        exec::ends_in_join(line)
+    fn joins_next_line(&self, line: &str, aliases: &HashMap<String, String>) -> bool {
+        exec::ends_in_join(&shell::shell_text(line, aliases))
     }
 
     fn classify(
