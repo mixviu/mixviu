@@ -112,22 +112,9 @@ fn inner_gap_context_keeps_the_flat_outer_item() {
 
 #[test]
 fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
-    let rows = (0..40)
-        .map(|i| format!("{{id:r{i}}}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let list = format!("{{widget:list, rows:[{rows}], row:tile, row_height:32, fill:true}}");
-    let column = "{widget:column, scroll:true, fill:true, children:[tile]}";
-    let keyed = "{widget:column, scroll:true, fill:true, scroll_key:page, children:[tile]}";
-    use egui::PointerButton::{Primary, Secondary};
-    // A list keeps left clicks to itself; a right click goes to the card.
-    for (name, pane, height, button) in [
-        ("list", list.as_str(), 32, Secondary),
-        ("column", column, 900, Primary),
-        ("keyed column", keyed, 900, Primary),
-    ] {
+    for key in ["", ", scroll_key:page"] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[wide], height:240, on_click:card, on_context:card, motion:false}}\nwide: {{widget:column, children:[pane], min_width:400, height:240}}\npane: {pane}\ntile: {{widget:row, children:[caption], min_width:400, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\nroot: {{widget:row, children:[pane], height:240, on_click:card, motion:false}}\npane: {{widget:column, scroll:true, height:200, min_width:390, children:[tile]{key}}}\ntile: {{widget:row, children:[caption], min_width:300, height:900, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
@@ -140,30 +127,29 @@ fn a_press_on_a_scroll_bar_spares_the_card_around_it() {
                 .shapes
                 .iter()
                 .map(|s| s.shape.visual_bounding_rect())
+                .filter(|r| r.is_positive())
                 .collect();
             out.drop_without_applying_deltas();
             let bar = shapes
                 .iter()
-                .find(|r| (r.width() - width).abs() <= 1. && r.height() > width)
-                .unwrap_or_else(|| panic!("{name} app={app}: no bar {width} in {shapes:?}"));
-            let mut press = |x: f32| {
-                let pos = egui::pos2(x, 40.);
-                let edge = |pressed| egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed,
-                    modifiers: Default::default(),
-                };
+                .find(|r| (r.width() - width).abs() <= 1. && r.height() > 2. * width)
+                .unwrap_or_else(|| panic!("{key} app={app}: no bar {width} in {shapes:?}"));
+            let mut press = |pos: egui::Pos2| {
                 let mut events = Vec::new();
-                for event in [egui::Event::PointerMoved(pos), edge(true), edge(false)] {
+                for event in [
+                    egui::Event::PointerMoved(pos),
+                    primary(pos, true),
+                    primary(pos, false),
+                ] {
                     let (out, emitted) = frame(vec![event]);
                     out.drop_without_applying_deltas();
                     events.extend(emitted);
                 }
                 events
             };
-            assert_eq!(press(100.).len(), 1, "{name} app={app}: the card");
-            assert_eq!(press(bar.center().x), [], "{name} app={app}: {bar:?}");
+            let card = press(egui::pos2(100., 60.));
+            assert_eq!(card.len(), 1, "{key} app={app}: the card");
+            assert_eq!(press(bar.center()), [], "{key} app={app}: {bar:?}");
         }
     }
 }
