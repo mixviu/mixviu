@@ -533,7 +533,9 @@ impl SqliteCasMds {
             crate::blob_index::touch_unused(&self.blobs.lock(), hash)?;
         }
         if !self.blob_exists(hash)? && again()? != *hash {
-            return Err(Error::Other("the source changed while it was stored".into()));
+            return Err(Error::Other(
+                "the source changed while it was stored".into(),
+            ));
         }
         Ok(())
     }
@@ -541,7 +543,9 @@ impl SqliteCasMds {
     /// A stream can't be read twice, so its caller has to start over.
     fn keep_streamed(&self, hash: &BlobHash) -> Result<()> {
         self.keep_from_sweep(hash, || {
-            Err(Error::Other("collected while it was stored; send it again".into()))
+            Err(Error::Other(
+                "collected while it was stored; send it again".into(),
+            ))
         })
     }
 
