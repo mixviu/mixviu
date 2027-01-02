@@ -216,6 +216,8 @@ impl Calendar<'_> {
 }
 
 /// Set the stored response. A new date inherits the series details and relative alarms.
+/// An answer to the series also answers its dates that are still open, never
+/// those that were answered on their own.
 pub fn set_answer(
     stored: &str,
     me: &str,
@@ -232,6 +234,15 @@ pub fn set_answer(
         .or(guest(cal.main(), me)?)
         .context("address not invited")?;
     mark(&mut edits, event, p, answer);
+    if occurrence.is_none() {
+        for c in cal.doc.items().filter(|c| !std::ptr::eq(*c, event)) {
+            if let Some(p) = guest(c, me)?
+                && person(p).answer.is_none_or(|a| a == Answer::Unanswered)
+            {
+                mark(&mut edits, c, p, answer);
+            }
+        }
+    }
     if existing.is_none() {
         cal.new_date(occurrence.context("missing series master")?, &mut edits)?;
         if Version::read(event)?.stamp.is_none() {
