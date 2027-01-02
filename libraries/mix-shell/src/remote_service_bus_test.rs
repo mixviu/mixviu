@@ -1556,6 +1556,36 @@ fn seed_video_file(fixture: &mut Fixture, path: &str, bytes: &[u8]) -> PathBuf {
 
 #[tokio::test]
 async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
+    check_verified_download(false, Reopen::Resume, true).await;
+}
+
+#[tokio::test]
+async fn queue_second_resume_rejects_a_rewritten_prefix() {
+    check_verified_download(false, Reopen::ResumeTwice, false).await;
+}
+
+#[tokio::test]
+async fn queue_retry_after_refusal_rejects_a_rewritten_prefix() {
+    check_verified_download(false, Reopen::Retry, false).await;
+}
+
+#[tokio::test]
+async fn queue_folder_resume_finishes_verified_child() {
+    check_verified_download(true, Reopen::Resume, false).await;
+}
+
+#[tokio::test]
+async fn queue_folder_retry_after_refusal_finishes_verified_child() {
+    check_verified_download(true, Reopen::Retry, false).await;
+}
+
+enum Reopen {
+    Resume,
+    ResumeTwice,
+    Retry,
+}
+
+async fn check_verified_download(folder: bool, reopen: Reopen, resize: bool) {
     let mut fixture = Fixture::new();
     fixture.fault = Some("before_rename");
     let mut bytes = vec![42u8; 131072];
@@ -1565,53 +1595,103 @@ async fn queue_resumed_overwrite_rejects_a_resized_verified_part() {
     fixture.start(client, false, false).await;
     let site = add_site(client, "r1", "password").await;
     login(client, &site).await;
-    let target = fixture.dir.path().join("target");
-    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"move","entries":[{
-        "source":location(&site,json!({"utf8":"/video/source"})), "destination":local_operand(&target)
-    }]})).await;
-    let id = &ticket["item_ids"][0];
+    let destination = fixture.dir.path().join("target");
+    let (source, target) = if folder {
+        ("/video", destination.join("source"))
+    } else {
+        ("/video/source", destination.clone())
+    };
+    let ticket = execute(
+        client,
+        "queue.add",
+        json!({"request_id":req(),"kind":"move","entries":[{
+            "source":location(&site,json!({"utf8":source})), "destination":local_operand(&destination)
+        }]}),
+    )
+    .await;
+    let owner = &ticket["item_ids"][0];
     wait_for_transfer_fault(&fixture.state_home(), "before_rename").await;
+    let page = execute(client, "queue.list", json!({"cursor":null,"limit":10})).await;
+    let id = if folder {
+        &page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["parent_id"] == *owner)
+            .unwrap()["item_id"]
+    } else {
+        owner
+    };
     fs::write(&target, b"keep").unwrap();
     fs::write(fixture.state_home().join("fault-release"), "").unwrap();
-    let waiting = wait_queue(client, id, "waiting").await;
+    let mut waiting = wait_queue(client, id, "waiting").await;
     assert_eq!(waiting["bytes"], "131072");
-    for action in ["queue.pause", "queue.resume"] {
-        execute(
-            client,
-            action,
-            json!({"request_id":req(),"item_id":id,"if_attempt":1}),
-        )
-        .await;
-    }
-    let resumed = wait_queue(client, id, "waiting").await;
-    assert_eq!(resumed["attempt"], 2);
     assert_eq!(
         control(client, "queue_offset", id.clone()).await["offset"],
         "131072"
     );
-    let approval = question(client, &resumed).await;
-    let part = fs::read_dir(fixture.dir.path())
+    let part = fs::read_dir(target.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| path.extension().is_some_and(|ext| ext == "part"))
         .unwrap();
     assert_eq!(fs::read(&part).unwrap(), bytes);
-    // Leave the 64 KiB immediately before the checkpoint untouched.
-    bytes[0] = 7;
-    bytes.push(8);
-    fs::write(&part, &bytes).unwrap();
+    let rounds = if matches!(reopen, Reopen::ResumeTwice) { 2 } else { 1 };
+    let mut pause_code = Value::Null;
+    for attempt in 1..=rounds {
+        let params = || json!({"request_id":req(),"item_id":owner,"if_attempt":attempt});
+        let action = if matches!(reopen, Reopen::Retry) {
+            let q = question(client, &waiting).await;
+            execute(
+                client,
+                "overwrite.answer",
+                json!({"request_id":req(),"challenge_id":q["challenge_id"],"decision":"refuse"}),
+            )
+            .await;
+            wait_queue(client, owner, "failed").await;
+            let failed = queue_row(client, id).await;
+            assert_eq!(failed["error_code"], "OVERWRITE_REFUSED");
+            "queue.retry"
+        } else {
+            execute(client, "queue.pause", params()).await;
+            let paused = wait_queue(client, id, "paused").await;
+            pause_code = paused["error_code"].clone();
+            "queue.resume"
+        };
+        if !folder && attempt == rounds {
+            // Leave the 64 KiB immediately before the checkpoint untouched.
+            bytes[0] = 7;
+            if resize {
+                bytes.push(8);
+            }
+            fs::write(&part, &bytes).unwrap();
+        }
+        execute(client, action, params()).await;
+        waiting = wait_queue(client, id, "waiting").await;
+        assert_eq!(waiting["attempt"], attempt + 1);
+    }
+    let approval = question(client, &waiting).await;
     execute(client, "overwrite.answer", accept(&approval)).await;
-    let op = wait_op(client, &resumed, false).await;
+    let op = wait_op(client, &waiting, false).await;
+    if !matches!(reopen, Reopen::Retry) {
+        assert_eq!(pause_code, "OVERWRITE_REQUIRED");
+    }
     let row = queue_row(client, id).await;
-    assert_eq!(op["error_code"], "INTEGRITY", "{row}");
-    assert_eq!(
-        control(client, "queue_offset", id.clone()).await["offset"],
-        "0"
-    );
-    assert_eq!(row["state"], "failed");
+    if folder {
+        assert_eq!(row["state"], "done", "{op}");
+        wait_queue(client, owner, "done").await;
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    } else {
+        assert_eq!(op["error_code"], "INTEGRITY", "{row}");
+        assert_eq!(
+            control(client, "queue_offset", id.clone()).await["offset"],
+            "0"
+        );
+        assert_eq!(row["state"], "failed");
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        assert_eq!(fs::read(&part).unwrap(), bytes);
+    }
     assert_eq!(row["source_deleted"], false);
-    assert_eq!(fs::read(&target).unwrap(), b"keep");
-    assert_eq!(fs::read(&part).unwrap(), bytes);
     let calls = fs::read_to_string(fake.join("calls")).unwrap();
     assert_eq!(calls.matches("read ").count(), 1, "{calls}");
 }
