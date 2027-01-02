@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
-pub use ::config::node::{TlsConfig, TlsIdentityConfig};
+pub use ::config::node::{FromLineMode, TlsConfig, TlsIdentityConfig};
 
 /// A listen-address spec that accepts either a single string or a list.
 ///
@@ -57,6 +57,8 @@ pub struct Config {
     pub hostname: String,
     /// Disable all outbound SMTP attempts; local delivery continues.
     pub remote_delivery: bool,
+    /// Immediate submissions with an unauthorised local From address.
+    pub from_line: FromLineMode,
     /// Let people send each other files in chats. This needs blobd on the same
     /// node, without a lane.
     pub files: bool,
@@ -308,6 +310,7 @@ impl Default for Config {
             mds_dir: default_mds_dir(),
             hostname: "localhost".into(),
             remote_delivery: true,
+            from_line: FromLineMode::default(),
             files: false,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single("127.0.0.1:2525".into())),
@@ -414,6 +417,7 @@ impl From<&::config::node::NodeConfig> for Config {
             mds_dir: m.mds_dir.clone(),
             hostname: m.hostname.clone(),
             remote_delivery: m.remote_delivery,
+            from_line: m.from_line,
             files: m.files,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single(nc.smtp_inbound_listen())),
@@ -1346,6 +1350,28 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql
 
 #[cfg(test)]
 mod queue_config_tests {
+    #[test]
+    fn from_line_modes() {
+        use super::{Config, FromLineMode};
+        use config::node::MaildConfig;
+        for (setting, expected) in [
+            (serde_json::json!({}), FromLineMode::Log),
+            (serde_json::json!({"from_line":"log"}), FromLineMode::Log),
+            (
+                serde_json::json!({"from_line":"refuse"}),
+                FromLineMode::Refuse,
+            ),
+        ] {
+            let standalone: Config = serde_json::from_value(setting.clone()).unwrap();
+            let node: MaildConfig = serde_json::from_value(setting).unwrap();
+            assert_eq!(standalone.from_line, expected);
+            assert_eq!(node.from_line, expected);
+        }
+        let bad = serde_json::json!({"from_line":"allow"});
+        assert!(serde_json::from_value::<Config>(bad.clone()).is_err());
+        assert!(serde_json::from_value::<MaildConfig>(bad).is_err());
+    }
+
     #[test]
     fn old_config_keeps_remote_delivery_enabled() {
         let old = serde_json::json!({"hostname":"mail.example.org"});

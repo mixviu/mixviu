@@ -2,7 +2,7 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- mix listen.mix ADDRESS: hold maild's event stream for one mailbox. A child of
--- agentmail. Prints "look" when the stream is open, and when a line arrives.
+-- agentmail. Reports mail state changes, contact changes and chat arrivals.
 $here = dirname(realpath(script_path()))
 $M = require("lib/mailbox.mix")
 $R = require("lib/rules.mix")
@@ -17,6 +17,10 @@ fn heard($line)
   elif starts_with($line, "data:") then
     $wait = 0.2
     if $kind == "chat" and json_parse(trim(substr($line, 5))).notify == true then print("look") end
+    if $kind == "state" then
+      $notice = $R.mail_notice(json_parse(trim(substr($line, 5))).changed ?? {})
+      if $notice != nil then print($notice) end
+    end
   end
   return true
 end
@@ -24,11 +28,14 @@ $opts = $M.options($conf, 0)
 $opts.idle_timeout = 90
 -- maild listens before it answers, so whatever came before this moment is in the
 -- mailbox and whatever comes after it is on the stream.
-$opts.on_open = fn($r) if $r.status == 200 then print("look") end end
+$opts.on_open = fn($r) if $r.status == 200 then print("mail") end end
 while true
-  $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Chat&closeafter=no&ping=30", fn($l) = heard($l), nil,
+  $r = http_stream("GET", $conf.url .. "/jmap/eventsource?types=Chat,EmailDelivery,Email,ContactCard&closeafter=no&ping=30", fn($l) = heard($l), nil,
     merge($M.headers($address, $conf), {Accept: "text/event-stream"}), $opts)
-  if $r.status != 200 and $r.status != 0 then eprint("agentmail: the stream of " .. $address .. " gave status " .. to_string($r.status)) end
+  if $r.status != 200 then
+    $kind = if $r.status == 0 then $R.error_type($r.error_code ?? "noResponse") else "HTTP" .. to_string($r.status) end
+    print("stream " .. $kind)
+  end
   sleep($wait)
   $wait = min($wait * 2, 30)
 end

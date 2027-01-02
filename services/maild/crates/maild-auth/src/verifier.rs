@@ -20,15 +20,16 @@
 //! verdicts without reparsing the rendered string.
 
 use crate::ar_trim::trim_forged_authentication_results;
-use crate::auth_results::with_dmarc_result;
+use crate::auth_results::{with_dmarc_result, with_dmarc_timeout};
 use crate::dkim_verify::{prepare_dkim, verify_dkim};
 use crate::error::{Error, Result};
 use crate::mapping::{map_arc, map_dkim, map_iprev, map_spf_result};
 use crate::resolver::DnsResolver;
 use crate::types::*;
 use mail_auth::{
-    AuthenticatedMessage, AuthenticationResults, DnsCache, MessageAuthenticator, NoCache,
-    Parameters, SpfOutput, SpfResult as MaSpfResult, dmarc::verify::DmarcParameters,
+    AuthenticatedMessage, AuthenticationResults, DkimOutput, DkimResult, DnsCache, DnsError,
+    IprevOutput, IprevResult as MaIprevResult, MessageAuthenticator, NoCache, Parameters,
+    SpfOutput, SpfResult as MaSpfResult, dmarc::verify::DmarcParameters,
     spf::verify::SpfParameters,
 };
 use std::net::IpAddr;
@@ -166,6 +167,30 @@ fn extract_domain(addr: &str) -> &str {
     addr.rsplit_once('@').map(|(_, d)| d).unwrap_or(addr)
 }
 
+fn dns_deadline_error() -> mail_auth::Error {
+    mail_auth::Error::Dns(DnsError::Resolver("DNS lookup deadline exceeded".into()))
+}
+
+fn dkim_timeout_outputs<'a>(parsed: &'a AuthenticatedMessage<'a>) -> Vec<DkimOutput<'a>> {
+    let result = DkimResult::TempError(dns_deadline_error());
+    let mut outputs = parsed
+        .dkim_signatures()
+        .iter()
+        .map(|header| DkimOutput::from(result.clone()).with_signature(&header.header))
+        .collect::<Vec<_>>();
+    outputs.extend(
+        parsed
+            .errors()
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case(b"DKIM-Signature"))
+            .map(|_| DkimOutput::from(result.clone())),
+    );
+    if outputs.is_empty() {
+        outputs.push(result.into());
+    }
+    outputs
+}
+
 impl Verifier for MailAuthVerifier {
     async fn verify(
         &self,
@@ -175,6 +200,7 @@ impl Verifier for MailAuthVerifier {
         message: &[u8],
     ) -> Result<VerifyResult> {
         let host_identity = self.config.host_identity.clone();
+        let mut first_non_spf_timeout = None;
 
         // 1. Strip forged Authentication-Results headers claiming our
         //    identity (RFC 8601 §5). Done first so subsequent ARC
@@ -185,7 +211,13 @@ impl Verifier for MailAuthVerifier {
         let iprev_out =
             match timeout(self.config.iprev_timeout, self.auth().verify_iprev(peer_ip)).await {
                 Ok(out) => out,
-                Err(_) => return Err(Error::DnsTimeout("iprev".into())),
+                Err(_) => {
+                    first_non_spf_timeout = Some("iprev");
+                    IprevOutput {
+                        result: MaIprevResult::TempError(dns_deadline_error()),
+                        ptr: None,
+                    }
+                }
             };
         let iprev_mapped = map_iprev(&iprev_out, peer_ip);
 
@@ -195,13 +227,22 @@ impl Verifier for MailAuthVerifier {
 
         // 4. DKIM
         let dkim_deadline = Instant::now() + self.config.dkim_timeout;
-        let dkim_keys = timeout_at(dkim_deadline, prepare_dkim(self.auth(), &mut parsed))
-            .await
-            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
-        let dkim_outputs = timeout_at(dkim_deadline, verify_dkim(self.auth(), &parsed, &dkim_keys))
-            .await
-            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
-        let dkim_mapped = map_dkim(&dkim_outputs, self.config.max_dkim_signatures);
+        let dkim_keys = timeout_at(dkim_deadline, prepare_dkim(self.auth(), &mut parsed)).await;
+        let dkim_outputs = match &dkim_keys {
+            Ok(keys) => timeout_at(dkim_deadline, verify_dkim(self.auth(), &parsed, keys))
+                .await
+                .ok(),
+            Err(_) => None,
+        };
+        let dkim_timed_out = dkim_outputs.is_none();
+        let dkim_outputs = dkim_outputs.unwrap_or_else(|| {
+            first_non_spf_timeout.get_or_insert("dkim");
+            dkim_timeout_outputs(&parsed)
+        });
+        let mut dkim_mapped = map_dkim(&dkim_outputs, self.config.max_dkim_signatures);
+        if dkim_timed_out {
+            dkim_mapped.overall = DkimOutcome::TempError;
+        }
 
         // 5. SPF
         let (spf_branch, spf_params) = self.run_spf(peer_ip, envelope_from, helo, &NoCache).await;
@@ -215,21 +256,23 @@ impl Verifier for MailAuthVerifier {
             spf_branch.domain(),
             spf_branch.output(),
         );
-        let dmarc_out = match timeout(
+        let dmarc_out = timeout(
             self.config.dmarc_timeout,
             self.auth().verify_dmarc(dmarc_params),
         )
-        .await
-        {
-            Ok(out) => out,
-            Err(_) => return Err(Error::DnsTimeout("dmarc".into())),
-        };
+        .await;
+        if dmarc_out.is_err() {
+            first_non_spf_timeout.get_or_insert("dmarc");
+        }
 
         // 7. ARC
         let arc_out = match timeout(self.config.arc_timeout, self.auth().verify_arc(&parsed)).await
         {
             Ok(out) => out,
-            Err(_) => return Err(Error::DnsTimeout("arc".into())),
+            Err(_) => {
+                first_non_spf_timeout.get_or_insert("arc");
+                DkimResult::TempError(dns_deadline_error()).into()
+            }
         };
         let arc_mapped = map_arc(&arc_out, self.config.max_arc_instances);
 
@@ -242,7 +285,10 @@ impl Verifier for MailAuthVerifier {
             .with_dkim_results(&dkim_outputs, header_from_for_dkim)
             .with_spf_result(spf_branch.output(), &spf_params)
             .with_arc_result(&arc_out, peer_ip);
-        let (dmarc_mapped, rendered) = with_dmarc_result(ar, &dmarc_out, peer_ip);
+        let (dmarc_mapped, rendered) = match &dmarc_out {
+            Ok(out) => with_dmarc_result(ar, out, peer_ip),
+            Err(_) => with_dmarc_timeout(ar, peer_ip),
+        };
 
         let dkim_fields: Vec<DkimFields> = dkim_mapped
             .signatures
@@ -256,7 +302,10 @@ impl Verifier for MailAuthVerifier {
 
         let dmarc_fields = Some(DmarcFields {
             result: dmarc_mapped.outcome.clone(),
-            header_from: dmarc_out.domain().to_string(),
+            header_from: dmarc_out
+                .as_ref()
+                .map_or("", |out| out.domain())
+                .to_string(),
         });
 
         let arc_fields = Some(ArcFields {
@@ -280,6 +329,7 @@ impl Verifier for MailAuthVerifier {
         };
 
         Ok(VerifyResult {
+            first_non_spf_timeout,
             spf: spf_branch.to_check(),
             iprev: iprev_mapped,
             dkim: dkim_mapped,

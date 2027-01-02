@@ -345,3 +345,16 @@ hook. Revocation clears the imported parent and signals destruction to the
 importers even when the exporting client retains its export object. The
 `testkit` requester test holds the export across toplevel destruction.
 
+
+## Popup grab end
+
+File: `desktop/wayland/popup/grab.rs`. `PopupGrab::has_ended` ignores popups
+their client has destroyed, as `current_grab` does. Upstream counts them until
+`PopupManager::cleanup`, which viud runs after a presented frame. A key in
+between went to the root and left the ended keyboard grab installed, so the
+keyboard stayed there until the next key. viud does not call `cleanup` on
+destruction instead: it also posts `not_the_topmost_popup` to a client that
+destroys nested popups parent first.
+
+Guard: the headless test
+`panel_focus::a_grabbed_popup_returns_past_a_closed_window_to_the_remaining_window`.
