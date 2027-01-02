@@ -1,5 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- A complete submission with a memory-only host and a lost first reply.
+-- The widget host's own viu_http would win over the one below, so run in plain Mix.
+if args()[0]!="schedule-fixture" then
+  $mix=env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix")
+  $child=run_argv([$mix,script_path(),"schedule-fixture"])
+  if not $child.ok then raise("TEST",$child.stderr) end
+  print_raw($child.stdout)
+  return
+end
 $policy=require("schedule.mix")
 $sending=require("sending.mix")
 $email_protocol_transport={tokens:{},ambiguous:true}
