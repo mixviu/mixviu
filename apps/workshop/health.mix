@@ -31,6 +31,10 @@ fn judge($name,$identity,$answers)
   end
   -- A mesh link says so itself; for the others noded knows.
   if not $help.ok and ($declared==0 or contains($help.error ?? "","mesh links do not serve commands")) then return merge($out,{state:"connection",ms:nil,findings:["Connected to the Bus, but offers no commands"]}) end
+  if $help.ok and $help.summary?.commands==0 then
+    if ($declared ?? 0)==0 then return merge($out,{state:"connection",findings:["Connected to the Bus, but offers no commands"]}) end
+    return merge($out,{state:"incomplete",commands:0,findings:["HELP lists no commands, but "..to_string($declared).." are declared to noded"]})
+  end
   if $help.silent then return merge($out,{state:"silent",ms:nil,findings:["No answer to HELP within 2 seconds"]}) end
   $found=[];$describe=$answers.describe
   if not $help.ok then
