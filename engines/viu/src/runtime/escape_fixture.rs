@@ -559,6 +559,21 @@ fn row_return_seat_agent_tap_during_menu_leaves_the_next_tap_intact() {
 }
 
 #[test]
+fn row_return_seat_release_of_a_key_held_before_the_menu_reaches_the_page() {
+    use egui::Key::X;
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    seat_keys(&mut bar, keys(&[X]), &["seat0"]);
+    assert!(bar.ctx.input(|i| i.key_down(X)));
+    row_menu(&bar);
+    let mut paint = menu_painter(&bar);
+    seat_keys(&mut bar, vec![key_up(X)], &["seat0"]);
+    assert!(!bar.ctx.input(|i| i.key_down(X)));
+    assert_eq!(paint().unwrap().path, [None]);
+    assert!(bar.menu_open());
+}
+
+#[test]
 fn row_return_seat_fresh_personal_press_in_a_mixed_pass_reaches_the_page_in_full() {
     use egui::Key::{ArrowDown, ArrowUp};
     let mut bar = menu_with_agent_press(ArrowDown, false);
