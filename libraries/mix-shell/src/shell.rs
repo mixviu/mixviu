@@ -1681,6 +1681,16 @@ mod function_dispatch_tests {
             Some(vec!["a|b".to_string()])
         );
     }
+
+    #[test]
+    fn a_backslash_at_a_line_end_joins_the_lines() {
+        let InputKind::FunctionCommand { args, .. } =
+            classify_input_fns("f \"a\\\nb\" 'a\\\nb'", &HashMap::new(), &fns(&["f"]))
+        else {
+            panic!("a function call like a command");
+        };
+        assert_eq!(args, ["ab", "a\\\nb"]);
+    }
 }
 
 #[cfg(test)]
