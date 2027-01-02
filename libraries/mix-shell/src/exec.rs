@@ -521,7 +521,7 @@ fn join_lines(source: &str) -> Option<String> {
 }
 
 /// The place after the joins that stand at `at`: `at` itself if there is none.
-fn skip_joins(bytes: &[u8], mut at: usize) -> usize {
+pub(crate) fn skip_joins(bytes: &[u8], mut at: usize) -> usize {
     loop {
         at += match bytes.get(at..) {
             Some([b'\\', b'\n', ..]) => 2,

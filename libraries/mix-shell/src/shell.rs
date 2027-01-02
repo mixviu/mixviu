@@ -109,12 +109,33 @@ pub fn classify_input_fns(
 /// quotes and comments its own way, so only it can say which lines a `\` joins
 /// (Mix takes the `\'` in `'C:\'` for an escape, and `--all \` for a comment).
 pub(crate) fn shell_text(line: &str, aliases: &HashMap<String, String>) -> String {
-    if line.contains("\\\n") || line.contains("\\\r\n") {
-        // The join comes first: it may stand inside the alias name.
-        expand_alias(&exec::strip_shell_comments(line), aliases)
-    } else {
-        expand_alias(line, aliases)
+    // Joins before and inside the alias name come out here. The rest has to
+    // wait: the alias may open the quote that the rest is in.
+    let bytes = line.as_bytes();
+    let mut text = String::with_capacity(line.len());
+    let (mut start, mut at) = (0, 0);
+    let mut in_word = false;
+    while at < bytes.len() {
+        let next = exec::skip_joins(bytes, at);
+        if next != at {
+            text.push_str(&line[start..at]);
+            (start, at) = (next, next);
+            continue;
+        }
+        match bytes[at] {
+            b if b.is_ascii_whitespace() => {
+                if in_word {
+                    break;
+                }
+            }
+            b'\'' | b'"' | b'\\' => break,
+            b'#' if !in_word => break,
+            _ => in_word = true,
+        }
+        at += 1;
     }
+    text.push_str(&line[start..]);
+    expand_alias(&text, aliases)
 }
 
 /// Classify a line, honouring `functions` — the names of user-defined Mix
@@ -1505,6 +1526,27 @@ mod prop_tests {
             classify_input("if true then print(1) end", &HashMap::new()),
             InputKind::MixCode(_)
         ));
+    }
+
+    #[test]
+    fn an_alias_is_expanded_before_the_rest_of_its_lines_is_joined() {
+        let aliases = HashMap::from([
+            ("ll".to_string(), "ls -l".to_string()),
+            ("open".to_string(), "echo \"".to_string()),
+        ]);
+        for (line, text) in [
+            ("ll a", "ls -l a"),
+            ("l\\\nl a \\\nb", "ls -l a \\\nb"),
+            (" \\\r\n\\\nl\\\r\nl", "ls -l"),
+            ("ll\\\n a", "ls -l a"),
+            ("open \\\n#hi\"", "echo \" \\\n#hi\""),
+            ("'l\\\nl' a", "'l\\\nl' a"),
+            ("#c\\\nll a", "#c\\\nll a"),
+            ("é\\\né a", "éé a"),
+            ("\\\n", ""),
+        ] {
+            assert_eq!(super::shell_text(line, &aliases), text, "{line:?}");
+        }
     }
 
     /// expand_alias slices the tail from the first word's real byte offset:
