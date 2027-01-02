@@ -182,6 +182,28 @@ fn cancel_intent($row, $patch)
   return merge($patch, {intent: nil, agreed: nil, error_code: "CANCELLED", question_code: nil})
 end
 
+fn queued_patch($row, $budget = 3)
+  $patch = {state: "queued", error_code: nil, question_code: nil, budget: $budget, due: nil, settled: false,
+    source_deleted: false, resumed_after_begin: $row.started_bytes == true, agreed: nil, intent: nil, review: nil}
+  -- §3. A failed or cancelled upload must use a fresh name. Retain the
+  -- old name for the probe and cleanup, without authorising its reuse.
+  if contains(["failed", "cancelled"], $row.state) and $row.destination.scheme != "file" and $row.partial != nil then
+    $patch.partial = {path: $row.partial.path}
+  end
+  return $patch
+end
+
+fn control_patch($row, $command, $next)
+  if $next == "queued" then return queued_patch($row) end
+  if $command == "pause" then
+    return {state: $next, error_code: if $row.state == "waiting" then $row.question_code else nil end}
+  end
+  if $command == "cancel" and $next == "needs_review" then return review_patch($row, {}, {}) end
+  if $next == "cancelled" then return cancel_intent($row, {state: $next}) end
+  if $next == "removed" then return {state: $next, intent: nil, agreed: nil, review: nil} end
+  return {state: $next}
+end
+
 fn save_control($state, $saved, $patch, $children, $command)
   if len($children) == 0 then return $store.save($state.db, $saved, $patch, []) end
   sqlexec($state.db, "BEGIN IMMEDIATE")
@@ -190,18 +212,9 @@ fn save_control($state, $saved, $patch, $children, $command)
     for $child in $children
       $row = $child.row
       $busy = $state.queue_active[$row.item_id] != nil
-      if contains(["pause", "cancel"], $command) and contains(["queued", "running", "waiting", "retry_wait", "paused"], $row.state) then
-        if $command == "cancel" then
-          $next = if $busy then {state: "cancelling"} else cancel_intent($row, {state: "cancelled"}) end
-        else
-          $next = {state: if $busy then "pausing" else "paused" end, error_code: nil}
-        end
-        $store.update_row($state.db, $child, $next, [])
-      elif ($command == "retry" and contains(["failed", "cancelled"], $row.state)
-        or $command == "resume" and $row.state == "paused") then
-        $store.update_row($state.db, $child, {state: "queued", error_code: nil, due: nil, budget: 3,
-          resumed_after_begin: $row.started_bytes == true, intent: nil, agreed: nil,
-          resume_verified: $row.copy_verified == true and $row.error_code == "OVERWRITE_REQUIRED"}, [])
+      $next = $policy.transfer_control($row.state, $command, $busy)
+      if $next != nil then
+        $store.update_row($state.db, $child, control_patch($row, $command, $next), [])
       end
     end
     sqlexec($state.db, "COMMIT")
@@ -250,17 +263,7 @@ fn control($state, $action, $p)
   $op = merge($new.op, {item_id: $row.item_id, attempt: $row.attempt})
   $state = $new.state
   $logged = $s.checked_record($state, $op, "accepted", $required)
-  $patch = {state: $next}
-  if $next == "paused" and $row.state == "waiting" then $patch.error_code = $row.question_code end
-  if $command == "cancel" and $next == "needs_review" then $patch = review_patch($row, {}, {}) end
-  if $next == "cancelled" then $patch = cancel_intent($row, $patch) end
-  if $next == "queued" then
-    $patch = merge($patch, {error_code: nil, budget: 3, due: nil, settled: false,
-      source_deleted: false, resumed_after_begin: $row.started_bytes == true, agreed: nil,
-      resume_verified: $row.copy_verified == true and $row.error_code == "OVERWRITE_REQUIRED",
-      copy_verified: false, intent: nil, review: nil})
-  end
-  if $next == "removed" then $patch = merge($patch, {intent: nil, agreed: nil, review: nil}) end
+  $patch = control_patch($row, $command, $next)
   $needs_io = $command == "recheck" or ($command == "delete-partial" and ($row.partial != nil or len($row.leftovers) > 0))
   if not $needs_io then $row = save_control($state, $saved, $patch, $children, $command).row end
   if $active != nil and contains(["pausing", "cancelling"], $next) then remote_queue_cancel($active.worker) end
@@ -307,9 +310,7 @@ fn commit_pin($state, $site)
   $count = 0
   for $saved in $store.at_state($state.db, $site.site_id, "paused")
     if $saved.row.error_code == "TRUST_CHANGED" and deep_eq($saved.row.endpoint, endpoint($site)) then
-      $store.update_row($state.db, $saved, {state: "queued", error_code: nil, due: nil,
-        resumed_after_begin: $saved.row.started_bytes == true, resume_verified: $saved.row.copy_verified == true,
-        intent: nil, agreed: nil, copy_verified: false}, [])
+      $store.update_row($state.db, $saved, queued_patch($saved.row, $saved.row.budget), [])
       $count = $count + 1
     end
   end

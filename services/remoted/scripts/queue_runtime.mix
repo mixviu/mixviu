@@ -222,7 +222,10 @@ fn probed($state, $saved, $body)
   $row = $saved.row
   if $body.source.present != true then return failed($state, $saved, $body.source.code ?? "IO") end
   if not contains(["file", "directory"], $body.source.type) then return failed($state, $saved, "UNSUPPORTED") end
-  if $row.resume_verified and $row.partial != nil and not deep_eq($row.partial.binding, $body.source) then
+  -- Checkpoints record an offset, never a size. Only a completed copy
+  -- records its verified size. Always recheck that evidence before reuse.
+  $verified = $row.partial != nil and $row.partial.size != nil
+  if $verified and not deep_eq($row.partial.binding, $body.source) then
     return failed($state, $saved, "SOURCE_CHANGED")
   end
   if $body.target.present == nil then return failed($state, $saved, $body.target.code ?? "REMOTE_REFUSED") end
@@ -238,7 +241,7 @@ fn probed($state, $saved, $body)
   if $body.target.present and not $policy.agreed_target($body.target, $row.agreed, false) then
     return overwrite($state, $saved, $body.target)
   end
-  if $row.resume_verified and $row.partial != nil then
+  if $verified then
     $saved = $store.save($state.db, $saved, {expected_source: $body.source, caps: $body.caps,
       entry_type: "file", created_temporary: false}, [])
     return names($state, $saved.row, "reuse_verified")
@@ -277,14 +280,20 @@ fn names($state, $row, $stage)
     item: $row.item_id, destination: $row.destination, temporary: $row.partial.path})
 end
 
+fn verified_partial($row, $evidence)
+  $part = merge($row.partial, $evidence)
+  if $row.destination.scheme == "file" then $part.offset = $evidence.size end
+  return $part
+end
+
 fn start_publication($state, $saved, $evidence, $bytes, $created_temporary = false)
   $row = $saved.row
-  $part = merge($row.partial, $evidence)
+  $part = verified_partial($row, $evidence)
   $intent = {temporary: $evidence, agreed: $row.agreed, replacement_deleted: false, passes: 0,
     renames: 0, delete_sent: false, rename_sent: false}
   $next = $policy.advance($row, "verified_data", {})
   $row = $store.save($state.db, $saved, {state: $next, partial: $part, intent: $intent, bytes: $bytes,
-    copy_verified: true, created_temporary: $created_temporary, error_code: nil, resume_verified: false}, []).row
+    created_temporary: $created_temporary, error_code: nil}, []).row
   return names($state, $row, "publish_look")
 end
 
@@ -380,7 +389,7 @@ fn after_discard($state, $saved, $body, $code, $stop)
   end
   $next = if $row.intent != nil then "queued" else "running" end
   $row = $store.save($state.db, $saved, {state: $next, partial: nil, intent: nil,
-    agreed: nil, error_code: nil, bytes: "0", copy_verified: false, settled: false, leftovers: $left}, []).row
+    agreed: nil, error_code: nil, bytes: "0", settled: false, leftovers: $left}, []).row
   if $next == "queued" then
     $state = terminal_op($q.release($state, $row), $row, "INTEGRITY")
     return finish_work($state, $row)
@@ -692,9 +701,9 @@ fn terminal_row($state, $saved, $job, $data)
     $part = merge($row.partial, {offset: $body.offset})
     if $body.inode != nil then $part = merge($part, {inode: $body.inode, device: $body.device}) end
     $extra = {partial: $part, bytes: $body.offset}
-  elif $job.stage == "copy" and $row.destination.scheme == "file" and $body.verified != nil then
-    $extra = {partial: merge($row.partial, {offset: $body.bytes, inode: $body.verified.inode, device: $body.verified.device}),
-      bytes: $body.bytes}
+  elif $job.stage == "copy" and $body.verified != nil then
+    -- A pause or stop can win after verification, before start_publication.
+    $extra = {partial: verified_partial($row, $body.verified), bytes: $body.bytes}
   end
   if $row.intent != nil and contains(["publishing", "deleting_source", "needs_review"], $row.state) and $job.stage != "copy" then
     if $job.stage == "discard_temporary" then
@@ -734,7 +743,9 @@ fn terminal_row($state, $saved, $job, $data)
       -- part can still match the overlap at the old checkpoint.
       return failed($state, $saved, "INTEGRITY", false, {partial: merge($row.partial, {offset: "0"})})
     end
-    $saved = $store.save($state.db, $saved, {resume_verified: false}, [])
+    -- A mismatched upload is no longer verified. Probe its old name
+    -- for leftovers before uploading under a fresh name.
+    $saved = $store.save($state.db, $saved, {partial: {path: $row.partial.path}}, [])
     return probe($state, $saved.row)
   end
   if $job.stage == "copy" then
@@ -958,7 +969,7 @@ fn tick_row($state, $saved, $rows)
     if not any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil) then
       $state = failed($state, $saved, "CANCELLED")
     end
-  elif $row.state == "running" and $row.agreed != nil and not $row.copy_verified and $row.intent == nil and $row.folder == nil then
+  elif $row.state == "running" and $row.agreed != nil and $row.intent == nil and $row.folder == nil then
     $state = probe($state, $row)
   elif (($row.state == "queued" or ($row.state == "retry_wait" and $row.due <= time()))
     and $state.queue_work[$row.item_id] == nil

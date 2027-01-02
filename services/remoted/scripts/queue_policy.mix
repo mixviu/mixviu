@@ -9,24 +9,30 @@ fn quiescent($state, $has_intent)
   return not live($state) or ($state == "paused" and not $has_intent)
 end
 
--- §3 and §12.4. The caller fences updates by item id and attempt in storage.
-fn control($row, $action, $active)
-  $state = $row.state
+-- Folder controls apply these same transitions to eligible children.
+-- Publication, review and maintenance require a direct request.
+fn transfer_control($state, $action, $active)
   $pending = contains(["queued", "retry_wait", "running", "waiting"], $state)
   if $action == "pause" and $pending then
     return if $active then "pausing" else "paused" end
   end
-  if $action == "cancel" then
-    if $pending or $state == "paused" then
-      return if $active then "cancelling" else "cancelled" end
-    end
-    if not $active and $row.error_code != nil and contains(["publishing", "deleting_source"], $state) then
-      if $state == "publishing" and ($row.intent ?? {}).replacement_deleted then return "needs_review" end
-      return "cancelled"
-    end
+  if $action == "cancel" and ($pending or $state == "paused") then
+    return if $active then "cancelling" else "cancelled" end
   end
   if $action == "resume" and $state == "paused" then return "queued" end
   if $action == "retry" and contains(["failed", "cancelled"], $state) then return "queued" end
+  return nil
+end
+
+-- §3 and §12.4. The caller fences updates by item id and attempt in storage.
+fn control($row, $action, $active)
+  $state = $row.state
+  $next = transfer_control($state, $action, $active)
+  if $next != nil then return $next end
+  if $action == "cancel" and not $active and $row.error_code != nil and contains(["publishing", "deleting_source"], $state) then
+    if $state == "publishing" and ($row.intent ?? {}).replacement_deleted then return "needs_review" end
+    return "cancelled"
+  end
   if $action == "remove" and $state != "removed" and quiescent($state, $row.intent != nil) then return "removed" end
   if $action == "delete-partial" and quiescent($state, $row.intent != nil) then return $state end
   if $action == "keep" and $state == "needs_review" then return "removed" end

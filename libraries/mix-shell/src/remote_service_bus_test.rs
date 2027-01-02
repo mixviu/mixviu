@@ -1636,7 +1636,11 @@ async fn check_verified_download(folder: bool, reopen: Reopen, resize: bool) {
         .find(|path| path.extension().is_some_and(|ext| ext == "part"))
         .unwrap();
     assert_eq!(fs::read(&part).unwrap(), bytes);
-    let rounds = if matches!(reopen, Reopen::ResumeTwice) { 2 } else { 1 };
+    let rounds = if matches!(reopen, Reopen::ResumeTwice) {
+        2
+    } else {
+        1
+    };
     let mut pause_code = Value::Null;
     for attempt in 1..=rounds {
         let params = || json!({"request_id":req(),"item_id":owner,"if_attempt":attempt});
