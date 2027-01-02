@@ -120,10 +120,10 @@ fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
         "root: {{widget:list, rows:[{rows}], row:tile, row_height:32, on_click:pick, fill:true}}"
     );
     let column = "root: {widget:column, scroll:true, scroll_key:page, children:[card]}
-card: {widget:row, children:[], height:900, on_click:pick, motion:false}";
+card: {widget:row, children:[caption], height:900, on_click:pick, motion:false}";
     for (name, root) in [("list", list.as_str()), ("column", column)] {
         let source = format!(
-            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[], height:32, motion:false}}\n```\n"
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[caption,end], height:32, motion:false}}\ncaption: {{widget:text, text:Row}}\nend: {{widget:spacer}}\n```\n"
         );
         for app in [false, true] {
             let ctx = egui::Context::default();
