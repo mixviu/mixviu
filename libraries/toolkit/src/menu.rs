@@ -277,6 +277,8 @@ pub fn matching(menus: &[Menu], query: &str) -> Vec<Row> {
 pub enum NavKey {
     Up,
     Down,
+    Home,
+    End,
     Left,
     Right,
     Enter,
@@ -451,12 +453,15 @@ impl Nav {
         };
         let count = menus.len().max(1);
         match key {
-            NavKey::Down | NavKey::Up => {
+            NavKey::Down | NavKey::Up | NavKey::Home | NavKey::End => {
                 let Some(entries) = self.level(menus, self.depth) else {
                     return Outcome::Stay;
                 };
-                let from = self.highlight.get(self.depth).copied().flatten();
-                let next = step(entries, from, key == NavKey::Down);
+                let from = match key {
+                    NavKey::Home | NavKey::End => None,
+                    _ => self.highlight[self.depth],
+                };
+                let next = step(entries, from, matches!(key, NavKey::Down | NavKey::Home));
                 self.highlight.truncate(self.depth + 1);
                 self.just_opened.truncate(self.depth + 1);
                 self.highlight[self.depth] = next;
@@ -584,6 +589,7 @@ pub struct Current {
 #[derive(Clone, Default)]
 struct State {
     layer: Option<egui::LayerId>,
+    panel_context: bool,
     nav: Nav,
     /// The current press began on a menu title (the opening press).
     title_press: bool,
@@ -1372,9 +1378,11 @@ pub fn close(ctx: &Context) -> bool {
     was
 }
 
-const KEYS: [(Key, NavKey); 7] = [
+const KEYS: [(Key, NavKey); 9] = [
     (Key::ArrowDown, NavKey::Down),
     (Key::ArrowUp, NavKey::Up),
+    (Key::Home, NavKey::Home),
+    (Key::End, NavKey::End),
     (Key::ArrowLeft, NavKey::Left),
     (Key::ArrowRight, NavKey::Right),
     (Key::Enter, NavKey::Enter),
@@ -1404,6 +1412,20 @@ fn edits_text(event: &egui::Event) -> bool {
     }
 }
 
+/// Keyboard and text input that a menu must take before a focused field.
+pub fn keyboard_event(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::Cut
+            | egui::Event::Copy
+            | egui::Event::Ime(_)
+    )
+}
+
 /// The results are built from the query before this frame's typing reaches
 /// it, so a navigation key after typing in the same frame would act on the
 /// old results: take it, and the keyboard events after it, out of this
@@ -1428,20 +1450,8 @@ fn defer_after_typing(ui: &mut Ui) -> Vec<egui::Event> {
             false
         });
         let Some(at) = cut else { return Vec::new() };
-        let keyboard = |event: &egui::Event| {
-            matches!(
-                event,
-                egui::Event::Key { .. }
-                    | egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::PasteImage(_)
-                    | egui::Event::Cut
-                    | egui::Event::Copy
-                    | egui::Event::Ime(_)
-            )
-        };
         let tail = i.events.split_off(at);
-        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard);
+        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard_event);
         i.events.extend(kept);
         deferred
     })
@@ -1609,12 +1619,33 @@ pub fn context_at(
     anchor: Pos2,
     opening: bool,
 ) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, false)
+}
+
+/// Panel menus have no adjacent titles. Escape backs out one level.
+pub fn panel_context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, true)
+}
+
+fn draw_context(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+    panel_context: bool,
+) -> Option<Cow<'static, str>> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
     if opening {
         take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
+            panel_context,
             ..Default::default()
         };
         state.nav.open(0);
@@ -2028,7 +2059,12 @@ fn render_picked(
                 else {
                     return true;
                 };
-                if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight) {
+                if typing
+                    && matches!(
+                        key,
+                        Key::Space | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End
+                    )
+                {
                     return true;
                 }
                 let nav = if narrow && *key == Key::Backspace && !typing {
@@ -2077,6 +2113,15 @@ fn render_picked(
                             menus,
                             chrome.narrow_form == NarrowForm::Accordion,
                         )
+                    } else if st.panel_context && standalone.is_some() {
+                        // A context menu has no neighbouring titles. Back out
+                        // of the deepest visible level, including a hovered one.
+                        if matches!(nav, NavKey::Escape | NavKey::Left) && st.nav.levels() > 1 {
+                            st.nav.depth = st.nav.levels() - 1;
+                            st.nav.key(NavKey::Left, menus)
+                        } else {
+                            st.nav.key_vertical(nav, menus)
+                        }
                     } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
@@ -3781,6 +3826,118 @@ mod tests {
         let mut nav = Nav::default();
         nav.open(0);
         nav
+    }
+
+    #[test]
+    fn row_return_app_context_keeps_main_escape_and_left_on_hover() {
+        check_hovered_submenu(false);
+    }
+
+    #[test]
+    fn row_return_panel_submenu_stays_closed_until_the_pointer_moves() {
+        check_hovered_submenu(true);
+    }
+
+    fn check_hovered_submenu(panel: bool) {
+        for key in [Key::Escape, Key::ArrowLeft] {
+            let ctx = Context::default();
+            let menu = &menus()[0];
+            let draw = |opening, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if panel {
+                            panel_context_at(ui, menu, Pos2::ZERO, opening);
+                        } else {
+                            context_at(ui, menu, Pos2::ZERO, opening);
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+                current(&ctx)
+            };
+            draw(true, vec![]);
+            let id = state_id(&ctx);
+            let point = ctx.data(|d| {
+                let rows = d.get_temp::<State>(id).unwrap().context_rows;
+                let open = rows.iter().find(|(id, _)| id == "open").unwrap().1;
+                open.center() + vec2(0.0, open.height())
+            });
+            let hovered = draw(false, vec![egui::Event::PointerMoved(point)]).unwrap();
+            assert_eq!(hovered.path, [Some("recent".into()), None]);
+            draw(
+                false,
+                vec![egui::Event::Key {
+                    key,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let after = draw(false, vec![]);
+            if panel {
+                assert_eq!(after.unwrap().path, [Some("recent".into())]);
+                let moved = draw(false, vec![egui::Event::PointerMoved(point + Vec2::X)]);
+                assert_eq!(moved.unwrap().path, [Some("recent".into()), None]);
+            } else if key == Key::Escape {
+                assert!(after.is_none());
+            } else {
+                assert_eq!(after.unwrap().path, [None]);
+            }
+        }
+    }
+
+    #[test]
+    fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
+        let ctx = Context::default();
+        let menu = &menus()[0];
+        let draw = |opening, keys: &[Key]| {
+            let events = keys
+                .iter()
+                .map(|&key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    panel_context_at(ui, menu, Pos2::ZERO, opening);
+                },
+            )
+            .drop_without_applying_deltas();
+            current(&ctx)
+        };
+        assert_eq!(draw(true, &[]).unwrap().path, [None]);
+        assert_eq!(
+            draw(false, &[Key::End]).unwrap().path,
+            [Some("close".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::Home]).unwrap().path,
+            [Some("new".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight])
+                .unwrap()
+                .depth,
+            1
+        );
+        assert_eq!(
+            draw(false, &[Key::Escape]).unwrap().path,
+            [Some("recent".into())]
+        );
+        assert!(draw(false, &[Key::Escape]).is_none());
     }
 
     #[test]

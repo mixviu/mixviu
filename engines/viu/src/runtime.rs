@@ -434,6 +434,12 @@ fn queue_release(queue: &mut BTreeMap<Key, Option<u32>>, key: Key, serial: Optio
 }
 
 impl State {
+    fn page_held(&self, output: &str) -> bool {
+        self.holds
+            .iter()
+            .any(|((target, _), hold)| target == output && hold.page.is_some())
+    }
+
     fn release_panel_keyboard(&mut self, key: &Key) {
         if self.keyboard_requested.remove(key) {
             self.keyboard_releases.entry(key.clone()).or_default();
@@ -450,10 +456,7 @@ impl State {
         (mount::page_id(&content.tree) == *page).then_some(name)
     }
 
-    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
-        if window_menu::dismiss_scene(self, output, name) {
-            return None;
-        }
+    fn escape_edge(&mut self, output: &str, edge: &str) -> Option<String> {
         let mode = self.panel(output, edge).snapshot().mode;
         let bar = is_bar(edge);
         if !bar
@@ -1064,6 +1067,7 @@ impl State {
     }
 }
 enum Outgoing {
+    BarPick(window_menu::BarPick),
     ReadMenu(std::sync::Weak<window_menu::Popup>),
     PickApp(std::sync::Weak<window_menu::Popup>, Value),
     #[cfg(test)]
@@ -1448,6 +1452,7 @@ impl LayerProgram for Program {
     }
     fn setup(&mut self, ctx: &egui::Context) {
         toolkit::install(ctx, &toolkit::Theme::embedded());
+        ctx.add_plugin(window_menu::SceneKeys::default());
     }
     fn frame_interval(&self) -> Duration {
         Duration::from_millis(16)
@@ -1806,11 +1811,9 @@ impl LayerProgram for Program {
             if let SceneMessage::Menu(route, point, entries) = message {
                 activated = true;
                 let mut state = self.state.lock().unwrap();
-                if let Some(key) = state.resolve_output(Some(&output))
-                    && let Some(origin) = origin
-                {
+                if let Some(origin) = origin {
                     let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
-                    window_menu::open_scene(&mut state, key, anchor, &route, entries);
+                    window_menu::open_scene(&mut state, ui.ctx(), &key, anchor, &route, entries);
                 }
                 continue;
             }
@@ -1834,11 +1837,7 @@ impl LayerProgram for Program {
                 ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let close = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .escape_edge(&output, &self.edge, &name);
+                let close = self.state.lock().unwrap().escape_edge(&output, &self.edge);
                 if let Some(scene) = close {
                     let (command, mut body) = popup_close(&scene);
                     if let Some(serial) = toolkit::layer::escape_serial(ui.ctx()) {
@@ -2415,11 +2414,7 @@ impl Program {
             return;
         }
         let state = self.state.lock().unwrap();
-        if !state
-            .holds
-            .iter()
-            .any(|((output, _), hold)| *output == key.0 && hold.page.is_some())
-        {
+        if !state.page_held(&key.0) {
             let _ = self
                 .send
                 .send(Outgoing::PanelRelease(key.clone(), Some(serial)));
@@ -3320,8 +3315,11 @@ async fn worker_connected(
                             }
                         });
                     }
+                    Outgoing::BarPick(pick)=>{
+                        launch_events.0.remove(&pick.citizen);
+                        tokio::spawn(pick.run(state.clone(),client.clone()));
+                    }
                     Outgoing::Fire(to,command,body)=>{
-                        // Scene-menu choices go directly to the citizen through this path.
                         launch_events.0.remove(&to);
                         let _=client.send(&to,&command,body).await;
                     }
@@ -3468,6 +3466,12 @@ async fn worker_connected(
                     match window_menu::drive(&state,&comp,&args,&format!("local:{}",command.from)) {
                         Ok((body, action)) => {
                             match action {
+                                Some(Outgoing::BarPick(pick)) => {
+                                    launch_events.0.remove(&pick.citizen);
+                                    state.lock().unwrap().autofocus_events.0.remove(&pick.citizen);
+                                    tokio::spawn(pick.run(state.clone(),client.clone()));
+                                    (0,body)
+                                }
                                 Some(Outgoing::Fire(to,command,args)) => {
                                     // A driven pick is not a person's click on the edge.
                                     launch_events.0.remove(&to);
@@ -3484,7 +3488,13 @@ async fn worker_connected(
                                 _ => (0,body),
                             }
                         }
-                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
+                        Err((message,hint)) => {
+                            let mut refusal = json!({"error_code":"MENU_REFUSED","message":message,"hint":hint});
+                            if matches!((message,hint), window_menu::STALE | window_menu::SCENE_STALE) {
+                                refusal["reason"] = json!("STALE");
+                            }
+                            (10,refusal)
+                        }
                     }
                 } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
