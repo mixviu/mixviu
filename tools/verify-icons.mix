@@ -1,15 +1,25 @@
--- version: 0.2.0
+-- version: 0.3.0
 -- verify-icons.mix: every file in libraries/icons/assets (the icons and their
 -- licence) is in provenance/icons.json with its source, and its bytes are the
 -- ones listed there. A new file needs an entry. Names every fault in one run.
+-- A source is an https address, or a path that begins with libs/: that is a
+-- file of the repository and revision named at the top level of the list.
 $repo=dirname(dirname(script_path()))
 $list="provenance/icons.json"
 $dir="libraries/icons/assets"
 $manifest=json_parse(read_file($repo.."/"..$list))
 $faults=[]
+for $key in ["source","revision"]
+  if ($manifest[$key] ?? "")=="" then push($faults,$list.." has no top-level "..$key..": a source that begins with libs/ needs it") end
+end
 for $file in $manifest.files
   $path=$repo.."/"..$file.path
-  if ($file.source ?? "")=="" then push($faults,$file.path.." has no source: add it in "..$list) end
+  $source=$file.source ?? ""
+  if $source=="" then
+    push($faults,$file.path.." has no source: add it in "..$list)
+  elif not starts_with($source,"https://") and not starts_with($source,"libs/") then
+    push($faults,$file.path.." has a source that names no place: write its https address in "..$list)
+  end
   if not is_file($path) then
     push($faults,$file.path.." is listed and not there: restore it, or remove its entry from "..$list)
   elif hash_file($path,"sha256")!=$file.sha256 then
