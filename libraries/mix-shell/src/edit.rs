@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! `mix edit FILE OLD NEW` — the one-line exact-match file edit.
+//! `mix edit FILE` opens the terminal editor (`editor-tty`) when standard input
+//! and output are a terminal. `mix edit FILE OLD NEW` is the one-line
+//! exact-match file edit:
 //!
 //! ```text
 //! mix edit [--all] [-n|--dry-run] FILE OLD NEW
 //! ```
 //!
-//! This exists to remove the `sed -i` reflex. The reflex was never about
+//! The second form exists to remove the `sed -i` reflex. The reflex was never about
 //! the language: a one-line edit *from a shell prompt* had no Mix shape
 //! shorter than writing a `.mix` file, so an agent under time pressure
 //! reached for `sed` — and `sed` is a regex engine that silently edits
@@ -30,20 +32,22 @@
 //! ambiguous (>1 occurrence without `--all`), file untouched; 3 = usage
 //! error, or the file could not be read or written.
 //!
-//! The write is atomic: a sibling temp file is written, fsynced, and
-//! renamed over the original, carrying the original's permission bits.
-//! An interrupted `mix edit` therefore leaves the old file intact
-//! rather than a truncated one.
+//! The write is `edit-disk`'s: atomic, keeping the original's owner, group,
+//! mode and attributes, so an interrupted `mix edit` leaves the old file
+//! intact rather than a truncated one. Only where a replacement would change
+//! those (or break a hard link) is the file written in place, and that is said.
 //!
 //! In a script the nearest equivalent is `replace()` — but note it is
 //! SILENT when the needle is absent, returning the input unchanged, so
 //! a script doing this has to check for itself.
 
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: mix edit [--all] [-n|--dry-run] FILE OLD NEW";
+use edit_disk::{Base, Expect, InPlace, SaveError};
+use editor_tty::Target;
+
+const USAGE: &str = "Usage: mix edit [--all] [-n|--dry-run] FILE OLD NEW
+       mix edit [+LINE[,COLUMN]] [FILE]   (the editor; needs a terminal)";
 
 /// Exit code for a usage error or an I/O failure — kept distinct from
 /// the 1/2 "the edit did not apply" band so a caller can tell "your
@@ -59,8 +63,43 @@ struct Options {
     new: String,
 }
 
-/// Entry point for the one-shot `mix edit` CLI.
+/// The file to open in the editor, when that is what `args` ask for and there
+/// is a terminal to do it on. Without one they stay a usage error.
+fn editor_target(args: &[String]) -> Option<Target> {
+    Target::parse(args).filter(|_| editor_tty::available())
+}
+
+/// Whether `args` open the editor. The prompt then runs it in a child.
+pub fn opens_editor(args: &[String]) -> bool {
+    editor_target(args).is_some()
+}
+
+/// Report on standard error, which may be the terminal that just went away
+/// (so never panic), without passing on control characters from a file name.
+fn say(message: &str) {
+    use std::io::Write;
+    let clean: String = message
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    let _ = writeln!(std::io::stderr(), "mix edit: {clean}");
+}
+
+/// Entry point for the `mix edit` CLI.
 pub fn run_edit(args: &[String]) -> i32 {
+    if let Some(target) = editor_target(args) {
+        return match editor_tty::run(&target) {
+            Ok(None) => 0,
+            Ok(Some(warning)) => {
+                say(&warning);
+                0
+            }
+            Err(e) => {
+                say(&e);
+                RC_USAGE
+            }
+        };
+    }
     let opts = match parse_args(args) {
         Ok(Some(opts)) => opts,
         // `--help` is a successful request for the usage, not an error.
@@ -75,9 +114,11 @@ pub fn run_edit(args: &[String]) -> i32 {
         }
     };
 
-    let content = match fs::read(&opts.file) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => text,
+    // The base witnesses the file as it was READ, so the write can refuse if
+    // someone else has landed on it in the meantime.
+    let (before, content) = match edit_disk::read(&opts.file, u64::MAX) {
+        Ok((base, bytes)) => match String::from_utf8(bytes) {
+            Ok(text) => (base, text),
             Err(_) => {
                 eprintln!(
                     "mix edit: {}: not valid UTF-8 (mix edit is a text edit)",
@@ -91,11 +132,6 @@ pub fn run_edit(args: &[String]) -> i32 {
             return RC_USAGE;
         }
     };
-
-    // Witness the file as it was READ, so the write can refuse if
-    // someone else has landed on it in the meantime. Taken after the
-    // read, so a writer between the two is caught rather than blessed.
-    let before = fs::metadata(&opts.file).ok();
 
     let hits = match_offsets(&content, &opts.old);
 
@@ -149,11 +185,20 @@ pub fn run_edit(args: &[String]) -> i32 {
         return 0;
     }
 
-    if let Err(e) = write_atomic(&opts.file, &edited, before.as_ref()) {
-        eprintln!("mix edit: {}: {e}", opts.file.display());
-        return RC_USAGE;
+    match write_back(&opts.file, &edited, before) {
+        Ok(None) => 0,
+        Ok(Some(why)) => {
+            eprintln!(
+                "mix edit: {}: written in place ({why})",
+                opts.file.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("mix edit: {}: {e}", opts.file.display());
+            RC_USAGE
+        }
     }
-    0
 }
 
 /// `Ok(None)` is `--help`: print the usage and succeed.
@@ -341,135 +386,48 @@ fn span_lines(content: &str, offset: usize, len: usize) -> (usize, Vec<String>) 
     )
 }
 
-/// Write `content` over `path` without a truncation window: a sibling
-/// temp file is written and fsynced, then renamed into place. `rename`
-/// within a directory is atomic, so a reader either sees the whole old
-/// file or the whole new one.
+/// Save `content` over the file it was read from, following links to it.
+/// `Some`: it could not be replaced without changing what it is, for this
+/// reason, and was written in place.
 ///
-/// **Symlinks are followed.** The read already followed the link, so a
-/// rename over `path` itself would replace the LINK with a regular file
-/// holding the target's edited bytes — silently un-linking a symlinked
-/// config and leaving the real file stale. That is precisely the class
-/// of silent semantic change this subcommand exists to refuse, so the
-/// path is resolved first and the edit lands on the target. If it cannot
-/// be resolved, the original path is used rather than failing the edit.
-/// **The temp file is created O_EXCL at 0600.** `File::create` would
-/// FOLLOW a pre-placed symlink at the temp path and truncate whatever it
-/// points at — a hostile or merely unlucky `.foo.mix-edit.<pid>` turns an
-/// edit of `foo` into a silent clobber of something else. `create_new`
-/// issues `O_CREAT|O_EXCL`, which refuses both an existing file and a
-/// symlink. The explicit 0600 closes the other half: the default
-/// `0666 & umask` would publish a private file's contents at 0644 for
-/// the length of the write, and leave them there if the run is killed.
-/// The real mode is applied to the temp file just before the rename.
-///
-/// **The stale-content re-check is a narrowing, not a lock.** Between
-/// the read and the rename another writer can land; the rename would
-/// then discard their work with no sign. Re-stating identity
-/// (device/inode/len/mtime) immediately before the rename shrinks that
-/// window from the whole run to the syscall gap and turns the common
-/// case — a concurrent edit, an editor save — into a refusal instead of
-/// silent data loss. It does NOT make the sequence atomic; a writer
-/// landing inside that gap still wins. Real exclusion needs a lock, and
-/// that is a bigger change than this subcommand warrants.
-fn write_atomic(path: &Path, content: &str, before: Option<&fs::Metadata>) -> std::io::Result<()> {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path = resolved.as_path();
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let mut tmp = match dir {
-        Some(d) => d.to_path_buf(),
-        None => PathBuf::from("."),
+/// The check against `before` is a narrowing, not a lock: a writer landing
+/// between the last check and the rename is still overwritten.
+fn write_back(path: &Path, content: &str, before: Base) -> Result<Option<&'static str>, String> {
+    let expect = Expect::Base(before);
+    let write = || {
+        let target = edit_disk::resolve(path)?;
+        match edit_disk::save(&target, content.as_bytes(), &expect) {
+            // Replacing these used to succeed, and quietly changed the owner
+            // or split the links. Anything else that cannot be replaced is
+            // refused, as before. The new text is kept beside it meanwhile.
+            Err(SaveError::NeedsInPlace(why @ (InPlace::Owner | InPlace::HardLinks))) => {
+                let copy = edit_disk::save_copy(&target, content.as_bytes())?;
+                let written = edit_disk::save_in_place(&target, content.as_bytes(), &expect);
+                if !matches!(written, Err(SaveError::Io(_))) {
+                    let _ = std::fs::remove_file(copy);
+                }
+                written.map(|_| Some(why.why()))
+            }
+            saved => saved.map(|_| None),
+        }
     };
-    let stem = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "mix-edit".to_string());
-    // Nanoseconds as well as the pid: with O_EXCL a leftover temp from a
-    // killed run would otherwise make every later edit of that file fail.
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    tmp.push(format!(
-        ".{}.mix-edit.{}.{unique}",
-        stem,
-        std::process::id()
-    ));
-
-    // Carry the original's permission bits; a script silently losing its
-    // executable bit mid-session is a nasty way to learn about this.
-    let mode = fs::metadata(path).ok().map(|m| m.permissions());
-
-    let write = (|| -> std::io::Result<()> {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+    write().map_err(|e| match e {
+        SaveError::Changed | SaveError::Gone => {
+            "the file changed under us since it was read; nothing written (re-run the edit)"
+                .to_string()
         }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        if let Some(mode) = mode {
-            fs::set_permissions(&tmp, mode)?;
-        }
-        if let Some(before) = before
-            && let Ok(now) = fs::metadata(path)
-            && !same_file(before, &now)
-        {
-            return Err(std::io::Error::other(
-                "the file changed under us since it was read; nothing written \
-                 (re-run the edit)",
-            ));
-        }
-        fs::rename(&tmp, path)?;
-        // fsync the DIRECTORY so the rename itself is durable. Without
-        // it the file's contents survive a power loss but the directory
-        // entry may not, which reverts the edit — the safe direction,
-        // but "the edit silently did not happen" is still the failure
-        // this subcommand exists to refuse. Best-effort: a directory
-        // that cannot be opened for sync (some filesystems) must not
-        // fail an edit that has already landed.
-        if let Some(d) = dir
-            && let Ok(handle) = fs::File::open(d)
-        {
-            let _ = handle.sync_all();
-        }
-        Ok(())
-    })();
-
-    if write.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write
-}
-
-/// Is this the same file, unmodified? Identity (device + inode) plus
-/// content witnesses (length + mtime), because an in-place rewrite keeps
-/// the inode and a same-length rewrite keeps the length.
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if a.dev() != b.dev() || a.ino() != b.ino() {
-            return false;
-        }
-    }
-    if a.len() != b.len() {
-        return false;
-    }
-    match (a.modified(), b.modified()) {
-        (Ok(x), Ok(y)) => x == y,
-        // No mtime on this platform: identity and length still stand.
-        _ => true,
-    }
+        e => e.to_string(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn base(p: &Path) -> Base {
+        edit_disk::read(p, u64::MAX).unwrap().0
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -638,14 +596,13 @@ mod tests {
         let dir = temp.path();
         let p = dir.join("s.txt");
         fs::write(&p, "one\n").unwrap();
-        let before = fs::metadata(&p).unwrap();
+        let before = base(&p);
 
-        // Someone else rewrites it (different length, so no reliance on
-        // mtime granularity).
+        // Someone else rewrites it.
         fs::write(&p, "a completely different body\n").unwrap();
 
-        let err = write_atomic(&p, "mine\n", Some(&before)).unwrap_err();
-        assert!(err.to_string().contains("changed under us"), "{err}");
+        let err = write_back(&p, "mine\n", before).unwrap_err();
+        assert!(err.contains("changed under us"), "{err}");
         assert_eq!(
             fs::read_to_string(&p).unwrap(),
             "a completely different body\n",
@@ -668,33 +625,50 @@ mod tests {
         let dir = temp.path();
         let p = dir.join("s.txt");
         fs::write(&p, "one\n").unwrap();
-        let before = fs::metadata(&p).unwrap();
-        write_atomic(&p, "two\n", Some(&before)).expect("unchanged file must be writable");
+        assert_eq!(write_back(&p, "two\n", base(&p)), Ok(None));
         assert_eq!(fs::read_to_string(&p).unwrap(), "two\n");
     }
 
-    /// A pre-placed file at the temp path must not be followed or
-    /// truncated — `create_new` is what refuses it. Proven by handing
-    /// `write_atomic` a path whose directory already holds every name it
-    /// could pick is impractical, so this exercises the primitive
-    /// directly: the same OpenOptions must refuse an existing file.
+    /// Replacing one name of a hard-linked file would leave the others with
+    /// the old text.
     #[test]
-    fn the_temp_open_refuses_an_existing_path() {
+    fn a_hard_linked_file_is_written_in_place() {
         let temp = tempfile::TempDir::new().expect("create temporary test directory");
-        let dir = temp.path();
-        let squatter = dir.join("squatter");
-        fs::write(&squatter, "PRECIOUS").unwrap();
+        let (p, other) = (temp.path().join("a"), temp.path().join("b"));
+        fs::write(&p, "one\n").unwrap();
+        fs::hard_link(&p, &other).unwrap();
+        let why = write_back(&p, "two\n", base(&p)).unwrap();
+        assert!(why.is_some_and(|w| w.contains("hard links")), "{why:?}");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "two\n");
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            2,
+            "no copy left"
+        );
+    }
 
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+    /// Only one file opens the editor; the exact edit keeps its three.
+    #[test]
+    fn the_editor_takes_one_file_and_a_position() {
+        for args in [
+            &["f"][..],
+            &["+12", "f"],
+            &["+12,5", "f"],
+            &["--", "-f"],
+            &[],
+        ] {
+            assert!(Target::parse(&s(args)).is_some(), "{args:?}");
         }
-        let err = opts.open(&squatter).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read_to_string(&squatter).unwrap(), "PRECIOUS");
+        for args in [
+            &["f", "a", "b"][..],
+            &["f", "a"],
+            &["--help"],
+            &["-n", "f"],
+            &["+x", "f"],
+            &[""],
+        ] {
+            assert!(Target::parse(&s(args)).is_none(), "{args:?}");
+        }
     }
 
     #[test]
@@ -707,7 +681,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-            write_atomic(&p, "new\n", None).unwrap();
+            write_back(&p, "new\n", base(&p)).unwrap();
             let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755, "executable bit must survive the edit");
         }

@@ -1,0 +1,25 @@
+[package]
+name = "edit-disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "How the text editors read and save a file: bounded reads, disk identity and owner-keeping atomic saves"
+
+[package.metadata.mixviu]
+component = "edit-disk"
+kind = "lib"
+layer = "core"
+contract = "none"
+
+[lints.clippy]
+mod_module_files = "deny"
+
+[dependencies]
+blake3.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
