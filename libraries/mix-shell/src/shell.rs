@@ -32,6 +32,9 @@ pub enum InputKind {
     },
     Empty,
     Incomplete,
+    /// A shell command line whose quote is still open. The prompt waits for the
+    /// rest as for [`InputKind::Incomplete`]; `-c` prints the refusal it carries.
+    OpenQuote(String),
     /// Input that was definitively Mix (structurally) but failed to lex/parse.
     /// Carries the real lexer/parser error so the caller surfaces it instead of
     /// masking it as a missing external command (the `print(0755)` footgun: a
@@ -76,6 +79,27 @@ pub fn classify_input(line: &str, aliases: &HashMap<String, String>) -> InputKin
     classify_input_fns(line, aliases, &HashSet::new())
 }
 
+/// Classify a line (see `classify_line`), and never pass on a shell command
+/// whose quote is still open. Asked here, of the finished answer, so that every
+/// route to the shell is covered.
+pub fn classify_input_fns(
+    line: &str,
+    aliases: &HashMap<String, String>,
+    functions: &HashSet<String>,
+) -> InputKind {
+    let kind = classify_line(line, aliases, functions);
+    if let InputKind::ExternalCommand(command) = &kind
+        && let Err(refusal) = exec::refuse_open_quote(command)
+    {
+        return match exec::refuse_bash_heredoc(command) {
+            // More lines can't mend a heredoc.
+            Err(refusal) => InputKind::ParseError(refusal),
+            Ok(()) => InputKind::OpenQuote(refusal),
+        };
+    }
+    kind
+}
+
 /// Classify a line, honouring `functions` — the names of user-defined Mix
 /// functions currently in scope — for bash-style bareword dispatch. A line
 /// whose head is a defined function and whose body is a simple command (plain
@@ -84,7 +108,7 @@ pub fn classify_input(line: &str, aliases: &HashMap<String, String>) -> InputKin
 /// The function check sits AFTER Mix keywords and shell builtins but BEFORE the
 /// PATH probe, so a defined function shadows a same-named PATH binary — matching
 /// bash's alias → keyword → builtin → function → PATH resolution order.
-pub fn classify_input_fns(
+fn classify_line(
     line: &str,
     aliases: &HashMap<String, String>,
     functions: &HashSet<String>,
