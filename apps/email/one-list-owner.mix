@@ -2,7 +2,7 @@
 -- host: viu
 -- lint: globals wire_chat_view mail_settings wire_refuse wire_data wire_pending wire_list_targets wire_current
 -- lint: globals active box rows mail_emails total offset revision wire_start wire_sessions gold_rows compact_date
--- lint: globals wire_refresh_list status
+-- lint: globals wire_refresh_list status item_held_news
 $one_list_wire=require("one-list-wire.mix")
 $one_list_page=require("one-list-page.mix")
 $one_list_items=require("item-list.mix")
@@ -91,10 +91,14 @@ fn one_list_refresh_body($job,$prior,$body)
 end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
+  -- The server has been read again: what was uncertain is settled by this list.
+  $news=$wire_data[$account].held_news ?? {}
+  for $id in keys($news) if $news[$id].unknown==true then $news=delete($news,$id) end end
+  $wire_data[$account].held_news=$news
   $open=$wire_data[$account].open_item
   if $open!=nil and $body.one_list!=nil then
     $key=$wire_data[$account].open_key
-    $fresh=$one_list_items.summary($account,$body.items,$key)
+    $fresh=item_held_news($account,$one_list_items.summary($account,$body.items,$key))
     if $fresh!=nil and ($open.kind=="event" or $fresh.held!=nil) then $open=$fresh
     else $open.list_now=$body.one_list.now end
     $wire_data[$account].open_item=$open

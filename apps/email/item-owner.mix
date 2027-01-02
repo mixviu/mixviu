@@ -44,7 +44,23 @@ fn item_open_route($key,$route,$args,$focus)
   if $focus then item_focus_open($key) end
   return $out
 end
+-- A stop or a new time counts from its answer on. A list read before it may
+-- still be on show, or come in after it, with the submission that is gone.
+fn item_held_news($account,$summary)
+  $id=$summary?.held?.id
+  if $id==nil then return $summary end
+  $news=(($wire_data[$account] ?? {}).held_news ?? {})[$id]
+  if $news==nil then return $summary end
+  if $news.id!=nil then
+    $summary.at=$news.sendAt
+    $summary.held=$news
+  else $summary.held=merge($summary.held,$news) end
+  return $summary
+end
 fn item_summary($account,$key)
+  return item_held_news($account,item_listed($account,$key))
+end
+fn item_listed($account,$key)
   $data=$wire_data[$account] ?? {}
   return ($owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key) ??
     (if $data.open_key==$key then $data.open_item elif $data.waiting?.key==$key then $data.waiting.summary else nil end))

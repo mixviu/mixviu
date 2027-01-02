@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: globals active wire_start wire_refuse item_summary item_open_key wire_refresh_list status
+-- lint: globals active wire_start wire_refuse item_summary item_held_news item_open_key wire_refresh_list status
 -- lint: globals wire_sessions wire_data wire_generations chat_state
 $held_key=require("item-key.mix")
 $held_schedule=require("schedule.mix")
@@ -22,6 +22,8 @@ fn held_request($command,$args,$event=nil,$purpose="held",$now=floor(time()))
   if $args.account!=nil and $args.account!=$item.account then
     return wire_refuse("INVALID_ARGUMENT","Omit account or supply the account from the held email key.")
   end
+  if $summary.held.stopped==true then return wire_refuse("STALE","This email was stopped. It is in Drafts.") end
+  if $summary.held.unknown==true then return wire_refuse("STALE","The server didn’t answer. Refresh the list first.") end
   $worker={account:$item.account,submission:$summary.held.id,email_id:$item.id}
   if $command=="held.change-time" then
     $check=$held_schedule.check_time($wire_sessions[$item.account],$args,$now)
@@ -38,7 +40,7 @@ fn held_intent($id,$now=floor(time()))
   if $id=="held-stop" then return held_request("held.stop",{}) end
   $key=item_open_key()
   $summary=item_summary($active,$key) ?? {}
-  if $summary.held==nil then return wire_refuse("STALE","Open a held email to change its time.") end
+  if $summary.held==nil or $summary.held.stopped==true or $summary.held.unknown==true then return wire_refuse("STALE","Open a held email to change its time.") end
   if $held_edit?.key==$key and held_current() then
     if $held_edit.busy then return wire_refuse("BUSY","Changing time…") end
     $held_edit=nil
@@ -118,17 +120,16 @@ fn held_sent($job,$body)
   end
 end
 -- The open mail can lie beyond the loaded rows, where no refresh reaches it.
-fn held_reader($job,$answer)
+fn held_answered($job,$answer)
   global $wire_data
-  $open=($wire_data[$job.account] ?? {}).open_item
-  if $open?.held?.id==nil or $open.held.id!=$job.args?.submission then return end
-  if $answer.rc!=0 then $wire_data[$job.account].open_item.held.unknown=true
-  elif $job.command=="held.stop" then $wire_data[$job.account].open_item.held.stopped=true
-  else
-    $at=date_parse($answer.body.sendAt)*1000
-    $wire_data[$job.account].open_item.at=$at
-    $wire_data[$job.account].open_item.held={id:$answer.body.submission,sendAt:$at}
-  end
+  if $job.args?.submission==nil then return end
+  $news=if $answer.rc!=0 then {unknown:true} elif $job.command=="held.stop" then {stopped:true}
+    else {id:$answer.body.submission,sendAt:date_parse($answer.body.sendAt)*1000} end
+  $d=$wire_data[$job.account] ?? {}
+  $all=$d.held_news ?? {}
+  $all[$job.args.submission]=$news
+  $wire_data[$job.account]=merge($d,{held_news:$all})
+  if $d.open_item!=nil then $wire_data[$job.account].open_item=item_held_news($job.account,$d.open_item) end
 end
 fn held_finished($job,$answer)
   global $status,$held_edit
@@ -140,7 +141,7 @@ fn held_finished($job,$answer)
   $unknown=$answer.rc!=0 and ($answer.body ?? {}).error_code=="OUTCOME_UNKNOWN"
   if ($answer.rc==0 or $unknown) and contains(["held.stop","held.change-time"],$job.command) then
     global $wire_data
-    held_reader($job,$answer)
+    held_answered($job,$answer)
     $note=($wire_data[$job.account] ?? {}).waiting
     if $note!=nil and $job.args?.submission==$note.summary.held.id then $wire_data[$job.account].waiting=nil end
   end
