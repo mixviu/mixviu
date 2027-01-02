@@ -14,6 +14,9 @@ end
 fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
+  if $command=="email.chat.send" and contains(keys($args),"send_at") then
+    return {rc:10,body:{error_code:"INVALID_ARGUMENT",message:"Chat is sent at once.",hint:"Omit send_at for chat."}}
+  end
   if starts_with($command,"email.chat.") and ($args.key!=nil or $args.keys!=nil) then
     return chat_command_keyed($command,$args)
   end

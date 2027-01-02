@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A complete submission with a memory-only host and a lost first reply.
+$policy=require("schedule.mix")
+$sending=require("sending.mix")
+$email_protocol_transport={tokens:{},ambiguous:true}
+$entry={id:"local",user:"writer@example.org",url:"https://example.org"}
+$session={account:"a",api:"https://example.org/api",token:"fixture",using:[],
+  raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}},uploadUrl:"https://example.org/upload"}}
+$cap="urn:ietf:params:jmap:submission"
+$stamp=date_format(time()+3600,"%Y-%m-%dT%H:%M:%SZ",{utc:true})
+$mail={to:"reader@example.org",subject:"Tomorrow",body:"See you",send_at:$stamp}
+$row={id:"submission",emailId:"draft",sendAt:$stamp,undoStatus:"pending"}
+$calls=[]
+$lost=false
+fn equal($have,$want)
+  if not deep_eq($have,$want) then raise("TEST",json_encode([$have,$want])) end
+end
+fn viu_digest($algorithm,$text)=hash_blake3($text)
+fn viu_private_directory($path)=nil
+fn viu_files($op,$request)={bytes:100}
+fn viu_http($request)
+  global $calls
+  if $request.request_file!=nil then
+    push($calls,"upload")
+    return {status:201,body:json_encode({blobId:"blob"})}
+  end
+  $call=json_parse($request.body).methodCalls[0]
+  $method=$call[0]
+  push($calls,$method)
+  $a=$call[1]
+  $answer={accountId:"a"}
+  if $method=="Mailbox/get" then $answer.list=[{role:"drafts",id:"drafts"}]
+  elif $method=="Identity/get" then $answer.list=[{id:"identity",email:$entry.user}]
+  elif $method=="Email/set" then
+    equal($a.create.out1.keywords["$draft"],true)
+    $answer.created={out1:{id:"draft"}}
+  elif $method=="EmailSubmission/set" then
+    equal($a.create.sub1.envelope.mailFrom.parameters.HOLDUNTIL,$stamp)
+    if $lost then return {status:500} end
+    $answer.created={sub1:$row}
+  elif $method=="EmailSubmission/query" then $answer.ids=["submission"]
+  elif $method=="EmailSubmission/get" then $answer.list=[$row]
+  else raise("TEST",$method) end
+  return {status:200,body:json_encode({methodResponses:[[$method,$answer,"c0"]]})}
+end
+for $offer in [{},{maxDelayedSend:3600},{maxDelayedSend:0,submissionExtensions:{FUTURERELEASE:[]}}]
+  $session.raw.accounts.a.accountCapabilities[$cap]=$offer
+  equal($sending.execute($entry,$session,$mail).body.error_code,"DISABLED")
+end
+equal($calls,[])
+$session.raw.accounts.a.accountCapabilities[$cap]={maxDelayedSend:86400,submissionExtensions:{FUTURERELEASE:[]}}
+$now=date_parse("2027-01-02T06:05:00Z")
+equal($policy.check_time($session,{send_at:"2027-01-02T16:05:01+10:00"},$now).stamp,"2027-01-02T06:05:01Z")
+equal($policy.check_time($session,{send_at:"2027-01-02T06:05:00Z"},$now).body.message,"That time has passed.")
+equal($policy.check_time($session,{send_at:"tomorrow"},$now).body.error_code,"INVALID_ARGUMENT")
+equal($policy.check_time($session,{way:"chat"},$now).body.error_code,"INVALID_ARGUMENT")
+for $kind in ["overQuota","forbiddenToSend"]
+  equal($policy.quota({type:$kind,description:"An account may hold at most 200 emails"}),
+    "200 mails are waiting already. Stop one or let it go first.")
+end
+equal($policy.quota({type:"overQuota"}),"Waiting mail is full. Stop one or let it go first.")
+equal($policy.quota({type:"forbiddenToSend",description:"Recipients limited"}),nil)
+$ok=$sending.execute($entry,$session,$mail)
+equal($ok.body,{held:true,key:json_encode(["local","mail","draft"]),send_at:$stamp,submission:"submission"})
+equal($calls,["Mailbox/get","Identity/get","upload","Email/set","EmailSubmission/set"])
+for $bad in [{sendAt:nil},{sendAt:"2026-01-01T00:00:00Z"},{undoStatus:"final"}]
+  equal($policy.receipt("local",$ok.attempt,merge($row,$bad)).body.error_code,"OUTCOME_UNKNOWN")
+end
+$lost=true
+$retry=$sending.execute($entry,$session,$mail)
+equal($retry.attempt.ambiguous,true)
+$calls=[]
+$again=merge($mail,{attempt:$retry.attempt})
+equal($sending.execute($entry,$session,$again).body,$ok.body)
+equal($calls,["Mailbox/get","EmailSubmission/query","EmailSubmission/get"])
+$again.send_at=date_format(time()+7200,"%Y-%m-%dT%H:%M:%SZ",{utc:true})
+equal($sending.execute($entry,$session,$again).body.message,"This message was already sent")

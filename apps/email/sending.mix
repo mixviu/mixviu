@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold JMAP send recipe. The native host only writes/encodes bounded bytes.
 $p=require("protocol.mix");$arg=require("arguments.mix");$addr=require("addresses.mix");$ids=require("identity.mix")
+$schedule=require("schedule.mix")
 fn senders($entry)
   return if len($entry.identities ?? [])>0 then $entry.identities else [{id:"default",name:$entry.label ?? $entry.name,address:$entry.user ?? $entry.email,signature:$entry.signature ?? "",reply_to:nil}] end
 end
@@ -107,21 +108,42 @@ fn created($result,$id)
   return $created.id
 end
 fn envelope($d)
-  return {mailFrom:{email:$d.from},rcptTo:map(concat($d.to,$d.cc,$d.bcc),fn($r)={email:$r.email})}
+  $from={email:$d.from}
+  if $d.send_at!=nil then $from.parameters={HOLDUNTIL:$d.send_at} end
+  return {mailFrom:$from,rcptTo:map(concat($d.to,$d.cc,$d.bcc),fn($r)={email:$r.email})}
 end
 fn execute($e,$s,$a)
   $attempt=$a.attempt ?? {};$prepared=nil
   try
-    $d=draft($e,$a);$fingerprint=viu_digest("sha256",json_encode($d))
+    $later=contains(keys($a),"send_at")
+    if $later then
+      $check=$schedule.check_time($s,$a,floor(time()))
+      if $check.rc!=0 then return merge($check,{attempt:$attempt}) end
+    end
+    $d=draft($e,$a)
+    if $later then $d.send_at=$check.stamp end
+    $fingerprint=viu_digest("sha256",json_encode($d))
     $boxes=$p.call($e,$s,"Mailbox/get",{}).list
     $drafts=filter($boxes,fn($b)=$b.role=="drafts")[0];$sent=filter($boxes,fn($b)=$b.role=="sent")[0]
-    if $drafts==nil or $sent==nil then raise("SERVER","Drafts and Sent mailboxes are required") end
+    if $drafts==nil or (not $later and $sent==nil) then raise("SERVER","Drafts and Sent mailboxes are required") end
+    $confirmation=nil
     if $attempt.ambiguous==true and $attempt.email_id!=nil then
-      $found=$p.call($e,$s,"EmailSubmission/query",{filter:{emailIds:[$attempt.email_id]},limit:1}).ids
+      $query=$p.call($e,$s,"EmailSubmission/query",{filter:{emailIds:[$attempt.email_id]},limit:1})
+      if $query.accountId!=$s.account or type($query.ids)!="list" or len($query.ids)>1 then
+        raise("SERVER","Could not check the previous submission.")
+      end
+      $found=$query.ids
       $attempt.ambiguous=false
       if len($found)>0 then $attempt.submitted=true;$attempt.submission_id=$found[0] end
     end
     if $attempt.submitted==true and $attempt.compose_fingerprint!=nil and $attempt.compose_fingerprint!=$fingerprint then raise("SERVER","This message was already sent") end
+    if $attempt.submitted==true and $attempt.send_at!=nil then
+      $previous=$p.call($e,$s,"EmailSubmission/get",{ids:[$attempt.submission_id]})
+      $row=($previous.list ?? [])[0]
+      if $previous.accountId==$s.account and $row?.id==$attempt.submission_id and $row.emailId==$attempt.email_id then
+        $confirmation=$row
+      end
+    end
     if $attempt.submitted!=true then
       $limit=($s.raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload ?? 26214400
       $prepared=prepare($d,$attempt,$limit)
@@ -143,6 +165,7 @@ fn execute($e,$s,$a)
         $attempt.message_id=$prepared.message_id;$attempt.fingerprint=$prepared.fingerprint
       end
       $attempt.compose_fingerprint=$fingerprint
+      $attempt.send_at=$d.send_at
       $attempt.ambiguous=true
       try
         $submitted=$p.call($e,$s,"EmailSubmission/set",{create:{sub1:{emailId:$attempt.email_id,identityId:$identity.id,envelope:envelope($d)}}})
@@ -152,10 +175,15 @@ fn execute($e,$s,$a)
       $refused=($submitted.notCreated ?? {}).sub1
       if $refused!=nil then
         $attempt.ambiguous=false
+        $quota=$later ? $schedule.quota($refused) : nil
+        if $quota!=nil then return merge($schedule.refused("REFUSED",$quota,"Check waiting mail."),{attempt:$attempt}) end
         if contains(["invalidEmail","notFound"],$refused.type) then $attempt.email_id=nil;$attempt.fingerprint=nil end
       end
+      if $later and $submitted.accountId==$s.account then $confirmation=($submitted.created ?? {}).sub1 end
       $attempt.submission_id=created($submitted,"sub1");$attempt.submitted=true;$attempt.ambiguous=false
     end
+    -- The pending source stays in Drafts. maild files it on release.
+    if $later then return $schedule.receipt($e.id,$attempt,$confirmation) end
     $filed=false
     try
       $membership={};$membership[$sent.id]=true;$updates={};$updates[$attempt.email_id]={mailboxIds:$membership,keywords:{"$seen":true}}
