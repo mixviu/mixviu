@@ -1167,6 +1167,8 @@ impl Link {
         if pane {
             width = width.round_to_pixels(ui.pixels_per_point());
         }
+        // Large text is taller than a control; all of it takes the click.
+        let height = height.max(galley.size().y);
         (galley, vec2(width, height), icon as f32, lead)
     }
 
@@ -1258,6 +1260,27 @@ pub fn focus_offset_of(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_holds_its_whole_text_at_every_text_scale() {
+        for text_scale in [1.0, 1.5, 3.0] {
+            let ctx = styled(design::DesignContext {
+                text_scale,
+                ..Default::default()
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let control = Chrome::of(ui.ctx()).style.control as f32;
+                for (pane, least) in [(false, ui.spacing().interact_size.y), (true, control)] {
+                    let (galley, size, ..) = Link::layout(ui, "Reply", pane);
+                    assert!(size.y >= galley.size().y, "{text_scale} {pane} {size}");
+                    if text_scale == 1.0 {
+                        assert_eq!(size.y, least, "{pane}");
+                    }
+                }
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     /// Adds one widget and returns its response.
     type Add = fn(&mut Ui) -> Response;
