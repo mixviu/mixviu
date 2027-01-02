@@ -389,6 +389,12 @@ pub fn item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
     Ok(model::project(&cal.doc, cal.main(), &cal.zones))
 }
 
+/// Project a saved invitation even when it consists only of detached dates.
+pub fn stored_item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
+    let cal = Calendar::parse(raw, zone, false)?;
+    Ok(model::project(&cal.doc, cal.main(), &cal.zones))
+}
+
 /// End of a stored event, with the same expansion rules as incoming mail.
 pub fn stored_end(raw: &str, zone: Option<&str>) -> Result<End> {
     Ok(end::last(Calendar::parse(raw, zone, false)?))
@@ -407,7 +413,6 @@ pub fn has_date(raw: &str, zone: Option<&str>, key: &str) -> Result<bool> {
     Ok(merge::recurring(&cal, zone, HashSet::from([key.to_owned()])).contains(key))
 }
 
-/// Keep each exception's own version and people, even on cancelled dates.
 pub struct Stored {
     pub main: Event,
     pub dates: HashMap<String, Event>,
