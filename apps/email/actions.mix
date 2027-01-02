@@ -164,7 +164,6 @@ fn menus($s)
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
   $new=if $by["email.chat.new"]!=nil then ["mail.compose","email.message.new","email.chat.new"] else ["mail.compose"] end
-  if $by["calendar.new_event"].enabled then push($new,"calendar.new_event") end
   $groups[0].groups=concat([$new],$groups[0].groups)
   for $menu in $groups
     $children=[];$first=true

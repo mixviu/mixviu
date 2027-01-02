@@ -28,3 +28,24 @@ for $kind in ["held","event"]
   $command=filter($actions.registry($s),fn($r)=$r.id=="mail.delete")[0]
   check($menu.enabled and $shortcut.enabled and $command.enabled,"Delete gives the same notice from the menu, key and Bus")
 end
+-- The toolkit refuses a menu bar that names one command twice, and with it every later update.
+fn menu_ids($rows)
+  $ids=[]
+  for $row in $rows
+    if $row.separator!=true then
+      push($ids,$row.id)
+      $ids=concat($ids,menu_ids($row.children ?? []))
+    end
+  end
+  return $ids
+end
+for $has_calendar in [0,1]
+  for $has_chat in [nil,{receive:true,send:true}]
+    $offered={accounts:1,connected:true,composable:true,calendars:$has_calendar,books:1,reading:true,targeted:true,bindings:{},chat:$has_chat}
+    $ids=menu_ids(require("actions.mix").menus($offered))
+    if len($ids)!=len(unique($ids)) then
+      raise("TEST","A command is in the menus twice: "..join(filter(unique($ids),fn($id)=len(filter($ids,fn($other)=$other==$id))>1),", "))
+    end
+    if $has_calendar==1 and not contains($ids,"calendar.new_event") then raise("TEST","New Event is missing") end
+  end
+end
