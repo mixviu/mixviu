@@ -29,6 +29,8 @@ pub struct Occurrence {
     pub duration: Option<String>,
     #[serde(skip)]
     pub answer: Option<Answer>,
+    #[serde(skip)]
+    pub open_invitation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -178,6 +180,7 @@ fn expand_schedule(
                     start: time.clone(),
                     duration: duration.map(str::to_owned),
                     answer: participation.answer,
+                    open_invitation: participation.open_invitation,
                 },
             );
             if occurrences.len() > MAX_OCCURRENCES + 1 {
@@ -189,6 +192,7 @@ fn expand_schedule(
     };
     if result.status == ExpansionStatus::UnsupportedRule
         && !first_only
+        && !schedule.detached
         && !schedule.participation.declined
     {
         let original = start.key();
@@ -226,7 +230,7 @@ fn expand_schedule(
                 change.participation,
             );
         }
-        if schedule.participation.declined {
+        if schedule.detached || schedule.participation.declined {
             return finish(result, occurrences, limit, first_only);
         }
         let anchored = add(

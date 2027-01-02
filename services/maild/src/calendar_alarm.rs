@@ -148,6 +148,7 @@ impl Look<'_> {
         let mut own: Vec<&Alarm> = alarms.iter().filter(|a| a.original.is_none()).collect();
 
         let mut changed = HashSet::new();
+        let mut copied_fixed = HashSet::new();
         for change in &schedule.changes {
             let Some(original) = zones.original_key(&change.original, start) else {
                 continue;
@@ -173,12 +174,24 @@ impl Look<'_> {
                 && let Some(place) = place(Some(original), start, duration)
             {
                 for alarm in its {
+                    let count = round.ringing.len();
                     self.at(alarm, &place, false, &mut round);
+                    if round.ringing.len() > count
+                        && fixed(alarm)
+                        && let Some((_, identity)) = alarm.key.split_once('/')
+                        && own.iter().any(|master| {
+                            master.trigger == alarm.trigger
+                                && master.key.strip_prefix('/') == Some(identity)
+                        })
+                        && !copied_fixed.insert((round.ringing[count].due, identity))
+                    {
+                        round.ringing.pop();
+                    }
                 }
             }
         }
 
-        if schedule.participation.declined {
+        if schedule.detached || schedule.participation.declined {
             return (round, status);
         }
         let repeated = repeated(schedule);

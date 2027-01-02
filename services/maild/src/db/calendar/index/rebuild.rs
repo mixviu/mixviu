@@ -83,18 +83,15 @@ pub(super) fn read(
             let raw = event.document()?;
             Ok((event, zone, raw))
         })();
-        let source = match stored {
-            Ok((event, zone, raw)) => {
-                let participation = participation(db, account, &raw)?;
-                Ok(SourceEvent {
-                    event,
-                    zone,
-                    raw,
-                    participation,
-                })
-            }
-            Err(error) => Err(error),
-        };
+        let source = stored.and_then(|(event, zone, raw)| {
+            let participation = participation(db, account, &raw)?;
+            Ok(SourceEvent {
+                event,
+                zone,
+                raw,
+                participation,
+            })
+        });
         rows.push(SourceRow {
             id: row.get(0)?,
             was_unsupported: row.get_ref(11)?.as_str().ok() == Some("unsupportedRule"),
@@ -297,6 +294,7 @@ fn write_row(
                     pim: None,
                     participation: ParticipationByItem::default(),
                     answer: None,
+                    hidden: false,
                 },
             );
         }

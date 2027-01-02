@@ -375,17 +375,24 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
 fn event_value(row: &calendar::EventRow) -> Result<Row> {
     let data = serde_json::from_str(&row.data)?;
     let raw = davproto::ical::raw_ical(&data)?.context("indexed event has no document")?;
-    let item = davproto::ical::item_model_in(raw, row.zone.as_deref())?;
+    let (item, detached) = super::calendar::stored_event_item(raw, row.zone.as_deref())?;
     let patch = &item["changes"][&row.original]["patch"];
-    let field = |name: &str| patch.get(name).unwrap_or(&item[name]);
-    let repeats = !item["rule"].is_null()
+    let field = |name: &str| {
+        if detached {
+            &patch[name]
+        } else {
+            patch.get(name).unwrap_or(&item[name])
+        }
+    };
+    let repeats = detached
+        || !item["rule"].is_null()
         || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
     use_calendar_zone(&mut start, row.zone.as_deref());
     let who = people(field);
     let mut value = json!({
-        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
+        "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": row.unread,
         "start": start, "duration": row.duration, "repeats": repeats,
         "place": field("place"), "calendarId": row.calendar, "answer": row.answer
     });

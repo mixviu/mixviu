@@ -43,9 +43,16 @@ name or `null` to inherit the server zone.
 
 Cancelled dates and dates the account declined on someone else's event are
 omitted from both sides of `Item/query` and from windowed calendar queries.
-Their documents remain in CalDAV, `CalendarEvent/get` and the unwindowed
-person query. An alias added or removed later may leave the index as it was
-until the event is written again.
+The person's list also omits these events unless another date is visible.
+Their documents remain in CalDAV and `CalendarEvent/get`.
+A changed date that lists guests without answers asks again and can appear
+even when the series was declined. A changed date without guest lines follows
+the series. A saved invitation can also contain just one or more dates of a
+series. Each date keeps its own time, answer and alarms.
+An event row is unread while its invitation awaits the account's answer,
+someone else organises it, it is still live and it has not been quietly added.
+An alias added or removed later may leave the index as it was until the
+event is written again.
 
 ### Calendar alarms
 

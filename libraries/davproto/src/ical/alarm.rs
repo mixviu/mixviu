@@ -36,7 +36,12 @@ pub fn alarms(raw: &str, calendar_zone: Option<&str>) -> Result<Vec<Alarm>> {
     let doc = Document::parse(raw)?;
     let found = find(&doc, calendar_zone)?;
     // Thunderbird marks the whole item, and a changed date made since has no mark.
-    let all = utc(doc.master()?, "X-MOZ-LASTACK");
+    let (main, detached) = doc.schedule_item()?;
+    let all = if detached {
+        None
+    } else {
+        utc(main, "X-MOZ-LASTACK")
+    };
     Ok(found
         .into_iter()
         .filter_map(|found| {
@@ -64,8 +69,33 @@ pub fn acknowledge_alarm(
     let mut spans = Vec::new();
     let mut known = false;
     let line = format!("ACKNOWLEDGED:{}", utc_time(at)?.ical_value());
-    for found in find(&doc, calendar_zone)? {
-        if found.key != key {
+    let alarms = find(&doc, calendar_zone)?;
+    let copies = alarms
+        .iter()
+        .find(|found| found.key == key)
+        .and_then(|found| {
+            let due @ Trigger::At(_) = trigger(found.alarm)? else {
+                return None;
+            };
+            let (_, identity) = key.split_once('/')?;
+            alarms
+                .iter()
+                .any(|master| {
+                    master.key.strip_prefix('/') == Some(identity)
+                        && trigger(master.alarm) == Some(due)
+                })
+                .then_some((identity, due))
+        });
+    for found in alarms {
+        if found.key != key
+            && !copies.is_some_and(|(identity, due)| {
+                found
+                    .key
+                    .split_once('/')
+                    .is_some_and(|(_, id)| id == identity)
+                    && trigger(found.alarm) == Some(due)
+            })
+        {
             continue;
         }
         known = true;
@@ -114,9 +144,13 @@ struct Found<'a> {
 }
 
 fn find<'a>(doc: &'a Document<'_>, calendar_zone: Option<&str>) -> Result<Vec<Found<'a>>> {
-    let master = doc.master()?;
+    let (master, detached) = doc.schedule_item()?;
     let zones = Zones::from_document(doc, calendar_zone);
-    let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
+    let start = if detached {
+        time_property(master, "RECURRENCE-ID")
+    } else {
+        time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"))
+    };
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for owner in doc.items() {

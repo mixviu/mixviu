@@ -247,6 +247,25 @@ impl<'a> Document<'a> {
         })
     }
 
+    /// The master, or the first original date of an event saved without one.
+    pub(super) fn schedule_item(&self) -> Result<(&Component, bool)> {
+        if let Ok(master) = self.master() {
+            return Ok((master, false));
+        }
+        let first = self
+            .items()
+            .next()
+            .context("calendar item has no components")?;
+        ensure!(
+            first.kind == "VEVENT"
+                && self.items().all(|item| item.kind == "VEVENT"
+                    && item.value("UID") == first.value("UID")
+                    && item.property("RECURRENCE-ID").is_some()),
+            "invalid detached calendar event"
+        );
+        Ok((first, true))
+    }
+
     /// Replace the physical lines of each edited property in the selected
     /// component, inserting missing properties before its END.
     pub fn patch(&self, component: &Component, edits: &[(&str, Vec<String>)]) -> String {

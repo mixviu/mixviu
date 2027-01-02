@@ -60,6 +60,13 @@ fn request_for_me() {
 }
 
 #[test]
+fn guest_and_organiser_addresses_match_across_case() {
+    let mixed = "ORGANIZER:MAILTO:HOST@Example.ORG\r\n";
+    let guest = "ATTENDEE;PARTSTAT=ACCEPTED:MaIlTo:GuEsT@Example.ORG\r\n";
+    check(&mail(""), &calendar(mixed, guest), "yes");
+}
+
+#[test]
 fn absent_without_an_open_request() {
     let mut invite = mail("");
     for method in ["PUBLISH", "CANCEL", "REPLY"] {

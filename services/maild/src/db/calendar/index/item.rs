@@ -53,6 +53,7 @@ pub(crate) struct EventRow {
     pub zone: Option<String>,
     pub data: String,
     pub answer: Option<String>,
+    pub unread: bool,
 }
 
 pub(crate) struct EventPage {
@@ -163,6 +164,7 @@ pub(crate) fn event_page(
                 zone: row.get(6)?,
                 data: row.get(7)?,
                 answer: row.get(8)?,
+                unread: row.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -280,13 +282,15 @@ fn page_sql(series: &str, pick: &str, comparison: &str, order: &str) -> String {
              ORDER BY o.instant {order}, o.event_id {order} LIMIT :take
          )
          SELECT e.id, page.instant*1000, page.original, o.written_start, o.written_duration,
-                e.calendar_id, COALESCE(c.timezone,a.zone), e.data, o.answer
+                e.calendar_id, COALESCE(c.timezone,a.zone), e.data, o.answer,
+                o.open_invitation AND o.end_at>:now AND COALESCE(json_extract(h.data,'$.added'),0)=0
          FROM page
          JOIN calendar_events e ON e.id=page.event_id AND e.account_id=:account
          JOIN calendar_item_occurrence o ON o.event_id=page.event_id AND o.original=page.original
               AND o.account_id=:account AND o.generation=:generation
          JOIN calendars c ON c.id=e.calendar_id AND c.account_id=:account
          JOIN accounts a ON a.id=:account
+         LEFT JOIN calendar_invitations h ON h.event_id=e.id AND o.open_invitation AND o.end_at>:now
          ORDER BY page.instant {order}, e.id {order}"
     )
 }

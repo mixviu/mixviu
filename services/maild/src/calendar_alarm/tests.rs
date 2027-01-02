@@ -389,6 +389,47 @@ fn alarm_written_twice_rings_once() {
 }
 
 #[test]
+fn fixed_alarm_copied_from_a_declined_series_rings_once_and_stays_seen() {
+    let bell = alarm("TRIGGER;VALUE=DATE-TIME:20270106T000000Z\r\n");
+    let host = "ORGANIZER:mailto:host@example.org\r\n";
+    let main = event(&format!(
+        "{MEETING}{host}RRULE:FREQ=DAILY;COUNT=3\r\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n{bell}"
+    ));
+    let date = |day| {
+        event(&format!(
+            "RECURRENCE-ID:2027010{day}T000000Z\r\nDTSTART:2027010{day}T000000Z\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\n{bell}"
+        ))
+    };
+    let raw = file(&format!("{main}{}{}", date(6), date(7)));
+    let now = ms("2027-01-06T00:00:00Z");
+    let read = |raw| {
+        let participation = ParticipationByItem::read(raw, |_| {
+            Ok(std::collections::HashMap::from([(
+                "me@example.org".into(),
+                0,
+            )]))
+        })
+        .unwrap();
+        alarms_for(
+            raw,
+            None,
+            &participation,
+            now,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap()
+    };
+    let found = read(&raw);
+    assert_eq!(found.ringing.len(), 1);
+    let ring = &found.ringing[0];
+    let marked = acknowledge(&raw, None, &ring.alarm, ring.due, now)
+        .unwrap()
+        .unwrap();
+    assert!(read(&marked).ringing.is_empty());
+}
+
+#[test]
 fn alarm_says_when_the_time_ran_out() {
     let raw = daily("20270104", &alarm("TRIGGER:-PT10M\r\n"), "");
     let now = ms("2027-01-10T00:00:00Z");

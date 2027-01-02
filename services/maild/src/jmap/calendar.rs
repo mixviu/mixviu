@@ -385,6 +385,15 @@ fn event_response(
     Ok(value)
 }
 
+pub(super) fn stored_event_item(
+    raw: &str,
+    zone: Option<&str>,
+) -> Result<(serde_json::Value, bool)> {
+    ical::item_model_in(raw, zone)
+        .map(|item| (item, false))
+        .or_else(|_| ical::invitation::stored_item(raw, zone).map(|item| (item, true)))
+}
+
 pub(super) fn event_item(
     raw: &str,
     zone: Option<&str>,
@@ -394,7 +403,7 @@ pub(super) fn event_item(
     let model = if invitation {
         ical::invitation::item(raw, zone)
     } else {
-        ical::item_model_in(raw, zone).or_else(|_| ical::invitation::stored_item(raw, zone))
+        stored_event_item(raw, zone).map(|(item, _)| item)
     };
     let mut item = model.unwrap_or_else(
         |_| serde_json::json!({"kind": ical::read_kind(raw).unwrap_or("event"), "more": true}),

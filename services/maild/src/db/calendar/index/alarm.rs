@@ -203,13 +203,13 @@ pub(crate) struct Document {
     pub account: i32,
     pub data: String,
     pub zone: Option<String>,
-    participation: Option<String>,
+    participation: Result<ParticipationByItem>,
 }
 
 impl Document {
     /// One at a time: a document can be a megabyte.
     pub fn read(db: &Connection, account: i32, id: &str) -> Result<Option<Self>> {
-        Ok(db
+        let stored = db
             .prepare_cached(
                 "SELECT e.data,COALESCE(c.timezone,a.zone),i.participation FROM calendar_events e
                  JOIN calendars c ON c.id=e.calendar_id AND c.account_id=e.account_id
@@ -218,20 +218,36 @@ impl Document {
                  WHERE e.id=?1 AND e.account_id=?2",
             )?
             .query_row(params![id, account], |row| {
-                Ok(Self {
-                    id: id.to_owned(),
-                    account,
-                    data: row.get(0)?,
-                    zone: row.get(1)?,
-                    participation: row.get(2)?,
-                })
+                Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))
             })
-            .optional()?)
+            .optional()?;
+        Ok(stored.map(|(data, zone, saved)| {
+            let mut doc = Self {
+                id: id.to_owned(),
+                account,
+                data,
+                zone,
+                participation: super::read_participation(saved.as_deref()),
+            };
+            if saved.is_none() {
+                doc.participation = doc.raw().and_then(|raw| {
+                    if ParticipationByItem::has_declines(&raw) {
+                        super::participation(db, account, &raw)
+                    } else {
+                        Ok(ParticipationByItem::default())
+                    }
+                });
+            }
+            doc
+        }))
     }
 
     pub fn alarms(&self, raw: &str, now: i64, deadline: Instant) -> Result<Alarms> {
-        let participation = super::read_participation(self.participation.as_deref())?;
-        alarms_for(raw, self.zone.as_deref(), &participation, now, deadline)
+        let participation = self
+            .participation
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        alarms_for(raw, self.zone.as_deref(), participation, now, deadline)
     }
 
     pub fn raw(&self) -> Result<String> {

@@ -51,18 +51,20 @@ fn decode(value: &str) -> Option<(Uuid, Option<String>)> {
     if date.is_empty() {
         return Some((item, None));
     }
+    let local = date.strip_suffix('Z').unwrap_or(date);
     let written = if date.len() == 10 {
         json!({"date":date})
     } else {
-        json!({"local":date})
+        json!({"local":local})
     };
-    (WrittenTime::from_json(&written)?.key() == date).then(|| (item, Some(date.to_owned())))
+    (WrittenTime::from_json(&written)?.key() == local).then(|| (item, Some(date.to_owned())))
 }
 
 fn value(
     key: &str,
     item: Uuid,
     model: &Value,
+    detached: bool,
     ring: &Ringing,
     zones: &Zones,
     zone: Option<&str>,
@@ -70,7 +72,13 @@ fn value(
 ) -> Result<Value> {
     let original = ring.occurrence.as_deref();
     let patch = &model["changes"][original.unwrap_or_default()]["patch"];
-    let field = |name: &str| patch.get(name).unwrap_or(&model[name]);
+    let field = |name: &str| {
+        if detached {
+            &patch[name]
+        } else {
+            patch.get(name).unwrap_or(&model[name])
+        }
+    };
     let written = |time: &WrittenTime| {
         let mut result = time.json();
         super::item::use_calendar_zone(&mut result, zone);
@@ -126,7 +134,7 @@ fn read(
         return Ok(Some(Vec::new()));
     }
     let item = doc.id.parse()?;
-    let model = ical::item_model_in(&raw, zone)?;
+    let (model, detached) = super::calendar::stored_event_item(&raw, zone)?;
     let zones = Zones::from_ics(&raw, zone)?;
     found
         .ringing
@@ -135,7 +143,16 @@ fn read(
         .filter(|(key, _)| wanted.is_none_or(|ids| ids.contains(key)))
         .take(super::MAX_OBJECTS_PER_CALL)
         .map(|(key, ring)| {
-            let value = value(&key, item, &model, ring, &zones, zone, found.limited)?;
+            let value = value(
+                &key,
+                item,
+                &model,
+                detached,
+                ring,
+                &zones,
+                zone,
+                found.limited,
+            )?;
             Ok(Row {
                 due: ring.due,
                 key,

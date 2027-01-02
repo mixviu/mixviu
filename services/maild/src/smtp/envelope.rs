@@ -131,13 +131,8 @@ pub fn dns_domain(domain: &str) -> Option<String> {
 /// spelling first so stored addresses and message envelopes are never rewritten.
 pub fn mailbox_addresses(addr: &str) -> Vec<String> {
     let mut addresses = vec![addr.to_string()];
-    if let Some((local, domain)) = addr.rsplit_once('@')
-        && let Some(ascii) = dns_domain(domain)
-    {
-        let unicode = hickory_resolver::proto::rr::Name::from_ascii(&ascii)
-            .map(|name| name.to_utf8())
-            .unwrap_or_else(|_| ascii.clone());
-        for domain in [ascii, unicode] {
+    if let Some((local, domain)) = addr.rsplit_once('@') {
+        for domain in mailbox_domains(domain).into_iter().flatten() {
             let candidate = format!("{local}@{domain}");
             if !addresses.contains(&candidate) {
                 addresses.push(candidate);
@@ -145,6 +140,14 @@ pub fn mailbox_addresses(addr: &str) -> Vec<String> {
         }
     }
     addresses
+}
+
+pub(crate) fn mailbox_domains(domain: &str) -> Option<[String; 2]> {
+    let ascii = dns_domain(domain)?;
+    let unicode = hickory_resolver::proto::rr::Name::from_ascii(&ascii)
+        .map(|name| name.to_utf8())
+        .unwrap_or_else(|_| ascii.clone());
+    Some([ascii, unicode])
 }
 
 fn utf8_headers(data: &[u8]) -> Result<bool, mail_parser::parsers::message::ParseError> {

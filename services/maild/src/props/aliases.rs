@@ -8,6 +8,7 @@
 //! never grant a sender identity. Keys and targets fold ASCII case without
 //! normalising Unicode. Writes use the Simple property lifecycle and CAS.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ::props::bus::mutation::PropsRouter;
@@ -423,9 +424,84 @@ pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) ->
     }))
 }
 
-pub(crate) fn sender_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) -> Result<bool> {
-    Ok(alias_targets(conn, addr)?
-        .is_some_and(|targets| targets.iter().any(|target| names(target, owner))))
+/// Resolve just the exact keys named by one calendar document.
+pub(crate) fn calendar_aliases<'a>(
+    conn: &rusqlite::Connection,
+    addresses: impl Iterator<Item = &'a str>,
+    owner: &str,
+) -> Result<HashSet<&'a str>> {
+    let mut domains = HashMap::new();
+    let choices: Vec<_> = addresses
+        .map(|address| {
+            // Invitation addresses have already been normalised by the codec.
+            let variants: Vec<_> = address
+                .rsplit_once('@')
+                .into_iter()
+                .flat_map(|(local, domain)| {
+                    domains
+                        .entry(domain)
+                        .or_insert_with(|| crate::smtp::envelope::mailbox_domains(domain))
+                        .as_ref()
+                        .into_iter()
+                        .flatten()
+                        .filter(|variant| variant.as_str() != domain)
+                        .map(|variant| format!("{local}@{variant}"))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            (address, variants)
+        })
+        .collect();
+    if choices.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let keys: HashSet<_> = choices
+        .iter()
+        .flat_map(|(address, variants)| {
+            std::iter::once(*address).chain(variants.iter().map(String::as_str))
+        })
+        .collect();
+    let mut stmt = conn.prepare_cached(
+        "SELECT key,value_json FROM __props_values
+         WHERE namespace=?1 AND key IN (SELECT value FROM json_each(?2))",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![NAMESPACE, serde_json::to_string(&keys)?])?;
+    let mut enabled = HashMap::new();
+    let mut unreadable = 0;
+    while let Some(row) = rows.next()? {
+        let value = row
+            .get_ref(1)?
+            .as_str()
+            .ok()
+            .and_then(|text| serde_json::from_str::<PropValue>(text).ok());
+        match value.as_ref().and_then(is_enabled) {
+            Some(false) => {}
+            Some(true) => match targets_from_value(value.as_ref().expect("enabled value")) {
+                Ok(targets) => {
+                    enabled.insert(
+                        row.get::<_, String>(0)?,
+                        targets.iter().any(|target| names(target, owner)),
+                    );
+                }
+                Err(_) => unreadable += 1,
+            },
+            None => unreadable += 1,
+        }
+    }
+    if unreadable != 0 {
+        tracing::warn!(count = unreadable, "ignored unreadable calendar alias keys");
+    }
+    Ok(choices
+        .into_iter()
+        .filter_map(|(address, keys)| {
+            enabled
+                .get(address)
+                .or_else(|| keys.iter().find_map(|key| enabled.get(key)))
+                .copied()
+                .unwrap_or(false)
+                .then_some(address)
+        })
+        .collect())
 }
 
 fn alias_targets(conn: &rusqlite::Connection, addr: &str) -> Result<Option<Vec<String>>> {

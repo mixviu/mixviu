@@ -747,7 +747,8 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     retry_at INTEGER,
     retries INTEGER NOT NULL DEFAULT 0,
     participation TEXT,
-    answer TEXT
+    answer TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -762,6 +763,7 @@ CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
     written_start TEXT,
     written_duration TEXT,
     answer TEXT,
+    open_invitation INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(event_id, original)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_instant

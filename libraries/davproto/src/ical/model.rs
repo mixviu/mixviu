@@ -32,6 +32,7 @@ const ALARM_FIELDS: [&str; 8] = [
 
 pub struct Schedule {
     pub event: bool,
+    pub detached: bool,
     pub kind: &'static str,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
@@ -74,14 +75,24 @@ impl Schedule {
         participation: &ParticipationByItem,
     ) -> Result<Self> {
         let doc = Document::parse(raw)?;
-        let master = doc.master()?;
+        let (master, detached) = doc.schedule_item()?;
         let zones = Zones::from_document(&doc, calendar_zone);
-        validate_item(&doc, master, &zones)?;
-        Ok(Self::from_items(&doc, master, zones, participation))
+        if detached {
+            validate_components(&doc, &zones)?;
+        } else {
+            validate_item(&doc, master, &zones)?;
+        }
+        Ok(Self::from_items(
+            &doc,
+            master,
+            zones,
+            participation,
+            detached,
+        ))
     }
 
     pub(super) fn from_document(doc: &Document<'_>, master: &Component, zones: Zones) -> Self {
-        Self::from_items(doc, master, zones, &ParticipationByItem::default())
+        Self::from_items(doc, master, zones, &ParticipationByItem::default(), false)
     }
 
     fn from_items(
@@ -89,12 +100,19 @@ impl Schedule {
         master: &Component,
         zones: Zones,
         participation: &ParticipationByItem,
+        detached: bool,
     ) -> Self {
         let timestamp = |component, name| {
             time_property(component, name).and_then(|time| zones.instant(&time, false))
         };
-        let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
-        let rule = master.value("RRULE").map(str::to_owned);
+        let start = if detached {
+            time_property(master, "RECURRENCE-ID")
+        } else {
+            time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"))
+        };
+        let rule = (!detached)
+            .then(|| master.value("RRULE").map(str::to_owned))
+            .flatten();
         let mut unsupported = master
             .properties
             .iter()
@@ -105,6 +123,9 @@ impl Schedule {
         let mut excluded = Vec::new();
         let mut added = Vec::new();
         for (name, dates) in [("EXDATE", &mut excluded), ("RDATE", &mut added)] {
+            if detached {
+                break;
+            }
             for property in master.properties.iter().filter(|p| p.name == name) {
                 for value in property.value.split(',') {
                     match WrittenTime::from_ical(value, property.parameter("TZID")) {
@@ -140,10 +161,20 @@ impl Schedule {
                 continue;
             }
             if let Some(original) = WrittenTime::property(id) {
+                let start = time_property(component, "DTSTART");
+                let duration = duration(component, &zones).or_else(|| {
+                    (detached && component.property("DTEND").is_none()).then(|| {
+                        if matches!(start.as_ref().unwrap_or(&original), WrittenTime::Date(_)) {
+                            "P1D".into()
+                        } else {
+                            "PT0S".into()
+                        }
+                    })
+                });
                 changes.push(Change {
                     original,
-                    start: time_property(component, "DTSTART"),
-                    duration: duration(component, &zones),
+                    start,
+                    duration,
                     cancelled: cancelled(component),
                     participation,
                     finished: finished(component),
@@ -156,9 +187,9 @@ impl Schedule {
                 unsupported = true;
             }
         }
-        let duration = duration(master, &zones);
         Self {
             event: master.kind == "VEVENT",
+            detached,
             kind: kind(master),
             start,
             due: time_property(master, "DUE"),
@@ -166,13 +197,13 @@ impl Schedule {
             completed_at: timestamp(master, "COMPLETED"),
             modified_at: timestamp(master, "LAST-MODIFIED"),
             stamp: timestamp(master, "DTSTAMP"),
+            duration: (!detached).then(|| duration(master, &zones)).flatten(),
             zones,
-            duration,
             rule,
             excluded,
             added,
             changes,
-            cancelled: cancelled(master),
+            cancelled: !detached && cancelled(master),
             participation: main,
             unsupported,
             unknown_zone,
@@ -452,7 +483,8 @@ pub(super) fn project(document: &Document<'_>, master: &Component, zones: &Zones
             .unwrap_or(0)
     );
     let mut changes = Map::new();
-    let master_start = time_property(master, "DTSTART");
+    let master_start =
+        time_property(master, "RECURRENCE-ID").or_else(|| time_property(master, "DTSTART"));
     // The calendar's display name says nothing about the item; our own writer adds it.
     if document.components[0].properties.iter().any(|p| {
         !matches!(
