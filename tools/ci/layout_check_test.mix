@@ -28,6 +28,20 @@ fn catches($page,$rule,$amount)
 end
 $ok=$rules.findings($clean,$sizes)
 expect_layout(len($ok)==0,$ok)
+$pane_slot={id:"dock",kind:"dock",window:$window,rect:{x:0,y:40,w:400,h:300},parts:[
+  {part:"sidebar-slot/places",rect:{x:0,y:40,w:400,h:300}}]}
+$top=concat($clean,[$pane_slot])
+expect_layout(len($rules.findings($top,$sizes))==0,"sidebar flush with its slot")
+$top[0].rect.y=49
+catches($top,"pane-top",9)
+$labelled=$clean
+$labelled[3].parts[0].text_size=13.33
+$labelled[2].parts[0].text_size=14.67
+$mixed_labels=$rules.findings($labelled,$sizes)
+expect_layout(any($mixed_labels,fn($f)=$f.rule=="button-text-size" and $f.a=="previous/button" and $f.b=="reader/reply"),$mixed_labels)
+$labelled[3].rect.y=390
+$labelled[3].parts[0].rect.y=390
+expect_layout(not any($rules.findings($labelled,$sizes),fn($f)=$f.rule=="button-text-size"),"separate rows")
 $side=$clean
 $side[0].parts[0].rect.y=38
 $side[0].parts[0].text_rect.y=43

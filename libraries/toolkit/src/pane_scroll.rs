@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Vertical scrollbars that use their pane's edge, through intervening padding.
 
-use egui::{Rect, ScrollArea, Ui, UiBuilder, UiKind, UiStackInfo, scroll_area::ScrollAreaOutput};
+use egui::{
+    Color32, CornerRadius, Frame, Rect, ScrollArea, Ui, UiBuilder, UiKind, UiStackInfo,
+    scroll_area::ScrollAreaOutput,
+};
 
 const EDGE: &str = "toolkit.pane-scroll.right";
 
 pub fn boundary(right: f32) -> UiStackInfo {
     UiStackInfo::default().with_tag_value(EDGE, right)
+}
+
+/// Paint a pane and declare its fill for the native scroll fades. The stack
+/// composites this fill with the surrounding frames, including translucent
+/// panes and nested surfaces.
+pub fn paint_surface(ui: &Ui, rect: Rect, radius: CornerRadius, fill: Color32) -> UiStackInfo {
+    ui.painter().rect_filled(rect, radius, fill);
+    boundary(rect.right()).with_frame(Frame::new().fill(fill))
 }
 
 /// Keep a standalone window-edge pane along the straight part of the frame.
