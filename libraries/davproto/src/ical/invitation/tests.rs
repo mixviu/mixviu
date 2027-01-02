@@ -660,6 +660,20 @@ fn an_answer_to_one_date_never_answers_the_series() {
 }
 
 #[test]
+fn an_answer_to_the_series_reaches_its_open_dates_only() {
+    let third = SECOND.replace("0102", "0103");
+    let no = YES.replace("ACCEPTED", "DECLINED");
+    let mut stored = prepare(&full(1), None).unwrap();
+    stored = with_date(&stored, &format!("{SECOND}{MOVED}{GUEST}{ALARM}"));
+    stored = with_date(&stored, &format!("{third}{MOVED}{no}"));
+    let saved = set_answer(&stored, ME, Answer::Yes, None, None, 0).unwrap();
+    assert_eq!(saved.matches("PARTSTAT=ACCEPTED").count(), 2);
+    assert_eq!(saved.matches("PARTSTAT=DECLINED").count(), 1);
+    let one = set_answer(&stored, ME, Answer::Yes, Some(KEY), None, 0).unwrap();
+    assert_eq!(one.matches("PARTSTAT=ACCEPTED").count(), 1);
+}
+
+#[test]
 fn an_open_date_follows_the_series_that_arrives_later() {
     let open = YES.replace("ACCEPTED", "NEEDS-ACTION");
     for guest in [GUEST, &open] {
