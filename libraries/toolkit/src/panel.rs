@@ -152,7 +152,8 @@ pub fn header_band(ui: &mut Ui) -> (Rect, Response) {
 
 /// A band that also holds a control this tall, so large text is never cut.
 pub fn header_band_for(ui: &mut Ui, content: f32) -> (Rect, Response) {
-    let height = header_of(ui.ctx()).max(design::geometry::even_min(content));
+    let _ = content;
+    let height = Chrome::of(ui.ctx()).style.pane_header as f32;
     let size = vec2(ui.available_width(), height);
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;

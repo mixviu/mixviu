@@ -363,7 +363,7 @@ pub fn attach_lines(
             let card = Card::layout(
                 ctx,
                 bounds.width(),
-                crate::chrome::Chrome::of(ctx).text_scale,
+                crate::ui_scale::of(ctx).text_scale as f32,
                 lines.iter().map(|&(text, bold)| Line {
                     text,
                     bold,
