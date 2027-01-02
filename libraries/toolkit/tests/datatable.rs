@@ -602,7 +602,8 @@ fn right_click_on_a_selected_row_keeps_the_ctrl_click_start() {
                 .click_modifiers(egui::Modifiers::COMMAND);
             h.run();
             assert_eq!(h.state().0.state.selection, ["m2"]);
-            h.get_by_label_contains("Quarterly report").click_secondary();
+            h.get_by_label_contains("Quarterly report")
+                .click_secondary();
             h.run();
             shift_click(&mut h, "Lunch on Friday");
             assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);

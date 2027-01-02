@@ -881,11 +881,8 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            let from = range_start(
-                                &response.ctx,
-                                viewport_id.with("range"),
-                                self.state,
-                            );
+                            let from =
+                                range_start(&response.ctx, viewport_id.with("range"), self.state);
                             events.extend(from.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
