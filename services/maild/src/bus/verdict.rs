@@ -181,6 +181,7 @@ mod tests {
 
     fn pass_verify_result() -> VerifyResult {
         VerifyResult {
+            first_non_spf_timeout: None,
             spf: SpfCheck::MailFrom {
                 result: SpfResult::Pass,
                 domain: "example.com".into(),

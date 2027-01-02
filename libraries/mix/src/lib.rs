@@ -94,6 +94,7 @@ pub use evaluator::{
 /// `IndexMap<String, Value>`) without a version-coupled `indexmap`
 /// dependency of their own — use `mix::IndexMap`.
 pub use indexmap::IndexMap;
+pub use native_events::is_own_event;
 pub use script_help::script_answers_help;
 pub use script_version::{
     HostHeader, ScriptHeader, ScriptProvenance, VersionHeader, parse_host_header,

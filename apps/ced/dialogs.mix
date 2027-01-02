@@ -16,8 +16,22 @@ fn dialog_directory($s)
   $dir=if len($s.tabs)>0 and $ced_core.current($s).path!=nil then dirname($ced_core.current($s).path) else env("HOME",cwd()) end
   return if ends_with($dir,"/") then $dir else $dir.."/" end
 end
+fn exit_prompt($s)
+  $session=require("session.mix")
+  $dirty=$session.unsaved($s)
+  $body="Ced couldn't save the list of open files and your place in each one.\n"..$s.session_error.."\nNext time, Ced may open different files or start in the wrong place."
+  $buttons=[{id:"keep",label:"Keep Ced open",role:"default"}]
+  if len($dirty)>0 then
+    $body=$body.."\nUnsaved changes in "..$session.unsaved_names($dirty)..". Save "..$dirty[0].name.." first?"
+    push($buttons,{id:"save-first:"..$dirty[0].document,label:"Save first",role:"other"})
+  else
+    push($buttons,{id:"anyway",label:"Close anyway",role:"other"})
+  end
+  return {kind:"exit_failed",title:"Close Ced?",body:$body,buttons:$buttons}
+end
 fn dialog_view($s)
   $ced_core=require("core.mix")
+  if $s.exit_dialog then return exit_prompt($s) end
   $kind=if $s.open_dialog then "open" elif $s.save_dialog then "save_as" elif $s.goto_dialog then "goto" elif $s.close_dialog!=nil then "close_dirty" elif $s.disk_dialog!=nil then "disk_modified" elif contains(["keys","about"],$s.help) then $s.help elif $s.recovery_open ?? false then "recovered" else nil end
   if $kind==nil then return nil end
   $titles={open:"Open",save_as:"Save As",goto:"Go to Line",close_dirty:"Unsaved changes",disk_modified:"The file changed on disk",keys:"Keyboard Shortcuts",about:"About MixViu Editor",recovered:"Recovered documents"}
@@ -45,7 +59,7 @@ fn dialog_apply($s,$a)
       $s.help=$a.open;return $s
     end
     if $d==nil then return $s end
-    $a={answer:if contains(["keys","about","recovered"],$d.kind) then "done" else "cancel" end}
+    $a={answer:if $d.kind=="exit_failed" then "keep" elif contains(["keys","about","recovered"],$d.kind) then "done" else "cancel" end}
   end
   if contains(keys($a),"answer") then
     if $d==nil then raise("NO_DIALOG","no dialog is open") end

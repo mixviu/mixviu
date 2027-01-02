@@ -328,6 +328,60 @@ fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+/// The text from the first quote that is never closed, read as [`lex_literal`]
+/// reads it. Comments must be gone ([`strip_shell_comments`]).
+fn open_quote(source: &str) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let mut open: Option<usize> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], open.map(|at| bytes[at])) {
+            (b'\'', Some(b'\'')) | (b'"', Some(b'"')) => open = None,
+            (_, Some(b'\'')) => {}
+            (b'\\', _) => i += 1,
+            (b'\'' | b'"', None) => open = Some(i),
+            (b'$', _) => match bytes.get(i + 1) {
+                Some(b'(') if bytes.get(i + 2) != Some(&b'(') => {
+                    match closed_span_end(bytes, i + 2) {
+                        Some(end) => i = end,
+                        None if open.is_some() => break,
+                        // An open `$(` is plain text, but a quote in it counts.
+                        None => i += 2,
+                    }
+                    continue;
+                }
+                // A name in braces runs to its `}`, whatever is in it.
+                Some(b'{') => {
+                    i = source[i..].find('}').map_or(bytes.len(), |end| i + end);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    open.map(|at| &source[at..])
+}
+
+/// Refuse a shell line that ends inside a quote. It used to run as if the
+/// quote were closed there, and the rest of a longer text then ran as commands.
+/// An apostrophe in the text of a heredoc is no quote, so a caller puts
+/// [`refuse_bash_heredoc`]'s answer first.
+pub fn refuse_open_quote(source: &str) -> Result<(), String> {
+    let Some(tail) = open_quote(source) else {
+        return Ok(());
+    };
+    let quote = &tail[..1];
+    let first = tail.lines().next().unwrap_or(tail);
+    let shown: String = first.chars().take(40).collect();
+    let more = if shown.len() < tail.len() { "…" } else { "" };
+    Err(format!(
+        "{}the quote `{quote}` is never closed: `{shown}{more}`. Close it, or write `\\{quote}` \
+         for the character itself. None of it was run.",
+        line_prefix(Some(source), tail)
+    ))
+}
+
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
 /// their newlines. Substitutions own their contents.
 pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
@@ -709,6 +763,46 @@ fn unquoted_input_operator(source: &str, second: u8) -> Option<&str> {
     None
 }
 
+/// An unknown program followed by `<(sort /path)` can parse as a Mix
+/// comparison with division. Require a command, any options and an absolute
+/// path inside the tight opener, all in plain words: as Mix, that always fails.
+/// Comparisons such as `a < (b)` and `a <(data_encode(len("b") /2))` stay Mix.
+pub(crate) fn starts_with_process_substitution(args: &str) -> bool {
+    let Some(inner) = args.strip_prefix("<(") else {
+        return false;
+    };
+    let Some(end) = closed_span_end(inner.as_bytes(), 0) else {
+        return false;
+    };
+    let inner = &inner[..end - 1];
+    let mut words = inner.split_whitespace();
+    inner
+        .chars()
+        .all(|c| c.is_alphanumeric() || " _./-".contains(c))
+        && words
+            .next()
+            .is_some_and(|cmd| cmd.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+        && words
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|arg| arg.starts_with('/') && arg.len() > 1)
+}
+
+/// Only show literal words that mean the same in a Mix list. Never expand
+/// shell variables, globs or substitutions just to construct a diagnostic.
+fn plain_words(text: &str) -> Option<Vec<String>> {
+    if !text
+        .chars()
+        .all(|c| c.is_alphanumeric() || " \t'\"-_./:=,@+%".contains(c))
+    {
+        return None;
+    }
+    let words = shell_tokenize(text, &NoVars);
+    if words.first()?.assign {
+        return None;
+    }
+    Some(words.into_iter().map(|word| word.value).collect())
+}
+
 /// B3 (TODO-mix 2026-09-24) + 09-29 #1: the whole-list refusal, run on the
 /// STRUCTURAL items before anything spawns (both the lone-command `-c` path
 /// and the multi-piece executor call this, so no shape can skip it).
@@ -735,9 +829,14 @@ pub fn refuse_bash_keywords_in(
             .find_map(|(_, piece)| unquoted_input_operator(piece, b'(')),
     };
     if let Some(tail) = process_substitution {
+        let rest = &tail[closed_span_end(tail.as_bytes(), 2).unwrap()..];
+        let hint = if unquoted_input_operator(rest, b'(').is_some() {
+            "Use a file for each input."
+        } else {
+            "Use a pipe, as in `echo a | sort -u`, or use a file."
+        };
         return Err(format!(
-            "{}`<(…)` is bash process substitution. Use a pipe, as in `echo a | sort -u`, \
-             or use a file. The whole command list was refused.",
+            "{}`<(…)` is bash process substitution. {hint} The whole command list was refused.",
             at(&tail[..2])
         ));
     }
@@ -753,13 +852,27 @@ pub fn refuse_bash_keywords_in(
             return Err(refusal);
         }
     }
-    for (_, piece) in items {
+    for (index, (_, piece)) in items.iter().enumerate() {
         // Inside single quotes `$?` is literal text and stays.
         if let Some(pos) = bare_dollar_question(piece) {
+            let argv = items[..index]
+                .last()
+                // After `&&` or `||` the status can be that of an earlier piece.
+                .filter(|(connector, _)| matches!(connector, Connector::Always))
+                .and_then(|(_, previous)| plain_words(previous))
+                // `run_argv` starts programs, not `cd`, a function or a Mix statement.
+                .filter(|words| {
+                    let head = words[0].as_str();
+                    head == "mix"
+                        || (crate::shell::is_external_command(head)
+                            && !crate::shell::SHELL_BUILTINS.contains(&head)
+                            && !crate::shell::MIX_KEYWORDS.contains(&head))
+                })
+                .map_or_else(|| "$argv".to_string(), |words| format!("{words:?}"));
             return Err(format!(
                 "{}`$?` at byte {pos} is bash syntax. `$rc` is empty in this shell list unless \
                  set separately. `mix -c` exits with the status of its last command. In Mix code, \
-                 use `$r = run_argv([\"git\", \"--version\"])` and read `$r.exit_code`.",
+                 use `$r = run_argv({argv})` and read `$r.exit_code`.",
                 at(piece)
             ));
         }
@@ -781,6 +894,24 @@ pub fn refuse_bash_keywords_in(
             }
             if let Some(refusal) = refuse_programs_in_mix(source, items) {
                 return Err(refusal);
+            }
+            if head == "for"
+                && items
+                    .get(index + 1)
+                    .is_some_and(|(_, next)| head_word(next) == "do")
+                && let Some(rest) = piece.strip_prefix("for ")
+                && let Some((var, words)) = rest.trim().split_once(" in ")
+                && var.starts_with('$')
+                && let Some(words) = plain_words(words)
+            {
+                let header = format!("for {var} in {words:?}");
+                if crate::shell::probe_parse_mix_result(&format!("{header}; end")).is_ok() {
+                    return Err(format!(
+                        "{}`for` is bash, not Mix — write `{header} … end`. \
+                         The whole command list was refused.",
+                        at(piece)
+                    ));
+                }
             }
             // A sigil in the loop header identifies Mix. Try this after
             // checking for shell commands embedded in a Mix loop.
@@ -3005,6 +3136,50 @@ mod refusal_tests {
             assert_eq!(result, source, "{source:?}");
             assert!(matches!(result, Cow::Borrowed(_)), "{source:?}");
         }
+    }
+
+    #[test]
+    fn an_open_quote_is_found_where_the_word_splitting_sees_it() {
+        for (source, tail) in [
+            ("echo 'one two", "'one two"),
+            ("echo \"one two", "\"one two"),
+            ("echo it's fine", "'s fine"),
+            ("echo 'a' \"b' c", "\"b' c"),
+            ("echo 'a\nb", "'a\nb"),
+            ("echo a; echo 'b", "'b"),
+            // A backslash is plain text in single quotes and escapes in double.
+            (r"echo 'C:\' 'x", "'x"),
+            (r#"echo "a\""#, r#""a\""#),
+            // An open `$(` is plain text, but not a quote inside it.
+            ("echo $(echo 'a", "'a"),
+            ("echo \"$(echo 'a", "\"$(echo 'a"),
+            ("echo \"é$(echo a\"", "\"é$(echo a\""),
+            ("echo $((1+1)) 'a", "'a"),
+        ] {
+            assert_eq!(open_quote(source), Some(tail), "{source:?}");
+            assert!(refuse_open_quote(source).is_err(), "{source:?}");
+        }
+        for source in [
+            "",
+            "echo 'one two'",
+            "echo 'one\ntwo'",
+            r"echo it\'s",
+            r#"echo \"ok"#,
+            "echo \"it's\"",
+            r"echo 'C:\'",
+            r#"echo "a\"b""#,
+            "echo $(echo ')' \"'\") ok",
+            "echo \"$(echo 'a\"b')\"",
+            "echo $(echo a",
+            "echo ${x'y}",
+            "echo ${x'y",
+            "echo é\\é 'é'",
+            "echo a\\",
+        ] {
+            assert_eq!(open_quote(source), None, "{source:?}");
+            assert_eq!(refuse_open_quote(source), Ok(()), "{source:?}");
+        }
+        assert_eq!(open_quote(&"$(".repeat(4_000)), None);
     }
 
     #[test]
