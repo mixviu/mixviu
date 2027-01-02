@@ -787,22 +787,25 @@ end
 
 -- What became of a mail for later. It opens no text. The list of its orders and
 -- the orders themselves have to be of one state: a person may move the mail meanwhile.
-fn held_state($box,$key)
-  $email = $R.key_id($key)
+fn held_now($box,$email)
+  $key = "mail:" .. $email
   for $try in range(1,3)
     -- Each kind by itself, so that many old stops can't hide what is still held.
     $found = [submissions($box,$email,"pending",50),submissions($box,$email,"final",50),submissions($box,$email,"canceled")]
-    if $found[0].short then raise("MAILD","EmailSubmission/query: tooManyOrders") end
+    if $found[0].short then return {key:$key,state:"too many"} end
     $state = $found[0].queryState
     $ids = reduce($found,[],fn($a,$f) = concat($a,$f.ids))
     $r = method($box,"EmailSubmission/get",{ids:$ids})
-    if type($state) == "string" and $r.state == $state and all($found,fn($f) = $f.queryState == $state) and len($r.list ?? []) == len($ids) then
-      $answer = $R.held_answer($key,$r.list,$found[1].short)
-      if $answer.state == "unclear" then raise("MAILD","EmailSubmission/query: tooManyFinal") end
-      return $answer
-    end
+    if type($state) == "string" and $r.state == $state and all($found,fn($f) = $f.queryState == $state) and len($r.list ?? []) == len($ids) then return $R.held_answer($key,$r.list,$found[1].short) end
   end
-  raise("MAILD","EmailSubmission/get: stateMismatch")
+  return {key:$key,state:"moving"}
+end
+
+fn held_state($box,$key)
+  $now = held_now($box,$R.key_id($key))
+  $why = {"too many":"EmailSubmission/query: tooManyOrders",unclear:"EmailSubmission/query: tooManyFinal",moving:"EmailSubmission/get: stateMismatch"}[$now.state]
+  if $why != nil then raise("MAILD",$why) end
+  return $now
 end
 
 fn read_item($box, $b, $contacts)
@@ -924,14 +927,11 @@ fn held_look($box,$email)
   if $held.short then return {answer:rejected("EmailSubmission/query",{type:"tooManyOrders"})} end
   $ids = $held.ids
   if len($ids) == 0 then
-    $gone = submissions($box,$email,"final",50)
-    if len($gone.ids) > 0 then
-      $list = method($box,"EmailSubmission/get",{ids:$gone.ids}).list ?? []
-      $was = $R.went($list,$gone.short or len($list) != len($gone.ids))
-      return {answer:rejected("EmailSubmission/query",{type:{sent:"cannotUnsend",refused:"holdRefused",unclear:"tooManyFinal"}[$was]})}
-    end
-    if len(submissions($box,$email).ids) > 0 then return {answer:{stopped:true}} end
-    return {answer:rejected("EmailSubmission/query",{type:"notHeld"})}
+    -- A person may order it again between two questions: answer from one state.
+    $was = held_now($box,$email).state
+    if $was == "stopped" then return {answer:{stopped:true}} end
+    $type = {sent:"cannotUnsend",refused:"holdRefused",unclear:"tooManyFinal","no record":"notHeld","too many":"tooManyOrders",held:"changedMeanwhile",moving:"changedMeanwhile"}[$was]
+    return {answer:rejected("EmailSubmission/query",{type:$type})}
   end
   if type($held.queryState) != "string" then raise("MAILD","EmailSubmission/query: invalidResponse") end
   return {what:sort($ids),state:$held.queryState}

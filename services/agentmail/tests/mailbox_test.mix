@@ -127,13 +127,20 @@ $moves = 1
 $held = 1
 $finals = 0
 $went_out = false
+$order_at = 0
 fn moving($body)
   global $asked
   global $moves
+  global $held
   $c = json_parse($body).methodCalls[0]
   push($asked,$c[0])
   $status = ($c[1].filter ?? {}).undoStatus
   $now = to_string(min($moves,len(filter($asked,fn($n) = $n == "EmailSubmission/get"))))
+  -- From this question on a person has ordered the mail again.
+  if $order_at > 0 and len(filter($asked,fn($n) = $n == "EmailSubmission/query")) >= $order_at then
+    $now = "later"
+    $held = 1
+  end
   if $c[0] == "EmailSubmission/query" then
     $ids = if $status == "pending" then map(range(1,min($held,50)),fn($n) = "s" .. $now .. "-" .. to_string($n)) elif $status == "canceled" then ["old"] else map(range(1,min($finals,50)),fn($n) = "f" .. to_string($n)) end
     $value = {ids:$ids,queryState:$now,total:if $status == "canceled" then 60 elif $status == "pending" then $held else $finals end}
@@ -170,7 +177,20 @@ check(contains(asked_ahead(),"Nothing of this mail is held") and not contains(as
 $went_out = true
 check(asked_ahead() == "sent" and late_stop() == "cannotUnsend","one that went out settles it")
 $finals = 0
-check(asked_ahead() == "stopped","only stops")
+check(asked_ahead() == "stopped" and late_stop() == nil,"only stops")
+$went_out = false
+for $n in [0,2]
+  for $at in [2,3,4]
+    $finals = $n
+    $held = 0
+    $asked = []
+    $order_at = $at
+    check(late_stop() == "changedMeanwhile","ordered again during question " .. to_string($at) .. ": never called stopped or refused")
+  end
+end
+$order_at = 0
+$held = 1
+$finals = 0
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
   $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}

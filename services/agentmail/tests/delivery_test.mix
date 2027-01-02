@@ -141,15 +141,14 @@ fn answer($name,$a)
   if $name == "EmailSubmission/query" then
     check("query by email",deep_eq($a.filter.emailIds,["draft"]))
     if $mode == "pending" or $mode == "final" then
-      if $a.filter.undoStatus == nil then return {ids:["old-stop"],total:1} end
-      if $a.filter.undoStatus != $mode then return {ids:[],total:0} end
+      if $a.filter.undoStatus != $mode then return {ids:[],total:0,queryState:"z"} end
       if $mode == "pending" then return {ids:if $new_time and len($calls) > 2 then ["sub3"] else ["sub","sub2"] end,total:if $new_time and len($calls) > 2 then 1 else 2 end,queryState:"s" .. to_string(len($calls))} end
-    elif $a.filter.undoStatus != nil then
-      return {ids:[],total:0}
+    elif $a.filter.undoStatus != nil and $a.filter.undoStatus != $mode then
+      return {ids:[],total:0,queryState:"z"}
     end
-    return {ids:if $mode == "never" then [] else ["sub"] end,total:if $mode == "never" then 0 else 1 end}
+    return {ids:if $mode == "never" then [] else ["sub"] end,total:if $mode == "never" then 0 else 1 end,queryState:"z"}
   end
-  if $name == "EmailSubmission/get" and $mode == "final" then return {list:map($a.ids,fn($id) = {id:$id,undoStatus:"final"})} end
+  if $name == "EmailSubmission/get" and contains(["final","canceled","never"],$mode) then return {state:"z",list:map($a.ids,fn($id) = {id:$id,undoStatus:$mode})} end
   if $name == "EmailSubmission/set" then
     if $a.update != nil then
       $want = {}
@@ -507,11 +506,11 @@ for $mode_name in ["pending","canceled","final","never"]
   if $mode == "pending" then
     check("stop active hold before removing draft",$result.stopped and $calls[3][0] == "Email/set" and $calls[3][1].ifInState == "fence" and deep_eq($calls[3][1].destroy,["draft"]))
   elif $mode == "canceled" then
-    check("stop again, and leave the draft",$result.stopped and len($calls) == 3)
+    check("stop again, and leave the draft",$result.stopped and len($calls) == 5)
   elif $mode == "final" then
-    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 3)
+    check("gone out after reschedule",$result.refused == "cannotUnsend" and len($calls) == 5)
   else
-    check("never held",$result.refused == "notHeld" and len($calls) == 3)
+    check("never held",$result.refused == "notHeld" and len($calls) == 5)
   end
 end
 print("delivery and fault fixtures passed")

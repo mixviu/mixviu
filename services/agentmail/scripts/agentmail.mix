@@ -1227,7 +1227,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
     $was = $R.prior_answer($a,$a.sent[$turn],$goal)
   end
   if $R.same_mail_sent($a.sent[$turn],$b) then
-    $message = if $was != nil and $was.reconciled and $was.payload == $R.action_payload($b) then $R.already($was) else "This mail was already sent in this turn." end
+    $message = if $was != nil and $was.reconciled and $was.payload == $R.action_payload($b) then $R.already($was) elif $b.at != nil then "This mail was already ordered for later in this turn." else "This mail was already sent in this turn." end
     refuse("ALREADY_ANSWERED",$message)
     return
   end
@@ -1333,7 +1333,7 @@ on agentmail.do desc "An agent can use chat.send, mail.send, mail.reply, mail.st
       return
     end
     $messages = {tooManyOrders:$R.TOO_MANY_ORDERS,tooManyFinal:$R.TOO_MANY_FINAL,cannotUnsend:"This mail has already gone out.",
-      holdRefused:"The server didn't let this mail go when its time came. It was not sent, and nothing is held.",notHeld:"There is no held mail with this key.",
+      holdRefused:"The server didn't let this mail go when its time came. Nothing is held now.",notHeld:"There is no held mail with this key.",
       changedMeanwhile:"Somebody changed this while you worked on it, so nothing was done. Look with read and decide again.",
       repeatedEvent:"This event repeats, and this would affect the whole series. Ask a person to do it."}
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $messages[$r.refused] ?? $why)
