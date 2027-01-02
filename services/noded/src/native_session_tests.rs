@@ -411,6 +411,41 @@ async fn bound_delivery_registers_lease_dependency_and_disconnect_notifies() {
     assert_eq!(notice["state"], "suspended");
 }
 
+/// A panic in the handler suspends the session as a closed socket does.
+#[tokio::test]
+async fn panicked_connection_suspends_its_session() {
+    use bus::native_session::BindingState;
+    let broker = Broker::start().await;
+    let watcher = verified(&broker).await;
+    let mut socket = broker.unix().await;
+    let record = allocate_term(&mut socket).await;
+    let state = async || {
+        let services = watcher.client().service_inventory().await.unwrap();
+        services
+            .into_iter()
+            .filter_map(|service| service.native_session)
+            .find(|session| session.record_id == record.record_id)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state().await, BindingState::Attached);
+    send(
+        &mut socket,
+        &request("noded.list", "noded", "test-panic-while-listing"),
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if matches!(frame, WsMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("panicked handler left the socket open");
+    assert_eq!(state().await, BindingState::Suspended);
+}
+
 #[tokio::test]
 async fn parent_revocation_is_ordered_against_inflight_child_prove() {
     use bus::native_session::*;
