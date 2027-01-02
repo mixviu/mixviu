@@ -495,7 +495,10 @@ fn a_giant_file_is_not_written_over() {
     let big = fs::OpenOptions::new().write(true).open(&path).unwrap();
     big.set_len(1 << 40).unwrap();
     fs::hard_link(&path, dir.path().join("b")).unwrap();
+    let mut base = Base::new(Stat::of(&fs::metadata(&path).unwrap()), b"");
+    base.stat.size = 1 << 40;
     for refused in [
+        save_in_place(&path, b"new", &Expect::Base(base)).map(|_| ()),
         save_in_place(&path, b"new", &Expect::Anything).map(|_| ()),
         save_or_write_over(&path, b"new", &Expect::Anything).map(|_| ()),
     ] {

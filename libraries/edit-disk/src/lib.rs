@@ -803,6 +803,9 @@ fn save_in_place_with(
     expect: &Expect,
     hook: impl Fn(Step),
 ) -> Result<Saved, SaveError> {
+    if let Expect::Base(base) = expect {
+        small_enough(base.stat.size)?;
+    }
     let (dir, name) = Dir::of(path)?;
     let Found {
         file,
