@@ -305,6 +305,29 @@ impl NarrowForm {
 
 mod narrow;
 
+// Layer passes identify foreign input. Winit merges the seats, so on
+// shared connections keep hover feedback but require a key to choose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerOrigin {
+    Personal,
+    Other,
+    Unknown,
+}
+
+fn pointer_origin(ctx: &Context) -> PointerOrigin {
+    if crate::drive::input_request(ctx).is_some() {
+        return PointerOrigin::Other;
+    }
+    ctx.data(|d| match d.get_temp(crate::other_seat_input_id()) {
+        Some(true) => PointerOrigin::Other,
+        Some(false) => PointerOrigin::Personal,
+        None if d.get_temp(egui::Id::unique("toolkit.single-seat")) == Some(true) => {
+            PointerOrigin::Personal
+        }
+        None => PointerOrigin::Unknown,
+    })
+}
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -324,6 +347,8 @@ pub enum Outcome {
 pub struct Nav {
     open: Option<usize>,
     highlight: Vec<Option<usize>>,
+    /// A pointer may show the row without choosing it for a later key.
+    preview: bool,
     /// One sizing discard per open level, consumed even if egui denies it.
     just_opened: Vec<bool>,
     depth: usize,
@@ -371,6 +396,7 @@ impl Nav {
         *self = Self {
             open: Some(menu),
             highlight: vec![None],
+            preview: false,
             just_opened: vec![true],
             depth: 0,
             vertical_root: self.vertical_root,
@@ -465,6 +491,7 @@ impl Nav {
                 self.highlight.truncate(self.depth + 1);
                 self.just_opened.truncate(self.depth + 1);
                 self.highlight[self.depth] = next;
+                self.preview = false;
             }
             NavKey::Right => {
                 if self
@@ -485,6 +512,7 @@ impl Nav {
                     self.open((open + count - 1) % count);
                 }
             }
+            NavKey::Enter if self.preview => return Outcome::Stay,
             NavKey::Enter => match self.current(menus) {
                 Some(row) if row.enabled && self.submenu(row, self.depth) => self.enter(menus),
                 Some(Row {
@@ -523,6 +551,7 @@ impl Nav {
             .level(menus, self.depth)
             .and_then(|entries| step(entries, None, true));
         self.highlight[self.depth] = first;
+        self.preview = false;
     }
 
     /// The pointer moved onto entry `index` of level `level`: highlight it
@@ -532,6 +561,7 @@ impl Nav {
         if level >= self.levels() {
             return;
         }
+        self.preview = false;
         if self.highlight[level] == Some(index) && self.submenu_open(level) {
             self.depth = level;
             return;
@@ -954,7 +984,9 @@ impl Nav {
             return;
         };
         let count = entries.len();
-        let from = self.highlight[self.depth].unwrap_or(count.saturating_sub(1));
+        let from = self.highlight[self.depth]
+            .filter(|_| !self.preview)
+            .unwrap_or(count.saturating_sub(1));
         let next = (1..=count).map(|n| (from + n) % count).find(|&i| {
             entries[i].row().is_some_and(|r| {
                 r.enabled
@@ -1778,7 +1810,9 @@ pub(crate) fn window_commands(
         },
         None,
     );
-    *selected = nav.highlight[0].unwrap_or(*selected);
+    if !nav.preview {
+        *selected = nav.highlight[0].unwrap_or(*selected);
+    }
     let picked = shown.activated.or_else(|| {
         shown
             .under
@@ -2188,7 +2222,12 @@ fn render_picked(
             } else {
                 st.nav.open(index)
             }
-        } else if !open && st.nav.open.is_some() && moved && response.contains_pointer() {
+        } else if !open
+            && st.nav.open.is_some()
+            && moved
+            && response.contains_pointer()
+            && pointer_origin(&ctx) != PointerOrigin::Other
+        {
             // Only while moving, and only when the title is top-most, so a
             // resting pointer or an overlapping submenu never switches.
             st.nav.open(index);
@@ -2574,6 +2613,7 @@ fn render_picked(
                     st.nav.hover(level, index, menus);
                     st.nav.depth = level;
                     st.nav.key(NavKey::Right, menus);
+                    st.nav.preview = pointer_origin(&ctx) != PointerOrigin::Personal;
                 }
             }
             // A click inside the search menu (on its field, say) keeps it
@@ -3110,6 +3150,7 @@ fn level_rows(
     if let Some(index) = under
         && moved
         && !heading
+        && let origin @ (PointerOrigin::Personal | PointerOrigin::Unknown) = pointer_origin(ui.ctx())
     {
         if nav.vertical_root
             && chrome.narrow_form != NarrowForm::Cascade
@@ -3121,6 +3162,7 @@ fn level_rows(
         } else {
             nav.hover(level, index, menus);
         }
+        nav.preview = origin == PointerOrigin::Unknown;
     }
     if keyed
         && let Some(row) = nav

@@ -28,6 +28,7 @@ use protocol::org_kde_kwin_shadow_manager::OrgKdeKwinShadowManager;
 
 #[derive(Default)]
 struct Globals {
+    seats: usize,
     compositor: Option<wl_compositor::WlCompositor>,
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
@@ -39,7 +40,13 @@ impl Globals {
     // Winit reads the socket, but only a pass dispatches our guest queue.
     // Back off during a slow startup without stranding the final sync.
     fn ready(&mut self, ctx: &egui::Context) -> bool {
-        if !self.done {
+        if self.done {
+            // Winit merges pointers. On viud the first seat is always
+            // seat0. Once a second is advertised, keep treating input as
+            // ambiguous even if that seat subsequently goes away.
+            let single = egui::Id::unique("toolkit.single-seat");
+            ctx.data_mut(|d| d.insert_temp(single, self.seats == 1));
+        } else {
             self.retry =
                 (self.retry * 2).clamp(Duration::from_millis(16), Duration::from_millis(250));
             ctx.request_repaint_after(self.retry);
@@ -69,6 +76,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
                     state.manager = Some(registry.bind(name, version.min(2), qh, ()))
                 }
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => state.seats += 1,
                 _ => {}
             }
         }

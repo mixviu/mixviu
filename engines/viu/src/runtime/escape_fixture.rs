@@ -834,7 +834,10 @@ fn foreign_hover_cannot_supply_a_physical_bar_pick() {
     bar.draw(keys(&[egui::Key::Enter]));
     paint(false, vec![]);
     if let Ok(Outgoing::BarPick(pick)) = bar.receive.try_recv() {
-        panic!("Return ran the other seat's row (physical={})", pick.physical());
+        panic!(
+            "Return ran the other seat's row (physical={})",
+            pick.physical()
+        );
     }
     assert!(bar.menu_open());
 

@@ -135,10 +135,6 @@ impl Origin {
     }
 }
 
-fn key() -> egui::Id {
-    egui::Id::unique("toolkit-other-seat-input")
-}
-
 fn key_seats_id() -> egui::Id {
     egui::Id::unique("toolkit-key-seats")
 }
@@ -203,13 +199,14 @@ pub fn activation_serial(ctx: &egui::Context, on_press: bool) -> Option<u32> {
 /// Mark the passes that follow. The layer host does this; a program needs it
 /// only in tests.
 pub fn set_other_seat_input(ctx: &egui::Context, other: bool) {
-    ctx.data_mut(|data| data.insert_temp(key(), other));
+    ctx.data_mut(|data| data.insert_temp(crate::other_seat_input_id(), other));
 }
 
 /// Whether this pass carried input from a seat that isn't the person's own,
 /// or finishes a press that did.
 pub fn other_seat_input(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp(key())).unwrap_or(false)
+    ctx.data(|data| data.get_temp(crate::other_seat_input_id()))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

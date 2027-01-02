@@ -275,6 +275,18 @@ fn foreign_hover_and_click_can_expand_but_cannot_choose_the_first_child() {
 }
 
 #[test]
+fn a_single_seat_window_keeps_hover_and_return() {
+    let mut h = window();
+    h.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.single-seat"), true));
+    open_file(&mut h);
+    h.hover_at(h.get_by_label("Open…").rect().center());
+    h.run();
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().ran, ["file.open"]);
+}
+
+#[test]
 fn foreign_hover_without_seat_information_cannot_authorise_return() {
     let mut h = window();
     open_file(&mut h);
