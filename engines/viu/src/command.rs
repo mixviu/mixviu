@@ -20,6 +20,8 @@ pub enum SceneCommand {
     Watch,
     /// Measured from the renderer, not the store.
     Layout,
+    /// Consume a physical edge event and request a compositor launch token.
+    LaunchToken,
     List,
     /// Map / unmap the dialog seat (Scene Editor plan §4.3 Q2).
     DialogShow,
@@ -111,6 +113,7 @@ impl SceneCommand {
             "scene.unload" => Self::Unload,
             "scene.watch" => Self::Watch,
             "scene.layout" => Self::Layout,
+            "launch.token" => Self::LaunchToken,
             "scenes.list" => Self::List,
             "dialog.show" => Self::DialogShow,
             "dialog.hide" => Self::DialogHide,
@@ -200,6 +203,7 @@ impl SceneCommand {
                 | Self::WindowMenu
                 | Self::MenuChoose
                 | Self::MenuClose
+                | Self::LaunchToken
                 | Self::Panel { .. }
         )
     }
@@ -218,6 +222,7 @@ impl SceneCommand {
             "scene.unload",
             "scene.watch",
             "scene.layout",
+            "launch.token",
             "scenes.list",
             "dialog.show",
             "dialog.hide",

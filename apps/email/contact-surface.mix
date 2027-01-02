@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals active mode pane wire_data wire_chat_owner wire_sessions wire_refuse contacts_index
+-- lint: globals contact_display contacts_find contacts_filter contacts_home contacts_available contact_cache
+-- lint: globals chat_owner_close
+-- lint: globals people_enabled form_open person_show message_intent chat_state chat_owner_visible message_new
+-- lint: globals table_cell outline_row surface_account wire_entry
+$contact_detail=nil
+fn contacts_branch($account)
+  return $wire_chat_owner and (people_enabled($account) or contacts_available($account))
+end
+fn contacts_show($account)
+  global $mode,$pane,$contact_detail
+  $result=surface_account($account,false)
+  if $result.rc!=0 then return $result end
+  if chat_owner_visible() then chat_owner_close() end
+  $mode="contacts"
+  $pane="list"
+  $contact_detail=nil
+  return {rc:0,body:{}}
+end
+fn contacts_table($filter)
+  $out=[]
+  if not $wire_chat_owner then return $out end
+  $groups={}
+  for $card in contacts_filter($filter)
+    $books=($wire_data[$card.account] ?? {}).books ?? []
+    $book=if len($books)>1 then filter($books,fn($book)=$book.id==$card.book)[0] else nil end
+    $key=if $book==nil then "" else json_encode([$card.account,$book.id]) end
+    $group=$groups[$key] ?? {heading:($book ?? {}).name,rows:[]}
+    $row=outline_row($card.key,if $book==nil then 0 else 1 end,contact_display($card),"contact")
+    $row.cells=[table_cell(contact_display($card)),table_cell($card.emails[0] ?? "")]
+    $group.rows=concat($group.rows,[$row])
+    $groups[$key]=$group
+  end
+  for $key in keys($groups)
+    $group=$groups[$key]
+    if $group.heading!=nil then
+      $head=outline_row("heading:"..$key,0,$contact_cache.display_name($group.heading),"folder")
+      $head.cells=[$head.cells[0],""]
+      push($out,$head)
+    end
+    $out=concat($out,$group.rows)
+  end
+  return $out
+end
+fn contact_select($key)
+  global $contact_detail
+  $card=$contacts_index.rows[$key]
+  if $card==nil then return wire_refuse("DISABLED","Choose a contact.") end
+  if $card.emails[0]==nil then
+    $contact_detail=$key
+    return {rc:0,body:{}}
+  end
+  return person_show($active,$card.emails[0])
+end
+fn contact_control($id,$kind,$value,$props={})
+  return {id:$id,kind:$kind,label:"",initial:$value,properties:$props}
+end
+fn contact_reader($m)
+  $d=$wire_data[$active] ?? {}
+  $person=if $mode=="mail" and ($m.chat ?? {}).form then $d.person else nil end
+  $card=nil
+  if $wire_chat_owner then
+    if $person!=nil then $card=contacts_find($person)
+    elif $mode=="contacts" and $contact_detail!=nil then $card=$contacts_index.rows[$contact_detail] end
+  end
+  $addresses=($card ?? {}).emails ?? (if $person!=nil then $d.person_addresses ?? [$person] else [] end)
+  $name=if $card!=nil then contact_display($card) else $d.person_name ?? "" end
+  $m.person_visible=$person!=nil or $card!=nil
+  $m.person_name=contact_control("person-name","label",table_cell($name),{role:"section"})
+  $m.person_addresses=contact_control("person-addresses","label",table_cell(join($addresses,", ")),{wrap:true})
+  $current=if contains($addresses,($chat_state.form ?? {}).to) then $chat_state.form.to else $addresses[0] end
+  $m.person_ways=contact_control("person-ways","combo",$current ?? "",{choices:if len($addresses)>0 then $addresses else [""] end})
+  $m.person_choose=$person!=nil and len($addresses)>1
+  $home=if $wire_chat_owner then contacts_home() else nil end
+  $action=if $card==nil then "Add to contacts" else "Edit" end
+  $m.person_edit=merge(contact_control("person-edit","button","",{text:$action,style:"secondary",enabled:$card!=nil or ($home!=nil and $contact_cache.supported($wire_sessions[$home]))}),{label:$action})
+  $m.hide_pim_reader=$mode=="contacts" and $card!=nil
+  return $m
+end
+fn contact_reader_intent($a)
+  $d=$wire_data[$active] ?? {}
+  $person=$d.person
+  if $a.id=="person-ways" then
+    if $mode!="mail" or ($chat_state.form ?? {}).key==nil or not chat_owner_visible() or not contains($d.person_addresses ?? [],$a.value) then return wire_refuse("STALE","Choose an address for this contact.") end
+    return message_intent({kind:"new_input",to:$a.value})
+  end
+  if $mode=="contacts" and $contact_detail!=nil then $card=$contacts_index.rows[$contact_detail]
+  elif $mode=="mail" and $person!=nil and chat_owner_visible() then $card=contacts_find($person)
+  else return wire_refuse("STALE","Choose a contact first.") end
+  if $card!=nil then
+    -- Edit the source card. Other accounts' aliases still belong there.
+    return form_open("contact",nil,$card.account,$contacts_index.cards[$card.key])
+  end
+  if $person==nil then return wire_refuse("STALE","Choose a contact first.") end
+  return form_open("contact",nil,nil,{name:$d.person_name,emails:[$person]})
+end

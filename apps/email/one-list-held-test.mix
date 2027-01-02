@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+include "forms.mix"
+$one=require("one-list-wire.mix")
+$held=require("held-wire.mix")
+$wire_sessions.one=one_list_offer($session)
+$first=one_list_fixture("server","mail",$group)
+wire_start("email.list",{mailbox:"in"},nil,"list")
+finish_job(last_job(),$one.project($first,[]))
+$key=$surface_key.make("one","mail","waiting")
+equal([$rows[0].cells[2],$rows[0].markers[0],$rows[0].strong],["Waiting to go out",["clock"],false])
+equal(wire_start("email.open",{key:$key}).body.key,$key)
+equal(item_reader(),"held")
+$before_mismatch=len($wire_waiting)
+for $command in ["held.stop","held.change-time"]
+  $bad=held_request($command,{key:$key,account:"two",send_at:"2027-01-03T05:00:00Z"})
+  equal([$bad.body.error_code,len($wire_waiting)],["INVALID_ARGUMENT",$before_mismatch])
+end
+$invalid=held_request("held.change-time",{key:$key,send_at:"Tuesday"})
+equal([$invalid.body.error_code,$invalid.body.message],
+  ["INVALID_ARGUMENT","Use an RFC 3339 send_at with a time zone offset."])
+equal(held_intent("held-time").rc,0)
+equal([$mail_form.kind,$mail_form.key],["held-time",$key])
+$mail_form.start="2027-01-03T15:00:00+10:00"
+equal(form_submit(nil).rc,0)
+$change=last_job()
+equal([$change.command,$change.args.submission,$change.args.send_at],["held.change-time","submission-1","2027-01-03T05:00:00Z"])
+$packets=[]
+$phase="pending"
+fn submission($packet)
+  global $packets
+  $call=$packet.methodCalls[0]
+  push($packets,$call)
+  $body=if $call[0]=="EmailSubmission/get" then
+    {accountId:"server",state:"s1",list:[{id:"submission-1",emailId:"waiting",identityId:"1",undoStatus:$phase,
+      envelope:{mailFrom:{email:"me@example.com",parameters:{HOLDFOR:"300"}},rcptTo:[{email:"ann@example.com"}]}}]}
+  else {accountId:"server",updated:{"submission-1":{undoStatus:"canceled"}},created:{replacement:{id:"new",undoStatus:"pending",sendAt:"2027-01-03T05:00:00Z"}}} end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
+end
+$receipt=$held.execute($change.entry,$change.session,$change.command,$change.args,fn($p)=submission($p))
+equal($receipt.rc,0)
+equal($packets[-1][1].ifInState,"s1")
+equal($packets[-1][1].update["submission-1"],{undoStatus:"canceled"})
+equal($packets[-1][1].create.replacement.envelope,{mailFrom:{email:"me@example.com",parameters:{HOLDUNTIL:"2027-01-03T05:00:00Z"}},rcptTo:[{email:"ann@example.com"}]})
+$phase="final"
+equal($held.execute($change.entry,$change.session,$change.command,$change.args,fn($p)=submission($p)).body.error_code,"STALE")
+equal($packets[-1][0],"EmailSubmission/get")
+equal(held_intent("held-stop").rc,0)
+$stop=last_job()
+equal([$stop.command,$stop.args.submission],["held.stop","submission-1"])
+equal($held.execute($stop.entry,$stop.session,$stop.command,$stop.args,fn($p)=submission($p)).rc,0)
+equal($packets[-1][1],{accountId:"server",update:{"submission-1":{undoStatus:"canceled"}}})
+$mail=$surface_key.make("one","mail","mail")
+table_event({event:"selection",keys:[$mail],focus:0})
+$mail_selection=[$key,$rows[1].key,$mail]
+equal(selection_act("delete").body.notice,"1 event was left alone. 1 held email was left alone.")
+equal($mail_form.ids,["mail"])
+equal(wire_start("email.delete",{keys:[$key,$mail]}).body.notice,"1 held email was left alone.")
+equal(last_job().args.ids,["mail"])
+$status="Current account"
+$count=len($wire_waiting)
+for $reply in [{rc:0},{rc:10,body:{message:"Other account failed"}}]
+  held_finished({command:"held.stop",account:"two"},$reply)
+  equal([$status,len($wire_waiting)],["Current account",$count])
+end

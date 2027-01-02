@@ -1,0 +1,168 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn capacity()=1000
+fn auto_paused($data,$side)=(($data.one_empty_pages ?? {})[$side] ?? 0)>=20
+fn size($body)=len(($body.ahead ?? {}).rows ?? [])+len(($body.past ?? {}).rows ?? [])
+fn identity($row)=$row.kind.."/"..$row.id
+fn order_rows($rows,$side)
+  $sorted=sort_by($rows,fn($row)=$row.id)
+  $sorted=sort_by($sorted,fn($row)=$row.kind)
+  $sorted=sort_by($sorted,fn($row)=$row.at)
+  return if $side=="past" then reverse($sorted) else $sorted end
+end
+fn add_rows($old,$new,$room,$side)
+  $by_identity={}
+  for $row in $old
+    $by_identity[identity($row)]=$row
+  end
+  for $row in $new
+    $id=identity($row)
+    if $by_identity[$id]==nil then
+      if $room==0 then continue end
+      $room=$room-1
+    end
+    $by_identity[$id]=$row
+  end
+  return order_rows(values($by_identity),$side)
+end
+fn appendable($old,$new,$side)
+  if len($new)==0 then return true end
+  $edge=($old[-1] ?? {}).at
+  $first=$new[0].at
+  if $edge!=nil and (if $side=="past" then $first>=$edge else $first<=$edge end) then return false end
+  $keys={}
+  for $row in $new $keys[identity($row)]=true end
+  if len(keys($keys))!=len($new) then return false end
+  return not any($old,fn($row)=$keys[$row.kind.."/"..$row.id]==true)
+end
+fn merge_page($before,$after,$side,$budget,$append=nil)
+  $old=$before[$side]
+  if $after.now!=($old.cursor_now ?? $before.now) or $after[$side]==nil then return nil end
+  $page=$after[$side]
+  if $page.cursor!=nil and $page.cursor==$old.cursor then return nil end
+  $incoming=$page.rows
+  $room=max(0,$budget-size($before))
+  $append=$append ?? appendable($old.rows,$incoming,$side)
+  $joined=if $append then concat($old.rows,slice($incoming,0,$room)) else add_rows($old.rows,$incoming,$room,$side) end
+  $before[$side]=merge($old,{rows:$joined,cursor:$page.cursor,continued:true})
+  if $old.filtered==true or $page.filtered==true then
+    $before[$side]=merge($before[$side],{total:len($joined),filtered:true})
+  end
+  $before.at_limit=size($before)>=$budget
+  $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
+  return $before
+end
+fn refreshed_row($row,$patches)
+  if $row.kind!="mail" or $row.held!=nil or $patches[$row.id]==nil then return $row end
+  return merge($row,$patches[$row.id])
+end
+-- A refresh has a new clock and authoritative first pages. Reconcile the
+-- retained past with the Email delta and fill gaps inside the loaded range.
+fn refresh($before,$fresh,$delta,$stable_past)
+  $tombstones=$delta.removed ?? {}
+  $patches=$delta.patches ?? {}
+  $budget=capacity()
+  $kept={}
+  $past_cursor=($fresh.past ?? {}).cursor
+  $has_tail=($fresh.past ?? {}).cursor!=nil
+  for $side in ["ahead","past"]
+    $page=$fresh[$side]
+    $old=$before[$side]
+    if $page==nil or $old==nil then continue end
+    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $row.held!=nil or $tombstones[$row.id]!=true)
+    if $side=="past" then $page.rows=map($page.rows,fn($row)=refreshed_row($row,$patches)) end
+    $fresh[$side]=$page
+    $incoming={}
+    for $row in $page.rows
+      $incoming[identity($row)]=$row
+    end
+    $last=$page.rows[-1]
+    $tail=[]
+    for $row in $old.rows
+      $known=$incoming[identity($row)]
+      if $known!=nil then push($tail,$known);continue end
+      if $row.kind=="mail" and $row.held==nil and $tombstones[$row.id]==true then continue end
+      if $side=="ahead" then
+        -- A complete ahead page, or the part of ahead covered by a short
+        -- window, tells us which old rows have crossed the line.
+        if $page.cursor==nil or ($last!=nil and $row.at<$last.at) then continue end
+        if any(($fresh.past ?? {}).rows ?? [],fn($item)=$item.kind==$row.kind and $item.id==$row.id and $item.occurrence==$row.occurrence) then continue end
+      elif $page.cursor==nil or ($last!=nil and $row.at>$last.at) then continue end
+      push($tail,if $side=="past" then refreshed_row($row,$patches) else $row end)
+    end
+    $kept[$side]=$tail
+    -- Keep an established frontier only if the new window overlaps the
+    -- loaded rows. A burst that fills the first page can leave a gap.
+    if ($side=="past" and $stable_past and $old.continued==true and $page.cursor!=nil and
+        any($old.rows,fn($row)=$incoming[identity($row)]!=nil)) then
+      $fresh.past=merge($page,{cursor:$old.cursor,cursor_now:$old.cursor_now ?? $before.now,continued:true,
+        filtered:$page.filtered==true or $old.filtered==true})
+    end
+  end
+  $past=$before.past.rows ?? []
+  $arrivals=[]
+  if len($past)>0 and $has_tail then
+    $newest=$past[0].at;$oldest=$past[-1].at
+    $arrivals=filter($delta.arrivals ?? [],fn($row)=$row.at>=$oldest and $row.at<=$newest)
+  end
+  for $side in ["ahead","past"]
+    if $kept[$side]==nil then continue end
+    $page=$fresh[$side]
+    $incoming=if $side=="past" then concat($page.rows,$arrivals) else $page.rows end
+    $joined=add_rows($kept[$side],$incoming,len($incoming),$side)
+    $fresh[$side].rows=slice($joined,0,$budget)
+    if $side=="past" and len($joined)>$budget then
+      -- The old continuation would skip the rows just dropped at the cap.
+      $fresh.past=merge($fresh.past,{cursor:$past_cursor,cursor_now:nil,continued:false})
+    end
+    $budget=$budget-len($fresh[$side].rows)
+  end
+  $fresh.at_limit=size($fresh)>=capacity()
+  for $side in ["ahead","past"]
+    if ($fresh[$side] ?? {}).filtered==true then $fresh[$side].total=len($fresh[$side].rows) end
+  end
+  return $fresh
+end
+fn retained_mail($body,$old,$new)
+  $ids={}
+  for $side in ["ahead","past"]
+    for $row in ($body[$side] ?? {}).rows ?? []
+      if $row.kind=="mail" then $ids[$row.id]=true end
+    end
+  end
+  $by={}
+  for $mail in concat($old,$new)
+    if $ids[$mail.id]==true then $by[$mail.id]=$mail end
+  end
+  return values($by)
+end
+
+-- The worker already projected the answer. Reuse the loaded items and
+-- rendered rows, and join the new ones in the order of the merged cursors.
+fn page_display($merged,$old,$visible,$answer,$new_rows)
+  return jq({raw:$merged,items:concat($old.items ?? [],$answer.items),
+    rows:concat($visible,$new_rows),emails:concat($old.emails ?? [],$answer.emails)},
+    'def identity: [.side,.kind,.id] | tojson;
+     def keyed(f): map({key:f,value:.}) | from_entries;
+     . as $data |
+     [$data.raw.ahead.rows[]? + {side:"ahead"},$data.raw.past.rows[]? + {side:"past"}] as $order |
+     ($data.items | keyed(identity)) as $items |
+     ($data.rows | keyed(identity)) as $rows |
+     ($data.emails | keyed(.id)) as $mail |
+     {items:[$order[] | $items[identity]],
+      rows:[$order[] | $rows[identity]],
+      emails:[$order[] | select(.kind=="mail") | $mail[.id]],
+      held_keys:([$order[] | select(.kind=="mail") |
+        {key:$rows[identity].key,value:($items[identity].held != null)}] | from_entries)}')
+end
+fn append_display($old,$visible,$answer,$new_rows,$side,$take,$new_held)
+  $items=slice($answer.items,0,$take)
+  $mail_count=count($items,fn($item)=$item.kind=="mail")
+  $rows=slice($new_rows,0,$take)
+  $emails=slice($answer.emails,0,$mail_count)
+  $at=if $side=="past" then len($visible) else len($old.one_list.ahead.rows) end
+  $mail_at=if $side=="past" then len($old.emails) else count($old.one_list.ahead.rows,fn($row)=$row.kind=="mail") end
+  return {items:concat(slice($old.items,0,$at),concat($items,slice($old.items,$at))),
+    rows:concat(slice($visible,0,$at),concat($rows,slice($visible,$at))),
+    emails:concat(slice($old.emails,0,$mail_at),concat($emails,slice($old.emails,$mail_at))),
+    held_keys:merge($old.held_keys ?? {},$new_held)}
+end

@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$wire_sessions.one=one_list_offer($session)
+$first=one_list_fixture("server","mail",$group)
+$first.nextChange=$first.now+2000
+wire_start("email.list",{mailbox:"in"},nil,"list")
+$list=last_job()
+finish_job($list,$one.project($first,[]))
+$wire_data.one.one_clock={mono:10,wall:1000}
+one_list_clock_sync(true,10,1000)
+$initial=$timers[-1]
+
+-- The queue can fill while the timeline's timer is running.
+for $i=1 to 512 $wire_pending["busy-"..to_string($i)]={} end
+one_list_timer($initial,12,1002)
+equal([$wire_list_targets.one,last_job()],[$list.id,nil])
+equal(len($timers),2)
+$retry=$timers[-1]
+equal([$retry.kind,$retry.account,$retry.ticket],["one-list-now","one",$list.id])
+equal($retry.delay>1,true)
+$wire_pending={}
+$due=12+$retry.delay/1000
+one_list_clock_sync(true,12,1002)
+equal(len($timers),2)
+one_list_timer($initial,12,1002)
+equal(last_job(),nil)
+one_list_timer($retry,$due,1002+$retry.delay/1000)
+$refresh=last_job()
+equal($refresh.purpose,"refresh-list")
+one_list_timer($retry,$due,1002+$retry.delay/1000)
+equal(last_job().id,$refresh.id)

@@ -794,6 +794,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "av-play"
+version = "0.1.2"
+dependencies = [
+ "clap",
+ "libc",
+ "logging",
+ "media-out",
+ "media-play",
+ "media-play-wire",
+ "media-webm",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "av-scenechange"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3470,6 +3485,7 @@ dependencies = [
  "effects",
  "graphics",
  "model",
+ "policy",
  "protocols",
  "render-gles",
  "scenegraph",
@@ -5406,6 +5422,7 @@ dependencies = [
  "macros",
  "maildoc",
  "media-av1",
+ "media-play-wire",
  "media-vfl",
  "media-webm",
  "mimedb",
@@ -6176,7 +6193,18 @@ version = "0.1.2"
 dependencies = [
  "media-av1",
  "media-opus",
+ "media-play-wire",
  "media-webm",
+ "tempfile",
+]
+
+[[package]]
+name = "media-play-wire"
+version = "0.1.2"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -10682,6 +10710,7 @@ dependencies = [
  "design",
  "dispatcher",
  "drivers",
+ "egui",
  "frames",
  "image",
  "libc",
@@ -10690,11 +10719,13 @@ dependencies = [
  "policy",
  "policy-host",
  "protocols",
+ "raw-window-handle",
  "screencopy",
  "seat",
  "serde_json",
  "smithay",
  "surfaces",
+ "toolkit",
  "uuid",
  "wayland-backend",
  "wayland-client",
@@ -11141,6 +11172,7 @@ dependencies = [
  "uuid",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
  "wayland-server",
  "wgpu",
@@ -13566,9 +13598,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -13626,9 +13658,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

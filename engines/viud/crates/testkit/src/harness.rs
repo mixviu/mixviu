@@ -198,15 +198,20 @@ impl Harness {
     /// display dispatches them, the protocol outboxes drain, replies go out,
     /// the client reads them.
     pub fn pump(&mut self) {
+        self.pump_server();
+        self.client.read();
+        for client in &mut self.extra_clients {
+            client.read();
+        }
+    }
+
+    /// Service the server while a foreign queue reads a client connection.
+    pub fn pump_server(&mut self) {
         self.dispatch_before_drain();
         self.wire.drain_protocol();
         self.display
             .flush_clients()
             .expect("flush to the test client");
-        self.client.read();
-        for client in &mut self.extra_clients {
-            client.read();
-        }
     }
 
     /// Stop at the protocol outbox so tests can inspect per-commit scheduling.

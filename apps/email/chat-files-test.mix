@@ -78,7 +78,7 @@ end
 
 -- Off any real Bus: Open would ask the desktop to show the test's file.
 if args()[0]!="off-bus" then
-  $child=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"off-bus"],{env:{MIX_NODED_URL:"unix:/nonexistent/no-bus.sock"}})
+  $child=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"off-bus",args()[0] ?? "short"],{env:{MIX_NODED_URL:"unix:/nonexistent/no-bus.sock"}})
   print_raw($child.stdout)
   if not $child.ok then raise("TEST",$child.stderr) end
   return
@@ -135,6 +135,23 @@ try
   $cap={uploadUrl:$base.."/files/{accountId}?name={name}",downloadUrl:$base.."/files/{accountId}/{blob}?name={name}",maxFiles:10}
   $session.raw.accounts.server.accountCapabilities[$files.capability()]=$cap
 
+  if args()[1]=="long" then
+  -- A longer one says how far it is, both ways, and takes that note with it.
+  $long=path_join($root,"long.bin")
+  write_file($long,repeat("0123456789abcdef",1500000))
+  $slow=merge($session,{account:"slow",raw:{accounts:{slow:$session.raw.accounts.server}}})
+  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:"11111111-1111-4111-8111-111111111111"})
+  equal([$sent.rc,$sent.body.size],[0,24000000])
+  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:"22222222-2222-4222-8222-222222222222"}).rc,0)
+  for $case in [["put","11111111-1111-4111-8111-111111111111.at"],["get","22222222-2222-4222-8222-222222222222.at"]]
+    $kept=split(read_file(path_join($root,"port."..$case[0])),"\n")
+    equal($kept[0],$case[1])
+    $note=json_parse($kept[1])
+    equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
+  end
+  equal(ls(path_join($root,"email-transfer")),[])
+    print("chat files: progress in both directions passes")
+  else
   -- There and back: my name for it, the server's hash, and no copy left behind.
   $source=path_join($root,"plan & notes.txt")
   write_file($source,repeat("Lunch on Friday. ",20000))
@@ -150,20 +167,6 @@ try
   equal(len(ls(path_join($root,"Downloads"))),2)
   equal(ls(path_join($root,"email-transfer")),[])
 
-  -- A longer one says how far it is, both ways, and takes that note with it.
-  $long=path_join($root,"long.bin")
-  write_file($long,repeat("0123456789abcdef",1500000))
-  $slow=merge($session,{account:"slow",raw:{accounts:{slow:$session.raw.accounts.server}}})
-  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:"11111111-1111-4111-8111-111111111111"})
-  equal([$sent.rc,$sent.body.size],[0,24000000])
-  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:"22222222-2222-4222-8222-222222222222"}).rc,0)
-  for $case in [["put","11111111-1111-4111-8111-111111111111.at"],["get","22222222-2222-4222-8222-222222222222.at"]]
-    $kept=split(read_file(path_join($root,"port."..$case[0])),"\n")
-    equal($kept[0],$case[1])
-    $note=json_parse($kept[1])
-    equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
-  end
-  equal(ls(path_join($root,"email-transfer")),[])
   -- A part that is no UUID names no note: nothing is written or removed for it, and
   -- the file goes all the same.
   $victim=path_join($root,"victim-of-a-path-with-36-letters.at")
@@ -251,10 +254,12 @@ try
   $r=$files.execute($entry,$session,"chat.file.open",{file:$added.body})
   equal([$r.rc,$r.body.error_code,$r.body.message,len(ls($cached))],[10,"UNAVAILABLE",
     "No answer from the application service, so it may not have opened. You can save it instead.",1])
+  end
 finally
   $stopped=kill($server)
   remove_dir($root)
 end
+if args()[1]=="long" then return end
 -- Shown as saved: no folders, control or direction marks.
 $shown=require("chat-scene.mix")
 equal(map(["../../plan.pdf","/etc/passwd","C:\\tmp\\x.txt","a\u{202e}b.txt","///"],fn($name)=$shown.file_name($name)),["plan.pdf","passwd","x.txt","ab.txt","File"])

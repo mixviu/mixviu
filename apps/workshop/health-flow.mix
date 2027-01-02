@@ -48,7 +48,7 @@ fn disconnect($s)
   return $s
 end
 fn turn($s)
-  if $s.health.wanted and $s.connected and not $s.quitting and $s.discovery==nil then return begin($s,nil,nil) end
+  if $s.health.wanted and $s.connected and (not $s.quitting or $s.health.reply!=nil) and $s.discovery==nil then return begin($s,nil,nil) end
   return $s
 end
 fn totals($s)

@@ -2,6 +2,7 @@
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
+$item_key=require("item-key.mix")
 -- Limits for a chat that gets lines faster than anybody reads them. Every resident new line is counted; past
 -- the held place, only up to $COUNTED.
 $HELD=300
@@ -12,7 +13,7 @@ fn new($files_enabled=false)
   return {active:nil,focused:false,files_enabled:$files_enabled,picking:nil,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
 end
 fn key($account,$id)
-  return json_encode([$account,$id])
+  return $item_key.make($account,"chat",$id)
 end
 fn pane($account,$id,$to="",$topic="")
   return {account:$account,id:$id,to:$to,topic:$topic,available:$id==nil,capable:true,
@@ -165,7 +166,11 @@ end
 fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
-  if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
+  if $p.pending!=nil then
+    $shape.need(same_message($p.pending,$line))
+    $p=remember_contact_receipt($p,$line)
+  end
+  if type($line.reason)!="string" then $p.outbound_seen=true end
   -- maild owns the delivery queue of a group and of another machine. Once
   -- filed, the line lives in the document. Only unacknowledged writes need Retry.
   if $line.state=="delivered" or $p.group==true or $shape.kept($line) then
@@ -176,6 +181,22 @@ fn observe($p,$line)
     $p.pending=merge($prior,merge($line,{files:$line.files ?? [],expired:$prior.expired ?? false}))
     if $prior.state=="unknown" and $line.state=="waiting" then $p.pending.state="unknown" end
   end
+  return $p
+end
+-- Only a line matched to our outstanding send may start contact saving.
+-- Reading somebody else's line or replaying the thread never does.
+fn remember_contact_receipt($p,$line)
+  $pending=$p.pending
+  if $p.id==nil or $pending.membership or $pending.contact_receipt==true or type($line.reason)=="string" then return $p end
+  $target=$pending.target ?? {}
+  $new_group=$p.group and $line.seq==1 and type($target.to)=="list" and $pending.from_contact_group!=true
+  if $p.group and not $new_group then return $p end
+  $to=$target.to ?? $p.to
+  $emails=if type($to)=="list" then $to else [$to] end
+  if not $p.group and ($p.outbound_seen or any($p.lines,fn($old)=$old.mine and $old.seq<$line.seq)) then return $p end
+  $p.contact_receipt={kind:"save-contact",account:$p.account,id:$p.id,seq:$line.seq,group:$new_group,
+    emails:$emails,topic:$target.topic ?? $p.topic}
+  $p.pending.contact_receipt=true
   return $p
 end
 fn replace_pending($p,$seq)
@@ -578,6 +599,7 @@ fn sent($p,$body)
   $made=type($body.reason)!="string"
   $leaving=$p.pending.leaving==true and $made
   $change=$p.pending.membership==true
+  $p.message_form=nil
   $p=adopt($p,$body.chatId)
   $p.sent_files=nil
   $p.mutation=nil
@@ -653,7 +675,10 @@ fn refused($p,$q,$code)
     $p.pending.state=if $p.pending.uncertain then "unknown" else "failed" end
     $p.pending.local_only=$p.pending.seq==nil and not $p.pending.uncertain
     $p.mutation=nil
-    if $p.group and $p.id==nil and $p.pending.local_only then
+    if $p.message_form!=nil and $p.pending.local_only then
+      $p.start_note=$groups.lookup_note($code)
+      $p.pending=nil
+    elif $p.group and $p.id==nil and $p.pending.local_only then
       -- A definite refusal returns to the addresses. A lost answer must
       -- keep its exact request instead, including the original line ID.
       $p.start_note=$groups.lookup_note($code)
@@ -1030,6 +1055,29 @@ fn update_pane($s,$e,$now)
       $s=$next.state
       $effects=$next.effects
     end
+  elif $kind=="message_chat" and $s.form!=nil then
+    -- Reuse the standing chat or the existing provisional slot. A draft
+    -- already there (including its files) belongs to the chat box alone.
+    $form=$s.form
+    $s.serial=$s.serial+1
+    $s.form.ticket=$s.serial
+    $s.form.to=join($form.choice.emails,", ")
+    $opened=form_step($s,{kind:"answer",ticket:$s.serial,result:{rc:0,body:$form.route}},[])
+    $slot=$opened.state.active
+    $p=$opened.state.panes[$slot ?? ""]
+    if $opened.state.form!=nil or $p==nil or $p.pending!=nil or $p.mutation!=nil or $p.left or $p.group and type($form.choice.to)!="list" then
+      $s.form=merge($form,{note:"Finish the previous line or check the chat."})
+      return {state:$s,effects:[{kind:"publish"}]}
+    end
+    $s=$opened.state
+    $line=submit(merge($p,{available:true,draft:"",files:[]}),false,{text:$form.text,lineId:$e.lineId},$now)
+    if $line.pending==nil then
+      $s.form=merge($form,{note:"Can’t send this line."})
+    else
+      $s.panes[$slot].pending=merge($line.pending,{from_contact_group:$form.group!=nil})
+      $s.panes[$slot].mutation="send"
+      $s.panes[$slot].message_form=$form
+    end
   elif $kind=="write_email" and $s.form!=nil then
     push($effects,{kind:"request",op:"write-email",account:$s.form.account,to:trim($s.form.to),topic:$s.form.topic,text:""})
   elif contains(["new","new_input","new_submit"],$kind) or ($kind=="answer" and $e.slot==nil) then
@@ -1077,10 +1125,16 @@ fn update_pane($s,$e,$now)
       if $p.start_note!=nil then
         if $slot==$s.active and $s.form==nil then
           $s.serial=$s.serial+1
-          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
+          if $p.message_form!=nil then
+            $s.form=merge($p.message_form,{instance:$s.serial,note:$p.start_note})
+          else
+            $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
+          end
         else
+          if $p.message_form!=nil then $p.draft=join(filter([$p.message_form.text,$p.draft],fn($v)=$v!=""),"\n") end
           $p.note=$p.start_note
         end
+        $p.message_form=nil
         $p.start_note=nil
       end
       if $p.left and $p.self==nil and $s.address!=nil then $p.self={me:true,email:$s.address} end
@@ -1142,6 +1196,10 @@ fn update_pane($s,$e,$now)
     if $p.pending==nil and len($p.recoveries ?? [])>0 then
       $p.pending=merge($p.recoveries[0],{deadline:nil})
       $p.recoveries=slice($p.recoveries,1)
+    end
+    if $p.contact_receipt!=nil then
+      push($effects,$p.contact_receipt)
+      $p.contact_receipt=nil
     end
     if $p.id==nil or $s.routes[key($p.account,$p.id)]==$slot then
       $s.panes[$slot]=$p

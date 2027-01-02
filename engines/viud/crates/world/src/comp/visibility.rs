@@ -120,13 +120,25 @@ pub fn sync_tiers(lp: &mut Loop) {
         .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
         .filter(|id| focused_chain.contains(id))
         .collect();
-    let updates: Vec<_> = lp
+    let windows: std::collections::HashMap<_, _> = lp
         .inner
         .all_world_spaces()
         .into_iter()
         .flat_map(|s| s.state.elements())
         .filter_map(|w| {
             let id = comp.registry.id_for_handle(&SurfaceHandle::of_window(w)?)?;
+            Some((
+                id,
+                (
+                    lp.inner.world_of_window(w)?,
+                    ComponentId(comp.registry.uuid_for(id)?),
+                ),
+            ))
+        })
+        .collect();
+    let updates: Vec<_> = windows
+        .iter()
+        .filter_map(|(&id, &(world, component))| {
             let record = comp.registry.get(id)?;
             let chain = comp.registry.placement_chain(id);
             let fullscreen_owner = chain
@@ -139,7 +151,6 @@ pub fn sync_tiers(lp: &mut Loop) {
                 .rev()
                 .find(|id| comp.registry.get(**id).is_some_and(|r| r.keep_above()))
                 .copied();
-            let owner = fullscreen_owner.or(above_owner);
             let active_fullscreen = fullscreen_owner.is_some();
             let above = above_owner.is_some();
             let layer = if active_fullscreen {
@@ -152,13 +163,14 @@ pub fn sync_tiers(lp: &mut Loop) {
                 DrawLayer::CONTENT
             };
             Some((
-                lp.inner.world_of_window(w)?,
-                ComponentId(record.uuid()?),
+                world,
+                component,
                 layer,
-                owner
-                    .filter(|owner| *owner != id)
-                    .and_then(|owner| comp.registry.uuid_for(owner))
-                    .map(ComponentId),
+                chain
+                    .get(1)
+                    .and_then(|parent| windows.get(parent))
+                    .filter(|(parent_world, _)| *parent_world == world)
+                    .map(|(_, parent)| *parent),
             ))
         })
         .collect();

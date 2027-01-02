@@ -83,6 +83,28 @@ pub fn inside_usable(
     inside_area(area, at, size)
 }
 
+/// Clamp a Wayland transient to its parent's output. A parent outside every
+/// output falls back to normal new-window placement.
+pub fn inside_parent_output(
+    comp: &super::CompState,
+    space: &smithay::desktop::Space<Window>,
+    parent: &Window,
+    at: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Option<Point<i32, Logical>> {
+    let bounds = space.element_bbox(parent)?;
+    if !space
+        .outputs()
+        .filter_map(|output| space.output_geometry(output))
+        .any(|area| bounds.overlaps(area))
+    {
+        return None;
+    }
+    let (_, area) = super::geometry::usable_around(comp, space, bounds)?;
+    let clamped = inside_area(area, (f64::from(at.x), f64::from(at.y)), size);
+    Some(Point::<f64, Logical>::from(clamped).to_i32_round())
+}
+
 pub(super) fn inside_area(
     area: Rectangle<i32, Logical>,
     at: (f64, f64),

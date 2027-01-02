@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What keeps Workshop's window open after a close: work that would be lost, never its own reads.
+$m=require("model.mix")
+fn check($ok,$why) if not $ok then raise("CLOSE_TEST",$why) end end
+fn with_task($where,$task)
+  $s=$m.initial();$s.macro_pending=1
+  if $where=="queue" then $s.queue=[$task] else $s.jobs={"workshop-1":$task} end
+  return $s
+end
+check(not $m.unfinished($m.initial()),"an idle Workshop closes at once")
+$s=$m.initial();$s.discovery={deadline:4}
+check($m.busy($s) and not $m.unfinished($s),"reading the service list keeps no window open")
+for $where in ["queue","jobs"]
+  for $task in [{owner:"mesh",op:"mesh.nodes"},{owner:"mesh",op:"mesh.ping"},{owner:"mesh",op:"observe"},{owner:"macros",op:"catalogues",native_only:false},{owner:"macros",op:"macros.open",native_only:false}]
+    $s=with_task($where,$task)
+    check($m.busy($s) and not $m.unfinished($s),$task.op.." in "..$where.." keeps no window open")
+    $task.reply=7
+    check($m.unfinished(with_task($where,$task)),$task.op.." in "..$where.." is answered when a program asked for it")
+  end
+  for $op in ["macros.run","macros.put","macros.new","macros.move","macros.copy","macros.remove"]
+    for $native in [false,true]
+      check($m.unfinished(with_task($where,{owner:"macros",op:$op,native_only:$native})),$op.." in "..$where.." is finished before the window goes")
+    end
+  end
+end
+$s=$m.initial();$s.discovery={deadline:4,reply:7}
+check($m.unfinished($s),"workshop.refresh is answered before the window goes")
+$s=$m.initial();$s.call={service:"example"}
+check($m.unfinished($s),"a call is answered before the window goes")
+$s=$m.initial();$s.activations=[1]
+check($m.unfinished($s),"workshop.show is answered before the window goes")
+$controller=require("controller.mix")
+-- A health check: Workshop's own keeps no window open, one that a program asked for is answered.
+$s=$m.initial();$s.health.waiting={comp:1}
+check(not $m.unfinished($s),"Workshop's own health check keeps no window open")
+$s.health.reply=7
+check($m.unfinished($s),"workshop.health.check is answered before the window goes")
+$s=$m.initial();$s.health.wanted=true;$s.health.reply=7;$s.discovery={deadline:4}
+check($m.unfinished($s),"a health check that waits for discovery is answered too")
+$s.quitting=true;$s.connected=true;$s.discovery=nil
+check(not $m.unfinished($controller.follow_up($s)),"a health check without a node to ask keeps no window open")
+$s.snapshot.nodes=[{name:"here","local":true,services:["comp"]}];$s=$controller.follow_up($s)
+check(len($s.health.waiting)==1 and $m.unfinished($s),"a closing Workshop still asks for the program that waits")
+$s=$m.initial();$s.jobs={h:{owner:"history",op:"history.count"}}
+check(not $m.unfinished($s),"reading the history file keeps no window open")
+$s=$m.initial();$s.discovery={deadline:4}
+check($controller.execute($s,"file.quit","ui").state.window_close,"Quit closes the window during discovery")
+$s.discovery.reply=7
+check(not $controller.execute($s,"file.quit","ui").state.window_close,"Quit first answers a program's refresh")
+-- jobs.start refused three times: the task goes, and with it the reason to stay.
+$s=$m.initial();$s.quitting=true;$s.connected=true;$s.generation="now"
+$s.jobs={lost:{owner:"macros",op:"macros.put",native_only:true,generation:"now"}}
+$s.admission_failures=[{tag:{id:"lost",owner:"now"},rc:20,body:{transport_error:"refused"}}]
+check($m.unfinished($s) and not $m.unfinished($controller.follow_up($s)),"a job that never started keeps no window open")
+print("Workshop close rules PASS")

@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "scene-test-fixture.mix"
+
+connect_mail_fixture()
+$plain=message_new({})
+check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
+verify_scene("mail-only New Message")
+chat_owner_close()
+$message_drafts={}
+
+$cap="https://mixviu.ai/jmap/chat"
+$wire_sessions.a.raw.capabilities[$cap]={version:1}
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+check(email_scene_model().reader_actions[2].id=="mail.chat","Chat beside Reply")
+check(len(keys($wire_pending))==0,"drawing the reader must not look up the sender")
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=true
+$wire_data.a.person="person@example.com";$wire_data.a.person_name="Example"
+$message_before=$message;$message=nil
+check(message_new({},true).rc==0,"New Message for the person")
+$person_model=email_scene_model()
+check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
+check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
+verify_scene("person and New Message")
+chat_owner_close()
+$wire_data.a.person=nil;$message=$message_before
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=false

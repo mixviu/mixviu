@@ -46,6 +46,15 @@ $p.inspect_mix("if $a.ctrl and $a.shift and $a.key == \"ArrowLeft\" then print(1
 $refused=false
 try $p.inspect_bindings({bindings:{"ctrl+left":"back"}},"fixture.json") catch $message $refused=true end
 if not $refused then raise("TEST","binding map keys escaped") end
+$contract = {host:{bus_surface:{commands:[{command:"email.open",args:{key:"optional typed chat key from email.list",id:"message id",shortcut:"reserved for later"}}]}}}
+$p.inspect_bindings($contract,"fixture.json")
+$contract.host.bus_surface.commands[0].shortcut = "F1"
+$refused=false
+try $p.inspect_bindings($contract,"fixture.json") catch $message, $error
+  if $error.code!="RESERVED_KEY" then raise("TEST",$message) end
+  $refused=true
+end
+if not $refused then raise("TEST","binding beside Bus argument prose escaped") end
 $p.inspect_bindings({key:"F12",modifiers:["ctrl"]},"injection.json")
 -- Chorded F-keys belong to apps; only bare F1-F12 are reserved (Mark, 2026-12-03).
 for $text in ["Ctrl+F1","Shift+F5","Alt+F12","Ctrl+Shift+F3"]
