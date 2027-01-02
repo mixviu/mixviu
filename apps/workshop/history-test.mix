@@ -44,7 +44,7 @@ try
   end
   check(deep_eq(times($seen),[91,92,93]) and $cursor.path==$active,"no row lost or doubled by a rotation")
   -- Replay: 10x for one second is ten seconds of rows, across files, none twice.
-  $r={cursor:$h.seek($active,$t0+25000),clock_ms:$t0+25000,speed:10,limit:1500,ended:false}
+  $r={cursor:$h.seek($active,$t0+25000),clock_ms:$t0+25000,end_ms:$t0+94000,speed:10,limit:1500,ended:false}
   $got=$h.due($active,$r,0);check(deep_eq(times($got.rows),[25]),"the clock starts where it was asked to")
   $got=$h.due($active,$got.replay,1000);check(deep_eq(times($got.rows),range(26,35)),"ten seconds of history in one")
   $held=merge($got.replay,{limit:3});$got=$h.due($active,$held,1000)
@@ -56,13 +56,41 @@ try
   $s.row_key="nodes:mesh";$s.mesh_history=merge(merge($s.mesh_history,{path:$active,broker_ms:$t0+60000,ids:{"svc-1":"ced"}}),$h.count_since($active,$t0,$t0+60000))
   $live=$flow.turn($s,$now);$p=$view.project($live,$now)
   check($p.mesh_totals.initial[1].text=="94 messages · 9 KB" and $p.mesh_flows.initial[1][0]=="program before noded's restart","page totals")
-  check(contains($p.mesh_flows_title,"1 messages don't name both ends"),"the page says what it can't name")
+  check(contains($p.mesh_flows_title,"1 message doesn't name both ends"),"one unnamed message")
+  $closed=$flow.answer($m.initial())
+  check($closed.shown==false and contains($closed.reason ?? "","only") and deep_eq($closed.next,{command:"workshop.select_row",args:{key:"nodes:mesh"}}),"closed history explains how to open it")
+  $busy=$live
+  $busy.mesh_history.totals=$h.tally($h.empty_totals($t0),map(range(1,15),fn($i)=json_parse(line($i,"a","b"..to_string($i)))),$t0)
+  check(len($flow.answer($busy).flows)==len($view.project_history($busy,"alpha",true).mesh_flows.initial)-1,"answer and page show the same number of pairs")
+  $unknown=$h.count_since($active,$t0,nil).totals
+  check(not any($h.busiest($unknown,{"svc-1":"ced"},nil,10),fn($f)=$f.from=="ced"),"no start time means no current names for handles")
   $live.mesh_history.wanted={when_ms:$t0+60000,speed:30};$play=$flow.start_replay($live,$h.seek($active,$t0+60000),$now)
   $play=$flow.turn($flow.turn($play,$now),$now+1000);$p=$view.project($play,$now+1000);$e=$p.mesh_canvas.initial.events
   check(len($e)==31 and $p.mesh_loss=="","replayed rows move on the map, and a running drop count is no loss")
   check($p.mesh_canvas.initial.epoch_ms!=$view.project($live,$now).mesh_canvas.initial.epoch_ms and all($e,fn($x)=$x.t>=$now-1 and $x.t<=$now+1000),"drawn at our clock, as a fresh start")
   check($p.mesh_replay.properties.text=="Back to live" and $play.mesh.seen==$live.mesh.seen,"the live map is untouched")
   check($flow.replay($play,false).mesh_history.replay==nil,"back to live")
+  $broken=$play;$broken.mesh_history.replay.cursor.path=$dir.."/missing"
+  $broken=$flow.turn($broken,$now+2000)
+  check(not $flow.replaying($broken) and $view.project($broken,$now).mesh_history_error!="","read failure returns to live with the error")
+  $quiet=$flow.turn($play,$now+1100)
+  check(not $quiet.mesh_history.replay.ended,"replay includes the quiet tail")
+  append_file($active,line(95,"webd","maild"))
+  $done=$flow.turn($quiet,$now+2000).mesh_history.replay
+  check($done.ended and $done.clock_ms==$now and $done.totals.messages==34,"end at the start time without later messages")
+  $file=$dir.."/fixture.jsonl";$at={path:$file,offset:0}
+  write_file($file,line(59,"svc-1","svc-1")..line(60,"svc-1","svc-1"))
+  $cross=$live;$cross.mesh_history.path=$file;$cross.mesh_history.cursor={path:$file,offset:stat($file).size}
+  $cross.mesh_history.wanted={when_ms:$t0+59000,speed:1}
+  $cross=$flow.turn($flow.start_replay($cross,$at,$now),$now)
+  $cross=$flow.turn($cross,$now+1000).mesh_history.replay
+  check($cross.mesh.local.services.ced==1 and len($cross.totals.flows)==2,"replay names only the new holder of a reused handle")
+  $gap=line(30,nil,nil,{kind:"gap",reason:lpad("",4096,"x")})
+  write_file($file,join(map(range(1,80),fn($i)=$gap),"")..line(61,"a","b"))
+  $paused=$h.due($file,merge($r,{cursor:$at}),3600000)
+  check($paused.replay.cursor.offset<=$h.READ and $paused.replay.clock_ms<=$t0+30000 and not $paused.replay.ended,"suspend cannot bypass the read budget with gap rows")
+  $rest=$h.due($file,$paused.replay,3600000)
+  check(len($rest.rows)==1 and $rest.replay.ended,"resume at the first unread row")
   $gone=merge($play,{row_key:nil});check($flow.turn($gone,$now).mesh_history.totals==nil,"leaving the page reads no more")
   check(len($flow.turn($gone,$now).queue)==0,"and asks nothing")
   -- Refusals name the limits.

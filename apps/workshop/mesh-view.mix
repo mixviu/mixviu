@@ -7,13 +7,13 @@ fn clock_text($ms,$seconds) return date_format(floor($ms/1000),if $seconds then 
 fn project_history($s,$inspected,$self)
   $h=$s.mesh_history;$r=$h.replay;$t=if $r!=nil then $r.totals else $h.totals end
   $head=if $h.error!=nil then "No traffic totals" elif $t==nil then "Counting the last hour…" elif $h.wanted!=nil then "Finding the start…" elif $r!=nil then (if $r.ended then "Replay ended at " else "Replaying " end)..clock_text($r.clock_ms,true).." · "..to_string($r.speed).."×" else "Since "..clock_text($t.since_ms,false) end
-  $tail=if $t==nil then "" else to_string($t.messages).." messages · "..size_text($t.bytes) end
+  $tail=if $t==nil then "" else to_string($t.messages)..(if $t.messages==1 then " message · " else " messages · " end)..size_text($t.bytes) end
   $grid=[["From","To","Messages","Size"]]
   if $t!=nil then
     for $f in $history.busiest($t,$h.ids,if $self then nil else $inspected end,10,$s.mesh.self_name) push($grid,[$f.from,$f.to,count_cell($f.messages),count_cell(size_text($f.bytes))]) end
   end
   $title=if $t==nil then "" elif len($grid)==1 then "No named traffic"..(if $self then "" else " with "..$inspected end).." in this time" else "Busiest programs"..(if $self then "" else " with "..$inspected end) end
-  if $t!=nil and $t.unnamed>0 and $self then $title=$title.." · "..to_string($t.unnamed).." messages don't name both ends" end
+  if $t!=nil and $t.unnamed>0 and $self then $title=$title.." · "..(if $t.unnamed==1 then "1 message doesn't name both ends" else to_string($t.unnamed).." messages don't name both ends" end) end
   $on=$r!=nil or $h.wanted!=nil
   return {mesh_totals:{id:"mesh-totals",kind:"label-run",label:"Traffic totals",initial:[{text:$head,hue:if $on then "warning" else "dim" end},{text:$tail}]},mesh_history_error:if $h.error!=nil then "noded's history can't be read: "..$h.error else "" end,mesh_flows_title:$title,mesh_flows:{id:"mesh-flows",kind:"cell-grid",label:"Busiest programs",initial:$grid,properties:{striped:true}},mesh_replay:{id:"mesh-replay",kind:"button",label:if $on then "Back to live" else "Replay last 10 minutes" end,initial:"",properties:{text:if $on then "Back to live" else "Replay last 10 minutes" end,style:"secondary",enabled:$s.connected and $h.error==nil and $t!=nil}}}
 end
