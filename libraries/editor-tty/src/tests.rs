@@ -353,3 +353,15 @@ fn arguments() {
         assert_eq!(t(bad), None, "{bad:?}");
     }
 }
+
+/// A replacement too long to paste must not turn into none at all.
+#[test]
+fn an_overlong_paste_cancels_the_prompt() {
+    let mut e = on("aa");
+    keys(&mut e, "\x1bra\r");
+    let long = "b".repeat(1024 * 1024 + 1);
+    keys(&mut e, &format!("\x1b[200~{long}\x1b[201~"));
+    assert!(e.message().contains("cancelled"), "{}", e.message());
+    assert!(e.asks(), "keys typed ahead were for the prompt");
+    assert_eq!(text(&e), "aa");
+}
