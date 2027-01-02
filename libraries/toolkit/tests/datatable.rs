@@ -564,14 +564,39 @@ fn dragging_a_new_row_starts_the_next_range() {
 #[test]
 fn right_click_within_a_range_keeps_its_start() {
     for kept in [true, false] {
-        let mut h = range_table(kept, Some(2));
-        h.get_by_label_contains("Lunch on Friday").click();
-        h.run();
-        shift_click(&mut h, "Re: build cluster");
-        h.get_by_label_contains("Minutes").click_secondary();
-        h.run();
-        shift_up(&mut h);
-        assert_eq!(h.state().0.state.selection, ["m1", "m2", "m3"]);
+        for divider in [Some(2), None] {
+            let mut h = range_table(kept, divider);
+            h.get_by_label_contains("Lunch on Friday").click();
+            h.run();
+            shift_click(&mut h, "Re: build cluster");
+            h.get_by_label_contains("Minutes").click_secondary();
+            h.run();
+            shift_click(&mut h, "Quarterly report");
+            assert_eq!(h.state().0.state.selection, ["m1", "m2"]);
+        }
+    }
+}
+
+#[test]
+fn right_click_on_a_selected_row_keeps_the_ctrl_click_start() {
+    for kept in [true, false] {
+        for divider in [Some(2), None] {
+            let mut h = range_table(kept, divider);
+            h.get_by_label_contains("Lunch on Friday").click();
+            h.run();
+            h.get_by_label_contains("Minutes")
+                .click_modifiers(egui::Modifiers::COMMAND);
+            h.run();
+            assert_eq!(h.state().0.state.selection, ["m1", "m3"]);
+            h.get_by_label_contains("Lunch on Friday").click_secondary();
+            h.run();
+            shift_click(&mut h, "Quarterly report");
+            assert_eq!(
+                h.state().0.state.selection,
+                ["m2", "m3"],
+                "kept {kept}, divider {divider:?}"
+            );
+        }
     }
 }
 
