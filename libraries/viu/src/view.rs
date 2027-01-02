@@ -2411,6 +2411,7 @@ impl SceneView {
                                         ui.data_mut(|d| d.insert_temp(overflow_key,overflow));
                                         ui.ctx().request_discard("scene scroll gutter");
                                     }
+                                    self.press_bar(ui,&shown);
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }
