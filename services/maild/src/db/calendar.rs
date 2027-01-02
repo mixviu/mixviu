@@ -798,7 +798,15 @@ async fn read_events(
             match read_row(row) {
                 Ok(event) => {
                     if skip_unreadable && let Some(data) = row.get::<_, Option<String>>(10)? {
-                        histories.insert(event.id.clone(), serde_json::from_str(&data)?);
+                        // A write to this event still fails, so nothing is sent twice.
+                        match serde_json::from_str(&data) {
+                            Ok(history) => {
+                                histories.insert(event.id.clone(), history);
+                            }
+                            Err(error) => {
+                                tracing::warn!(event = %event.id, %error, "invitation history is unreadable");
+                            }
+                        }
                     }
                     events.push(event);
                     if ids.is_none() && events.len() == GET_LIMIT {

@@ -411,6 +411,28 @@ async fn only_an_invitation_to_the_account_names_a_trusted_sender() -> Result<()
 }
 
 #[tokio::test]
+async fn a_broken_history_stops_answers_but_not_reading() -> Result<()> {
+    let g = Guest::new(document(PRIMARY)).await?;
+    let id = g.answer("maybe").await?;
+    g.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE calendar_invitations SET data='{'",
+        [],
+    )?;
+    let counts = g.counts()?;
+    let event = g.event(&id).await?;
+    assert_eq!(event["answer"], "maybe", "{event}");
+    let result = g
+        .call(json!({"update":{(id.as_str()):{"answer":"yes"}}}))
+        .await;
+    assert!(
+        result.as_ref().map_or(true, |r| r["updated"][&id].is_null()),
+        "{result:?}"
+    );
+    assert_eq!(g.counts()?, counts);
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_answer_by_id_uses_a_guest_line_that_is_still_ours() -> Result<()> {
     let second = format!("ATTENDEE:mailto:{PRIMARY}\r\nSUMMARY:");
     let g = Guest::new(document(PRIMARY)).await?;
