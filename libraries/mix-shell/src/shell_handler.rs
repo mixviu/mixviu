@@ -49,6 +49,7 @@ const SOURCE_EXEC_ERROR: &str =
 
 /// A file's shell lines run one by one, so a quote can't go on in the next line.
 fn refuse_open_quote(command: &str) -> Result<(), String> {
+    exec::refuse_bash_heredoc(command)?;
     exec::refuse_open_quote(command).map_err(|refusal| {
         format!(
             "{refusal} A shell line in a file ends where its line ends: pass a text of several \

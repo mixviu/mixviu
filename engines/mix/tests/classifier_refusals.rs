@@ -182,6 +182,14 @@ fn a_sourced_shell_line_with_an_open_quote_is_refused() {
         err.contains("line 2: the quote `'`") && err.contains("run_argv"),
         "{err}"
     );
+
+    std::fs::write(&path, "cat <<< it's\n").unwrap();
+    let (code, _, err) = run(&["-c", &format!("source {file:?}")]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("here-string") && !err.contains("never closed"),
+        "{err}"
+    );
 }
 
 #[test]

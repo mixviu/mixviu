@@ -342,14 +342,12 @@ fn open_quote(source: &str) -> Option<&str> {
             (b'\'' | b'"', None) => open = Some(i),
             (b'$', _) => match bytes.get(i + 1) {
                 Some(b'(') if bytes.get(i + 2) != Some(&b'(') => {
-                    let Some(end) = closed_span_end(bytes, i + 2) else {
-                        // Inside an open `$(` the quotes start afresh.
-                        return match open {
-                            Some(at) => Some(&source[at..]),
-                            None => open_quote(&source[i + 2..]),
-                        };
-                    };
-                    i = end;
+                    match closed_span_end(bytes, i + 2) {
+                        Some(end) => i = end,
+                        None if open.is_some() => break,
+                        // An open `$(` is plain text, but a quote in it counts.
+                        None => i += 2,
+                    }
                     continue;
                 }
                 // A name in braces runs to its `}`, whatever is in it.
@@ -367,12 +365,12 @@ fn open_quote(source: &str) -> Option<&str> {
 
 /// Refuse a shell line that ends inside a quote. It used to run as if the
 /// quote were closed there, and the rest of a longer text then ran as commands.
-/// A heredoc says so itself: an apostrophe in its text is no quote.
+/// An apostrophe in the text of a heredoc is no quote, so a caller puts
+/// [`refuse_bash_heredoc`]'s answer first.
 pub fn refuse_open_quote(source: &str) -> Result<(), String> {
     let Some(tail) = open_quote(source) else {
         return Ok(());
     };
-    refuse_bash_heredoc(source)?;
     let quote = &tail[..1];
     let first = tail.lines().next().unwrap_or(tail);
     let shown: String = first.chars().take(40).collect();
@@ -3104,9 +3102,7 @@ mod refusal_tests {
             assert_eq!(open_quote(source), None, "{source:?}");
             assert_eq!(refuse_open_quote(source), Ok(()), "{source:?}");
         }
-        // A heredoc keeps its own refusal, whatever its text holds.
-        let refusal = refuse_open_quote("cat <<EOF\nit's\nEOF").unwrap_err();
-        assert!(refusal.contains("heredoc"), "{refusal}");
+        assert_eq!(open_quote(&"$(".repeat(4_000)), None);
     }
 
     #[test]
