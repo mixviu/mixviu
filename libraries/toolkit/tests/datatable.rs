@@ -1062,9 +1062,12 @@ fn a_shorter_list_keeps_its_selected_row_in_view() {
     let mut h = last_selected(false);
     for height in [200.0, 140.0] {
         h.set_size(vec2(720.0, height));
-        h.run();
+        h.run_steps(8);
         let row = h.get_by_label_contains("Old thread").rect();
-        assert!(row.bottom() <= height + 0.5, "at {height}: {row:?}");
+        assert!(
+            row.top() >= 0.0 && row.bottom() <= height + 0.5,
+            "at {height}: {row:?}"
+        );
     }
     assert_eq!(h.state().state.selection, ["m7"]);
 }
@@ -1073,7 +1076,7 @@ fn a_shorter_list_keeps_its_selected_row_in_view() {
 fn a_list_that_is_getting_shorter_leaves_the_wheel_to_the_person() {
     let mut h = last_selected(false);
     h.set_size(vec2(720.0, 160.0));
-    h.run();
+    h.run_steps(8);
     let top = |h: &Harness<'_, Sample>| h.get_by_label_contains("Photos").rect().top();
     let before = top(&h);
     h.hover_at(egui::pos2(300.0, 80.0));
@@ -1104,9 +1107,9 @@ fn a_list_that_is_getting_shorter_leaves_the_wheel_to_the_person() {
 fn a_shorter_list_keeps_the_action_that_enter_would_run() {
     let mut h = last_selected(true);
     h.key_press(egui::Key::Home);
-    h.run();
+    h.run_steps(8);
     h.set_size(vec2(720.0, 160.0));
-    h.run();
+    h.run_steps(8);
     let row = h.get_by_label_contains("Show everything").rect();
     assert!(row.top() >= 0.0 && row.bottom() <= 160.5, "{row:?}");
 }
