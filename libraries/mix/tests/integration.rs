@@ -1540,14 +1540,10 @@ done
     assert!(!eval.is_dispatching());
 }
 
-/// The pump passes handler doc-strings to `handle_reserved` for HELP — and
-/// ONLY for HELP: every other command gets an empty slice (the doc scan is
-/// off the hot path). This is the middle of the doc-string chain that the
-/// parser test and the `help_body` test do not reach; without it, flipping
-/// the pump's `ev.command == "HELP"` literal to `"help"` passes every gate
-/// in both crates (the opus arm-B falsification, 2026-09-13).
+/// Both discovery calls need the same handler docs. Ordinary commands skip
+/// the registry scan and pass an empty slice.
 #[tokio::test(flavor = "current_thread")]
-async fn event_pump_passes_handler_docs_to_reserved_help_only() {
+async fn event_pump_passes_handler_docs_only_for_discovery() {
     use mix::error::MixResult;
     use mix::evaluator::{BusHandler, HelpCommand, ReservedOutcome, ServeRuntime};
     use mix::value::Value;
@@ -1617,7 +1613,7 @@ async fn event_pump_passes_handler_docs_to_reserved_help_only() {
                     .collect(),
             ));
             match command {
-                "HELP" => Some(ReservedOutcome {
+                "HELP" | "app.describe" => Some(ReservedOutcome {
                     rc: 0,
                     body: "[]".to_string(),
                     quit: false,
@@ -1658,6 +1654,7 @@ end
     eval.execute(&stmts).await.unwrap();
 
     tx.send(mk_event("HELP", "", &[])).unwrap();
+    tx.send(mk_event("app.describe", "", &[])).unwrap();
     tx.send(mk_event("plain.command", "", &[])).unwrap();
     drop(tx);
     eval.run_event_pump().await.unwrap();
@@ -1667,6 +1664,11 @@ end
         .iter()
         .find(|(c, _)| c == "HELP")
         .expect("HELP reached handle_reserved");
+    let describe = calls
+        .iter()
+        .find(|(c, _)| c == "app.describe")
+        .expect("app.describe reached handle_reserved");
+    assert_eq!(describe.1, help.1);
     let mut got = help.1.clone();
     got.sort();
     assert_eq!(
@@ -1683,10 +1685,10 @@ end
     let other = calls
         .iter()
         .find(|(c, _)| c == "plain.command")
-        .expect("non-HELP command consults handle_reserved too");
+        .expect("ordinary command consults handle_reserved too");
     assert!(
         other.1.is_empty(),
-        "non-HELP commands must get the empty (hot-path) slice"
+        "ordinary commands must get the empty (hot-path) slice"
     );
     // The pump completed without a reload — the flag must read false.
     assert!(!eval.take_reload_request());

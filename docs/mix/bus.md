@@ -934,8 +934,11 @@ begin with its service name, so no app can have the service name `viu` or one
 that begins with `viu.`, whether from its manifest, `--service` or
 `MIX_VIU_SERVICE`.
 
+A served script answers `app.describe` with the `HELP` list unless it defines
+its own `on app.describe` handler. See [reserved commands](serve.md#reserved-commands--what-the-runtime-injects).
+
 A live citizen answers the standard commands like any Rust daemon (captured
-before `RELOAD` was added to the list and `read_only` to every descriptor):
+before `app.describe`, `RELOAD` and the `read_only` field were added):
 
 ```mix
 send statecache HELP

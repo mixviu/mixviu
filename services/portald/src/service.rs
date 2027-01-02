@@ -46,24 +46,20 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
 }
 
 fn manifest_for_screencast(screencast: bool) -> Vec<bus::CommandDescriptor> {
-    std::iter::once(bus::CommandDescriptor::new(
-        "HELP",
-        &[],
-        "List served commands",
-        true,
-    ))
-    .chain(COMMANDS.iter().map(|command_name| {
-        bus::CommandDescriptor::new(command_name, &[], "Settings portal status", true)
-    }))
-    .chain(
-        crate::screencast::consent::COMMANDS
-            .iter()
-            .filter(|_| screencast)
-            .map(|(command_name, description, read_only)| {
-                bus::CommandDescriptor::new(command_name, &[], description, *read_only)
-            }),
-    )
-    .collect()
+    bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(COMMANDS.iter().map(|command_name| {
+            bus::CommandDescriptor::new(command_name, &[], "Settings portal status", true)
+        }))
+        .chain(
+            crate::screencast::consent::COMMANDS
+                .iter()
+                .filter(|_| screencast)
+                .map(|(command_name, description, read_only)| {
+                    bus::CommandDescriptor::new(command_name, &[], description, *read_only)
+                }),
+        )
+        .collect()
 }
 
 /// The hint topics of `profile`.
@@ -716,7 +712,7 @@ fn handle_event(
                 return Ok(());
             }
             let (rc, value) = match command.command.as_str() {
-                "HELP" => (0, json!(manifest())),
+                "HELP" | "app.describe" => (0, json!(manifest())),
                 "portald.status" => {
                     let mut report = status::report(status);
                     report["settings_generation"] = json!(follow.generation());
@@ -1283,8 +1279,8 @@ mod tests {
                 );
             }
             if !enabled {
-                assert_eq!(commands.len(), 2);
-                assert_eq!(commands[1].name, "portald.status");
+                assert_eq!(commands.len(), 3);
+                assert_eq!(commands[2].name, "portald.status");
             }
         }
     }

@@ -2530,7 +2530,7 @@ pub trait ServeRuntime {
     /// - `req_body` — the inbound request body.
     /// - `handler_commands` — the citizen's registered `on` command set, one
     ///   [`HelpCommand`] per command (name, doc-string, `read_only`).
-    ///   **Populated only when `command == "HELP"`** (its sole consumer);
+    ///   **Populated only for `HELP` and `app.describe`**;
     ///   every other call receives an empty slice — the scan stays off the
     ///   hot path. An implementation must not read it for any other command.
     /// - `correlated` — whether this delivery is a `type=request` (a reply
@@ -2603,7 +2603,7 @@ enum ReservedDispatch {
 }
 
 /// One author command of a serve citizen, handed to
-/// [`ServeRuntime::handle_reserved`] with `HELP` (and with nothing else).
+/// [`ServeRuntime::handle_reserved`] for `HELP` and `app.describe`.
 ///
 /// Borrows the name and the doc-string from the handler registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7304,21 +7304,27 @@ impl Evaluator {
         let reserved = {
             let g = self.globals.borrow();
             g.serve_runtime.as_ref().and_then(|runtime| {
-                // Only HELP needs to scan the author registry.
-                let handler_commands: Vec<HelpCommand> = if event.command == "HELP" {
-                    g.handlers
-                        .iter()
-                        .filter(|(cmd, _)| !is_local_event(cmd, runtime.supports_native_workers()))
-                        .map(|(cmd, entries)| HelpCommand {
-                            name: cmd,
-                            doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
-                            read_only: HandlerEntry::declared_kind(entries)
-                                == Some(crate::ast::HandlerKind::Query),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                // An explicit describe handler owns its request, including its reply shape.
+                if event.command == "app.describe" && g.handlers.contains_key("app.describe") {
+                    return None;
+                }
+                let handler_commands: Vec<HelpCommand> =
+                    if matches!(event.command.as_str(), "HELP" | "app.describe") {
+                        g.handlers
+                            .iter()
+                            .filter(|(cmd, _)| {
+                                !is_local_event(cmd, runtime.supports_native_workers())
+                            })
+                            .map(|(cmd, entries)| HelpCommand {
+                                name: cmd,
+                                doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
+                                read_only: HandlerEntry::declared_kind(entries)
+                                    == Some(crate::ast::HandlerKind::Query),
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 runtime.handle_reserved(
                     &event.command,
                     event.headers.get("args").map(String::as_str),

@@ -1543,6 +1543,9 @@ impl Editd {
 
     fn route(&self, cmd: &IncomingCommand, identity: &caller::Identity) -> ReplyFuture {
         let command_name = cmd.command.as_str();
+        if let Some(reply) = ::bus::discovery_reply(command_name, crate::bus::command_manifest) {
+            return ready(reply);
+        }
         let args = resolve_args(cmd).unwrap_or_else(|| json!({}));
         let named_buffer = args
             .get("buffer")
