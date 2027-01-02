@@ -726,9 +726,6 @@ fn read_page(
     };
     let limit = limit.min(MAX_OCCURRENCES);
     if after < range.after || before > range.before {
-        if page.pending && range.generation > 1 {
-            return Ok(page);
-        }
         page.pending = false;
         return read_outside_window(
             conn,
@@ -874,7 +871,7 @@ fn read_page(
 fn read_outside_row(
     row: &rusqlite::Row<'_>,
     person: Option<&str>,
-) -> Result<Option<(String, Schedule)>> {
+) -> Result<Option<(String, Option<Schedule>)>> {
     let event = super::row_to_event(row)?;
     let zone: Option<String> = row.get(10)?;
     let raw = event.document()?;
@@ -885,10 +882,15 @@ fn read_outside_row(
     {
         return Ok(None);
     }
-    let participation = read_participation(row.get_ref(11)?.as_str().ok())?;
+    let saved: Option<String> = row.get(11)?;
+    // A pre-upgrade row may need alias resolution before it can be expanded.
+    if saved.is_none() && ParticipationByItem::has_declines(&raw) {
+        return Ok(Some((event.id, None)));
+    }
+    let participation = read_participation(saved.as_deref())?;
     Ok(Some((
         event.id,
-        Schedule::read_for(&raw, zone.as_deref(), &participation)?,
+        Some(Schedule::read_for(&raw, zone.as_deref(), &participation)?),
     )))
 }
 
@@ -936,7 +938,12 @@ fn read_outside_window(
         }
         let Some(row) = rows.next()? else { break };
         let (id, schedule) = match read_outside_row(row, person.as_deref()) {
-            Ok(Some(found)) => found,
+            Ok(Some((id, Some(schedule)))) => (id, schedule),
+            Ok(Some((_, None))) => {
+                page.pending = true;
+                page.total = 0;
+                return Ok(page);
+            }
             Ok(None) => continue,
             Err(_) => {
                 limited = true;

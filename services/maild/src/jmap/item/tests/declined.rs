@@ -240,6 +240,7 @@ async fn calendar_answers_use_the_guest_for_the_selected_date() {
 async fn calendar_declined_aliases_are_rebuilt_without_changing_the_document() {
     let (_dir, db, _store, cal) = event_fixture().await;
     let start = Utc::now() - Duration::minutes(5);
+    let distant = start + Duration::days(800);
     let alias = "team@büro.example.org";
     let raw = event(
         "meeting",
@@ -248,7 +249,15 @@ async fn calendar_declined_aliases_are_rebuilt_without_changing_the_document() {
         "",
     );
     let (id, tag) = put(&db, cal, "meeting", &raw).await;
+    let distant_raw = event(
+        "distant",
+        distant,
+        &format!("{HOST}{}", guest(alias, "DECLINED")),
+        "",
+    );
+    put(&db, cal, "distant", &distant_raw).await;
     assert_eq!(calendar_page(&db, window(start)).await["total"], 1);
+    assert_eq!(calendar_page(&db, window(distant)).await["total"], 1);
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
@@ -265,7 +274,7 @@ async fn calendar_declined_aliases_are_rebuilt_without_changing_the_document() {
             conn.query_row("SELECT COUNT(*) FROM calendar_alarm", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            1
+            2
         );
         conn.execute_batch(
             "ALTER TABLE calendar_item_index DROP COLUMN participation;
@@ -276,13 +285,15 @@ async fn calendar_declined_aliases_are_rebuilt_without_changing_the_document() {
         .unwrap();
     }
     db.migrate().await.unwrap();
+    assert_eq!(calendar_page(&db, window(distant)).await["total"], 0);
     assert_eq!(calendar_page(&db, window(start)).await["total"], 0);
     assert_eq!(
         alarm::get(&db, 1, json!({})).await.unwrap()["list"],
         json!([])
     );
     let person = calendar_page(&db, json!({"person":"host@example.org"})).await;
-    assert_eq!(person["ids"], json!([id]));
+    assert_eq!(person["total"], 2);
+    assert_eq!(person["ids"][0], id.to_string());
     let jmap = jcal::event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(jmap["list"][0]["data"][RAW_ICAL_KEY], raw);
     let dav = dav::calendar_object(&db, 1, &cal.to_string(), "meeting")

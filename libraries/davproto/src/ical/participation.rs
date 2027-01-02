@@ -56,16 +56,25 @@ impl ParticipationByItem {
         Ok(Self(items))
     }
 
-    pub fn encode(&self) -> serde_json::Result<Option<String>> {
-        if self.0.is_empty() {
-            return Ok(None);
-        }
+    pub fn encode(&self) -> serde_json::Result<String> {
         let items: Vec<_> = self
             .0
             .iter()
             .map(|item| (item.answer.map(Answer::token), item.declined))
             .collect();
-        serde_json::to_string(&items).map(Some)
+        serde_json::to_string(&items)
+    }
+
+    /// Whether the document could need the account's participation before expansion.
+    pub fn has_declines(raw: &str) -> bool {
+        let Ok(doc) = Document::parse(raw) else {
+            return false;
+        };
+        doc.master()
+            .is_ok_and(|master| master.kind == "VEVENT" && !super::model::cancelled(master))
+            && doc
+                .items()
+                .any(|item| attendees(item).any(|guest| partstat(guest) == Some(Answer::No)))
     }
 
     pub fn decode(json: &str) -> serde_json::Result<Self> {
