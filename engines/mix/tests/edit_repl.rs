@@ -113,6 +113,41 @@ fn a_loop_can_be_typed_over_several_lines() {
     assert!(!stderr.contains("error"), "stderr: {stderr}");
 }
 
+/// A line that ended inside a quote ran at once, and each further line of the
+/// text then ran by itself: an `exit(0)` among them ended the shell.
+#[test]
+fn a_quoted_text_can_be_typed_over_several_lines() {
+    let mix = env!("CARGO_BIN_EXE_mix");
+    let out = repl(&format!(
+        "echo 'one\n\ntwo'\n\
+         echo \"three\nit's four\" && echo five\n\
+         {mix} -c 'print(\"in=\" .. (40 + 2))\nexit(0)'\n\
+         print(\"still here\")\nexit\n"
+    ));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for wanted in [
+        "one\n\ntwo\n",
+        "three\nit's four\n",
+        "five",
+        "in=42",
+        "still here",
+    ] {
+        assert!(
+            stdout.contains(wanted),
+            "missing {wanted:?}; stdout: {stdout} stderr: {stderr}"
+        );
+    }
+    assert!(!stderr.contains("No such file"), "stderr: {stderr}");
+
+    // The input ends first: nothing of it may run.
+    let out = repl("echo 'one\ntwo\n");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("one"), "stdout: {stdout}");
+    assert!(stderr.contains("unexpected EOF"), "stderr: {stderr}");
+}
+
 /// The prompt never waits for messages, so a handler typed there could not
 /// fire. Its body used to run line by line as programs.
 #[test]

@@ -604,6 +604,69 @@ fn document_focus_keeps_mail_header_requests_and_read_only_views_respect_them() 
     }
 }
 
+fn recipient(h: &mut Keyboard) -> [Widget; 1] {
+    let controls = [Widget::new(
+        "headers",
+        "header-form",
+        "Mail headers",
+        json!({
+            "enabled":true,"focus_instance":1,
+            "fields":[
+                {"id":"to","label":"To","value":"","visible":true,"actions":[],"focus":true,
+                 "suggestions":[{"email":"alex@example.org"}],"cursor":0},
+                {"id":"subject","label":"Subject","value":"","visible":true,"actions":[]}
+            ],
+            "attachments":[],"attachment_label":"","attach_label":"","remove_label":"",
+            "chooser":{"open":false,"title":"","directory":"/"}
+        }),
+    )];
+    h.frame(&controls, "");
+    assert_eq!(h.frame(&controls, "al")[0].value, json!({"to":"al"}));
+    controls
+}
+
+#[test]
+fn recipient_escape_closes_suggestions_and_keeps_typing() {
+    let mut h = Keyboard::default();
+    let mut controls = recipient(&mut h);
+    let focus = h.ctx.memory(|m| m.focused().unwrap());
+    let events = h.key(&controls, egui::Key::Escape);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].action, "completion_close");
+    assert_eq!(events[0].value, json!({"field":"to"}));
+    assert!(h.ctx.memory(|m| m.has_focus(focus)));
+    controls[0].initial["fields"][0]["suggestions"] = json!([]);
+    assert!(h.frame(&controls, "").is_empty());
+    assert_eq!(h.frame(&controls, "ex")[0].value, json!({"to":"alex"}));
+
+    // With the suggestions gone, Escape only commits the field on focus loss.
+    let events = h.key(&controls, egui::Key::Escape);
+    assert!(events.iter().all(|e| e.action == "commit"), "{events:?}");
+    assert!(h.ctx.memory(|m| m.focused().is_none()));
+}
+
+#[test]
+fn recipient_suggestion_keys_move_and_complete() {
+    use egui::Key;
+    for key in [Key::Enter, Key::Tab] {
+        let mut h = Keyboard::default();
+        let controls = recipient(&mut h);
+        let focus = h.ctx.memory(|m| m.focused().unwrap());
+        for (arrow, delta) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1)] {
+            let events = h.key(&controls, arrow);
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0].action, "completion_move");
+            assert_eq!(events[0].value, json!({"field":"to","delta":delta}));
+        }
+        let events = h.key(&controls, key);
+        assert_eq!(events[0].action, "complete");
+        assert_eq!(events[0].value, json!({"field":"to","index":0}));
+        if key == Key::Tab {
+            assert!(!h.ctx.memory(|m| m.has_focus(focus)));
+        }
+    }
+}
+
 #[test]
 fn large_mirror_stays_out_of_scene_models_and_edits_are_in_process_until_mix_drains() {
     let docs = Documents::default();

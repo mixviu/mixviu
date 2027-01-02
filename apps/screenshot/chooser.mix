@@ -56,6 +56,11 @@ fn sync($s)
   if $s.chooser==nil and contains(["open","save_as"],$s.ui.dialog) and $s.chooser_tried!=$s.dialog_serial then $s=ask($s) end
   return $s
 end
+-- viu runs this handler for any message of that name, also one that a program
+-- sends straight to this app. The broker says who sent it, and lets only Files
+-- publish the topic.
+fn from_files($headers) return $headers?.broker_origin=="local" and $headers?.from=="files" end
+fn answers($s,$event) return $s.chooser!=nil and from_files($event.headers) and $event.args?.request==$s.chooser.id end
 fn failed($s,$message)
   $s.status=$message;$s.dialog_error=$message
   return $s
