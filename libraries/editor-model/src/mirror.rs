@@ -6,7 +6,7 @@
 //! method returns a [`Step`].
 //!
 //! # Pipeline
-//! Only in `Live`. One request in flight per buffer. Queue head is frozen
+//! Writes leave only in `Live`. One request in flight per buffer. Queue head is frozen
 //! into an immutable [`SentRequest`] with `base_rev = self.rev` and its
 //! CURRENT items; otherwise the next queued [`ServerOp`] (undo/redo/save/
 //! reload without CAS; `ApplyAt` with its `expect_rev`). Selection publishing
@@ -104,7 +104,8 @@
 //!   before the first retained entry, so `since` is covered iff
 //!   `oldest_rev <= since`.
 //! - Epoch change: [`Mirror::epoch_changed`] detaches; the controller opens
-//!   the buffer again and calls [`Mirror::reattach`]. Different text → a
+//!   the buffer again and calls [`Mirror::reattach`]. Edits made meanwhile
+//!   stay queued until the snapshot matches the view at detach. Different text → a
 //!   [`DetachedCopy`], then [`Mirror::keep_mine`] (one `edit.replace` with
 //!   `expect_rev`, or the staged transfer over 1 MiB, cut at the last newline
 //!   in the second half of each 1 MiB window, else at a char boundary) or
@@ -401,7 +402,7 @@ impl Step {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorError {
-    /// Not `Live` (bootstrapping, recovering or detached).
+    /// No editable view (initial bootstrap, recovery or a terminal detach).
     NotLive,
     /// More than `MAX_OPS_PER_TXN` items or 1 MiB inserted.
     TooLarge { items: usize, bytes: usize },
@@ -624,8 +625,9 @@ fn meta_of(open: &wire::OpenReply) -> BufferMeta {
         dirty: open.recovered,
         // E0's open reply carries no saved_rev: a freshly opened, unrecovered
         // buffer is taken as saved at its rev until the controller refreshes
-        // it from `edit.list` ([`Mirror::note_saved`]).
-        saved_rev: (!open.recovered).then_some(open.rev),
+        // it from `edit.list` ([`Mirror::note_saved`]). Not one without a path:
+        // that was never saved.
+        saved_rev: (open.path.is_some() && !open.recovered).then_some(open.rev),
         recovered: open.recovered,
         recovery_id: open.recovery_id.clone(),
     }
@@ -649,6 +651,8 @@ pub struct Mirror {
     /// `meta.saved_rev` came from the service (a save reply, a reload, an
     /// `edit.list` row), not the open-time guess.
     saved_known: bool,
+    /// The open reply had no text: what is known until the first snapshot.
+    opened_empty: bool,
     last_remote: Option<RemoteMark>,
     phase: Phase,
     completed: Completed,
@@ -664,8 +668,8 @@ pub struct Mirror {
     outcomes: Vec<(String, Outcome)>,
     /// Loss noticed while not Live: recover again once Live.
     resuspect: bool,
-    /// Reattach: the view text to compare with the service's.
-    compare_with: Option<String>,
+    /// Hash of the view before the first edit queued for the new epoch.
+    reattach_base: Option<blake3::Hash>,
     keep: Option<KeepMine>,
     keep_count: u32,
     cursors: Vec<(String, Vec<Selection>)>,
@@ -690,6 +694,7 @@ impl Mirror {
             detached_copy: None,
             meta: meta_of(open),
             saved_known: false,
+            opened_empty: open.bytes == 0,
             last_remote: None,
             phase: Phase::Bootstrapping {
                 buffered: Vec::new(),
@@ -704,11 +709,12 @@ impl Mirror {
             echo: None,
             outcomes: Vec::new(),
             resuspect: false,
-            compare_with: None,
+            reattach_base: None,
             keep: None,
             keep_count: 0,
             cursors: Vec::new(),
         };
+        m.meta.dirty = m.is_dirty();
         let mut step = Step::default();
         m.start_pages(&mut step);
         Ok((m, step))
@@ -732,6 +738,10 @@ impl Mirror {
     }
     pub fn phase(&self) -> &Phase {
         &self.phase
+    }
+    /// The old view is still editable while waiting for reopen and its snapshot.
+    pub fn reattaching(&self) -> bool {
+        self.reattach_base.is_some()
     }
     pub fn meta(&self) -> &BufferMeta {
         &self.meta
@@ -778,7 +788,7 @@ impl Mirror {
         intent: Intent,
         ids: &mut OpIdGen,
     ) -> Result<Step, MirrorError> {
-        if !matches!(self.phase, Phase::Live) {
+        if !matches!(self.phase, Phase::Live) && !self.reattaching() {
             return Err(MirrorError::NotLive);
         }
         let mut step = Step::default();
@@ -1272,29 +1282,30 @@ impl Mirror {
             self.phase = Phase::Detached {
                 reason: DetachReason::EpochChanged,
             };
-            self.abandon_pipeline();
+            self.begin_reattach();
         }
         Step::default()
     }
 
     /// Reattach to the buffer as the new daemon session reopened it: page a
-    /// snapshot and compare it with the view. Equal → Live with
-    /// no change; different → Live on the service's text, the view kept as a
+    /// snapshot and compare it with the view at detach. Equal → Live with
+    /// queued edits; different → Live on the service's text, the latest view kept as a
     /// [`DetachedCopy`] (+ [`Notice::DetachedCopy`]).
     pub fn reattach(&mut self, open: &wire::OpenReply) -> Step {
         let mut step = Step::default();
-        self.compare_with = Some(read_all(&self.text));
+        self.begin_reattach();
         self.buffer = open.buffer.clone();
         self.epoch = open.epoch.clone();
         self.rev = open.rev;
         self.meta = meta_of(open);
         self.saved_known = false;
-        self.abandon_pipeline();
+        self.opened_empty = open.bytes == 0;
         self.completed = Completed::default();
         self.cursors.clear();
         self.phase = Phase::Bootstrapping {
             buffered: Vec::new(),
         };
+        self.meta.dirty = self.is_dirty();
         self.start_pages(&mut step);
         step
     }
@@ -1338,7 +1349,7 @@ impl Mirror {
             (p, t.len() - s, mine[p..m.len() - s].to_string())
         };
         if a == b && ins.is_empty() {
-            self.detached_copy = None;
+            self.drop_detached_copy();
             return step;
         }
         self.keep_count += 1;
@@ -1385,7 +1396,7 @@ impl Mirror {
 
     /// "Take the service's": drop the detached copy.
     pub fn take_theirs(&mut self) -> Step {
-        self.detached_copy = None;
+        self.drop_detached_copy();
         Step::default()
     }
 
@@ -1394,6 +1405,7 @@ impl Mirror {
     pub fn dismiss_conflict(&mut self, rev: u64) -> bool {
         let before = self.conflicts.len();
         self.conflicts.retain(|c| c.rev != rev);
+        self.kept_text_gone();
         self.conflicts.len() != before
     }
 
@@ -1410,8 +1422,7 @@ impl Mirror {
         self.saved_known = true;
         self.meta.saved_rev = saved_rev;
         self.meta.recovered = recovered;
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
     }
 
     // ── internals ────────────────────────────────────────────────────────────
@@ -1465,7 +1476,7 @@ impl Mirror {
                 return;
             }
         };
-        let hash = self.compare_with.is_some().then(blake3::Hasher::new);
+        let hash = self.reattaching().then(blake3::Hasher::new);
         self.pager = Some(Pager {
             token: None,
             text,
@@ -1494,8 +1505,23 @@ impl Mirror {
         self.server_ops.push_back((self.fifo, q));
     }
 
-    /// Drop everything in the pipeline (epoch change, remote close, reattach).
+    /// Old writes may already have committed. Only edits made after detach
+    /// are known to be unsent, even if another restart interrupts the snapshot.
+    fn begin_reattach(&mut self) {
+        if !self.reattaching() {
+            self.queue.clear();
+            self.reattach_base = Some(blake3::hash(read_all(&self.text).as_bytes()));
+        }
+        self.reset_requests();
+    }
+
     fn abandon_pipeline(&mut self) {
+        self.reattach_base = None;
+        self.queue.clear();
+        self.reset_requests();
+    }
+
+    fn reset_requests(&mut self) {
         let dropped: Vec<String> = self
             .inflight
             .iter()
@@ -1512,7 +1538,6 @@ impl Mirror {
         }
         self.inflight = None;
         self.echo = None;
-        self.queue.clear();
         self.server_ops.clear();
         self.reads.clear();
         self.pager = None;
@@ -2034,8 +2059,36 @@ impl Mirror {
     /// After `rev` moved: the Server completion barrier and the dirty flag.
     fn after_rev(&mut self, step: &mut Step) {
         self.check_barrier(step);
-        self.meta.dirty =
-            self.pending() > 0 || self.meta.saved_rev != Some(self.rev) || self.meta.recovered;
+        self.meta.dirty = self.is_dirty();
+    }
+
+    fn drop_detached_copy(&mut self) {
+        self.detached_copy = None;
+        self.kept_text_gone();
+    }
+
+    /// A scratch that was never written is clean again without its kept text.
+    /// Elsewhere the mark stays as it is: the view may hold text of its own.
+    fn kept_text_gone(&mut self) {
+        if self.meta.saved_rev.is_none() && self.rev == 0 {
+            self.meta.dirty = self.is_dirty();
+        }
+    }
+
+    /// The service's own rule: a scratch that nobody has typed in or saved is
+    /// clean. Seeded text and recovered contents are not. Nor is an empty one
+    /// while text that the service never got is kept here: in the view until the
+    /// first snapshot, as a detached copy, or as a conflict.
+    fn is_dirty(&self) -> bool {
+        let untouched = self.text.is_empty()
+            && (self.opened_empty || matches!(self.phase, Phase::Live))
+            && self.rev == 0
+            && self.meta.saved_rev.is_none()
+            && self.detached_copy.is_none()
+            && self.conflicts.is_empty();
+        self.pending() > 0
+            || self.meta.recovered
+            || (self.meta.saved_rev != Some(self.rev) && !untouched)
     }
 
     fn check_barrier(&mut self, step: &mut Step) {
@@ -2080,7 +2133,7 @@ impl Mirror {
                 k.done.push((wire.op_id, rev));
                 if k.stages.is_empty() {
                     self.keep = None;
-                    self.detached_copy = None;
+                    self.drop_detached_copy();
                 } else {
                     self.keep_next_stage(rev);
                 }
@@ -2716,11 +2769,14 @@ impl Mirror {
         rev: u64,
         step: &mut Step,
     ) {
-        let replace = match self.compare_with.take() {
-            Some(old) => {
-                if hash == Some(blake3::hash(old.as_bytes())) {
+        let replace = match self.reattach_base.take() {
+            Some(base) => {
+                if hash == Some(base) {
                     false
                 } else {
+                    // These edits belong to the old view, never the new text.
+                    self.queue.clear();
+                    let old = read_all(&self.text);
                     step.notices.push(Notice::DetachedCopy { bytes: old.len() });
                     self.detached_copy = Some(DetachedCopy {
                         text: old,
