@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn silent_read($n, $fired, $result)
+  $before = $t.traffic()
+  $rows = $t.rows("disk")
+  $r = $t.manual()
+  $t.check($r.rc == 0 and $r.value.fired == $fired and not $r.value.escalated and len($r.value.run) > 0,
+    "manual check " .. $result .. " " .. json_encode($r))
+  $t.until(fn() = $t.sent("example.disk") >= $n, "observer saw the read")
+  $s = $t.summary("disk")
+  $t.check($s.reads == $n and $s.last_run.result == $result, "count each read and show its result")
+  $sent = slice($t.traffic(), len($before))
+  $t.check(deep_eq($sent, ["example.disk"]) and deep_eq($rows, $t.rows("disk")) and len($t.published("disk")) == len($rows),
+    "only the read, no publication or row " .. json_encode($sent))
+end
+
+fn failed_edit($label, $changes, $expected)
+  $t.change(merge($changes, {"scouts.disk.title": $label}))
+  $t.until(fn() = $t.summary("disk").title == $label, $label)
+  $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $expected, $label)
+  $t.until(fn() = len($t.published("disk")) == $expected, "error events match history")
+end
+
+fn change_read()
+  failed_edit("Same read at a different interval", {"scouts.disk.schedule.every_s": 120}, 4)
+  $check = $t.disk()["scouts.disk.check"]
+  $check.read.params.path = "/data"
+  failed_edit("New arguments", {"scouts.disk.check": $check}, 5)
+  $check.read.verb = "example.unavailable"
+  $read = {"scouts.disk.check": $check, "scouts.disk.actions.read": [$check.read.verb]}
+  failed_edit("New command", $read, 6)
+  $t.change({"scouts.disk.schedule.every_s": 0, "scouts.disk.check": delete($check, "read")})
+  $t.until(fn() = $t.execute("scout.get", {scout: "disk"}).definition.check.read == nil, "event only")
+  failed_edit("Restored after removal", $read, 7)
+end
+
+-- Last, as its rows move every count. Until the row is in, no failure counts as reported.
+fn refused_row($ctx)
+  $n = len($t.rows("disk"))
+  $t.sql($ctx, ["CREATE TRIGGER half BEFORE INSERT ON history WHEN NEW.kind = 'error' BEGIN SELECT RAISE(ABORT, 'cut'); END"])
+  $t.call("meter", "fixture.set", {value: -1})
+  $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $n, "the database refuses the row")
+  $t.sql($ctx, ["DROP TRIGGER half"])
+  for $i = 1 to 2
+    $t.check($t.manual().value.error_code == "READ_FAILED" and len($t.rows("disk")) == $n + 1, "the next failure reports it, once " .. $i)
+  end
+end
+
+fn checks($ctx)
+  $t.define([$t.disk(), {"scouts.disk.subscriptions": ["example.tick"]}], 3)
+  $t.check($t.summary("disk").state == "watching", "the command prefix need not be the owner " .. json_encode($t.summary("disk")))
+  $t.check(any($t.call("scout", "scout.actions").actions, fn($r) = $r.id == "scout.run_now" and $r.enabled), "manual action enabled")
+  $t.call("meter", "fixture.set", {value: 90})
+  $t.until(fn() = $t.sent("HELP") >= 1 and $t.sent("topic.subscribe") == 4, "observer caught up with setup")
+  silent_read(1, false, "No match")
+  $t.call("meter", "fixture.set", {value: 91})
+  $r = $t.manual()
+  $t.until(fn() = len($t.published("disk")) == 2, "both run events")
+  $rows = $t.rows("disk")
+  $t.check($r.value.fired and not $r.value.escalated and $rows[0].data.cause == "run_now" and $rows[0].ref == $r.value.run,
+    "the manual run id reaches history")
+  silent_read(3, true, "Already reported")
+  $t.check($t.next_run("disk", fn() $t.event("example.tick", {used: 0}) end) == "Already reported", "a topic tests the reply")
+  $t.check(deep_eq($t.call("meter", "fixture.seen").calls, repeat_params(4)), "the read gets its parameters on every wake")
+  $t.call("meter", "fixture.set", {value: -1})
+  $before = $t.traffic()
+  for $i = 1 to 3
+    $t.check($t.manual().value.error_code == "READ_FAILED", "failed read " .. $i)
+  end
+  $t.until(fn() = len($t.published("disk")) >= 3, "read error published")
+  $t.change({"scouts.disk.title": "Renamed"})
+  $t.until(fn() = $t.summary("disk").title == "Renamed", "title changed during failure")
+  $t.check($t.manual().value.error_code == "READ_FAILED", "still failing after the edit")
+  $t.until(fn() = $t.sent("example.disk") >= 8, "observer saw the post-edit read")
+  $t.check(len($t.rows("disk")) == 3 and $t.rows("disk")[2].kind == "error" and len($t.published("disk")) == 3 and
+    $t.published("disk")[2].topic == "scout.error", "a failing read leaves one row and one error event")
+  $traffic = slice($t.traffic(), len($before))
+  $t.check(not contains($traffic, "HELP") and not contains($traffic, "noded.commands.owner"),
+    "no discovery for a failed read or title edit " .. json_encode($traffic))
+  $t.call("meter", "fixture.set", {value: 10})
+  $t.check($t.manual().rc == 0, "a good reply ends the failure")
+  $t.call("meter", "fixture.set", {value: -1})
+  $t.check($t.manual().rc != 0 and len($t.rows("disk")) == 4, "a new failure has its own row")
+  change_read()
+  $changed = merge($t.disk()["scouts.disk.check"], {when: [{path: "used", op: "changed"}]})
+  $t.change(merge($t.disk(), {"scouts.disk.check": $changed, "scouts.disk.cooldown_s": 0}))
+  $t.until(fn() = $t.execute("scout.get", {scout: "disk"}).definition.cooldown_s == 0, "changed check")
+  $t.call("meter", "fixture.set", {value: 50})
+  $t.check(not $t.manual().value.fired, "first read stores a value")
+  $t.call("meter", "fixture.set", {value: 51})
+  $t.check($t.next_run("disk", fn() $t.event("example.tick", {}) end) == "The rule matched", "topic and manual reads share a source")
+  for $check in [$t.disk()["scouts.disk.check"], $changed]
+    $t.change({"scouts.disk.check": $check})
+    $t.until(fn() = $t.execute("scout.get", {scout: "disk"}).definition.check.when[0].op == $check.when[0].op, "edit lands")
+  end
+  $t.call("meter", "fixture.set", {value: 52})
+  $t.check(not $t.manual().value.fired, "undo does not restore an old observation")
+  refused_row($ctx)
+end
+
+fn repeat_params($n) = map(range(1, $n), fn($_) = {path: "/"})
+
+$t.run_case(fn($ctx) $t.with_meter($ctx, fn($c) checks($c) end) end)
