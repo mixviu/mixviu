@@ -127,7 +127,7 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     assert_eq!(single["past"]["rows"][0], rows[0]);
     assert!(
         rows.iter()
-            .all(|row| row["invitation"]["state"] == "ask" && row["unread"] == true)
+            .all(|row| row["invitation"]["state"] == "ask" && row["unread"] == false)
     );
 
     crate::db::calendar::conditional_upsert_event_by_uid(

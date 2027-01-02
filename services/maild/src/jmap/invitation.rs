@@ -419,9 +419,6 @@ pub(super) async fn decorate(
                 "method":card.mail.method, "state":card.state,
                 "start":card.mail.start, "title":card.mail.title
             });
-            if card.state == "ask" {
-                row["unread"] = json!(true);
-            }
         }
     }
     Ok(())

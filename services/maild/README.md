@@ -215,9 +215,8 @@ in the sender's `item` as plain text. Links and alarms are omitted.
 `answer`, or is null. `can` is empty. Reading never schedules or replies.
 
 `Item/query` includes just `method`, `state`, `start` and `title` under
-`invitation` on matching mail rows. A current request for you is `ask`
-and keeps the row bold through `unread` without changing the Seen flag.
-Other states are `yes`, `maybe`, `no`, `added`, `cancelled`, `old` and
+`invitation` on matching mail rows. A current request for you is `ask`;
+`unread` stays the Seen flag of the mail. Other states are `yes`, `maybe`, `no`, `added`, `cancelled`, `old` and
 `view`. Refresh on changes to the returned calendar and mail states.
 `CalendarEvent/get` reads the account's answer from its guest line and
 marks the organiser with `item.organiser.me` when present.

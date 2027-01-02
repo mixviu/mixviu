@@ -536,6 +536,12 @@ pub async fn resolve_recipient(runtime: &Arc<Runtime>, addr: &str) -> Result<Str
         .unwrap_or_else(|| addr.to_string()))
 }
 
+fn names(address: &str, account: &str) -> bool {
+    crate::smtp::envelope::mailbox_addresses(&canon(address))
+        .iter()
+        .any(|a| a == account)
+}
+
 /// Primary first. Recheck each listed key against the live From rule.
 pub(crate) async fn sender_addresses(
     store: &dyn PropertyStore,
@@ -545,7 +551,13 @@ pub(crate) async fn sender_addresses(
     let mut addresses = std::collections::BTreeSet::new();
     for record in store.list(&namespace_name()).await?.value {
         let address = canon(&record.key.key);
-        if address != account && may_send_as(store, &address, &account).await {
+        // The list names every alias of the server: look up only those of this account.
+        if address != account
+            && (names(&address, &account)
+                || targets_from_value(&record.value)
+                    .is_ok_and(|targets| targets.iter().any(|t| names(t, &account))))
+            && may_send_as(store, &address, &account).await
+        {
             addresses.insert(address);
         }
     }
@@ -1098,6 +1110,15 @@ mod tests {
 
         // Outbound: admin@ may send as itself and as its alias mc@; a
         // foreign / unrelated address may not.
+        let store = rt.store();
+        assert_eq!(
+            sender_addresses(store.as_ref(), "Admin@example.com").await.unwrap(),
+            ["admin@example.com", "mc@example.com"]
+        );
+        assert_eq!(
+            sender_addresses(store.as_ref(), "other@example.com").await.unwrap(),
+            ["other@example.com"]
+        );
         assert!(sender_authorized(&rt, "admin@example.com", "admin@example.com").await);
         assert!(sender_authorized(&rt, "MC@example.com", "admin@example.com").await);
         assert!(!sender_authorized(&rt, "mc@example.com", "someone@example.com").await);
