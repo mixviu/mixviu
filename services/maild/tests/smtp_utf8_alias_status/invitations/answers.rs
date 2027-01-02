@@ -352,6 +352,24 @@ async fn detached_invitation_joins_only_the_missing_date() -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_answer_needs_a_calendar_that_takes_events() -> Result<()> {
+    let g = Guest::new(document(PRIMARY)).await?;
+    // Neither calendar has a time zone of its own.
+    let conn = &g.built.app_state.db.conn;
+    let todos =
+        db::create_calendar(conn, g.account, "To do", None, None, None, &["todo"]).await?;
+    for calendar in [todos, Uuid::new_v4()] {
+        let mut args = g.create("yes");
+        args["create"]["a"]["calendarId"] = json!(calendar);
+        let error = g.call(args).await?["notCreated"]["a"].clone();
+        assert_eq!(error["type"], "invalidProperties", "{error}");
+        assert_eq!(error["properties"], json!(["calendarId"]));
+        assert_eq!(g.counts()?, [0; 5]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_single_date_says_what_was_told() -> Result<()> {
     let doc = document(PRIMARY).replace("DTSTART:", "RECURRENCE-ID:20990102T100000Z\r\nDTSTART:");
     let g = Guest::new(doc).await?;
