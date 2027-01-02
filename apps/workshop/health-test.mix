@@ -15,9 +15,14 @@ $j=state({help:no(true)},0);check($j.state=="connection","says nothing, and decl
 $j=state({help:no(false),describe:no(false)},3);check($j.state=="refused" and finds($j,"Unknown command"),"refuses both")
 -- An app window's own Bus client lists nothing and was asked nothing else.
 for $declared in [nil,0]
-  $j=state({help:ok([]),describe:nil},$declared);check($j.state=="connection" and $j.ms==3,"lists no commands")
+  $j=state({help:ok([]),describe:nil},$declared);check($j.state=="connection" and $j.ms==3 and $j.commands==0,"lists no commands")
 end
-$j=state({help:ok([]),describe:nil},2);check($j.state=="incomplete" and finds($j,"2 are declared"),"lists none of its declared commands")
+for $value in [[],{commands:[]}]
+  check(not $h.ask_more(merge(ok([]),{summary:$h.summary($h.commands($value))})),"an empty list is asked nothing more")
+end
+check($h.ask_more(ok($good)) and $h.ask_more(merge(ok([]),{summary:nil})) and $h.ask_more(no(false)),"a list, no list and a refusal are asked for app.describe")
+check(not $h.ask_more(no(true)),"a silent program is waited for once")
+$j=state({help:ok([]),describe:nil},2);check($j.state=="incomplete" and $j.commands==0 and finds($j,"2 are declared"),"lists none of its declared commands")
 $j=state({help:merge(no(false,"connection lost"),{transport:true})},3)
 check($j.state=="unchecked" and finds($j,"connection lost"),"a transport failure isn't a refusal")
 for $why in ["Service 'example' not found","Service 'example' disconnected"]
