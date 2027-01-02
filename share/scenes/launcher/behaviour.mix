@@ -1,4 +1,4 @@
--- version: 0.4.3
+-- version: 0.4.4
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -99,7 +99,8 @@ fn collect()
   $good = $rel.ok and type($rel.value) == "list"
   if $good then $state.catalogue = $rel.value end
   $catalogue = $state.catalogue
-  $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
+  -- No answer in time (20) is what an install by any other program looks like.
+  $note = if $good then "" elif $rel.rc == 20 then "No answer from releasesd: it may be busy, for example with an install" else "App catalogue unavailable: no usable list from releasesd" end
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   $missed = false
