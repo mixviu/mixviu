@@ -56,7 +56,9 @@ fn restore(
     let mut alarms = reminders(old, prior, inherited);
     if alarms.is_empty()
         && key.is_some()
-        && prior.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
+        && prior
+            .value("STATUS")
+            .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
     {
         alarms = reminders(old, old.main(), true);
     }

@@ -248,7 +248,14 @@ impl<'a> Calendar<'a> {
         let mut first = None;
         let mut uid = None;
         let mut names = HashSet::new();
-        for (i, c) in doc.components.iter().enumerate().skip(1) {
+        for (i, c) in doc.components.iter().enumerate() {
+            if c.kind != "VEVENT" && c.kind != "VALARM" {
+                ensure!(c.property("UID").is_none(), "UID outside VEVENT");
+                ensure!(attendees(c).next().is_none(), "ATTENDEE outside VEVENT");
+            }
+            if i == 0 {
+                continue;
+            }
             let parent = c.parent.context("missing component parent")?;
             match (doc.components[parent].kind.as_str(), c.kind.as_str()) {
                 ("VCALENDAR", "VEVENT") => {
@@ -302,7 +309,10 @@ impl<'a> Calendar<'a> {
     fn find(&self, key: Option<&str>) -> Option<&Component> {
         match key {
             Some(key) => self.dates.get(key).map(|&i| &self.doc.components[i]),
-            None => self.doc.items().find(|c| c.property("RECURRENCE-ID").is_none()),
+            None => self
+                .doc
+                .items()
+                .find(|c| c.property("RECURRENCE-ID").is_none()),
         }
     }
 

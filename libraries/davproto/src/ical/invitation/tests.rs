@@ -162,6 +162,7 @@ fn attachments_and_limits() {
         good.replace("VEVENT", "VTODO"),
         good.replace("METHOD:", "METHOD:CANCEL\r\nMETHOD:"),
         good.replace("UID:", "UID:two\r\nUID:"),
+        good.replace("BEGIN:VEVENT", "UID:two\r\nBEGIN:VEVENT"),
         good.replace("REQUEST", "COUNTER"),
         good.replace("END:VEVENT", "END:VTODO"),
         calendar(
@@ -353,7 +354,8 @@ fn thunderbird_cancel_then_newer_change_of_same_date() {
         format!("{SECOND}SEQUENCE:2\r\nDTSTART:20260104T110000Z\r\n{HOST}{OTHER}{GUEST}{TEXT}");
     let moved = request(&body);
     let saved = apply(&cancelled, &moved, Some(ME), None).unwrap();
-    let change = component(&(body.replace(GUEST, &YES.replace("ACCEPTED", "NEEDS-ACTION")) + ALARM));
+    let change =
+        component(&(body.replace(GUEST, &YES.replace("ACCEPTED", "NEEDS-ACTION")) + ALARM));
     assert_eq!(
         saved,
         stored.replace("END:VCALENDAR", &format!("{change}END:VCALENDAR"))
@@ -419,8 +421,14 @@ fn hand_written_client_sequences() {
         let changed = mail("REQUEST", 1, &format!("{series}SUMMARY:Change\r\n"));
         let detached = mail("REQUEST", 2, &format!("{id}\r\n{moved}\r\n{guest}"));
         let cancel = mail("CANCEL", 3, &format!("{id}\r\nSTATUS:CANCELLED\r\n"));
-        let answer_head = head.replace(";PARTSTAT=NEEDS-ACTION", "").replace(";RSVP=TRUE", "");
-        let answer = mail("REPLY", 2, &format!("{id}\r\n{answer_head};PARTSTAT=ACCEPTED:mailto:{ME}\r\n"));
+        let answer_head = head
+            .replace(";PARTSTAT=NEEDS-ACTION", "")
+            .replace(";RSVP=TRUE", "");
+        let answer = mail(
+            "REPLY",
+            2,
+            &format!("{id}\r\n{answer_head};PARTSTAT=ACCEPTED:mailto:{ME}\r\n"),
+        );
         let saved = prepare(&original, Some((ME, Answer::Yes))).unwrap();
         let updated = apply(&saved, &changed, Some(ME), None).unwrap();
         assert!(updated.contains("PARTSTAT=NEEDS-ACTION"));
@@ -454,7 +462,9 @@ fn one_date_alarms_survive_a_full_update_and_another_move() {
     let updated = apply(&saved, &new, Some(ME), None).unwrap();
     assert_eq!(updated.matches(ALARM).count(), 2);
     assert_eq!(updated.matches("TENTATIVE").count(), 1);
-    let moved = request(&format!("{SECOND}SEQUENCE:2\r\n{FIRST}{HOST}{GUEST}{ALARM}"));
+    let moved = request(&format!(
+        "{SECOND}SEQUENCE:2\r\n{FIRST}{HOST}{GUEST}{ALARM}"
+    ));
     let merged = apply(&updated, &moved, Some(ME), None).unwrap();
     assert_eq!(merged.matches(ALARM).count(), 2);
     assert!(!merged.contains("TENTATIVE"));

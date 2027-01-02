@@ -292,13 +292,11 @@ pub fn reply(
         .collect::<Vec<_>>();
     if occurrence.is_some() {
         let master = cal.main();
-        times.extend(
-            if master.property("RECURRENCE-ID").is_some() {
-                time_property(event, "RECURRENCE-ID")
-            } else {
-                time_property(master, "DTSTART")
-            },
-        );
+        times.extend(if master.property("RECURRENCE-ID").is_some() {
+            time_property(event, "RECURRENCE-ID")
+        } else {
+            time_property(master, "DTSTART")
+        });
     }
     let mut out = String::from(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MixViu//maild//EN\r\nMETHOD:REPLY\r\n",
