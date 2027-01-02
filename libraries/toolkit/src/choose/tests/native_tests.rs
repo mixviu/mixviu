@@ -57,6 +57,7 @@ async fn real_noded_early_topic_by_id_and_result_recovery() {
     let mut incoming = provider.incoming().unwrap();
     let client = provider.clone();
     let task = tokio::spawn(async move {
+        let mut early = false;
         while let Some(command) = incoming.recv().await {
             let body: serde_json::Value = serde_json::from_str(&command.body).unwrap_or(json!({}));
             let id = "0123456789abcdef-1";
@@ -65,7 +66,8 @@ async fn real_noded_early_topic_by_id_and_result_recovery() {
                 "files.choose.list" => json!({"incarnation":"0123456789abcdef","requests":[]}),
                 "files.choose" => {
                     assert_eq!(body["correlation"], "compose-3");
-                    if body["title"] == "Early" {
+                    early = body["title"] == "Early";
+                    if early {
                         publish(
                             &client,
                             json!({"request":"wrong-1","correlation":"compose-3","response":1}),
@@ -75,6 +77,8 @@ async fn real_noded_early_topic_by_id_and_result_recovery() {
                     }
                     json!({"request":id,"topic":"files.chosen","correlation":"compose-3"})
                 }
+                // Only the topic has the early answer.
+                "files.choose.result" if early => json!({"state":"open"}),
                 "files.choose.result" => json!({"state":"done","outcome":outcome}),
                 _ => json!({}),
             };
@@ -98,6 +102,85 @@ async fn real_noded_early_topic_by_id_and_result_recovery() {
         };
         assert_eq!(path_bytes(&paths[0]), b"/tmp/\xff.md");
     }
+    task.abort();
+    provider.close().await;
+}
+
+/// Only Files may publish the topic, but any program can send a message of
+/// that name straight to the requester and write the headers itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_choice_sent_by_another_program_is_not_taken() {
+    let broker = test_broker::Broker::start();
+    let provider = Arc::new(
+        SupervisedClient::connect_options("files", &broker.url)
+            .with_commands(
+                files::chooser::COMMANDS
+                    .iter()
+                    .map(|(name, query)| bus::CommandDescriptor::new(name, &[], "test", *query))
+                    .collect(),
+            )
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let other = SupervisedClient::connect_options("example", &broker.url)
+        .connect()
+        .await
+        .unwrap();
+    let mut incoming = provider.incoming().unwrap();
+    let client = provider.clone();
+    let task = tokio::spawn(async move {
+        let id = "0123456789abcdef-1";
+        let choice =
+            |name: &str| json!({"request":id,"response":0,"uris":[format!("file:///tmp/{name}")]});
+        while let Some(command) = incoming.recv().await {
+            let answer = match command.command.as_str() {
+                "files.choose.list" => json!({"incarnation":"0123456789abcdef","requests":[]}),
+                "files.choose" => {
+                    let requester = command.header("from").unwrap().to_owned();
+                    let headers = BTreeMap::from([
+                        ("topic".into(), "files.chosen".into()),
+                        ("broker_service".into(), "files".into()),
+                    ]);
+                    other
+                        .send_with_headers(
+                            &requester,
+                            "files.chosen",
+                            &headers,
+                            &choice("forged").to_string(),
+                        )
+                        .await
+                        .unwrap();
+                    // An answer on the same connection: the broker has passed
+                    // the message on before Files answers the requester.
+                    other.list_services().await.unwrap();
+                    json!({"request":id,"topic":"files.chosen"})
+                }
+                // The requester asks for the result once the message of the
+                // other program is behind it. Only then does Files answer.
+                "files.choose.result" => {
+                    publish(&client, choice("chosen")).await;
+                    json!({"state":"open"})
+                }
+                _ => json!({}),
+            };
+            client
+                .respond(&command, 0, &answer.to_string())
+                .await
+                .unwrap();
+        }
+    });
+    let (_cancel_tx, mut cancel) = watch::channel(false);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        native::attempt_at(&request("{}").unwrap(), &mut cancel, &broker.url),
+    )
+    .await
+    .unwrap();
+    let Some(Outcome::Chosen { paths, .. }) = result else {
+        panic!("Files did not choose: {result:?}")
+    };
+    assert_eq!(path_bytes(&paths[0]), b"/tmp/chosen");
     task.abort();
     provider.close().await;
 }
@@ -171,4 +254,32 @@ async fn slow_real_bus_intent_keeps_egui_frames_running_and_cancel_is_final() {
     assert_eq!(result, Outcome::Cancelled);
     task.abort();
     provider.close().await;
+}
+
+#[test]
+fn only_files_on_this_node_answers() {
+    let event = |headers: &[(&str, &str)]| bus::IncomingCommand {
+        generation: 1,
+        from: "files".into(),
+        command: "files.chosen".into(),
+        id: None,
+        args: json!({}),
+        body: "{}".into(),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+    };
+    let topic = ("topic", "files.chosen");
+    let files = ("broker_service", "files");
+    assert!(native::from_files(&event(&[topic, files])));
+    for headers in [
+        &[][..],
+        &[topic],
+        &[files],
+        &[topic, ("broker_service", "example")],
+        &[topic, files, ("broker_peer", "node2")],
+    ] {
+        assert!(!native::from_files(&event(headers)), "{headers:?}");
+    }
 }
