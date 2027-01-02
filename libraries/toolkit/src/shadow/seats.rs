@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Winit emits one device id for every Wayland pointer. Observe the same
+//! Winit uses the same device id for every Wayland pointer. Observe the same
 //! events on the window's guest queue before egui acts on the merged input.
 use super::*;
 use std::collections::HashMap;
@@ -101,9 +101,8 @@ impl Activity {
         }
         moves == self.moves
             && buttons == self.buttons
-            && last.is_some_and(|pos| {
-                (pos.to_vec2() * zoom - self.position.to_vec2()).length() < 0.01
-            })
+            && last
+                .is_some_and(|pos| (pos.to_vec2() * zoom - self.position.to_vec2()).length() < 0.01)
     }
 }
 
@@ -155,7 +154,8 @@ impl Dispatch<wl_seat::WlSeat, u32> for Globals {
                 capabilities: WEnum::Value(caps),
             } => {
                 if caps.contains(wl_seat::Capability::Pointer) {
-                    data.pointer.get_or_insert_with(|| seat.get_pointer(qh, *id));
+                    data.pointer
+                        .get_or_insert_with(|| seat.get_pointer(qh, *id));
                 } else {
                     data.release_pointer();
                 }
@@ -217,4 +217,30 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Globals {
             batch.moves += usize::from(!button);
         }
     }
+}
+
+#[test]
+fn seat_choice_rejects_split_batches_and_matches_in_surface_coordinates() {
+    let mut batch = Activity {
+        moves: 1,
+        position: egui::pos2(90.0, 60.0),
+        ..Default::default()
+    };
+    let mut raw = egui::RawInput::default();
+    let pos = egui::pos2(60.0, 40.0);
+    assert!(!batch.matches(&raw, 1.5));
+    raw.events.push(egui::Event::PointerMoved(pos));
+    assert!(batch.matches(&raw, 1.5));
+    assert!(!batch.matches(&raw, 1.0));
+    raw.events.push(egui::Event::PointerButton {
+        pos,
+        pressed: true,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    });
+    assert!(!batch.matches(&raw, 1.5));
+    batch.buttons = 1;
+    assert!(batch.matches(&raw, 1.5));
+    batch.other = true;
+    assert!(!batch.matches(&raw, 1.5));
 }
