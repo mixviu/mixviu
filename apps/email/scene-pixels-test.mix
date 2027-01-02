@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline inputs for tools/scene-pixels.mix, like chat-scene-test.mix.
+-- host: viu
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "surface.mix"
+include "selection.mix"
+include "navigation.mix"
+include "reader-files.mix"
+include "previews.mix"
+include "composer.mix"
+include "forms.mix"
+include "chat-owner.mix"
+$c=require("core.mix")
+$frame=require("frame.mix")
+$actions=require("actions.mix")
+$active="";$entries=[];$boxes=[];$box="";$rows=[];$revision=0;$offset=0;$total=0;$message=nil;$connected=false
+$fixture=false;$view="Mail";$status="";$account="No account connected";$mailbox="No mailbox";$reader="No message open"
+$draft={to:"",subject:"",text:""};$push={}
+$chrome={bindings:{},theme_choice:{scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil},
+  theme_effective:{scheme:"mono",mode:"dark"},dialog:nil,macros_open:false,window_close:false}
+fn reader_shown($text)
+  return $text
+end
+$empty=email_scene_model()
+$subject="A long subject about the quarterly reports and outstanding changes for example.org"
+$entries=[{id:"a",name:"Example",enabled:true}]
+$active="a";$wire_views.a={state:"ready"};$connected=true
+$boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
+$wire_data.a={box:$box,boxes:$boxes}
+$wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+$message={id:"mail",subject:$subject,text:"Body",from:[{email:"user@example.org"}],attachments:[]}
+$rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:true,focused:true,cells:[$subject,"user@example.org","Today"]}]
+$full=email_scene_model()
+$status="Could not open the message"
+print(json_encode([$empty,$full,email_scene_model()]))
