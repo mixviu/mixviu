@@ -42,7 +42,10 @@ const BUDGET: Duration = Duration::from_millis(150);
 const TIMEOUT: &str = "The app did not answer within 150 ms. Reopen the window menu to retry.";
 const REOPEN: &str = "Reopen the target window's menu and list its current rows.";
 pub(super) const STALE: Refusal = ("The target window or menu changed", REOPEN);
-pub(super) const SCENE_STALE: Refusal = ("The target or menu changed", "Reopen the menu and list its current rows.");
+pub(super) const SCENE_STALE: Refusal = (
+    "The target or menu changed",
+    "Reopen the menu and list its current rows.",
+);
 type Refusal = (&'static str, &'static str);
 
 struct App {
@@ -421,7 +424,11 @@ pub(super) fn drive(
     if matches!(op, Some("open" | "pick" | "close"))
         && (args["serial"].as_u64() != Some(popup.serial) || popup.picking.load(Ordering::Acquire))
     {
-        return Err(if popup.citizen.is_some() { SCENE_STALE } else { STALE });
+        return Err(if popup.citizen.is_some() {
+            SCENE_STALE
+        } else {
+            STALE
+        });
     }
     match args["op"].as_str() {
         Some("list") => {
@@ -537,7 +544,11 @@ impl BarPress {
             if let Some(ctx) = state.contexts.get(&self.key) {
                 ctx.request_repaint();
             }
-            queue_release(&mut state.page_keyboard_returns, self.key, Some(self.serial));
+            queue_release(
+                &mut state.page_keyboard_returns,
+                self.key,
+                Some(self.serial),
+            );
         }
     }
 }
@@ -557,7 +568,12 @@ impl BarPick {
         let input = if self.physical { "physical" } else { "bus" };
         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
         let _ = client
-            .call_with_headers_raw(&self.citizen, &self.command, &headers, &self.body.to_string())
+            .call_with_headers_raw(
+                &self.citizen,
+                &self.command,
+                &headers,
+                &self.body.to_string(),
+            )
             .await;
         self.press.finish(&mut state.lock().unwrap());
     }
@@ -597,7 +613,14 @@ impl egui::Plugin for SceneKeys {
             if !menu::keyboard_event(event) {
                 return true;
             }
-            if human && let egui::Event::Key { key, pressed, repeat, .. } = event {
+            if human
+                && let egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    ..
+                } = event
+            {
                 if !pressed || !repeat {
                     // A fresh press replaces a hold released on another surface.
                     if self.held.remove(key) && !pressed {
@@ -624,7 +647,9 @@ impl egui::Plugin for SceneKeys {
             }
             false
         });
-        if let Some(popup) = popup && !keys.is_empty() {
+        if let Some(popup) = popup
+            && !keys.is_empty()
+        {
             popup.keys.lock().unwrap().extend(keys);
             if let Some(wake) = &self.wake {
                 wake();
@@ -647,10 +672,18 @@ pub(super) fn open_scene(
         return;
     };
     let event = toolkit::layer::activation(ctx);
-    let bar_press = event.up
-        .filter(|_| is_bar(&source.1) && toolkit::layer::pointer_keyboard(ctx)
-            && !event.other_action && toolkit::drive::input_request(ctx).is_none())
-        .map(|serial| BarPress { key: source.clone(), serial });
+    let bar_press = event
+        .up
+        .filter(|_| {
+            is_bar(&source.1)
+                && toolkit::layer::pointer_keyboard(ctx)
+                && !event.other_action
+                && toolkit::drive::input_request(ctx).is_none()
+        })
+        .map(|serial| BarPress {
+            key: source.clone(),
+            serial,
+        });
     let mut target =
         json!({"scene":route.scene,"node":route.node,"kind":"context","output":output});
     if let Some(item) = &route.item {
@@ -897,7 +930,12 @@ impl LayerProgram for Program {
                     pick.physical = !toolkit::layer::other_seat_input(ui.ctx())
                         && toolkit::drive::input_request(ui.ctx()).is_none();
                     pick.body["release_serial"] = json!(pick.press.serial);
-                    shared.autofocus_events.note(ui.ctx(), &pick.citizen, &pick.body, Some(&pick.press.key));
+                    shared.autofocus_events.note(
+                        ui.ctx(),
+                        &pick.citizen,
+                        &pick.body,
+                        Some(&pick.press.key),
+                    );
                 } else if let (Some(_), Some(citizen)) = (&picked, &popup.citizen) {
                     shared.autofocus_events.0.remove(citizen);
                 } else if let Some(press) = popup.bar_press.clone() {

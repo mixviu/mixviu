@@ -3855,9 +3855,16 @@ mod tests {
             });
             let hovered = draw(false, vec![egui::Event::PointerMoved(point)]).unwrap();
             assert_eq!(hovered.path, [Some("recent".into()), None]);
-            draw(false, vec![egui::Event::Key {
-                key, pressed: true, physical_key: None, repeat: false, modifiers: Modifiers::NONE,
-            }]);
+            draw(
+                false,
+                vec![egui::Event::Key {
+                    key,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
             let after = draw(false, vec![]);
             if key == Key::Escape {
                 assert!(after.is_none());

@@ -290,6 +290,13 @@ fn row_menu(bar: &Bar) {
 }
 
 pub(crate) fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::Current> + use<> {
+    let mut paint = menu_with_input(bar);
+    move || paint(vec![])
+}
+
+fn menu_with_input(
+    bar: &Bar,
+) -> impl FnMut(Vec<egui::Event>) -> Option<toolkit::menu::Current> + use<> {
     let mut menu = window_menu::test_program(bar.program.state.clone(), bar.program.send.clone());
     let ctx = egui::Context::default();
     menu.setup(&ctx);
@@ -299,8 +306,12 @@ pub(crate) fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::C
         height: 720,
         scale: 1.0,
     };
-    move || {
-        ctx.run_ui(egui::RawInput::default(), |ui| menu.show(ui, &info))
+    move |events| {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| menu.show(ui, &info))
             .drop_without_applying_deltas();
         toolkit::menu::current(&ctx)
     }
@@ -334,16 +345,27 @@ fn pressed_menu() -> Bar {
 }
 
 #[test]
-fn row_return_uses_the_opening_press_for_escape_and_bus_close() {
-    for escape in [true, false] {
+fn row_return_uses_the_opening_press_for_escape_outside_click_and_bus_close() {
+    for dismissal in ["escape", "outside", "bus"] {
         let mut bar = pressed_menu();
         bar.ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique("toolkit-press-serial"), Some(42_u32));
         });
-        if escape {
+        if dismissal == "escape" {
             let mut paint = menu_painter(&bar);
             assert!(bar.escape().is_empty());
             paint();
+        } else if dismissal == "outside" {
+            let mut paint = menu_with_input(&bar);
+            paint(vec![]);
+            let pos = egui::pos2(900.0, 500.0);
+            paint(vec![egui::Event::PointerMoved(pos)]);
+            paint(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
         } else {
             let drive = |args| window_menu::drive(&bar.program.state, "comp", &args, "local:test");
             let (list, _) = drive(json!({"op":"list"})).unwrap();
@@ -352,7 +374,7 @@ fn row_return_uses_the_opening_press_for_escape_and_bus_close() {
         assert!(!bar.menu_open());
         bar.program.presentation(&bar.ctx, &bar.info);
         let calls = bar.draw(vec![]);
-        assert_eq!(calls.len(), 1, "escape={escape}: {calls:?}");
+        assert_eq!(calls.len(), 1, "{dismissal}: {calls:?}");
         assert_eq!(calls[0].1, "comp.panel.focus");
         assert_eq!(calls[0].2["release_serial"], 37);
     }
@@ -386,7 +408,17 @@ async fn row_return_checks_for_a_page_after_the_citizen_answers() {
             hold_launcher(&mut bar, "scene-topbar");
             assert!(!bar.program.state.lock().unwrap().autofocus.is_empty());
         }
-        citizen.respond_parts(request.generation, &request.from, &request.command, request.id.as_deref(), 0, "{}").await.unwrap();
+        citizen
+            .respond_parts(
+                request.generation,
+                &request.from,
+                &request.command,
+                request.id.as_deref(),
+                0,
+                "{}",
+            )
+            .await
+            .unwrap();
         ready("bar reply", task).await.unwrap();
         bar.program.presentation(&bar.ctx, &bar.info);
         let calls = bar.draw(vec![]);
@@ -427,7 +459,10 @@ fn row_return_held_keys_stop_at_the_menu_until_key_up() {
         }
         repeated.push(event(false, false));
         assert!(bar.draw(repeated).is_empty());
-        assert!(!bar.ctx.input(|i| i.events.iter().any(toolkit::menu::keyboard_event)));
+        assert!(
+            !bar.ctx
+                .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
+        );
         bar.draw(keys(&[key]));
         assert!(bar.ctx.input(|i| i.key_pressed(key)));
     }
