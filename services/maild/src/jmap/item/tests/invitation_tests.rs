@@ -107,6 +107,14 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
             json!({"sides":["past"],"show":["mail"],"limit":limit}),
         )
     };
+    // The first query starts an asynchronous index build on this connection.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while page(1).await?["indexPending"] == true {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     let reads = Reads::trace(&db);
     let single = page(1).await?;
     let one = reads.1.swap(0, Ordering::Relaxed);

@@ -957,7 +957,9 @@ async fn calendar_jmap_item_model_round_trips() {
         .unwrap();
     let id = &result["created"]["item"]["id"];
     let result = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
-    let item = &result["list"][0]["item"];
+    let mut item = result["list"][0]["item"].clone();
+    let me = item["organiser"].as_object_mut().unwrap().remove("me");
+    assert_eq!(me, Some(json!(false)));
     for (key, expected) in create["item"].as_object().unwrap() {
         assert_eq!(&item[key], expected, "{key}");
     }
