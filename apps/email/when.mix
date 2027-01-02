@@ -91,6 +91,10 @@ fn take_day($s)
     return {d:to_number($g[0]),m:to_number($g[1] ?? $g[3] ?? ($month+1)),
       year:$g[2] ?? $g[4] ?? $g[6],rest:$g[7]}
   end
+  $g=parts_of($s,'^([a-z]{3,9}) ([0-9]{1,2})(?: ([0-9]{4}))?(?: (.*))?$')
+  if $g!=nil and contains(map($months,fn($v)=lower($v)),$g[0]) then
+    return {d:to_number($g[1]),m:index_of(map($months,fn($v)=lower($v)),$g[0])+1,year:$g[2],rest:$g[3]}
+  end
   $g=parts_of($s,'^(next )?([a-z]+)(?: (.*))?$')
   if $g!=nil then
     for $i in range(0,6)
