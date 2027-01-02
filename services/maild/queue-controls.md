@@ -1,5 +1,18 @@
 # Queue controls
 
+Set `from_line` in standalone maild settings or the node's `maild` section.
+The default `log` warns once and continues if an immediate JMAP, authenticated
+SMTP or Bus submission claims a local From address the account cannot use.
+Choose `refuse` to reject it before delivery or queueing. Other values fail
+at startup. Use the account address or an enabled sender alias.
+
+The check covers every mailbox in every From field. Account and enabled alias
+domains count exactly. Active DKIM keys also cover child domains. Foreign
+addresses pass. If the domain list is unavailable, `log` warns and continues
+and `refuse` returns a temporary failure. An unreadable or missing From warns
+in either mode and leaves submission unchanged. Filter warnings by
+`rule=from_line`. The envelope sender must still be authorised in both modes.
+
 `remote_delivery: false` holds remote queue entries without consuming retry
 attempts. Local submission, local retries and mailbox access continue. It applies
 to every outbound SMTP destination, including address literals. The default is

@@ -253,6 +253,7 @@ async fn submit(
         bytes.len() <= max_message_size,
         "rendered message exceeds server byte bound"
     );
+    crate::from_line::check(db, aliases, &account.email, "bus", &bytes).await?;
     let ms = store.clone();
     let account_id = account.id;
     let drafts = tokio::task::spawn_blocking(move || -> Result<_> {
