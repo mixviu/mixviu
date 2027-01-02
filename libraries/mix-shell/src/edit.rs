@@ -116,7 +116,8 @@ pub fn run_edit(args: &[String]) -> i32 {
 
     // The base witnesses the file as it was READ, so the write can refuse if
     // someone else has landed on it in the meantime.
-    let (before, content) = match edit_disk::read(&opts.file, u64::MAX) {
+    // Bounded: at the prompt this runs in the shell itself.
+    let (before, content) = match edit_disk::read(&opts.file, edit_disk::MAX_IN_MEMORY) {
         Ok((base, bytes)) => match String::from_utf8(bytes) {
             Ok(text) => (base, text),
             Err(_) => {

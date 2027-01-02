@@ -556,3 +556,64 @@ fn a_rewritten_temporary_file_is_not_renamed() {
     assert_eq!(fs::read(&path).unwrap(), b"old");
     assert_eq!(names(dir.path()), ["a"]);
 }
+
+/// Run `test` in a directory of an ordinary user, as that user: permissions
+/// mean nothing to root, which the build workers test as.
+fn as_user(test: impl FnOnce(&Path) + Send) {
+    const USER: libc::uid_t = 65534;
+    let dir = scratch();
+    let root = is_root();
+    if root {
+        std::os::unix::fs::chown(dir.path(), Some(USER), None).unwrap();
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if root {
+                // The bare system call changes this thread alone; libc's own
+                // function would change them all.
+                // SAFETY: a plain call; the thread ends with the test.
+                let rc = unsafe { libc::syscall(libc::SYS_setresuid, -1, USER, -1) };
+                assert_eq!(rc, 0);
+            }
+            test(dir.path());
+        });
+    });
+}
+
+#[test]
+fn a_write_only_file_is_saved_only_by_force() {
+    as_user(|dir| {
+        let path = seed(dir, "a", "old");
+        let base = read(&path, MAX).unwrap().0;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        assert!(read(&path, MAX).is_err(), "permissions count here");
+        assert!(save_or_write_over(&path, b"new", &Expect::Base(base)).is_err());
+        save_or_write_over(&path, b"new", &Expect::Anything).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o200
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(dir), ["a"]);
+    });
+}
+
+/// It cannot be replaced, and its old bytes could not be put back.
+#[test]
+fn a_write_only_file_with_two_names_is_refused_without_a_trace() {
+    as_user(|dir| {
+        let path = seed(dir, "a", "old");
+        fs::hard_link(&path, dir.join("b")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        let refused = save_or_write_over(&path, b"new", &Expect::Anything);
+        let Err(SaveError::Io(e)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!e.to_string().contains(".save"), "{e}");
+        assert_eq!(names(dir), ["a", "b"]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    });
+}

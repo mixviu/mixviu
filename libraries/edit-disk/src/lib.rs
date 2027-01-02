@@ -610,8 +610,15 @@ fn save_or_write_over_with(
         Err(SaveError::NeedsInPlace(
             why @ (InPlace::Owner | InPlace::HardLinks | InPlace::Attributes),
         )) if can_write(path) => {
-            // Before the copy, which a refusal would leave behind.
-            small_enough(std::fs::metadata(path)?.len())?;
+            // All that can refuse comes before the copy, which would be left
+            // behind. Reading too: the old bytes may have to be put back.
+            let there = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path)?;
+            small_enough(there.metadata()?.len())?;
+            drop(there);
             let copy = save_copy(path, bytes)?;
             let written = save_in_place_with(path, bytes, expect, hook);
             if let Err(SaveError::Io(e)) = written {
@@ -776,11 +783,12 @@ pub fn save_in_place(path: &Path, bytes: &[u8], expect: &Expect) -> Result<Saved
     save_in_place_with(path, bytes, expect, |_| {})
 }
 
-/// The old bytes are held in memory meanwhile, to be put back.
-const MAX_WRITTEN_OVER: u64 = 256 * 1024 * 1024;
+/// The largest file an exact edit reads, or a save writes over: its old bytes
+/// are held in memory meanwhile.
+pub const MAX_IN_MEMORY: u64 = 256 * 1024 * 1024;
 
 fn small_enough(size: u64) -> io::Result<()> {
-    if size > MAX_WRITTEN_OVER {
+    if size > MAX_IN_MEMORY {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
             "the file there is too large to be written over safely",
@@ -803,7 +811,7 @@ fn save_in_place_with(
     } = current(&dir, &name, libc::O_RDWR, expect)?.ok_or(SaveError::Gone)?;
     if matches!(expect, Expect::Anything) {
         small_enough(at.size)?;
-        old = read_open(&file, MAX_WRITTEN_OVER)?.1;
+        old = read_open(&file, MAX_IN_MEMORY)?.1;
     }
     hook(Step::Check);
     if dir.stat(&name)? != at {
