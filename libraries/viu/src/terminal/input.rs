@@ -2,6 +2,7 @@
 //! Gold terminal key, pointer and wheel encoders; app commands remain Mix.
 use super::model::Key as TerminalKey;
 use egui::{Key, Modifiers, MouseWheelUnit};
+use tty::{Mods, Named};
 
 /// Platform clipboard events are control keys without Shift. With Shift
 /// they request a clipboard operation; application policy stays in Mix.
@@ -341,34 +342,28 @@ fn steps(pending: &mut f32, amount: f32) -> i32 {
 /// The PTY keys one key press sends. Empty means the press types text,
 /// which arrives as its own event ([`text_keys`], ESC-prefixed under Alt).
 ///
-/// Alt is Meta, as in xterm with `metaSendsEscape`: ESC before the key's
-/// own bytes (Alt+Enter is ESC CR, Alt+Backspace ESC DEL, Ctrl+Alt+x
-/// ESC ^X). Cursor keys carry the complete xterm modifier bits. Physical
-/// user-key interception belongs to inputd/viud, never this encoder.
+/// A key with a name sends its xterm sequence with every modifier, from the
+/// table in `tty`. For the rest Alt is Meta, as in xterm with
+/// `metaSendsEscape`: ESC before the key's own bytes (Alt+Enter is ESC CR,
+/// Alt+Backspace ESC DEL, Ctrl+Alt+x ESC ^X). Physical user-key interception
+/// belongs to inputd/viud, never this encoder.
 pub fn keys_for(key: Key, modifiers: Modifiers) -> Vec<TerminalKey> {
-    if let Some(code) = cursor_code(key).filter(|_| {
-        matches!(
-            key,
-            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
-        )
-    }) {
-        let modifier = 1
-            + u8::from(modifiers.shift)
-            + 2 * u8::from(modifiers.alt)
-            + 4 * u8::from(modifiers.ctrl || modifiers.command || modifiers.mac_cmd);
-        if modifier > 1 {
-            return vec![TerminalKey::Modified { code, modifier }];
+    if let Some(named) = sequence_key(key) {
+        let arrow = matches!(named, Named::Up | Named::Down | Named::Left | Named::Right);
+        let mut mods = Mods {
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            ctrl: modifiers.ctrl || modifiers.command || modifiers.mac_cmd,
+        };
+        // Shift alone changes only the arrows and function keys. Shift+PageUp
+        // reaches a full-screen program because Term leaves it its page keys
+        // there, and pagers know only the plain one.
+        if !arrow && !matches!(named, Named::F(_)) && !mods.alt && !mods.ctrl {
+            mods.shift = false;
         }
+        return vec![TerminalKey::Named(named, mods)];
     }
     if modifiers.alt {
-        // Arrows were handled above; this is only the legacy Home/End path.
-        if matches!(key, Key::Home | Key::End) {
-            let code = cursor_code(key).expect("Home/End cursor code");
-            return vec![TerminalKey::Modified {
-                code,
-                modifier: if modifiers.shift { 4 } else { 3 },
-            }];
-        }
         let plain = Modifiers {
             alt: false,
             ..modifiers
@@ -422,6 +417,71 @@ mod arrow_bytes_tests {
     }
 }
 
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+
+    fn bytes(key: Key, modifiers: Modifiers) -> Vec<u8> {
+        keys_for(key, modifiers)
+            .into_iter()
+            .flat_map(super::super::model::encode)
+            .collect()
+    }
+
+    #[test]
+    fn page_edit_and_function_keys_carry_their_modifiers() {
+        let (ctrl, alt, shift) = (Modifiers::CTRL, Modifiers::ALT, Modifiers::SHIFT);
+        for (key, modifiers, sent) in [
+            (Key::Home, Modifiers::NONE, "\x1b[H"),
+            (Key::Home, ctrl, "\x1b[1;5H"),
+            (Key::End, ctrl, "\x1b[1;5F"),
+            (Key::End, ctrl | shift, "\x1b[1;6F"),
+            (Key::Home, alt, "\x1b[1;3H"),
+            (Key::Home, alt | shift, "\x1b[1;4H"),
+            (Key::Home, ctrl | alt, "\x1b[1;7H"),
+            (Key::Delete, ctrl, "\x1b[3;5~"),
+            (Key::Delete, alt, "\x1b[3;3~"),
+            (Key::Insert, Modifiers::NONE, "\x1b[2~"),
+            (Key::PageUp, ctrl, "\x1b[5;5~"),
+            (Key::PageDown, ctrl, "\x1b[6;5~"),
+            (Key::F1, Modifiers::NONE, "\x1bOP"),
+            (Key::F5, Modifiers::NONE, "\x1b[15~"),
+            (Key::F10, shift, "\x1b[21;2~"),
+            // Shift alone sends the plain key.
+            (Key::Home, shift, "\x1b[H"),
+            (Key::Delete, shift, "\x1b[3~"),
+            (Key::PageDown, shift, "\x1b[6~"),
+        ] {
+            assert_eq!(
+                bytes(key, modifiers),
+                sent.as_bytes(),
+                "{key:?} {modifiers:?}"
+            );
+        }
+    }
+
+    /// What Term sends for a named key is what `mix edit` reads.
+    #[test]
+    fn mix_edit_reads_what_term_sends() {
+        for key in Key::ALL {
+            let Some(named) = sequence_key(*key) else {
+                continue;
+            };
+            let mut decoder = tty::Decoder::default();
+            let read: Vec<_> = bytes(*key, Modifiers::CTRL | Modifiers::SHIFT)
+                .into_iter()
+                .filter_map(|b| decoder.feed(b))
+                .collect();
+            let mods = Mods {
+                shift: true,
+                alt: false,
+                ctrl: true,
+            };
+            assert_eq!(read, [tty::Key::Named(named, mods)], "{key:?}");
+        }
+    }
+}
+
 /// The character whose control code a Ctrl+punctuation key sends, as
 /// xterm and foot do: Ctrl+[ is ESC (Vim's escape), Ctrl+\ FS, Ctrl+] GS,
 /// Ctrl+Space and Ctrl+@ (Shift+2) NUL, Ctrl+^ (Shift+6) RS, Ctrl+_
@@ -441,15 +501,31 @@ fn control_punctuation(key: Key, shift: bool) -> Option<char> {
     })
 }
 
-/// The final byte of a cursor key's xterm sequence.
-fn cursor_code(key: Key) -> Option<u8> {
+/// The keys a terminal sends as a sequence.
+fn sequence_key(key: Key) -> Option<Named> {
     Some(match key {
-        Key::ArrowUp => b'A',
-        Key::ArrowDown => b'B',
-        Key::ArrowRight => b'C',
-        Key::ArrowLeft => b'D',
-        Key::Home => b'H',
-        Key::End => b'F',
+        Key::ArrowUp => Named::Up,
+        Key::ArrowDown => Named::Down,
+        Key::ArrowRight => Named::Right,
+        Key::ArrowLeft => Named::Left,
+        Key::Home => Named::Home,
+        Key::End => Named::End,
+        Key::Insert => Named::Insert,
+        Key::Delete => Named::Delete,
+        Key::PageUp => Named::PageUp,
+        Key::PageDown => Named::PageDown,
+        Key::F1 => Named::F(1),
+        Key::F2 => Named::F(2),
+        Key::F3 => Named::F(3),
+        Key::F4 => Named::F(4),
+        Key::F5 => Named::F(5),
+        Key::F6 => Named::F(6),
+        Key::F7 => Named::F(7),
+        Key::F8 => Named::F(8),
+        Key::F9 => Named::F(9),
+        Key::F10 => Named::F(10),
+        Key::F11 => Named::F(11),
+        Key::F12 => Named::F(12),
         _ => return None,
     })
 }
@@ -487,15 +563,6 @@ fn named_key(key: Key) -> Option<TerminalKey> {
         Key::Backspace => TerminalKey::Backspace,
         Key::Tab => TerminalKey::Tab,
         Key::Escape => TerminalKey::Escape,
-        Key::ArrowUp => TerminalKey::Up,
-        Key::ArrowDown => TerminalKey::Down,
-        Key::ArrowLeft => TerminalKey::Left,
-        Key::ArrowRight => TerminalKey::Right,
-        Key::Home => TerminalKey::Home,
-        Key::End => TerminalKey::End,
-        Key::Delete => TerminalKey::Delete,
-        Key::PageUp => TerminalKey::PageUp,
-        Key::PageDown => TerminalKey::PageDown,
         // Space carries its own text; anything else here is not a VT key.
         _ => return None,
     })

@@ -15,6 +15,8 @@
 //! `fake`).
 
 pub mod diag;
+pub mod document;
+pub mod find;
 pub mod highlight;
 pub mod mirror;
 pub mod model;

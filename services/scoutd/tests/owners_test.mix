@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn state_is($state)
+  $t.until(fn() = $t.summary("disk").state == $state, "disk " .. $state)
+end
+
+fn denied($n)
+  state_is("invalid")
+  $t.until(fn() = len($t.published("disk")) >= $n, "the error event")
+  $rows = $t.rows("disk")
+  $t.check(len($rows) == $n and $rows[$n - 1].kind == "error" and $t.published("disk")[$n - 1].topic == "scout.error",
+    "once on turning invalid " .. $n)
+  $r = $t.manual()
+  $t.check($r.rc != 0 and $r.value.error_code == "INVALID" and len($r.value.hint) > 0, "refuse a manual read with a reason")
+end
+
+fn owners($ctx)
+  $t.define([$t.disk()], 3)
+  denied(1)
+  $t.change({"scouts.disk.title": "Renamed"})
+  $t.until(fn() = $t.summary("disk").title == "Renamed", "invalid Scout renamed")
+  $t.check(len($t.rows("disk")) == 1, "an edit while invalid leaves the one error")
+  $meter = $t.serve($ctx, "meter", "fixtures/meter.mix")
+  try
+    state_is("watching")
+    $before = $t.sent("HELP")
+    $t.check(kill($meter, 9), "stop the first meter")
+    $t.until(fn() = not port_exists("meter"), "first meter gone")
+    $meter = $t.serve($ctx, "meter", "fixtures/meter.mix")
+    $t.until(fn() = $t.sent("HELP") > $before, "fetch HELP on re-registration")
+    state_is("watching")
+    -- The restart may have been coalesced or the broker may have reported the absence.
+    $n = len($t.rows("disk"))
+    $other = $t.serve($ctx, "other", "fixtures/meter.mix")
+    try
+      denied($n + 1)
+      $t.check($t.sent("example.disk") == 0, "neither of two owners gets a read")
+    finally
+      kill($other, 9)
+    end
+    state_is("watching")
+    $t.call("meter", "fixture.set", {value: 40})
+    $t.check($t.manual().rc == 0, "one owner again restores the read")
+    $t.change($t.disk("example.erase"))
+    denied($n + 2)
+    $t.check($t.sent("example.erase") == 0 and deep_eq($t.call("meter", "fixture.seen").calls, [{path: "/"}]),
+      "an intent is never sent")
+    $t.change($t.disk())
+    state_is("watching")
+    $t.change({"scouts.disk.actions.read": ["example.disk", "example.erase"]})
+    denied($n + 3)
+    $t.change($t.disk())
+    state_is("watching")
+    $t.call("meter", "fixture.declare", {names: ["fixture.declare"]})
+    denied($n + 4)
+    $t.call("meter", "fixture.declare", {names: ["fixture.declare", "example.disk"]})
+    state_is("watching")
+    $t.check($t.manual().rc == 0, "a command declared after registration restores the read")
+  finally
+    if process_alive($meter) then kill($meter, 9) end
+  end
+end
+
+$t.run_case(fn($ctx) owners($ctx) end)
