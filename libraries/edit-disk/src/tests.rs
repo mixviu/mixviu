@@ -349,6 +349,9 @@ fn a_replaced_temporary_file_is_never_taken_for_ours() {
     });
     assert!(matches!(raced, Err(SaveError::Io(_))));
     assert_eq!(fs::read(&path).unwrap(), b"old");
+    let left = names(dir.path()).into_iter().find(|n| n != "a").unwrap();
+    let left = fs::read(dir.path().join(left)).unwrap();
+    assert_eq!(left, b"someone else", "only our own file is removed");
 }
 
 #[test]
@@ -434,4 +437,73 @@ fn with_nobody_to_ask_a_hard_linked_file_is_written_over() {
         Err(SaveError::Changed)
     ));
     assert_eq!(names(dir.path()), ["a", "b"]);
+}
+
+/// Writing over a file: what another program does before, during or after the
+/// write is never reported as saved.
+#[test]
+fn a_writer_during_a_write_over_is_never_taken_for_ours() {
+    let rewrite = |path: &Path| fs::write(path, "their").unwrap();
+    let replace = |path: &Path| {
+        let new = path.with_file_name("new");
+        fs::write(&new, "mine!").unwrap();
+        fs::rename(&new, path).unwrap();
+    };
+    for (at, race) in [
+        (Step::Check, &rewrite as &dyn Fn(&Path)),
+        (Step::Check, &replace),
+        (Step::WrittenOver, &rewrite),
+        (Step::WrittenOver, &replace),
+    ] {
+        for anything in [false, true] {
+            let dir = scratch();
+            let path = seed(dir.path(), "a", "older");
+            fs::hard_link(&path, dir.path().join("b")).unwrap();
+            let base = read(&path, MAX).unwrap().0;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let expect = if anything {
+                Expect::Anything
+            } else {
+                Expect::Base(base)
+            };
+            let raced = save_in_place_with(&path, b"mine!", &expect, |step| {
+                if step == at {
+                    race(&path);
+                }
+            });
+            assert!(matches!(raced, Err(SaveError::Changed)), "{at:?}");
+        }
+    }
+}
+
+/// A giant file in the way must not be read into memory to be put back.
+#[test]
+fn a_giant_file_is_not_written_over() {
+    let dir = scratch();
+    let path = seed(dir.path(), "a", "");
+    let big = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    big.set_len(1 << 40).unwrap();
+    fs::hard_link(&path, dir.path().join("b")).unwrap();
+    for refused in [
+        save_in_place(&path, b"new", &Expect::Anything).map(|_| ()),
+        save_or_write_over(&path, b"new", &Expect::Anything).map(|_| ()),
+    ] {
+        let Err(SaveError::Io(e)) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+    }
+    assert_eq!(fs::metadata(&path).unwrap().len(), 1 << 40);
+    assert_eq!(names(dir.path()), ["a", "b"], "no copy left");
+}
+
+#[test]
+fn a_shortened_copy_name_keeps_whole_characters() {
+    let dir = scratch();
+    let path = dir.path().join("a".repeat(239) + "é");
+    let copy = save_copy(&path, b"text").unwrap();
+    assert_eq!(
+        copy.file_name().unwrap().to_str().unwrap(),
+        "a".repeat(239) + ".save"
+    );
 }
