@@ -317,6 +317,19 @@ fn a_folder_swapped_while_editing_does_not_choose_where_it_is_saved() {
     }
 }
 
+/// Nothing to overwrite, and the link could lead anywhere by the answer.
+#[test]
+fn a_link_to_nothing_is_refused_without_a_question() {
+    let (dir, path) = scratch("f", "a\n");
+    let (link, later) = (dir.path().join("link"), dir.path().join("later"));
+    std::os::unix::fs::symlink(&later, &link).unwrap();
+    let mut e = open(&path);
+    keys(&mut e, &format!("X\x0f\x0b{}\r", link.display()));
+    assert!(!e.asks() && e.is_dirty());
+    assert!(e.message().starts_with("Not saved"), "{}", e.message());
+    assert!(!later.exists());
+}
+
 #[test]
 fn inserting_a_file() {
     let (_dir, path) = scratch("f", "1\r\n2\r\n");

@@ -174,11 +174,17 @@ impl Document {
     /// Open `path`. The language comes from its name and first line.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        // Where there is none, reading says why.
-        let target = edit_disk::resolve(path).ok();
-        let (base, bytes) = edit_disk::read(target.as_deref().unwrap_or(path), MAX_FILE_BYTES)?;
+        let target = match edit_disk::resolve(path) {
+            Ok(target) => target,
+            Err(e) => {
+                // Reading mostly says more plainly what is wrong.
+                edit_disk::read(path, MAX_FILE_BYTES)?;
+                return Err(e.into());
+            }
+        };
+        let (base, bytes) = edit_disk::read(&target, MAX_FILE_BYTES)?;
         let mut doc = Self::open_bytes(path, &bytes)?;
-        doc.target = target;
+        doc.target = Some(target);
         doc.disk = Expect::Base(base);
         Ok(doc)
     }
@@ -544,11 +550,11 @@ impl Document {
     pub fn save_to(
         &mut self,
         path: &Path,
-        at: Option<&Path>,
+        at: &Path,
         expect: Expect,
         in_place: bool,
     ) -> Result<bool, Error> {
-        let target = writable_target(path, at)?;
+        let target = writable_target(path, Some(at))?;
         let bytes = self.bytes();
         let saved = if in_place {
             edit_disk::save_in_place(&target, &bytes, &expect)?

@@ -277,8 +277,8 @@ fn only_regular_files_within_the_limit_are_read() {
 fn copies_are_private_and_never_replace_one_another() {
     let dir = scratch();
     let path = seed(dir.path(), "a.conf", "original");
-    let one = save_copy(&path, b"one").unwrap();
-    let two = save_copy(&path, b"two").unwrap();
+    let one = save_copy(&path, b"one").unwrap().path;
+    let two = save_copy(&path, b"two").unwrap().path;
     assert_eq!(
         names(dir.path()),
         ["a.conf", "a.conf.save", "a.conf.save.1"]
@@ -358,7 +358,7 @@ fn a_replaced_temporary_file_is_never_taken_for_ours() {
 fn a_copy_of_the_longest_name_still_has_a_name() {
     let dir = scratch();
     let path = dir.path().join("n".repeat(255));
-    let copy = save_copy(&path, b"text").unwrap();
+    let copy = save_copy(&path, b"text").unwrap().path;
     assert_eq!(fs::read(copy).unwrap(), b"text");
 }
 
@@ -518,7 +518,7 @@ fn a_giant_file_is_not_written_over() {
 fn a_shortened_copy_name_keeps_whole_characters() {
     let dir = scratch();
     let path = dir.path().join("a".repeat(239) + "é");
-    let copy = save_copy(&path, b"text").unwrap();
+    let copy = save_copy(&path, b"text").unwrap().path;
     assert_eq!(
         copy.file_name().unwrap().to_str().unwrap(),
         "a".repeat(239) + ".save"
@@ -648,6 +648,7 @@ fn a_folder_swapped_for_a_link_is_not_followed() {
         save(&new, b"x", &Expect::Absent).map(|_| ()),
         save(&old, b"x", &Expect::Anything).map(|_| ()),
         save_in_place(&old, b"x", &Expect::Anything).map(|_| ()),
+        save_copy(&old, b"x").map(|_| ()),
     ] {
         assert!(matches!(refused, Err(SaveError::Moved)), "{refused:?}");
     }

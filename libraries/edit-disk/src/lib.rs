@@ -333,6 +333,7 @@ fn open_dir(path: &Path, flags: libc::c_int) -> io::Result<File> {
 }
 
 /// A directory held open, so that every step of a save acts on the same one.
+#[derive(Debug)]
 struct Dir(File);
 
 impl Dir {
@@ -580,8 +581,8 @@ pub fn can_write(path: &Path) -> bool {
 /// Keep `bytes` beside `path` as `NAME.save`, or the first free
 /// `NAME.save.N`: unsaved text when the terminal goes away, and the text during
 /// [`save_in_place`]. Readable by this user only, as the original may be.
-pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let name = path.file_name().unwrap_or(OsStr::new("mix-edit"));
+pub fn save_copy(path: &Path, bytes: &[u8]) -> Result<SpareCopy, SaveError> {
+    let (dir, name) = Dir::of(path)?;
     // Most file systems allow 255 bytes: leave room for the ending.
     // Whole characters, or nobody could type the name this reports.
     let mut keep = name.len().min(240);
@@ -595,29 +596,42 @@ pub fn save_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
         if n > 0 {
             copy.push(format!(".{n}"));
         }
-        let copy = path.with_file_name(copy);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&copy)
-        {
+        match dir.open(&copy, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600) {
             Ok(mut file) => {
                 let written = file.write_all(bytes).and_then(|()| file.sync_all());
                 if let Err(e) = written {
-                    let _ = std::fs::remove_file(&copy);
-                    return Err(e);
+                    dir.remove(&copy);
+                    return Err(e.into());
                 }
-                return Ok(copy);
+                return Ok(SpareCopy {
+                    path: path.with_file_name(&copy),
+                    dir,
+                    name: copy,
+                });
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
         "no free name for a copy",
-    ))
+    )
+    .into())
+}
+
+/// A copy of the text from [`save_copy`]. It stays unless removed.
+#[derive(Debug)]
+pub struct SpareCopy {
+    pub path: PathBuf,
+    dir: Dir,
+    name: OsString,
+}
+
+impl SpareCopy {
+    pub fn remove(self) {
+        self.dir.remove(&self.name);
+    }
 }
 
 /// Replace `path` (from [`resolve`]) with `bytes`, or create it. See the crate
@@ -661,10 +675,10 @@ fn save_or_write_over_with(
             let copy = save_copy(path, bytes)?;
             let written = save_in_place_with(path, bytes, expect, hook);
             if let Err(SaveError::Io(e)) = written {
-                let kept = format!("{e}; the new text is in {}", copy.display());
+                let kept = format!("{e}; the new text is in {}", copy.path.display());
                 return Err(io::Error::new(e.kind(), kept).into());
             }
-            let _ = std::fs::remove_file(copy);
+            copy.remove();
             written.map(|saved| (saved, Some(why)))
         }
         saved => saved.map(|saved| (saved, None)),
