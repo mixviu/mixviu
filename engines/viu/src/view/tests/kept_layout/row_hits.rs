@@ -120,7 +120,10 @@ fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
         "root: {{widget:list, rows:[{rows}], row:tile, row_height:32, on_click:pick, fill:true}}"
     );
     let column = "root: {widget:column, scroll:true, scroll_key:page, children:[tile]}";
-    for (name, root, height) in [("list", list.as_str(), "32"), ("column", column, "900, on_click:pick")] {
+    for (name, root, height) in [
+        ("list", list.as_str(), "32"),
+        ("column", column, "900, on_click:pick"),
+    ] {
         let source = format!(
             "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[caption], min_width:400, height:{height}, motion:false}}\ncaption: {{widget:text, text:Row}}\n```\n"
         );
