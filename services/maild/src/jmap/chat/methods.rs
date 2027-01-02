@@ -506,6 +506,7 @@ async fn set(
                     PatchError::NotFound => SetError {
                         error_type: "notFound".into(),
                         description: None,
+                        ..Default::default()
                     },
                     PatchError::OutOfRange => {
                         invalid("Sequence numbers must be between 0 and lastSeq.")
@@ -520,7 +521,8 @@ async fn set(
                     id.clone(),
                     json!(SetError {
                         error_type: "serverFail".into(),
-                        description: None
+                        description: None,
+                        ..Default::default()
                     }),
                 );
             }

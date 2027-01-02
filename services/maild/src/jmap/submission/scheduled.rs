@@ -694,7 +694,11 @@ fn insert(
         |r| r.get(0),
     )?;
     if count >= MAX_HELD {
-        return Err(reject("forbiddenToSend", "An account may hold at most 200 emails").into());
+        return Err(reject(
+            "overQuota",
+            &format!("An account may hold at most {MAX_HELD} emails"),
+        )
+        .into());
     }
     let id = hold.id.to_string();
     let send_at = utc_date(hold.due);
@@ -726,12 +730,16 @@ fn set_error(error: anyhow::Error) -> Value {
     if let Some(Rejected(value)) = error.downcast_ref() {
         return value.clone();
     }
+    if let Some(missing) = error.downcast_ref::<submission_guard::MissingContacts>() {
+        return json!({
+            "type":"forbiddenToSend",
+            "description":error.to_string(),
+            "missingContacts":missing.0
+        });
+    }
     match error.downcast_ref::<Refusal>() {
         Some(Refusal::Locked) => {
             json!({"type":"forbiddenToSend","description":"Account is locked"})
-        }
-        Some(Refusal::Recipient) if error.is::<submission_guard::MissingContacts>() => {
-            json!({"type":"forbiddenToSend","description":error.to_string()})
         }
         Some(Refusal::Recipient) => {
             json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"})
@@ -879,10 +887,17 @@ pub(in crate::jmap) async fn set(
                     );
                     continue;
                 }
-                not_created.insert(key, set_error(error));
+                let failure = set_error(error);
                 if let Some(id) = replacement {
-                    not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"Replacement submission was refused"}));
+                    let mut refused = json!({
+                        "type":"forbiddenToSend","description":"Replacement submission was refused"
+                    });
+                    if let Some(missing) = failure.get("missingContacts") {
+                        refused["missingContacts"] = missing.clone();
+                    }
+                    not_updated.insert(id.to_string(), refused);
                 }
+                not_created.insert(key, failure);
             }
         }
     }

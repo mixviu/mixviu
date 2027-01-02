@@ -15,15 +15,17 @@ impl std::fmt::Display for ContactsUnavailable {
 }
 
 #[derive(Debug)]
-pub(crate) struct MissingContacts(pub String);
+pub(crate) struct MissingContacts(pub Vec<String>);
+
+impl MissingContacts {
+    pub(crate) fn hint(&self) -> String {
+        format!("Ask a person to add {} in Contacts.", self.0.join(", "))
+    }
+}
 
 impl std::fmt::Display for MissingContacts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "recipientNotAllowed. Ask a person to add {} in Contacts.",
-            self.0
-        )
+        write!(f, "recipientNotAllowed. {}", self.hint())
     }
 }
 
@@ -162,9 +164,7 @@ pub(crate) fn check_recipients(
     if allowed == CONTACTS {
         let missing = missing_contacts(conn, account, recipients).context(ContactsUnavailable)?;
         if !missing.is_empty() {
-            return Err(
-                anyhow::Error::new(Refusal::Recipient).context(MissingContacts(missing.join(", ")))
-            );
+            return Err(anyhow::Error::new(Refusal::Recipient).context(MissingContacts(missing)));
         }
     } else {
         let patterns: Vec<String> = serde_json::from_str(allowed)?;

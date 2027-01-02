@@ -137,10 +137,13 @@ pub(super) async fn set_immediate(
                     } else {
                         e.to_string()
                     };
-                    not_created.insert(
-                        client_id.clone(),
-                        json!({"type":kind,"description":description}),
-                    );
+                    let mut refusal = json!({"type":kind,"description":description});
+                    if let Some(missing) =
+                        e.downcast_ref::<crate::submission_guard::MissingContacts>()
+                    {
+                        refusal["missingContacts"] = json!(missing.0);
+                    }
+                    not_created.insert(client_id.clone(), refusal);
                 }
             }
         }

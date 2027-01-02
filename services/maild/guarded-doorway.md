@@ -54,7 +54,12 @@ their window if a cap is enabled later. Unguarded local redirects keep their
 previous behaviour and have no quota history before a guard is enabled.
 
 Recipient refusals return SMTP `550 5.7.1 recipientNotAllowed` or JMAP
-`notCreated` with type `forbiddenToSend`. Rate refusals return SMTP
+`notCreated` with type `forbiddenToSend`. When the sender's contacts rule
+refuses mail or chat, `missingContacts` lists only the missing recipient
+addresses in the same order and spelling as the description. Other refusals
+omit the field.
+
+Rate refusals return SMTP
 `451 4.7.0 sendRateExceeded` or JMAP type `tooManyRequests`.
 Storage failures refuse admission (JMAP `serverFail` for internal/storage errors).
 

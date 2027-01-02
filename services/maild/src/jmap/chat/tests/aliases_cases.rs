@@ -249,6 +249,16 @@ async fn chat_alias_removal_and_retargeting_refuse_both_sides_and_the_same_faile
 async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
     let f = Fixture::new().await;
     both_aliases(&f).await;
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET allowed_recipients=?2 WHERE id=?1",
+            params![f.alice, crate::submission_guard::CONTACTS],
+        )
+        .unwrap();
+    let missing = f.refuse(f.alice, start(BOB_ALIAS, "unknown")).await;
+    assert_eq!(missing["missingContacts"], json!([BOB_ALIAS]));
     let allows = |address: &str| {
         f.db.conn
             .lock()
@@ -262,6 +272,7 @@ async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
     allows(BOB);
     let denied = f.refuse(f.alice, start(BOB_ALIAS, "not allowed")).await;
     assert_eq!(denied["type"], "forbiddenToSend");
+    assert!(denied.get("missingContacts").is_none());
     allows(BOB_ALIAS);
     assert_eq!(f.refuse(f.alice, start(BOB, "not allowed")).await, denied);
     let first = f.send(f.alice, start(BOB_ALIAS, "allowed")).await;
