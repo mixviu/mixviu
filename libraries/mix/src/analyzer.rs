@@ -6395,7 +6395,11 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("file_put_contents", "write_file", ""),
     ("join_path", "path_join", ""),
     ("trim_right", "rtrim", ""),
-    ("chomp", "rtrim", ""),
+    (
+        "chomp",
+        "rtrim",
+        " (all trailing whitespace; rtrim(s, \"\\n\") for line ends only)",
+    ),
     ("trim_left", "ltrim", ""),
     ("to_lower_case", "lower", ""),
     ("str_to_lower", "lower", ""),
@@ -6565,7 +6569,8 @@ pub fn name_in_mix(name: &str) -> Option<NameInMix> {
 ///      closer lexical neighbour (`json_decode` → `json_parse`, not
 ///      `json_encode`).
 ///      Then the same rows, and the builtins, without regard to case and `_`
-///      ([`name_in_mix`], which `mix what` asks too).
+///      ([`name_in_mix`], which `mix what` asks too). A caller-supplied
+///      function that differs in only that comes before all of these rows.
 ///   4. Nearest live name (builtin, HOF, or a caller-supplied user function)
 ///      within an edit distance that tightens for short names (≤1 for ≤4
 ///      chars, else ≤2), so `lenght`→`length` is caught but two unrelated
@@ -6598,11 +6603,6 @@ pub(crate) fn function_suggestion<'a>(
     if !foreign_form.is_empty() {
         return Some(format!("{foreign_form} (see: mix man from-bash)"));
     }
-    if let Some(found) = name_in_mix(name) {
-        return Some(found.answer);
-    }
-    let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
-    let mut best: Option<(usize, String)> = None;
     // Sorted HERE, in the one place both callers share: the runtime hands
     // over a HashSet, whose iteration order changes per process, so an
     // equal-distance tie between two user functions used to flip between
@@ -6610,6 +6610,20 @@ pub(crate) fn function_suggestion<'a>(
     let mut user_fns: Vec<&str> = user_fns.into_iter().collect();
     user_fns.sort_unstable();
     user_fns.dedup();
+    // The caller's own function in another spelling is meant before a name
+    // from another language: `readDir` with a `read_dir` in the script.
+    let plain = plain_spelling(name);
+    if let Some(own) = user_fns
+        .iter()
+        .find(|own| **own != name && plain_spelling(own) == plain)
+    {
+        return Some(format!("did you mean '{own}'?"));
+    }
+    if let Some(found) = name_in_mix(name) {
+        return Some(found.answer);
+    }
+    let threshold = if name.chars().count() <= 4 { 1 } else { 2 };
+    let mut best: Option<(usize, String)> = None;
     // Candidates: leaf builtins, the HOF registry (map/filter/sort_by/… live in
     // a separate table, not BUILTIN_NAMES — a `mapp` typo must still resolve),
     // and in-scope user functions.
@@ -8663,6 +8677,14 @@ mod instructional_error_tests {
             assert_eq!(
                 function_suggestion(name, std::iter::empty()),
                 Some(found.answer),
+                "{name}"
+            );
+        }
+        // A function of the script itself comes first.
+        for (name, own) in [("readDir", "read_dir"), ("Chomp", "chomp")] {
+            assert_eq!(
+                function_suggestion(name, [own]),
+                Some(format!("did you mean '{own}'?")),
                 "{name}"
             );
         }

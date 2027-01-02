@@ -181,7 +181,7 @@ fn what_knows_the_names_of_other_languages() {
     // An answer doesn't hide what the search finds.
     let find = stdout(&["what", "find"]);
     assert!(
-        find.contains("Mix has no find()") && find.contains("match(es)"),
+        find.starts_with("'find' is not a name in Mix: ") && find.contains("match(es)"),
         "{find}"
     );
     // `apropos` gives the answer when its own search has none.
@@ -198,6 +198,6 @@ fn what_leaves_out_a_word_that_only_ends_like_the_request() {
     );
     // The full search still has them, after the closer ones.
     let all = stdout(&["apropos", "pty"]);
-    assert!(all.contains("  before  (string)"), "{all}");
-    assert!(all.find("  is_empty  (") < all.find("  before  ("), "{all}");
+    let at = |line: &str| all.find(line).unwrap_or_else(|| panic!("no {line}:\n{all}"));
+    assert!(at("  is_empty  (") < at("  before  ("), "{all}");
 }

@@ -3391,6 +3391,7 @@ impl AproposMatches<'_> {
         let before = self.len();
         let builtin = |m: &(&str, &str, &str)| is_close_match(terms, m.0, m.2);
         let keyword = |m: &(&str, &str)| is_close_match(terms, m.0, m.1);
+        // A section is found by its heading alone, never by its page's name.
         let section = |m: &(String, String)| is_close_match(terms, "", &m.1);
         let any_close = self.builtins.iter().any(builtin)
             || self.keywords.iter().any(keyword)
