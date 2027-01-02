@@ -53,6 +53,9 @@ fn detail($summary,$calendars)
       not starts_with($start,"Today ") and not starts_with($start,"Tomorrow ")) then
     $start=$when.send_label(floor($summary.at/1000),floor(($summary.list_now ?? time()*1000)/1000),$clock.settings()).label
   end
+  if type($summary.start)=="map" and $summary.start.date!=nil then
+    try $start=require("event-item.mix").days_label($summary.start.date,$summary.duration) catch $invalid nil end
+  end
   $end=date_label($summary,$summary.end)
   if $start!="" then push($lines,"When: "..$start..(if $end!="" then " – "..$end else "" end)) end
   if type($summary.start)=="map" then
