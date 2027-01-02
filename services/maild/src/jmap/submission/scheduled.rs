@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::key::{self, Creation, InvalidKey, Key};
 use crate::db::{Db, changelog};
 use crate::mailstore::{MailStore, SqliteMailStore};
 use crate::smtp::{envelope::valid_address, queue};
@@ -124,6 +125,35 @@ pub(in crate::jmap) enum Filing {
     None,
 }
 
+/// Sender-only metadata kept alongside the filing action, outside the message.
+#[derive(Deserialize, Serialize)]
+struct StoredFiling {
+    action: Filing,
+    flags: mds::Flags,
+    tags: mds::Tags,
+}
+
+impl StoredFiling {
+    fn capture(action: Filing, record: crate::mailstore::EmailRecord) -> Self {
+        Self {
+            action,
+            flags: record.keywords,
+            tags: record.tags,
+        }
+    }
+
+    fn decode(json: &str) -> serde_json::Result<Self> {
+        // Older holds stored just the action, including any Update patch.
+        serde_json::from_str(json).or_else(|_| {
+            Ok(Self {
+                action: serde_json::from_str(json)?,
+                flags: mds::Flags(0),
+                tags: mds::Tags::new(),
+            })
+        })
+    }
+}
+
 pub(in crate::jmap) fn filing(args: &Value, key: &str) -> Filing {
     let reference = format!("#{key}");
     if args["onSuccessDestroyEmail"]
@@ -152,6 +182,17 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+#[derive(Debug)]
+struct CancelFailed(Uuid, Value);
+
+impl std::fmt::Display for CancelFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Original submission could not be canceled")
+    }
+}
+
+impl std::error::Error for CancelFailed {}
+
 fn reject(kind: &str, description: &str) -> Rejected {
     Rejected(json!({"type":kind,"description":description}))
 }
@@ -165,6 +206,7 @@ fn invalid_time() -> Rejected {
 }
 
 struct Hold {
+    key: Key,
     id: Uuid,
     email: Uuid,
     identity: String,
@@ -176,7 +218,7 @@ struct Hold {
     summary: crate::db::item::MailSummary,
     due: i64,
     parameters: Value,
-    filing: Filing,
+    filing: StoredFiling,
 }
 
 #[derive(Deserialize)]
@@ -280,7 +322,7 @@ async fn prepare(
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| reject("invalidProperties", "A valid emailId is required"))?;
-    let (thread, snapshot, filing) = if let Some(id) = replacement {
+    let previous = if let Some(id) = replacement {
         let conn = db.conn.clone();
         let source = tokio::task::spawn_blocking(move || -> Result<_> {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -308,31 +350,40 @@ async fn prepare(
             )
             .into());
         };
-        let filing = if matches!(filing, Filing::Sent) {
-            serde_json::from_str(&previous)?
-        } else {
-            filing
-        };
-        (thread, snapshot, filing)
+        Some((thread, snapshot, StoredFiling::decode(&previous)?))
     } else {
-        let store = store.clone();
-        let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
-            if store.is_chat_item(account, ItemId(email))? {
-                return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
-            }
-            let record = store
-                .get_email(account, ItemId(email))
-                .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
-            let thread = store
-                .thread_for_email(account, ItemId(email))?
-                .map(|id| id.to_string())
-                .unwrap_or_default();
-            Ok((thread, store.read_blob(record.blob_hash)?))
-        })
-        .await??;
-        (thread, snapshot, filing)
+        None
     };
-    if let Filing::Update(patch) = &filing
+    let store = store.clone();
+    let (thread, snapshot, filing) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let item = ItemId(email);
+        if let Some((thread, snapshot, mut saved)) = previous {
+            if !matches!(filing, Filing::Sent) {
+                saved.action = filing;
+            }
+            // Rescheduling still works if only the held snapshot survives.
+            match store.get_email(account, item) {
+                Ok(record) => saved = StoredFiling::capture(saved.action, record),
+                Err(e) if e.to_string().starts_with("email not found") => {}
+                Err(e) => return Err(e),
+            }
+            return Ok((thread, snapshot, saved));
+        }
+        if store.is_chat_item(account, item)? {
+            return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
+        }
+        let record = store
+            .get_email(account, item)
+            .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
+        let thread = store
+            .thread_for_email(account, item)?
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let snapshot = store.read_blob(record.blob_hash)?;
+        Ok((thread, snapshot, StoredFiling::capture(filing, record)))
+    })
+    .await??;
+    if let Filing::Update(patch) = &filing.action
         && serde_json::to_vec(patch)?.len() > MAX_FILING_PATCH_BYTES
     {
         return Err(reject(
@@ -371,6 +422,7 @@ async fn prepare(
         .into());
     }
     Ok(Hold {
+        key: Key::default(),
         id: Uuid::new_v4(),
         email,
         identity,
@@ -680,10 +732,10 @@ fn insert(
     let id = hold.id.to_string();
     let send_at = utc_date(hold.due);
     tx.execute(
-        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status,authenticated)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',1)",
+        "INSERT INTO email_submissions(id,account_id,email_id,identity_id,envelope_from,envelope_to,send_at,undo_status,authenticated,submission_key,payload_hash)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',1,?8,?9)",
         params![id, account, hold.email.to_string(), hold.identity, hold.from,
-            serde_json::to_string(&hold.recipients)?, send_at],
+            serde_json::to_string(&hold.recipients)?, send_at, hold.key.value, hold.key.hash],
     )?;
     tx.execute(
         "INSERT INTO scheduled_submissions(id,account_id,due_ms,snapshot,filing,parameters,thread_id)
@@ -701,6 +753,9 @@ fn insert(
 }
 
 fn set_error(error: anyhow::Error) -> Value {
+    if let Some(error) = error.downcast_ref::<InvalidKey>() {
+        return error.response();
+    }
     if let Some(Rejected(value)) = error.downcast_ref() {
         return value.clone();
     }
@@ -798,17 +853,46 @@ pub(in crate::jmap) async fn set(
             .get(&key)
             .cloned()
             .unwrap_or_else(|| Ok(filing(&args, &key)));
-        let hold = match filing {
-            Ok(filing) => {
-                prepare(db, store, aliases, account, &obj, filing, replacement, now).await
+        let object = &obj;
+        let result = key::create(db, account, object, |token| async move {
+            let hold = match filing {
+                Ok(filing) => {
+                    prepare(
+                        db,
+                        store,
+                        aliases,
+                        account,
+                        object,
+                        filing,
+                        replacement,
+                        now,
+                    )
+                    .await
+                }
+                Err(property) => Err(Rejected(json!({
+                    "type":"invalidProperties","properties":[property]
+                }))
+                .into()),
+            };
+            let hold = hold.map(|mut hold| {
+                hold.key = token;
+                hold
+            });
+            // A concurrent replacement can win both the cancellation and
+            // the key. Give that race the same second lookup as an insert.
+            commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES)
+                .await?
+                .map_err(|(id, error)| CancelFailed(id, error).into())
+        })
+        .await;
+        match result {
+            Ok(Creation::Replay(answer)) => {
+                created.insert(key, answer);
+                if let Some(id) = replacement {
+                    not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"A replay cannot replace another submission"}));
+                }
             }
-            Err(property) => Err(Rejected(json!({
-                "type":"invalidProperties","properties":[property]
-            }))
-            .into()),
-        };
-        match commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await {
-            Ok(Ok((result, state))) => {
+            Ok(Creation::Fresh((result, state))) => {
                 created.insert(key, result);
                 last_write = Some(state);
                 if let Some(id) = replacement {
@@ -816,11 +900,15 @@ pub(in crate::jmap) async fn set(
                 }
                 db.scheduled_wake.notify_one();
             }
-            Ok(Err((id, error))) => {
-                not_updated.insert(id.to_string(), error);
-                not_created.insert(key, json!({"type":"forbiddenToSend","description":"Original submission could not be canceled"}));
-            }
             Err(error) => {
+                if let Some(failure) = error.downcast_ref::<CancelFailed>() {
+                    not_updated.insert(failure.0.to_string(), failure.1.clone());
+                    not_created.insert(
+                        key,
+                        json!({"type":"forbiddenToSend","description":failure.to_string()}),
+                    );
+                    continue;
+                }
                 not_created.insert(key, set_error(error));
                 if let Some(id) = replacement {
                     not_updated.insert(id.to_string(), json!({"type":"forbiddenToSend","description":"Replacement submission was refused"}));

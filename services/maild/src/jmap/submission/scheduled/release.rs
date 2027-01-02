@@ -301,7 +301,7 @@ struct SentWork {
     account: i32,
     source: ItemId,
     snapshot: Vec<u8>,
-    filing: Filing,
+    filing: StoredFiling,
 }
 
 pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
@@ -333,7 +333,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
                 account,
                 source: ItemId(source.parse()?),
                 snapshot,
-                filing: serde_json::from_str(&filing)?,
+                filing: StoredFiling::decode(&filing)?,
             })
         })
         .transpose()
@@ -366,7 +366,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
 }
 
 async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
-    if matches!(work.filing, Filing::None) {
+    if matches!(work.filing.action, Filing::None) {
         return Ok(());
     }
     let SentWork {
@@ -374,11 +374,15 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
         account,
         source,
         snapshot,
-        filing,
+        filing: StoredFiling {
+            action,
+            flags,
+            tags,
+        },
     } = work;
     let store = state.mailstore.clone();
-    let destroy = matches!(filing, Filing::Destroy);
-    let legacy = matches!(filing, Filing::Sent);
+    let destroy = matches!(action, Filing::Destroy);
+    let legacy = matches!(action, Filing::Sent);
     let email = tokio::task::spawn_blocking(move || -> Result<_> {
         let hash = store.put_blob(&snapshot)?;
         let existing = match store.get_email(account, source) {
@@ -428,8 +432,11 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 blob: hash,
                 envelope: crate::jmap::email::build_envelope(&message),
                 in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags: mds::Flags(0),
-                tags: mds::Tags::new(),
+                // A draft that was marked for removal must not take the copy with it.
+                flags: mds::Flags(
+                    (flags.0 & !(mds::Flags::DRAFT | mds::Flags::DELETED)) | mds::Flags::SEEN,
+                ),
+                tags,
                 received_at: Utc::now().timestamp_millis(),
             },
             Some(crate::mailstore::ScheduledFiling {
@@ -442,7 +449,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     })
     .await??;
     let Some(item) = email else { return Ok(()) };
-    let args = match filing {
+    let args = match action {
         Filing::Update(patch) => json!({"update":{item.0.to_string():patch}}),
         Filing::Destroy => json!({"destroy":[item.0.to_string()]}),
         Filing::Sent | Filing::None => return Ok(()),

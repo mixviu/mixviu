@@ -43,6 +43,41 @@ impl FilingOwner {
     }
 }
 
+impl super::SqliteMailStore {
+    /// Whether a queue row has filed its mail in this mailbox since `since`.
+    /// An older mark is of another row: a restore can bring a number back.
+    pub(crate) fn filed_from_queue(
+        &self,
+        account: super::AccountId,
+        queue_id: i64,
+        since: i64,
+    ) -> Result<bool> {
+        let set = super::account_id_to_setid(account);
+        let found = self.mds.with_set_read(&set, |conn| {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mail_scheduled_filings')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sqlite_error)?;
+            if !exists {
+                return Ok(false);
+            }
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_scheduled_filings WHERE queue_id=?1 AND filed_at>=?2)",
+                params![queue_id, since],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_error)
+        });
+        match found {
+            Err(mds::Error::SetNotFound(_)) => Ok(false),
+            other => Ok(other?),
+        }
+    }
+}
+
 pub(super) fn sweep_batch(
     mds: &SqliteCasMds,
     db: &crate::db::Db,
