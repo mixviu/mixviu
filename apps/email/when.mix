@@ -1,0 +1,250 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Seconds throughout. A wall value uses UTC arithmetic on local calendar
+-- fields. Only resolve() turns those fields into an instant in the desk TZ.
+$utc={utc:true}
+$day=86400
+$week=["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]
+$months=split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"," ")
+$unread="Can't read that. Try \"fri 14:30\" or \"17 oct 9am\"."
+
+fn wall($at)
+  return date_parse(date_format($at,"%Y-%m-%dT%H:%M:%SZ"))
+end
+fn stamp($at)
+  return date_format($at,"%Y-%m-%dT%H:%M:%SZ",$utc)
+end
+fn clock($w,$opts={})
+  $format="%-H:%M"
+  if $opts.h24==false then $format=$w%3600<60 ? "%-I %P" : "%-I:%M %P" end
+  return date_format($w,$format,$utc)
+end
+fn day_label($w,$today)
+  $year=date_format($w,"%Y",$utc)!=date_format($today,"%Y",$utc)
+  return date_format($w,$year ? "%a %-d %b %Y" : "%a %-d %b",$utc)
+end
+fn resolve($w)
+  $found=[]
+  for $probe in [$w-$day,$w+$day]
+    $at=$w- (wall($probe)-$probe)
+    if wall($at)==$w and not contains($found,$at) then push($found,$at) end
+  end
+  return {at:sort($found)[0],twice:len($found)>1}
+end
+fn check_send($at,$now,$limit)
+  if $at<=$now then return "That time has passed." end
+  if $limit!=nil and $at-$now>$limit then
+    return "Mail can wait "..to_string(floor($limit/$day)).." days at most."
+  end
+  return nil
+end
+fn relative($seconds)
+  $n=abs($seconds)
+  $span=if $n<3600 then to_string(floor($n/60)).." min"
+    elif $n<2*$day then to_string(floor($n/3600)).." h"
+    else to_string(floor($n/$day)).." days" end
+  return $seconds<0 ? $span.." ago" : "in "..$span
+end
+
+fn parts_of($s,$pattern)
+  return re_find($s,$pattern)[0]?.groups
+end
+fn hour($s,$night=false)
+  if $s=="noon" then return 43200 end
+  $g=parts_of($s,'^([0-9]{1,2})(?:[:.]([0-5][0-9]))? *(am|pm)?$')
+  if $g==nil then raise("WHEN",$unread) end
+  $h=to_number($g[0])
+  if $g[2]!=nil then
+    if $h<1 or $h>12 then raise("WHEN",$unread) end
+    $h=$h%12+($g[2]=="pm" ? 12 : 0)
+  elif $h>23 then raise("WHEN",$unread)
+  elif not $night and len($g[0])==1 and $h>=1 and $h<=6 then $h=$h+12
+  end
+  return $h*3600+to_number($g[1] ?? "0")*60
+end
+
+fn calendar_day($d,$m,$year,$today,$time)
+  if $m<1 or $m>12 then raise("WHEN",$unread) end
+  $y=to_number($year ?? date_format($today,"%Y",$utc))
+  for $i in range(0,8)
+    try
+      $date=date_parse(fmt("%04d-%02d-%02dT00:00:00Z",$y+$i,$m,$d))
+      if $year!=nil or $date+$time>$today then return $date end
+    catch $bad
+      if $year!=nil or $m!=2 or $d!=29 then break end
+    end
+  end
+  raise("WHEN","No such day: "..to_string($d).." "..$months[$m-1]..".")
+end
+fn take_day($s)
+  $g=parts_of($s,'^([0-9]{4})-([0-9]{2})-([0-9]{2})(?: (.*))?$')
+  if $g!=nil then return {year:$g[0],m:to_number($g[1]),d:to_number($g[2]),rest:$g[3]} end
+  $g=parts_of($s,'^([0-9]{1,2})(?:/([0-9]{1,2})(?:/([0-9]{4}))?|\.([0-9]{1,2})\.(?:([0-9]{4}))?| ([a-z]+)(?: ([0-9]{4}))?)(?: (.*))?$')
+  if $g!=nil then
+    $month=index_of(map($months,fn($v)=lower($v)),$g[5] ?? "")
+    if $g[5]!=nil and ($month==nil or $month<0) then return {rest:$s} end
+    return {d:to_number($g[0]),m:to_number($g[1] ?? $g[3] ?? ($month+1)),
+      year:$g[2] ?? $g[4] ?? $g[6],rest:$g[7]}
+  end
+  $g=parts_of($s,'^(next )?([a-z]+)(?: (.*))?$')
+  if $g!=nil then
+    for $i in range(0,6)
+      if $g[1]==$week[$i] or $g[1]==substr($week[$i],0,3) then
+        return {weekday:$i,next:$g[0]!=nil,rest:$g[2]}
+      end
+    end
+    $offset={today:0,tomorrow:1,yesterday:-1}[$g[1]]
+    if $offset!=nil and $g[0]==nil then return {offset:$offset,rest:$g[2]} end
+  end
+  return {rest:$s}
+end
+fn pick_day($part,$now,$time,$typed,$old,$opts)
+  $today=floor($now/$day)*$day
+  if $part.offset!=nil then return $today+$part.offset*$day end
+  if $part.d!=nil then return calendar_day($part.d,$part.m,$part.year,$now,$time) end
+  if $part.weekday!=nil then
+    $dow=to_number(date_format($today,"%u",$utc))-1
+    $days=($part.weekday+7-$dow)%7
+    if $part.next then
+      $first=index_of($week,$opts.first_day ?? "monday")
+      $days=7- (($dow+7-$first)%7)+(($part.weekday+7-$first)%7)
+    elif $days==0 and (not $typed or $today+$time<=$now) then $days=7
+    end
+    return $today+$days*$day
+  end
+  if $old!=nil then return floor($old/$day)*$day end
+  if not $typed then raise("WHEN",$unread) end
+  return $today+($today+$time<=$now ? $day : 0)
+end
+
+fn length_part($s)
+  $g=parts_of($s,'^(.*) ([0-9]{1,5})(m|d|h(?:[0-5][0-9])?|\.5h)$')
+  if $g==nil then return {rest:$s} end
+  $n=to_number($g[1])
+  $unit=$g[2]
+  $seconds=if $unit=="m" then $n*60 elif $unit=="d" then $n*$day
+    elif $unit==".5h" then $n*3600+1800 elif $unit=="h" then $n*3600
+    else $n*3600+to_number(substr($unit,1))*60 end
+  if $seconds==0 then raise("WHEN",$unread) end
+  return {rest:$g[0],duration:$seconds,days:$unit=="d"}
+end
+fn parse_parts($s,$now,$send,$old,$opts)
+  $length=$send ? {rest:$s} : length_part($s)
+  $s=$length.rest
+  $duration=$length.duration ?? $old?.duration
+  $rel=parts_of($s,'^in ([1-9][0-9]{0,5}) (min|h|days?|weeks?)$')
+  if $rel!=nil then
+    if $length.days then raise("WHEN",$unread) end
+    $n=to_number($rel[0])
+    if contains(["min","h"],$rel[1]) then
+      $at=$now+$n*($rel[1]=="min" ? 60 : 3600)
+      return {w:wall($at),at:$at,duration:$duration}
+    end
+    return {w:wall($now)+$day*$n*(starts_with($rel[1],"week") ? 7 : 1),duration:$duration}
+  end
+  $part=take_day($s)
+  $times=re_split($part.rest ?? "",' *(?:-|–| to ) *')
+  $typed=($part.rest ?? "")!=""
+  if len($times)>2 or (len($times)==2 and ($send or $length.duration!=nil)) then raise("WHEN",$unread) end
+  $prior=$old?.at
+  $prev=$prior==nil ? nil : wall($prior)
+  $all=not $typed and not $send and ($length.days ?? $old?.all_day ?? true)
+  if $typed and $length.days then raise("WHEN",$unread) end
+  $time=if $typed then hour($times[0]) elif $all then 0
+    elif $prev!=nil then $prev%$day else 32400 end
+  $date=pick_day($part,wall($now),$time,$typed,$prev,$opts)
+  -- A transition at a written 2:30 needs the explicit gap/fold reading.
+  if $typed and re_match($times[0],'^[1-6][:.]') then
+    $night=hour($times[0],true)
+    $check=resolve($date+$night)
+    if $check.twice or $check.at==nil then $time=$night end
+  end
+  if len($times)==2 then
+    $end=hour($times[1],$time>=19*3600)
+    $duration=$end-$time+($end<=$time ? $day : 0)
+  end
+  return {w:$date+$time,all_day:$all,duration:$duration}
+end
+
+fn event_label($w,$today,$duration,$all,$opts)
+  $first=day_label($w,$today)
+  if $all then
+    $last=$w+$duration-$day
+    if $last>$w then
+      if date_format($w,"%Y%m",$utc)==date_format($last,"%Y%m",$utc) then
+        $first=date_format($w,"%a %-d",$utc)
+      end
+      $first=$first.." – "..day_label($last,$today)
+    end
+    return $first.." · all day"
+  end
+  $end=$w+$duration
+  $prefix=floor($w/$day)==floor($end/$day) ? "" : date_format($end,"%a ",$utc)
+  $span=$duration%3600==0 ? to_string($duration/3600).." h" : to_string($duration/60).." min"
+  return $first..", "..clock($w,$opts).." – "..$prefix..clock($end,$opts).." · "..$span
+end
+fn send_label($at,$now,$opts={})
+  $w=wall($at)
+  $time=clock($w,$opts)
+  $label=day_label($w,wall($now))..", "..$time
+  $short=$at-$now>7*$day ? $label : date_format($w,"%a ",$utc)..$time
+  return {at:$at,label:$label,short:$short,reading:$label.." · "..relative($at-$now)}
+end
+fn read($text,$now,$mode,$old=nil,$opts={})
+  $s=trim($text)
+  if $s=="" then return {reading:""} end
+  $send=$mode=="send"
+  $place=$old?.place ?? ""
+  if not $send and contains($s," @ ") then
+    $place=after($s," @ ")
+    $s=before($s," @ ")
+    if len($place)>1023 then return {error:$unread} end
+  end
+  try
+    $p=parse_parts(re_replace(lower($s),'\s+'," "),$now,$send,$old,$opts)
+  catch $message,$error
+    if $error.code=="WHEN" then return {error:$message} end
+    raise($error.code,$message)
+  end
+  $w=$p.w
+  $result=$p.at==nil ? resolve($w) : {at:$p.at}
+  $at=$result.at
+  if $at==nil then
+    return {error:clock($w,$opts).." doesn't exist on "..date_format($w,"%a %-d %b",$utc)..": the clocks go forward."}
+  end
+  if $send then
+    $error=check_send($at,$now,$opts.limit)
+    if $error!=nil then return {error:$error} end
+    $out=send_label($at,$now,$opts)
+  else
+    $all=$p.all_day ?? false
+    $duration=$p.duration ?? ($all ? $day : 3600)
+    $start=date_format($w,$all ? "%Y-%m-%d" : "%Y-%m-%dT%H:%M:%S",$utc)
+    $out={at:$at,start:$start,duration:$duration,all_day:$all,place:$place,
+      reading:event_label($w,wall($now),$duration,$all,$opts)}
+    if $place!="" then $out.reading=$out.reading.." · "..$place end
+    if $at<$now then $out.reading=$out.reading.." · "..relative($at-$now) end
+  end
+  if $result.twice then $out.reading=$out.reading.." · before the clocks go back" end
+  return $out
+end
+
+fn presets($now,$mode,$opts={})
+  $w=wall($now)
+  $today=floor($w/$day)*$day
+  $morning=$today+32400+($w>=$today+32400 ? $day : 0)
+  $mon=$today+(8-to_number(date_format($today,"%u",$utc)))*$day+32400
+  $send=$mode=="send"
+  $first=$send ? wall($now+3600) : (floor($w/3600)+1)*3600
+  $items=[]
+  for $time in [$first,$today+64800,$morning,$mon]
+    if $time==$today+64800 and (not $send or $w>=$today+61200) and $time!=$first then continue end
+    $name=if $time<$today+$day then "Today" elif $time==$mon then "Mon" else "Tomorrow" end
+    if $time==$morning and $time>=$today+$day then $name="Tomorrow" end
+    $label=$name.." "..clock($time,$opts)
+    if $send and $time==$first then $label="In 1 hour ("..clock($time,$opts)..")" end
+    $text=lower($name).." "..date_format($time,"%H:%M",$utc)
+    if not any($items,fn($v)=$v.text==$text) then push($items,{text:$text,label:$label}) end
+  end
+  if not $send then push($items,{text:"tomorrow",label:"Tomorrow, all day"}) end
+  return $items
+end
