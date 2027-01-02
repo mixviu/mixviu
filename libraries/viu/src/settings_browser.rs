@@ -49,7 +49,6 @@ sizes! {
     focus_ring,
     hairline_width,
     icon_small,
-    pane_header,
     pane_inset,
     settings_item_height,
     settings_label_room,
@@ -838,13 +837,14 @@ pub(crate) fn sidebar_look(ui: &Ui) -> Option<Look> {
     })
 }
 
+/// Draws a side list's card, and returns the heading's rectangle if it has one.
 pub(crate) fn sidebar_section(
     ui: &mut Ui,
     id: &str,
     focused: bool,
     title: Option<&str>,
     draw: impl FnOnce(&mut Ui),
-) {
+) -> Option<Rect> {
     let theme = crate::appearance::session_theme(ui.ctx());
     let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
     let look = Look::of(&theme, &crate::appearance::sidebar_geometry(ui.ctx())).over_root(root);
@@ -854,15 +854,18 @@ pub(crate) fn sidebar_section(
     let scroll = &mut side.spacing_mut().scroll;
     scroll.bar_width = scroll.bar_width.min(padding);
     scroll.floating_width = scroll.floating_width.min(scroll.bar_width);
-    if let Some(title) = title {
+    let heading = if let Some(title) = title {
         let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
         let mut list = sidebar_list(&mut side);
-        toolkit::panel::heading(&mut list, title, ink);
+        let heading = toolkit::panel::heading(&mut list, title, ink);
         draw(&mut list);
+        Some(heading)
     } else {
         draw(&mut side);
-    }
+        None
+    };
     ui.advance_cursor_after_rect(area);
+    heading
 }
 
 fn sidebar_list(ui: &mut Ui) -> Ui {
@@ -3590,7 +3593,7 @@ fn append_list(
                     vec2(
                         ui.available_width(),
                         look.sizes
-                            .pane_header
+                            .settings_child_height
                             .max(text_height(ui, look.sizes.text_title)),
                     ),
                     Sense::hover(),
