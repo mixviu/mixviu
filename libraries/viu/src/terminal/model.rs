@@ -43,6 +43,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 #[path = "conformance.rs"]
 mod conformance;
+#[cfg(test)]
+#[path = "startup_signals.rs"]
+mod startup_signals;
 #[test]
 fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
     Terminal::assert_pending_input_and_notice();
@@ -262,6 +265,10 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    #[cfg(test)]
+    after_spawn: Option<fn(&Listener)>,
+    #[cfg(test)]
+    test_status: Option<Box<dyn Fn() -> String + Send>>,
     bell_until: Option<Instant>,
     launching: bool,
     starting_shell: Option<i32>,
@@ -281,6 +288,14 @@ struct Writes {
 }
 
 impl Writes {
+    fn shell_status(&self, pid: i32) -> io::Result<String> {
+        #[cfg(test)]
+        if let Some(status) = &self.test_status {
+            return Ok(status());
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+    }
+
     // A pointer can launch Mix before the first key. Mix installs its job
     // control handlers, then SIGINT, before running the prelude and .mixrc.
     // Check only on a signal key and retire the guard at the first handler
@@ -291,7 +306,7 @@ impl Writes {
         };
         if Listener::check_foreground(self)
             && self.group == pid
-            && let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            && let Ok(status) = self.shell_status(pid)
             && let Some(mask) = status.lines().find_map(|line| line.strip_prefix("SigCgt:"))
             && let Ok(caught) = u64::from_str_radix(mask.trim(), 16)
             && caught & (1 << (libc::SIGINT - 1)) == 0
@@ -1543,6 +1558,13 @@ impl Terminal {
         // No parent key material or memfd survives the successful spawn.
         drop(fd);
         let pid = *pty.child.pid;
+        #[cfg(test)]
+        {
+            let hook = listener.writes.lock().unwrap().after_spawn.take();
+            if let Some(hook) = hook {
+                hook(&listener);
+            }
+        }
         // INVARIANT: MeteredPty below is the ONLY writer to this PTY, and that is
         // the whole of permit enforcement for agent input. The permit is
         // rechecked there, at the actual write, which is the last point where
