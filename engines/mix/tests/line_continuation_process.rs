@@ -128,7 +128,6 @@ fn a_backslash_joins_lines_in_double_quotes_of_a_shell_command() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("`$?`"));
 }
 
-
 /// Mix output piped into nothing was lost, with exit 0: the parser kept an
 /// empty command, and `sh -c ''` read nothing.
 #[test]

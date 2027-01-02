@@ -329,15 +329,6 @@ fn closed_span_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-/// Where a backslash at a line end, with that line end, stops if `at` is one.
-fn join_end(bytes: &[u8], at: usize) -> Option<usize> {
-    match bytes.get(at..)? {
-        [b'\\', b'\n', ..] => Some(at + 2),
-        [b'\\', b'\r', b'\n', ..] => Some(at + 3),
-        _ => None,
-    }
-}
-
 /// Remove unquoted, unescaped shell comments at word boundaries, keeping
 /// their newlines, and join the lines that a backslash at a line end joins:
 /// everywhere but in single quotes, as in a POSIX shell. Every shell command
@@ -435,6 +426,15 @@ fn find_cuts(
         }
         word_start = false;
         i += 1;
+    }
+}
+
+/// Where a backslash at a line end, with that line end, stops if `at` is one.
+fn join_end(bytes: &[u8], at: usize) -> Option<usize> {
+    match bytes.get(at..)? {
+        [b'\\', b'\n', ..] => Some(at + 2),
+        [b'\\', b'\r', b'\n', ..] => Some(at + 3),
+        _ => None,
     }
 }
 
@@ -3803,7 +3803,6 @@ mod redirect_tests {
             // Mix keeps both of these as text.
             ("echo \"$((1 +\\\n 2))\"", "echo \"$((1 + 2))\""),
             ("echo \"$(\\\n(a\\\nb))\"", "echo \"$((ab))\""),
-
             ("echo \"`a\\\nb\\`\\\n`\"", "echo \"`ab\\``\""),
             ("echo `a\\", "echo `a\\"),
             ("a $((1 # \\\n))#b # c", "a $((1 # ))#b "),
