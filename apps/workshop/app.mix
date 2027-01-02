@@ -166,12 +166,13 @@ on viu.saved.loaded
 end
 on workshop.layout
   $a=$event.args
-  if $a.node=="inspector" then
-    $f=if type($a.value)=="map" then $a.value.fraction else $a.value end
+  $slot=if type($a.value)=="map" then $a.value else {child:"services",fraction:$a.value} end
+  if $slot.child=="services" then
+    $f=$slot.fraction
     if $state.window_width<640 then $state.split_v=$model.share(clamp($f,0.25,0.8)) else $state.split=$model.share(clamp($f,0.1,0.8)) end
-  elif $a.value.child=="traffic" then
-    if $model.effective_dock($state)=="right" then $state.dock_width=clamp($a.value.fraction,0.2,0.5)
-    else $state.dock_height=clamp($a.value.fraction,0.12,0.5) end
+  elif $slot.child=="traffic" then
+    if $model.effective_dock($state)=="right" then $state.dock_width=clamp($slot.fraction,0.2,0.5)
+    else $state.dock_height=clamp($slot.fraction,0.12,0.5) end
   end
   $state=changed_workshop($state,["split","dock_width","dock_height"]);reply(0,"{}")
 end
@@ -206,6 +207,7 @@ on workshop.intent
   elif $a.id=="services-tree" then
     $command=if $a.action=="expand" then "workshop.expand" else "workshop.select_row" end
     $out=handle($state,merge($event,{command:$command,args:$a.value}));$state=$out.state
+  elif $a.id=="services-toggle" then $state.services_open=not $state.services_open
   elif $a.id=="traffic-toggle" then $state.dock_open=not $state.dock_open
   elif $a.id=="traffic-side" then $state.dock_side=if $model.effective_dock($state)=="right" then "bottom" else "right" end
   elif $a.id=="traffic-pause" then $state.traffic_paused=$a.value

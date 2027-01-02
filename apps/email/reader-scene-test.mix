@@ -33,6 +33,9 @@ verify_scene("ordinary mail",true)
 verify_pane_button("email","reader-pane")
 $before_empty=$message;$message=nil
 verify_pane_button("empty reader","reader-pane")
+$hint=$nodes["reader-empty"].definition.properties
+check($hint.centered_justified and $hint.wrap and $hint.weak,"centred empty reader")
+check(not any(email_scene_model().reader_actions,fn($item)=$item.separator==true),"one native gap between reader actions")
 $message=$before_empty
 check_icon($nodes["held-stop"].definition,"held-stop","Stop","x",true)
 check_icon($nodes["held-time"].definition,"held-time","Change time","calendar-clock",true)

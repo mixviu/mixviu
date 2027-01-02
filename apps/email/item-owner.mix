@@ -96,5 +96,5 @@ fn mail_reader_actions($enabled)
   $options=map(["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],
     fn($id)={id:$id,label:replace($by[$id].label," Quote"," quote"),enabled:$enabled})
   return [$by["mail.reply"],{id:"reply-options",label:"",icon:"chevron-down",enabled:$enabled,children:$options},
-    $by["mail.reply_all"],$by["mail.forward"],{separator:true},$by["mail.delete"]]
+    $by["mail.reply_all"],$by["mail.forward"],$by["mail.delete"]]
 end
