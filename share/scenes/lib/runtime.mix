@@ -322,8 +322,10 @@ fn popup_event($ctx, $event)
   return popup_open(event_args($event),$ctx.name)
 end
 
-fn popup($ctx, $command)
-  return call($ctx.loader, "scenes." .. $command, {name: $ctx.name})
+fn popup($ctx, $command, $release_serial = nil)
+  $args = {name: $ctx.name}
+  if $release_serial != nil then $args.release_serial = $release_serial end
+  return call($ctx.loader, "scenes." .. $command, $args)
 end
 
 fn event_args($event)

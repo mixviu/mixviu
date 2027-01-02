@@ -26,8 +26,11 @@ mod protocol {
 use protocol::org_kde_kwin_shadow::OrgKdeKwinShadow;
 use protocol::org_kde_kwin_shadow_manager::OrgKdeKwinShadowManager;
 
+mod seats;
+
 #[derive(Default)]
 struct Globals {
+    seats: seats::Seats,
     compositor: Option<wl_compositor::WlCompositor>,
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
@@ -69,8 +72,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
                     state.manager = Some(registry.bind(name, version.min(2), qh, ()))
                 }
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => state.seats.bind(registry, name, version, qh),
                 _ => {}
             }
+        } else if let wl_registry::Event::GlobalRemove { name } = event {
+            state.seats.remove(name);
         }
     }
 }
@@ -221,6 +227,16 @@ impl egui::Plugin for ShadowOwner {
     fn debug_name(&self) -> &'static str {
         "Native shadow owner"
     }
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(shadow) = &mut self.0 {
+            shadow.globals.begin_input(
+                &mut shadow.queue,
+                ctx,
+                input,
+                shadow.surface.id().protocol_id(),
+            );
+        }
+    }
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         if let Some(shadow) = &mut self.0 {
             egui::Plugin::on_end_pass(shadow, ui);
@@ -348,9 +364,6 @@ impl egui::Plugin for NativeShadow {
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
             return;
         }
-        if self.queue.dispatch_pending(&mut self.globals).is_err() {
-            return;
-        }
         if !self.globals.ready(ui.ctx()) {
             return;
         }
@@ -431,6 +444,10 @@ impl Drop for NativeShadow {
         let _ = self.connection.flush();
     }
 }
+
+#[cfg(test)]
+#[path = "shadow/seat_tests.rs"]
+mod seat_tests;
 
 #[cfg(test)]
 mod tests {

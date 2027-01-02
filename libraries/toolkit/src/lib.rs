@@ -115,6 +115,11 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     titlebar::install(ctx);
 }
 
+// The layer host marks each pass. A plain winit window has no such mark.
+fn other_seat_input_id() -> egui::Id {
+    egui::Id::unique("toolkit-other-seat-input")
+}
+
 /// Widget and runtime keys shared by one viewport, never its siblings.
 pub(crate) fn window_id(
     viewport: egui::ViewportId,

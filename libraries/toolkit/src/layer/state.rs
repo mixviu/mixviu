@@ -952,6 +952,10 @@ impl<P: LayerProgram + 'static> State<P> {
     }
 
     fn push_to(&mut self, wl: &ObjectId, event: egui::Event) {
+        self.push_input(wl, event, None);
+    }
+
+    fn push_input(&mut self, wl: &ObjectId, event: egui::Event, button: Option<u32>) {
         if kinetic::Kinetic::interrupts(&event) {
             self.cancel_kinetic();
         }
@@ -966,7 +970,7 @@ impl<P: LayerProgram + 'static> State<P> {
             .and_then(|seat| self.seat.info(seat))
             .and_then(|info| info.name);
         if let Some(s) = self.by_wl(wl) {
-            s.origin.queued(seat.as_deref());
+            s.origin.queued(seat.as_deref(), &event, button);
             s.events.push(event);
             s.dirty = true;
         }
@@ -2075,14 +2079,12 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 let id = s.id;
                 self.arm_timer(id);
             }
-            if let Some(s) = self.by_wl(&wl) {
-                match event.kind {
-                    PointerEventKind::Press { serial, .. } => s.origin.pressed(serial),
-                    PointerEventKind::Release { .. } => s.origin.released(),
-                    _ => {}
-                }
-            }
-            self.push_to(&wl, input);
+            let button = match event.kind {
+                PointerEventKind::Press { serial, .. }
+                | PointerEventKind::Release { serial, .. } => Some(serial),
+                _ => None,
+            };
+            self.push_input(&wl, input, button);
         }
     }
 }
@@ -2094,7 +2096,7 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         _: &QueueHandle<Self>,
         keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
@@ -2102,8 +2104,18 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
             return;
         }
         self.input.keyboard_focus = Some(surface.id());
+        let human = self
+            .active_seat
+            .as_ref()
+            .and_then(|seat| self.seat.info(seat))
+            .and_then(|info| info.name)
+            .as_deref()
+            == Some(origin::HUMAN_SEAT);
         let allowed = self.input_allowed(&surface.id());
         if let Some(s) = self.by_wl(&surface.id()) {
+            if human {
+                s.origin.human_entered(serial);
+            }
             s.focused = true;
             s.events.push(egui::Event::WindowFocused(true));
             s.dirty |= allowed;
@@ -2141,11 +2153,18 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         keyboard: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
         if !self.select_keyboard(keyboard) {
             return;
+        }
+        if let Some(focus) = self.input.keyboard_focus.clone()
+            && self.input_allowed(&focus)
+            && let Some(surface) = self.by_wl(&focus)
+        {
+            let key = input::key(event.keysym.raw(), event.utf8.as_deref());
+            surface.origin.key_pressed(key, serial);
         }
         self.key(&event, true, false);
         if self.input.keyboard_focus.is_some() {

@@ -2320,7 +2320,25 @@ fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
         panic!("a launch that names its press did not route");
     };
     assert_eq!(panel.release_serial, Some(u32::MAX));
-    // No other panel command takes it.
+    // Mode reports never release the keyboard.
     release["mode"] = json!("docked");
     assert!(classify("comp.panel.mode", &release, false).is_err());
+}
+
+#[test]
+fn panel_focus_only_accepts_a_release_serial_on_give_back() {
+    let verb = "comp.panel.focus";
+    let mut args = json!({"output":"DP-1","edge":"top","surface":"viu-panel-top",
+        "generation":2,"acquire":false,"release_serial":0});
+    let Ok(Request::Panel(panel)) = classify(verb, &args, false) else {
+        panic!("a close naming its press did not route");
+    };
+    assert_eq!(panel.release_serial, Some(0));
+    for serial in [json!(-1), json!(1_u64 << 32), json!("12")] {
+        args["release_serial"] = serial;
+        assert!(classify(verb, &args, false).is_err());
+    }
+    args["release_serial"] = json!(9);
+    args["acquire"] = json!(true);
+    assert!(classify(verb, &args, false).is_err());
 }

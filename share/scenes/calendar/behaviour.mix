@@ -97,7 +97,7 @@ on calendar.open
   $r.respond($r.popup($ctx, "open"))
 end
 on calendar.close
-  $r.respond($r.popup($ctx, "close"))
+  $r.respond($r.popup($ctx, "close", $event.args.release_serial))
 end
 on calendar
   $r.respond($r.popup($ctx, "toggle"))
@@ -120,7 +120,7 @@ on open_calendar async
   else
     $r.respond($r.failure("calendar_unavailable", "No calendar application is installed")); return
   end
-  $r.respond($r.popup($ctx, "close"))
+  $r.respond($r.popup($ctx, "close", $event.args.release_serial))
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end

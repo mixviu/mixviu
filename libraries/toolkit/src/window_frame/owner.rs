@@ -390,6 +390,12 @@ fn bind(
     window: RawWindowHandle,
     display: RawDisplayHandle,
 ) -> Option<Box<dyn Send + Sync>> {
+    // X11 has one core pointer and no Wayland queue to mark its input.
+    if let RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) = display {
+        let key = crate::other_seat_input_id().with(viewport);
+        ctx.data_mut(|d| d.insert_temp(key, false));
+        return Some(Box::new(()));
+    }
     // SAFETY: the painter supplies the live handles and owns the import.
     let parent = unsafe { crate::window_parent::bind(ctx, viewport, window, display) };
     let corners = follow_window(ctx, viewport, window, display);
@@ -423,6 +429,8 @@ fn follow_window(
     };
     let surface = surface.ok()?;
     let surface = surface.protocol_id();
+    let key = crate::window_id(viewport, "toolkit.wayland-surface");
+    ctx.data_mut(|d| d.insert_temp(key, surface));
     let RawDisplayHandle::Wayland(display) = display else {
         return None;
     };

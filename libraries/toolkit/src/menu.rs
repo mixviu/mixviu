@@ -277,6 +277,8 @@ pub fn matching(menus: &[Menu], query: &str) -> Vec<Row> {
 pub enum NavKey {
     Up,
     Down,
+    Home,
+    End,
     Left,
     Right,
     Enter,
@@ -303,6 +305,61 @@ impl NarrowForm {
 
 mod narrow;
 
+// Layer passes identify foreign input directly. Native windows match
+// winit's merged pointer events to the Wayland seat on each viewport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerOrigin {
+    Personal,
+    Other,
+    Unknown,
+}
+
+fn pointer_origin(ctx: &Context) -> PointerOrigin {
+    if crate::drive::input_request(ctx).is_some() {
+        return PointerOrigin::Other;
+    }
+    let layer = crate::other_seat_input_id();
+    let native = layer.with(ctx.viewport_id());
+    ctx.data(|d| match d.get_temp(layer).or_else(|| d.get_temp(native)) {
+        Some(true) => PointerOrigin::Other,
+        Some(false) => PointerOrigin::Personal,
+        None => PointerOrigin::Unknown,
+    })
+}
+
+// Compare only the person's positions. egui's delta mixes seats and is
+// zero both on entry and when another pointer leaves in the same pass.
+fn hover_origin(ctx: &Context, id: Id, standalone: bool) -> Option<PointerOrigin> {
+    use egui::Event::{PointerGone, PointerMoved};
+    let (motion, gone) = ctx.input(|i| {
+        let motion = i.events.iter().rposition(|e| matches!(e, PointerMoved(_)));
+        let before = motion.map_or(i.events.as_slice(), |n| &i.events[..n]);
+        let gone = before.contains(&PointerGone);
+        (motion.and(i.pointer.interact_pos()), gone)
+    });
+    if gone {
+        ctx.data_mut(|d| d.remove::<Option<Pos2>>(id));
+    }
+    let pos = motion?;
+    let origin = pointer_origin(ctx);
+    let ppp = ctx.pixels_per_point();
+    let latest = ctx.pointer_latest_pos();
+    match origin {
+        PointerOrigin::Other => None,
+        PointerOrigin::Unknown => {
+            (standalone || ctx.input(|i| i.pointer.delta() != Vec2::ZERO)).then_some(origin)
+        }
+        PointerOrigin::Personal => ctx.data_mut(|d| {
+            let last = d.get_temp_mut_or_default::<Option<Pos2>>(id);
+            let moved = last.is_none_or(|p| p.distance(pos) * ppp >= 1.0);
+            if moved || latest.is_none() {
+                *last = latest;
+            }
+            moved.then_some(origin)
+        }),
+    }
+}
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -314,6 +371,21 @@ pub enum Outcome {
     Closed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LevelState {
+    /// A pointer may show the row without choosing it for a later key.
+    preview: bool,
+    /// One sizing discard per open level, consumed even if egui denies it.
+    just_opened: bool,
+}
+
+impl LevelState {
+    const NEW: Self = Self {
+        preview: false,
+        just_opened: true,
+    };
+}
+
 /// The open menu and its highlight. Level 0 is the top-level menu; level
 /// `n + 1` is the submenu of level `n`'s highlighted row, open while
 /// `highlight` is longer than `n + 1`. `depth` is the level the keyboard
@@ -322,8 +394,7 @@ pub enum Outcome {
 pub struct Nav {
     open: Option<usize>,
     highlight: Vec<Option<usize>>,
-    /// One sizing discard per open level, consumed even if egui denies it.
-    just_opened: Vec<bool>,
+    state: Vec<LevelState>,
     depth: usize,
     vertical_root: bool,
 }
@@ -369,7 +440,7 @@ impl Nav {
         *self = Self {
             open: Some(menu),
             highlight: vec![None],
-            just_opened: vec![true],
+            state: vec![LevelState::NEW],
             depth: 0,
             vertical_root: self.vertical_root,
         };
@@ -398,7 +469,7 @@ impl Nav {
             }
             if level + 1 < self.highlight.len() && lit != Some((true, true)) {
                 self.highlight.truncate(level + 1);
-                self.just_opened.truncate(level + 1);
+                self.state.truncate(level + 1);
                 break;
             }
         }
@@ -408,7 +479,7 @@ impl Nav {
     /// Close the submenus below level `level`.
     fn close_below(&mut self, level: usize) {
         self.highlight.truncate(level + 1);
-        self.just_opened.truncate(level + 1);
+        self.state.truncate(level + 1);
         self.depth = self.depth.min(level);
     }
 
@@ -451,15 +522,19 @@ impl Nav {
         };
         let count = menus.len().max(1);
         match key {
-            NavKey::Down | NavKey::Up => {
+            NavKey::Down | NavKey::Up | NavKey::Home | NavKey::End => {
                 let Some(entries) = self.level(menus, self.depth) else {
                     return Outcome::Stay;
                 };
-                let from = self.highlight.get(self.depth).copied().flatten();
-                let next = step(entries, from, key == NavKey::Down);
+                let from = match key {
+                    NavKey::Home | NavKey::End => None,
+                    _ => self.highlight[self.depth],
+                };
+                let next = step(entries, from, matches!(key, NavKey::Down | NavKey::Home));
                 self.highlight.truncate(self.depth + 1);
-                self.just_opened.truncate(self.depth + 1);
+                self.state.truncate(self.depth + 1);
                 self.highlight[self.depth] = next;
+                self.state[self.depth].preview = false;
             }
             NavKey::Right => {
                 if self
@@ -474,12 +549,13 @@ impl Nav {
             NavKey::Left => {
                 if self.depth > 0 {
                     self.highlight.truncate(self.depth);
-                    self.just_opened.truncate(self.depth);
+                    self.state.truncate(self.depth);
                     self.depth -= 1;
                 } else {
                     self.open((open + count - 1) % count);
                 }
             }
+            NavKey::Enter if self.state[self.depth].preview => return Outcome::Stay,
             NavKey::Enter => match self.current(menus) {
                 Some(row) if row.enabled && self.submenu(row, self.depth) => self.enter(menus),
                 Some(Row {
@@ -504,20 +580,22 @@ impl Nav {
     /// Open the highlighted row's submenu (or move into it, when hovering
     /// already opened it) and highlight its first enabled row.
     fn enter(&mut self, menus: &[Menu]) {
-        let just_opened = self
-            .just_opened
-            .get(self.depth + 1)
-            .copied()
-            .unwrap_or(true);
         self.highlight.truncate(self.depth + 1);
-        self.just_opened.truncate(self.depth + 1);
         self.depth += 1;
         self.highlight.push(None);
-        self.just_opened.push(just_opened);
+        self.state.resize(self.depth + 1, LevelState::NEW);
         let first = self
             .level(menus, self.depth)
             .and_then(|entries| step(entries, None, true));
         self.highlight[self.depth] = first;
+        self.state[self.depth].preview = false;
+    }
+
+    // Expanding the person's current row leaves their choice intact on
+    // return from the child. A different row needs its own confirmation.
+    fn preview(&self, level: usize, index: usize, origin: PointerOrigin) -> bool {
+        origin != PointerOrigin::Personal
+            && (self.highlight[level] != Some(index) || self.state[level].preview)
     }
 
     /// The pointer moved onto entry `index` of level `level`: highlight it
@@ -527,6 +605,7 @@ impl Nav {
         if level >= self.levels() {
             return;
         }
+        self.state[level].preview = false;
         if self.highlight[level] == Some(index) && self.submenu_open(level) {
             self.depth = level;
             return;
@@ -536,14 +615,14 @@ impl Nav {
             .and_then(|entries| entries.get(index))
             .and_then(Entry::row);
         self.highlight.truncate(level + 1);
-        self.just_opened.truncate(level + 1);
+        self.state.truncate(level + 1);
         self.depth = level;
         match row {
             Some(row) if row.enabled => {
                 self.highlight[level] = Some(index);
                 if self.submenu(row, level) {
                     self.highlight.push(None);
-                    self.just_opened.push(true);
+                    self.state.push(LevelState::NEW);
                 }
             }
             _ => self.highlight[level] = None,
@@ -584,6 +663,7 @@ pub struct Current {
 #[derive(Clone, Default)]
 struct State {
     layer: Option<egui::LayerId>,
+    panel_context: bool,
     nav: Nav,
     /// The current press began on a menu title (the opening press).
     title_press: bool,
@@ -948,7 +1028,9 @@ impl Nav {
             return;
         };
         let count = entries.len();
-        let from = self.highlight[self.depth].unwrap_or(count.saturating_sub(1));
+        let from = self.highlight[self.depth]
+            .filter(|_| !self.state[self.depth].preview)
+            .unwrap_or(count.saturating_sub(1));
         let next = (1..=count).map(|n| (from + n) % count).find(|&i| {
             entries[i].row().is_some_and(|r| {
                 r.enabled
@@ -1080,12 +1162,11 @@ pub fn anchored(
             &mut nav,
             &menus,
             View {
-                scroll_strips: false,
                 max_height: (rect.height() - margin.y).max(0.0),
                 max_width: Some((rect.width() - margin.x).max(0.0)),
-                moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+                hover: hover_origin(&ctx, id, false),
                 keyed,
-                deeper: None,
+                ..Default::default()
             },
             None,
         );
@@ -1372,9 +1453,11 @@ pub fn close(ctx: &Context) -> bool {
     was
 }
 
-const KEYS: [(Key, NavKey); 7] = [
+const KEYS: [(Key, NavKey); 9] = [
     (Key::ArrowDown, NavKey::Down),
     (Key::ArrowUp, NavKey::Up),
+    (Key::Home, NavKey::Home),
+    (Key::End, NavKey::End),
     (Key::ArrowLeft, NavKey::Left),
     (Key::ArrowRight, NavKey::Right),
     (Key::Enter, NavKey::Enter),
@@ -1404,6 +1487,20 @@ fn edits_text(event: &egui::Event) -> bool {
     }
 }
 
+/// Keyboard and text input that a menu must take before a focused field.
+pub fn keyboard_event(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::Cut
+            | egui::Event::Copy
+            | egui::Event::Ime(_)
+    )
+}
+
 /// The results are built from the query before this frame's typing reaches
 /// it, so a navigation key after typing in the same frame would act on the
 /// old results: take it, and the keyboard events after it, out of this
@@ -1428,20 +1525,8 @@ fn defer_after_typing(ui: &mut Ui) -> Vec<egui::Event> {
             false
         });
         let Some(at) = cut else { return Vec::new() };
-        let keyboard = |event: &egui::Event| {
-            matches!(
-                event,
-                egui::Event::Key { .. }
-                    | egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::PasteImage(_)
-                    | egui::Event::Cut
-                    | egui::Event::Copy
-                    | egui::Event::Ime(_)
-            )
-        };
         let tail = i.events.split_off(at);
-        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard);
+        let (deferred, kept): (Vec<_>, Vec<_>) = tail.into_iter().partition(keyboard_event);
         i.events.extend(kept);
         deferred
     })
@@ -1609,16 +1694,40 @@ pub fn context_at(
     anchor: Pos2,
     opening: bool,
 ) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, false)
+}
+
+/// Panel menus have no adjacent titles. Escape backs out one level.
+pub fn panel_context_at(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+) -> Option<Cow<'static, str>> {
+    draw_context(ui, menu, anchor, opening, true)
+}
+
+fn draw_context(
+    ui: &mut Ui,
+    menu: &Menu,
+    anchor: Pos2,
+    opening: bool,
+    panel_context: bool,
+) -> Option<Cow<'static, str>> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
     if opening {
         take_keyboard(&ctx);
         let mut state = State {
             layer: Some(ui.layer_id()),
+            panel_context,
             ..Default::default()
         };
         state.nav.open(0);
-        ctx.data_mut(|data| data.insert_temp(state_key, state));
+        ctx.data_mut(|data| {
+            data.remove::<Option<Pos2>>(state_key);
+            data.insert_temp(state_key, state);
+        });
     } else {
         let events = ctx.data_mut(|data| {
             let state = data.get_temp_mut_or_default::<State>(state_key);
@@ -1713,7 +1822,7 @@ pub(crate) fn window_commands(
     }];
     let mut nav = Nav::default();
     nav.open(0);
-    nav.just_opened[0] = false;
+    nav.state[0].just_opened = false;
     nav.highlight[0] = Some(*selected);
     let layout = Layout::new(
         ui,
@@ -1741,13 +1850,15 @@ pub(crate) fn window_commands(
             scroll_strips: true,
             max_height: content.y,
             max_width: Some(content.x),
-            moved: ctx.input(|i| i.pointer.delta() != Vec2::ZERO),
+            hover: hover_origin(ctx, state_id(ctx).with("window-commands"), false),
             keyed: true,
             deeper: None,
         },
         None,
     );
-    *selected = nav.highlight[0].unwrap_or(*selected);
+    if !nav.state[0].preview {
+        *selected = nav.highlight[0].unwrap_or(*selected);
+    }
     let picked = shown.activated.or_else(|| {
         shown
             .under
@@ -2028,7 +2139,12 @@ fn render_picked(
                 else {
                     return true;
                 };
-                if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight) {
+                if typing
+                    && matches!(
+                        key,
+                        Key::Space | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End
+                    )
+                {
                     return true;
                 }
                 let nav = if narrow && *key == Key::Backspace && !typing {
@@ -2077,6 +2193,15 @@ fn render_picked(
                             menus,
                             chrome.narrow_form == NarrowForm::Accordion,
                         )
+                    } else if st.panel_context && standalone.is_some() {
+                        // A context menu has no neighbouring titles. Back out
+                        // of the deepest visible level, including a hovered one.
+                        if matches!(nav, NavKey::Escape | NavKey::Left) && st.nav.levels() > 1 {
+                            st.nav.depth = st.nav.levels() - 1;
+                            st.nav.key(NavKey::Left, menus)
+                        } else {
+                            st.nav.key_vertical(nav, menus)
+                        }
                     } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
@@ -2094,15 +2219,11 @@ fn render_picked(
         keep_content_focus(&ctx);
     }
 
-    let (pressed, released, moved, pointer) = ui.input(|i| {
+    let hover = hover_origin(&ctx, state_key, standalone.is_some());
+    let (pressed, released, pointer) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
-            i.pointer.delta() != Vec2::ZERO
-                || (standalone.is_some()
-                    && i.events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::PointerMoved(_)))),
             i.pointer.interact_pos(),
         )
     });
@@ -2143,7 +2264,7 @@ fn render_picked(
             } else {
                 st.nav.open(index)
             }
-        } else if !open && st.nav.open.is_some() && moved && response.contains_pointer() {
+        } else if !open && st.nav.open.is_some() && hover.is_some() && response.contains_pointer() {
             // Only while moving, and only when the title is top-most, so a
             // resting pointer or an overlapping submenu never switches.
             st.nav.open(index);
@@ -2354,7 +2475,7 @@ fn render_picked(
                 scroll_strips,
                 max_height,
                 max_width,
-                moved,
+                hover,
                 keyed: keyed && level <= st.nav.depth(),
                 deeper,
             };
@@ -2526,9 +2647,12 @@ fn render_picked(
             }
             Some((level, index, row)) if row.enabled && st.nav.submenu(row, level) => {
                 if st.inside_press {
+                    let origin = pointer_origin(&ctx);
+                    let preview = st.nav.preview(level, index, origin);
                     st.nav.hover(level, index, menus);
-                    st.nav.depth = level;
+                    st.nav.state[level].preview = preview;
                     st.nav.key(NavKey::Right, menus);
+                    st.nav.state[st.nav.depth].preview = origin != PointerOrigin::Personal;
                 }
             }
             // A click inside the search menu (on its field, say) keeps it
@@ -2699,6 +2823,7 @@ struct Shown {
 }
 
 /// How one level is viewed this frame.
+#[derive(Default)]
 struct View {
     /// A horizontal app menu uses scroll arrows when its rows fit across.
     scroll_strips: bool,
@@ -2706,8 +2831,7 @@ struct View {
     max_height: f32,
     /// Anchored menus constrain oversized content to the native window.
     max_width: Option<f32>,
-    /// The pointer moved this frame.
-    moved: bool,
+    hover: Option<PointerOrigin>,
     /// A key moved this level's highlight this frame: scroll it into view.
     keyed: bool,
     /// The open submenu's frame, last frame.
@@ -2730,14 +2854,7 @@ fn show_level(
     view: View,
     header: Option<(&Search, &mut String)>,
 ) -> Shown {
-    let View {
-        scroll_strips,
-        max_height,
-        max_width,
-        moved,
-        keyed,
-        deeper,
-    } = view;
+    let max_width = view.max_width;
     let id = state_id(ctx).with(level);
     let area = Area::new(id)
         .kind(UiKind::Menu)
@@ -2752,9 +2869,9 @@ fn show_level(
     };
     let mut measured_header = None;
     let area = area.show(ctx, |ui| {
-        if nav.just_opened.get(level) == Some(&true) {
+        if nav.state.get(level).is_some_and(|s| s.just_opened) {
             ui.ctx().request_discard("initial menu layout");
-            nav.just_opened[level] = false;
+            nav.state[level].just_opened = false;
         }
         crate::scene_motion::menu_surface(ui);
         frame(ui)
@@ -2780,7 +2897,7 @@ fn show_level(
                 // The search field, as drawn, takes its height out of the
                 // level, not out of rows that have room below it.
                 let header = ui.cursor().top() - ui.min_rect().top();
-                let max_height = (max_height - header).max(0.0);
+                let max_height = (view.max_height - header).max(0.0);
                 if max_width.is_some() {
                     ui.set_min_height(max_height.min(layout.size.y));
                 }
@@ -2790,7 +2907,7 @@ fn show_level(
                 // a long level would scroll in a 400 pt box however tall
                 // the window. Asking for the rows makes the area grow.
                 configure_scroll(ui, chrome);
-                let strip_height = if scroll_strips && layout.size.y > max_height {
+                let strip_height = if view.scroll_strips && layout.size.y > max_height {
                     design::geometry::MENU_SCROLL_STRIP.min(max_height.max(0.0) / 3.0)
                 } else {
                     0.0
@@ -2805,7 +2922,7 @@ fn show_level(
                         .0;
                 }
                 let forward = back.translate(vec2(0.0, strip_height + rows_height));
-                let direction = if !strips || keyed {
+                let direction = if !strips || view.keyed {
                     0.0
                 } else if ui.rect_contains_pointer(back) {
                     1.0
@@ -2847,10 +2964,7 @@ fn show_level(
                                 egui::style::ScrollAnimation::none(),
                             );
                         }
-                        level_rows(
-                            ui, chrome, level, entries, layout, nav, menus, moved, keyed, deeper,
-                            id,
-                        )
+                        level_rows(ui, chrome, level, entries, layout, nav, menus, &view, id)
                     });
                 let view = out.inner_rect;
                 let bar = (out.content_size.y > view.height() + 0.5).then(|| {
@@ -3000,9 +3114,7 @@ fn level_rows(
     layout: &Layout,
     nav: &mut Nav,
     menus: &[Menu],
-    moved: bool,
-    keyed: bool,
-    deeper: Option<Rect>,
+    view: &View,
     id: Id,
 ) -> (Vec<Rect>, Option<usize>, Option<usize>) {
     let viewport = ui.ctx().viewport_id();
@@ -3061,11 +3173,13 @@ fn level_rows(
     }
     // A moving pointer highlights the row under it, unless it is heading
     // for the open submenu.
-    let heading = deeper.is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)));
-    if let Some(index) = under
-        && moved
+    let heading = view
+        .deeper
+        .is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)));
+    if let (Some(index), Some(origin)) = (under, view.hover)
         && !heading
     {
+        let preview = nav.preview(level, index, origin);
         if nav.vertical_root
             && chrome.narrow_form != NarrowForm::Cascade
             && narrow::needed(ui, chrome, entries, index, level == 0)
@@ -3076,8 +3190,9 @@ fn level_rows(
         } else {
             nav.hover(level, index, menus);
         }
+        nav.state[level].preview = preview;
     }
-    if keyed
+    if view.keyed
         && let Some(row) = nav
             .highlight()
             .get(level)
@@ -3548,12 +3663,9 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
-                            scroll_strips: false,
                             max_height: 210.0,
                             max_width: Some(180.0),
-                            moved: false,
-                            keyed: false,
-                            deeper: None,
+                            ..Default::default()
                         },
                         None,
                     );
@@ -3652,12 +3764,9 @@ mod tests {
                         &mut nav,
                         &menus,
                         View {
-                            scroll_strips: false,
                             max_height: (frame.height() - margin.y).max(0.0),
                             max_width: Some((frame.width() - margin.x).max(0.0)),
-                            moved: false,
-                            keyed: false,
-                            deeper: None,
+                            ..Default::default()
                         },
                         None,
                     );
@@ -3784,6 +3893,118 @@ mod tests {
     }
 
     #[test]
+    fn row_return_app_context_keeps_main_escape_and_left_on_hover() {
+        check_hovered_submenu(false);
+    }
+
+    #[test]
+    fn row_return_panel_submenu_stays_closed_until_the_pointer_moves() {
+        check_hovered_submenu(true);
+    }
+
+    fn check_hovered_submenu(panel: bool) {
+        for key in [Key::Escape, Key::ArrowLeft] {
+            let ctx = Context::default();
+            let menu = &menus()[0];
+            let draw = |opening, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if panel {
+                            panel_context_at(ui, menu, Pos2::ZERO, opening);
+                        } else {
+                            context_at(ui, menu, Pos2::ZERO, opening);
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+                current(&ctx)
+            };
+            draw(true, vec![]);
+            let id = state_id(&ctx);
+            let point = ctx.data(|d| {
+                let rows = d.get_temp::<State>(id).unwrap().context_rows;
+                let open = rows.iter().find(|(id, _)| id == "open").unwrap().1;
+                open.center() + vec2(0.0, open.height())
+            });
+            let hovered = draw(false, vec![egui::Event::PointerMoved(point)]).unwrap();
+            assert_eq!(hovered.path, [Some("recent".into()), None]);
+            draw(
+                false,
+                vec![egui::Event::Key {
+                    key,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let after = draw(false, vec![]);
+            if panel {
+                assert_eq!(after.unwrap().path, [Some("recent".into())]);
+                let moved = draw(false, vec![egui::Event::PointerMoved(point + Vec2::X)]);
+                assert_eq!(moved.unwrap().path, [Some("recent".into()), None]);
+            } else if key == Key::Escape {
+                assert!(after.is_none());
+            } else {
+                assert_eq!(after.unwrap().path, [None]);
+            }
+        }
+    }
+
+    #[test]
+    fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
+        let ctx = Context::default();
+        let menu = &menus()[0];
+        let draw = |opening, keys: &[Key]| {
+            let events = keys
+                .iter()
+                .map(|&key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    panel_context_at(ui, menu, Pos2::ZERO, opening);
+                },
+            )
+            .drop_without_applying_deltas();
+            current(&ctx)
+        };
+        assert_eq!(draw(true, &[]).unwrap().path, [None]);
+        assert_eq!(
+            draw(false, &[Key::End]).unwrap().path,
+            [Some("close".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::Home]).unwrap().path,
+            [Some("new".into())]
+        );
+        assert_eq!(
+            draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight])
+                .unwrap()
+                .depth,
+            1
+        );
+        assert_eq!(
+            draw(false, &[Key::Escape]).unwrap().path,
+            [Some("recent".into())]
+        );
+        assert!(draw(false, &[Key::Escape]).is_none());
+    }
+
+    #[test]
     fn down_and_up_skip_disabled_rows_and_separators_and_wrap() {
         let m = menus();
         let mut nav = opened();
@@ -3803,6 +4024,18 @@ mod tests {
         );
         nav.key(NavKey::Up, &m);
         assert_eq!(nav.highlight()[0], Some(3));
+    }
+
+    #[test]
+    fn seat_choice_enter_keeps_a_hovered_submenu_sized() {
+        let mut nav = opened();
+        let menus = menus();
+        nav.hover(0, 3, &menus);
+        assert!(nav.state[1].just_opened);
+        nav.state[1].just_opened = false;
+        nav.key(NavKey::Right, &menus);
+        assert_eq!(nav.depth(), 1);
+        assert!(!nav.state[1].just_opened);
     }
 
     #[test]
