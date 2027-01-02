@@ -45,6 +45,8 @@ const HELP: &[&str] = &[
 #[derive(Debug, Clone)]
 struct Saving {
     path: PathBuf,
+    /// Where `path` led when it was chosen: a question can stand for hours.
+    at: Option<PathBuf>,
     expect: Expect,
     in_place: bool,
     leave: bool,
@@ -574,6 +576,7 @@ impl Editor {
             }
             Some(path) => self.save(Saving {
                 path,
+                at: self.doc.target().map(Path::to_path_buf),
                 expect: self.doc.disk(),
                 in_place: false,
                 leave,
@@ -604,6 +607,11 @@ impl Editor {
                 (false, true) => Expect::Anything,
                 (false, false) => Expect::Absent,
             },
+            at: if mine {
+                self.doc.target().map(Path::to_path_buf)
+            } else {
+                edit_disk::resolve(&path).ok()
+            },
             path,
             in_place: false,
             leave,
@@ -629,15 +637,15 @@ impl Editor {
         }
         let mut copy = None;
         if s.in_place {
-            let target = edit_disk::resolve(&s.path).unwrap_or_else(|_| s.path.clone());
-            match crate::keep_copy(Some(&target), &self.doc.bytes()) {
+            let beside = s.at.as_deref().unwrap_or(&s.path);
+            match crate::keep_copy(Some(beside), &self.doc.bytes()) {
                 Ok(kept) => copy = Some(kept),
                 Err(e) => {
                     return self.not_saved(s.leave, &format!("no copy could be kept first ({e})"));
                 }
             }
         }
-        let saved = self.doc.save_to(&s.path, s.expect, s.in_place);
+        let saved = self.doc.save_to(&s.path, s.at.as_deref(), s.expect, s.in_place);
         let untouched = matches!(saved, Err(Error::Disk(_)));
         if (saved.is_ok() || untouched)
             && let Some(kept) = copy.take()

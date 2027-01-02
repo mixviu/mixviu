@@ -93,6 +93,8 @@ pub struct Document {
     buffer: Buffer,
     meta: FileMeta,
     path: Option<PathBuf>,
+    /// Where `path` led when the text came from there.
+    target: Option<PathBuf>,
     /// What a save to `path` must find there.
     disk: Expect,
     language: String,
@@ -113,6 +115,7 @@ pub struct SaveSnapshot {
     identity: u64,
     revision: u64,
     path: PathBuf,
+    target: Option<PathBuf>,
     bytes: Vec<u8>,
     disk: Expect,
 }
@@ -122,18 +125,20 @@ pub struct Saved {
     identity: u64,
     revision: u64,
     path: PathBuf,
+    target: Option<PathBuf>,
     disk: Expect,
 }
 
 impl SaveSnapshot {
     pub fn write(self) -> Result<Saved, Error> {
-        let target = edit_disk::resolve(&self.path)?;
+        let target = led_to(&self.path, self.target.as_deref())?;
         refuse_read_only(&target)?;
         let (done, _) = edit_disk::save_or_write_over(&target, &self.bytes, &self.disk)?;
         Ok(Saved {
             identity: self.identity,
             revision: self.revision,
             path: self.path,
+            target: Some(target),
             disk: Expect::Base(done.base),
         })
     }
@@ -149,6 +154,7 @@ impl SaveSnapshot {
             identity: self.identity,
             revision: self.revision,
             path: self.path,
+            target: None,
             // That writer's own rules decide what it may replace.
             disk: Expect::Anything,
         })
@@ -168,8 +174,11 @@ impl Document {
     /// Open `path`. The language comes from its name and first line.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let (base, bytes) = edit_disk::read(path, MAX_FILE_BYTES)?;
+        // Where there is none, reading says why.
+        let target = edit_disk::resolve(path).ok();
+        let (base, bytes) = edit_disk::read(target.as_deref().unwrap_or(path), MAX_FILE_BYTES)?;
         let mut doc = Self::open_bytes(path, &bytes)?;
+        doc.target = target;
         doc.disk = Expect::Base(base);
         Ok(doc)
     }
@@ -181,8 +190,9 @@ impl Document {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                 // Refuses a link to nothing and a missing directory now, not
                 // when there is text to lose.
-                edit_disk::resolve(path)?;
+                let target = edit_disk::resolve(path)?;
                 let mut doc = Self::open_bytes(path, b"")?;
+                doc.target = Some(target);
                 doc.disk = Expect::Absent;
                 Ok(doc)
             }
@@ -214,6 +224,7 @@ impl Document {
             buffer,
             meta,
             path,
+            target: None,
             disk: Expect::Anything,
             language: language.to_string(),
             indent_tabs,
@@ -277,6 +288,7 @@ impl Document {
             identity: self.identity,
             revision: self.buffer.rev(),
             path: self.path.clone().ok_or(Error::NoPath)?,
+            target: self.target.clone(),
             bytes: self.bytes(),
             disk: self.disk,
         })
@@ -294,6 +306,7 @@ impl Document {
         // The file is this version now even when newer edits stay unsaved.
         if saved.identity == self.identity && self.path.as_ref() == Some(&saved.path) {
             self.disk = saved.disk;
+            self.target.clone_from(&saved.target);
         }
         current
     }
@@ -468,6 +481,11 @@ impl Document {
         };
     }
 
+    /// Where the document's own path led when its text came from there.
+    pub fn target(&self) -> Option<&Path> {
+        self.target.as_deref()
+    }
+
     /// What a save to the document's own path must find there.
     pub fn disk(&self) -> Expect {
         self.disk
@@ -480,7 +498,7 @@ impl Document {
     pub fn save(&mut self) -> Result<(), Error> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
         refuse_read_only(&path)?;
-        self.save_unasked(&path, self.disk)
+        self.save_unasked(&path, self.target.clone(), self.disk)
     }
 
     /// Write the document to `path`, which becomes its path. A symbolic link
@@ -489,23 +507,29 @@ impl Document {
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
         let path = path.as_ref();
         refuse_read_only(path)?;
-        let expect = if self.path.as_deref() == Some(path) {
-            self.disk
+        let (at, expect) = if self.path.as_deref() == Some(path) {
+            (self.target.clone(), self.disk)
         } else {
-            Expect::Anything
+            (None, Expect::Anything)
         };
-        self.save_unasked(path, expect)
+        self.save_unasked(path, at, expect)
     }
 
-    fn save_unasked(&mut self, path: &Path, expect: Expect) -> Result<(), Error> {
-        let target = writable_target(path)?;
+    fn save_unasked(
+        &mut self,
+        path: &Path,
+        at: Option<PathBuf>,
+        expect: Expect,
+    ) -> Result<(), Error> {
+        let target = writable_target(path, at.as_deref())?;
         let (saved, _) = edit_disk::save_or_write_over(&target, &self.bytes(), &expect)?;
-        self.saved_as(path, &saved);
+        self.saved_as(path, target, &saved);
         Ok(())
     }
 
-    fn saved_as(&mut self, path: &Path, saved: &edit_disk::Saved) {
+    fn saved_as(&mut self, path: &Path, target: PathBuf, saved: &edit_disk::Saved) {
         self.buffer.mark_saved();
+        self.target = Some(target);
         self.disk = Expect::Base(saved.base);
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.to_path_buf());
@@ -515,26 +539,43 @@ impl Document {
     /// A save for a caller that can ask. `in_place` writes
     /// over the file itself, after [`SaveError::NeedsInPlace`] and the
     /// person's agreement. A read-only file is refused only when the system
-    /// would refuse this user. `false`: saved, but not yet safe from a power cut.
-    pub fn save_to(&mut self, path: &Path, expect: Expect, in_place: bool) -> Result<bool, Error> {
-        let target = writable_target(path)?;
+    /// would refuse this user. `at` is where `path` led when the person chose
+    /// it. `false`: saved, but not yet safe from a power cut.
+    pub fn save_to(
+        &mut self,
+        path: &Path,
+        at: Option<&Path>,
+        expect: Expect,
+        in_place: bool,
+    ) -> Result<bool, Error> {
+        let target = writable_target(path, at)?;
         let bytes = self.bytes();
         let saved = if in_place {
             edit_disk::save_in_place(&target, &bytes, &expect)?
         } else {
             edit_disk::save(&target, &bytes, &expect)?
         };
-        self.saved_as(path, &saved);
+        self.saved_as(path, target, &saved);
         Ok(saved.durable)
     }
 }
 
 /// The file a save to `path` writes. A save replaces it, which its write
 /// permission would not stop, so that is asked here.
-fn writable_target(path: &Path) -> Result<PathBuf, Error> {
-    let target = edit_disk::resolve(path)?;
+fn writable_target(path: &Path, at: Option<&Path>) -> Result<PathBuf, Error> {
+    let target = led_to(path, at)?;
     if target.exists() && !edit_disk::can_write(&target) {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    Ok(target)
+}
+
+/// Where `path` leads, refused when that is no longer `at`: whoever may rename a
+/// folder on the way could otherwise send the text, even root's, elsewhere.
+fn led_to(path: &Path, at: Option<&Path>) -> Result<PathBuf, Error> {
+    let target = edit_disk::resolve(path)?;
+    if at.is_some_and(|at| at != target) {
+        return Err(SaveError::Moved.into());
     }
     Ok(target)
 }

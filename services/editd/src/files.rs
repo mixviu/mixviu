@@ -268,6 +268,7 @@ fn save_error(shown: &str, e: SaveError) -> Refusal {
         SaveError::Changed => conflict("changed on disk since it was loaded"),
         SaveError::Gone => conflict("was deleted on disk since it was loaded"),
         SaveError::Appeared => conflict("was created on disk before the save"),
+        SaveError::Moved => conflict("is in a folder that was swapped during the save"),
         SaveError::NotRegular(what) => return not_regular(shown, what),
         SaveError::DanglingLink => bad_path(format!(
             "{shown} is a link to a file that does not exist; save under another name"

@@ -116,10 +116,13 @@ pub fn run_edit(args: &[String]) -> i32 {
 
     // The base witnesses the file as it was READ, so the write can refuse if
     // someone else has landed on it in the meantime.
-    // Bounded: at the prompt this runs in the shell itself.
-    let (before, content) = match edit_disk::read(&opts.file, edit_disk::MAX_IN_MEMORY) {
-        Ok((base, bytes)) => match String::from_utf8(bytes) {
-            Ok(text) => (base, text),
+    // Links are followed once, for the read and the write. Bounded: at the
+    // prompt this runs in the shell itself.
+    let read = edit_disk::resolve(&opts.file)
+        .and_then(|at| edit_disk::read(&at, edit_disk::MAX_IN_MEMORY).map(|read| (at, read)));
+    let (target, before, content) = match read {
+        Ok((at, (base, bytes))) => match String::from_utf8(bytes) {
+            Ok(text) => (at, base, text),
             Err(_) => {
                 eprintln!(
                     "mix edit: {}: not valid UTF-8 (mix edit is a text edit)",
@@ -186,7 +189,7 @@ pub fn run_edit(args: &[String]) -> i32 {
         return 0;
     }
 
-    match write_back(&opts.file, &edited, before) {
+    match write_back(&target, &edited, before) {
         Ok(None) => 0,
         Ok(Some(why)) => {
             eprintln!(
@@ -387,7 +390,7 @@ fn span_lines(content: &str, offset: usize, len: usize) -> (usize, Vec<String>) 
     )
 }
 
-/// Save `content` over the file it was read from, following links to it.
+/// Save `content` over the file it was read from (`path` is resolved).
 /// `Some`: it could not be replaced without changing what it is, for this
 /// reason, and was written in place.
 ///
@@ -396,8 +399,7 @@ fn span_lines(content: &str, offset: usize, len: usize) -> (usize, Vec<String>) 
 fn write_back(path: &Path, content: &str, before: Base) -> Result<Option<&'static str>, String> {
     let expect = Expect::Base(before);
     let write = || -> Result<Option<&'static str>, SaveError> {
-        let target = edit_disk::resolve(path)?;
-        let (_, why) = edit_disk::save_or_write_over(&target, content.as_bytes(), &expect)?;
+        let (_, why) = edit_disk::save_or_write_over(path, content.as_bytes(), &expect)?;
         Ok(why.map(|why| why.why()))
     };
     write().map_err(|e| match e {
