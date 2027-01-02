@@ -20,7 +20,7 @@ vo_btns: {"align":"center","children":["vo_down","vo_up","vo_fill","vo_mute"],"g
 vo_down: {"label":"= $model.down_label","on_click":"vol_out_down","widget":"button","width":"design.control"},
 vo_up: {"label":"= $model.up_label","on_click":"vol_out_up","widget":"button","width":"design.control"},
 vo_fill: {"grow":1,"widget":"spacer"},
-vo_mute: {"button_style":"pill","label":"= $model.out.mute_label","on_click":"vol_out_mute","selected":"= $model.out.muted","widget":"button"},
+vo_mute: {"label":"= $model.out.mute_label","on_click":"vol_out_mute","selected":"= $model.out.muted","widget":"button"},
 v_outs: {"shrink":0,"gap":"design.space_snug","hidden":"= not $model.has_outputs","on_click":"vol_output_pick","context_menu":[{"label":"Use this output","id":"vol_output_pick"}],"scroll":false,"row":"vo_row","row_fit":true,"row_height":"design.row_tall","rows":"= $model.outputs","widget":"list"},
 vo_row: {"align":"center","cross_align":"center","background":"= $item.background","children":["vo_mark","vo_dname","vo_dsub"],"gap":"design.space_md","min_height":"design.row_tall","hover":"panel.hover","padding_x":"design.popup_card_inset","radius":"design.radius_s","widget":"row"},
 vo_mark: {"color":"panel.accent","size":"design.text_small","text":"= $item.mark","widget":"text"},
@@ -38,7 +38,7 @@ vi_btns: {"align":"center","children":["vi_down","vi_up","vi_fill","vi_mute"],"g
 vi_down: {"label":"= $model.down_label","on_click":"vol_in_down","widget":"button","width":"design.control"},
 vi_up: {"label":"= $model.up_label","on_click":"vol_in_up","widget":"button","width":"design.control"},
 vi_fill: {"grow":1,"widget":"spacer"},
-vi_mute: {"button_style":"pill","label":"= $model.inp.mute_label","on_click":"vol_in_mute","selected":"= $model.inp.muted","widget":"button"},
+vi_mute: {"label":"= $model.inp.mute_label","on_click":"vol_in_mute","selected":"= $model.inp.muted","widget":"button"},
 v_ins: {"shrink":0,"gap":"design.space_snug","hidden":"= not $model.has_inputs","on_click":"vol_input_pick","context_menu":[{"label":"Use this input","id":"vol_input_pick"}],"scroll":false,"row":"vi_row","row_fit":true,"row_height":"design.row_tall","rows":"= $model.inputs","widget":"list"},
 vi_row: {"align":"center","cross_align":"center","background":"= $item.background","children":["vi_mark","vi_dname","vi_dsub"],"gap":"design.space_md","min_height":"design.row_tall","hover":"panel.hover","padding_x":"design.popup_card_inset","radius":"design.radius_s","widget":"row"},
 vi_mark: {"color":"panel.accent","size":"design.text_small","text":"= $item.mark","widget":"text"},
@@ -62,5 +62,5 @@ vs_btns: {"align":"center","children":["vs_down","vs_up","vs_fill","vs_mute"],"g
 vs_down: {"label":"= $model.down_label","on_click":"vol_stream_down","widget":"button","width":"design.control"},
 vs_up: {"label":"= $model.up_label","on_click":"vol_stream_up","widget":"button","width":"design.control"},
 vs_fill: {"grow":1,"widget":"spacer"},
-vs_mute: {"button_style":"pill","label":"= $model.stream.mute_label","on_click":"vol_stream_mute","selected":"= $model.stream.muted","widget":"button"}
+vs_mute: {"label":"= $model.stream.mute_label","on_click":"vol_stream_mute","selected":"= $model.stream.muted","widget":"button"}
 }
