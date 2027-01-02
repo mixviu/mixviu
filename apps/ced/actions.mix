@@ -23,6 +23,12 @@ fn ui_action($s,$id,$origin)
     return failed($s,$id,$message,$error)
   end
 end
+-- The editor's own menu names the document it was opened on, which need not be in front.
+fn context_action($s,$command,$document)
+  $target=require("bus.mix").tab_index($s,{tab:to_number($document)})
+  if $target<0 then return $s end
+  return do_action(clear_conflict($s),$command,{},nil,$target,nil,"menu").state
+end
 -- Say in the status line why an action did nothing. $driven: a program picked it.
 fn failed($s,$id,$message,$error,$driven=false)
   $s.status="Failed: "..$message
@@ -32,8 +38,7 @@ fn failed($s,$id,$message,$error,$driven=false)
   return $s
 end
 -- The next action takes that line away, but a program's pick only the line of
--- another program's. A failure without an owner, such as a session that could not
--- be saved, keeps its own words.
+-- another program's. Other words in the line stay.
 fn clear_conflict($s,$driven=false)
   if $s.status_failure!="driven_conflict" and ($driven or $s.status_failure!="action_conflict") then return $s end
   if starts_with($s.status ?? "","Failed: ") then $s.status="" end
