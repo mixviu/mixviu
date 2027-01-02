@@ -24,8 +24,8 @@ use crate::icons::Icon;
 use crate::tooltip::TooltipResponse as _;
 use egui::emath::GuiRounding;
 use egui::{
-    EventFilter, FontFamily, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, Widget, WidgetInfo, pos2, vec2,
+    EventFilter, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Widget, WidgetInfo, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -294,11 +294,8 @@ impl Widget for ValueField<'_> {
         }
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
-        let number_font = FontId::monospace(chrome.style.text_title as f32 * chrome.text_scale);
-        let unit_font = FontId::new(
-            chrome.style.text_label as f32 * chrome.text_scale,
-            FontFamily::Monospace,
-        );
+        let number_font = FontId::monospace(crate::collection::body_font(ui).size);
+        let unit_font = number_font.clone();
         let unit_galley = unit.map(|u| {
             ui.painter()
                 .layout_no_wrap(u.to_owned(), unit_font, p.text_faint)
@@ -309,7 +306,9 @@ impl Widget for ValueField<'_> {
         });
         let width = width.unwrap_or(chrome.style.value_width as f32);
         // Preserve every authored layout at the design's interface size.
-        let (width, height) = if chrome.interface_size_scale == 1.0 {
+        let (width, height) = if chrome.interface_size_scale == 1.0
+            && crate::ui_scale::of(ui.ctx()).text_scale <= 1.0
+        {
             (width, field.height)
         } else {
             let number_size = ui
@@ -620,14 +619,13 @@ impl TextField<'_> {
         if self.weak {
             edit = edit.text_color(ui.visuals().weak_text_color());
         }
-        let mut font = self
+        let font = self
             .body_font
             .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
         let rows = self.rows.unwrap_or(1);
         let height = scaled_height(style, font.size, rows);
         let scale = text_scale(font.size);
         let line_height = style.line_height.max(style.text_label) as f32 * scale;
-        font.size = style.text_label as f32 * scale;
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let old_spacing = ui.spacing().extra_text_line_spacing;
         let old_caret_width = ui.visuals().text_cursor.stroke.width;
@@ -830,6 +828,10 @@ mod tests {
                     && ["18.00", "px"].contains(&text.galley.job.text.as_str())
                 {
                     labels += 1;
+                    assert_eq!(
+                        text.galley.job.sections[0].format.font_id.size,
+                        theme.style().body_size as f32,
+                    );
                     let bounds = Rect::from_min_size(text.pos, text.galley.size());
                     assert!(rect.contains_rect(bounds), "{bounds:?} outside {rect:?}");
                     assert!(clipped.clip_rect.contains_rect(bounds));

@@ -512,6 +512,9 @@ pub(super) fn open_scene(
     if let Some(item) = &route.item {
         target["item"] = item.clone();
     }
+    if let Some(path) = &route.ancestors {
+        target["ancestors"] = path.clone();
+    }
     state.window_menu = Some(Arc::new(Popup {
         serial: 0,
         picking: AtomicBool::new(false),

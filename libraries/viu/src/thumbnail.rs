@@ -151,6 +151,11 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn requests(&self) -> u64 {
+        self.next
+    }
+
     /// Whether `key` is outstanding: asked, or decoded and not yet taken.
     fn outstanding(&self, key: &K) -> bool {
         self.asked.iter().any(|(k, _)| k == key) || self.done.iter().any(|(k, _)| k == key)

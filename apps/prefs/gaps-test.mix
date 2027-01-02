@@ -6,10 +6,10 @@ $s=$core.initial("example")
 $s.catalog_all=viu_settings("describe").keys
 $s.catalog=filter($s.catalog_all,fn($k)=not contains($k.path,"<"))
 $s.role="authority";$s.stale=false;$s.incarnation="gaps";$s.revision="1";$s.nav.page="appearance"
-for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",window:"0",panel:"Off"},{density:"spacious",window:"8",panel:"On"}]
+for $case in [{density:"compact",window:"0"},{density:"comfortable",window:"0"},{density:"spacious",window:"8"}]
   $s.values=viu_settings("apply",{},{"appearance.density":$case.density},[]).values
   $p=$pages.page_view($s,"appearance")
-  for $entry in [{id:"window_gaps",key:"window.gaps",auto:$case.window,values:[nil,0,4,8,12,16]},{id:"panel_gaps",key:"shell.panels.bottom.gap",auto:$case.panel,values:[nil,false,true]}]
+  for $entry in [{id:"window_gaps",key:"window.gaps",auto:$case.window,values:[nil,0,4,8,12,16]},{id:"panel_gaps",key:"shell.panels.bottom.gap",auto:"Off",values:[nil,false,true]}]
     $row=filter($p.sections[0].rows,fn($r)=$r.id==$entry.id)[0]
     if $row==nil or $row.title==nil then raise("GAPS","Missing gap row") end
     $browser=$pages.browser_row($s,$p,$row)
@@ -68,9 +68,9 @@ fn dock_gap($s)
   return $pages.browser_row($s,$found.page,$found.row)
 end
 $s.queue_changes={};$s.nav.page="dock"
-for $case in [{density:"comfortable",auto:false},{density:"spacious",auto:true}]
-  $s.values={"appearance.density":$case.density}
-  if dock_gap($s).kind!="toggle" or not deep_eq(dock_gap($s).value,$case.auto) then raise("GAPS","The Dock switch must show what Auto comes to at "..$case.density) end
+for $density in ["compact","comfortable","spacious"]
+  $s.values={"appearance.density":$density}
+  if dock_gap($s).kind!="toggle" or not deep_eq(dock_gap($s).value,false) then raise("GAPS","The Dock switch must default to Off at "..$density) end
   if dock_row($s).row.value!=nil then raise("GAPS","The reported row must say Auto") end
   for $stored in [true,false]
     $s.values["shell.panels.bottom.gap"]=$stored
@@ -78,5 +78,5 @@ for $case in [{density:"comfortable",auto:false},{density:"spacious",auto:true}]
   end
 end
 $s.values={};$s.queue_changes={"appearance.density":"spacious"}
-if not deep_eq(dock_gap($s).value,true) then raise("GAPS","The Dock switch ignored a queued density") end
+if not deep_eq(dock_gap($s).value,false) then raise("GAPS","A queued density change switched on panel gaps") end
 print("prefs gaps: rows, density Auto labels, explicit writes, grouped resets and the Dock switch pass")
