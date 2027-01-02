@@ -505,6 +505,81 @@ async fn row_return_checks_for_a_page_after_the_citizen_answers() {
 }
 
 #[test]
+fn row_return_other_release_does_not_end_the_persons_hold() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    bar.calendar_hold(true);
+    row_menu(&bar);
+    let mut paint = menu_painter(&bar);
+    assert!(bar.escape().is_empty());
+    paint();
+    assert!(!bar.menu_open());
+
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.pointer_pass(None, None, true);
+    let release = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(bar.draw(vec![release]).is_empty());
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    check_menu_repeat(&mut bar, egui::Key::Escape);
+}
+
+#[test]
+fn row_return_bare_keys_from_another_seat_cannot_steer_the_menu() {
+    use egui::Key::*;
+    let mut bar = pressed_menu();
+    let mut paint = menu_painter(&bar);
+    // Origin::queued marks both bits for a foreign key, even with no buttons.
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    bar.pointer_pass(None, None, true);
+    assert!(bar.draw(keys(&[ArrowDown, Enter])).is_empty());
+    assert_eq!(paint().unwrap().path, [None]);
+    assert!(bar.receive.try_recv().is_err());
+}
+
+#[test]
+fn row_return_swallowed_press_stays_filtered_after_escape() {
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    bar.calendar_hold(true);
+    row_menu(&bar);
+    let mut paint = menu_painter(&bar);
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    assert!(bar.draw(keys(&[egui::Key::ArrowDown])).is_empty());
+    assert_eq!(paint().unwrap().path, [None]);
+    bar.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("toolkit-escape-serial"), Some(47_u32));
+    });
+    assert!(bar.escape().is_empty());
+    paint();
+    assert!(!bar.menu_open());
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    check_menu_repeat(&mut bar, egui::Key::ArrowDown);
+}
+
+fn check_menu_repeat(bar: &mut Bar, key: egui::Key) {
+    let event = |pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(bar.draw(vec![event(true), event(false)]).is_empty());
+    assert!(
+        !bar.ctx
+            .input(|i| i.events.iter().any(toolkit::menu::keyboard_event))
+    );
+    bar.draw(keys(&[key]));
+    assert!(bar.ctx.input(|i| i.key_pressed(key)));
+}
+
+#[test]
 fn row_return_held_keys_stop_at_the_menu_until_key_up() {
     check_held_keys(false);
 }

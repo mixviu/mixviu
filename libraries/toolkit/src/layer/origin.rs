@@ -236,6 +236,24 @@ mod tests {
     }
 
     #[test]
+    fn row_return_bare_agent_keys_mark_the_pass_without_a_button() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(pass(&ctx, &mut origin, vec![(Some("agent"), event)]));
+            assert!(activation(&ctx).other_action);
+            assert!(!pass(&ctx, &mut origin, vec![]));
+        }
+    }
+
+    #[test]
     fn only_the_human_seats_own_press_is_unmarked() {
         let human = Some(HUMAN_SEAT);
         for (press, release, want) in [
