@@ -128,7 +128,7 @@ pub struct Saved {
 impl SaveSnapshot {
     pub fn write(self) -> Result<Saved, Error> {
         let target = edit_disk::resolve(&self.path)?;
-        respect_read_only(&target)?;
+        refuse_read_only(&target)?;
         let done = edit_disk::save(&target, &self.bytes, &self.disk)?;
         Ok(Saved {
             identity: self.identity,
@@ -477,6 +477,7 @@ impl Document {
     /// that was opened.
     pub fn save(&mut self) -> Result<(), Error> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
+        refuse_read_only(&path)?;
         self.save_to(&path, self.disk, false).map(drop)
     }
 
@@ -485,6 +486,7 @@ impl Document {
     /// overwritten, as the person just chose it.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
         let path = path.as_ref();
+        refuse_read_only(path)?;
         let expect = if self.path.as_deref() == Some(path) {
             self.disk
         } else {
@@ -495,10 +497,14 @@ impl Document {
 
     /// [`Self::save_as`] with the expectation spelled out. `in_place` writes
     /// over the file itself, after [`SaveError::NeedsInPlace`] and the
-    /// person's agreement. `false`: saved, but not yet safe from a power cut.
+    /// person's agreement. A read-only file is refused only when the system
+    /// would refuse this user. `false`: saved, but not yet safe from a power cut.
     pub fn save_to(&mut self, path: &Path, expect: Expect, in_place: bool) -> Result<bool, Error> {
         let target = edit_disk::resolve(path)?;
-        respect_read_only(&target)?;
+        // A save replaces the file, which its write permission would not stop.
+        if target.exists() && !edit_disk::can_write(&target) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
         let bytes = self.bytes();
         let saved = if in_place {
             edit_disk::save_in_place(&target, &bytes, &expect)?
@@ -514,10 +520,11 @@ impl Document {
     }
 }
 
-/// A save replaces the file, which its own write permission would not stop.
-fn respect_read_only(target: &Path) -> Result<(), Error> {
-    if target.exists() && !edit_disk::can_write(target) {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+/// The desktop's saves refuse a file marked read-only whoever runs them. Only
+/// [`Document::save_to`] lets root past, as `sudo mix edit` must.
+fn refuse_read_only(path: &Path) -> Result<(), Error> {
+    if path.metadata().is_ok_and(|m| m.permissions().readonly()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "file is read-only").into());
     }
     Ok(())
 }

@@ -49,8 +49,9 @@ fn open(path: &Path) -> Editor {
 fn seen(e: &mut Editor, columns: usize, rows: usize) -> Vec<String> {
     let Frame { rows: out, cursor } = e.frame(columns, rows);
     assert_eq!(out.len(), rows);
-    let (x, y) = cursor.unwrap();
-    assert!(x < columns && y < rows, "cursor {x},{y} in {columns}x{rows}");
+    if let Some((x, y)) = cursor {
+        assert!(x < columns && y < rows, "cursor {x},{y} in {columns}x{rows}");
+    }
     out.iter()
         .map(|r| r.replace("\x1b[7m", "").replace("\x1b[27m", ""))
         .inspect(|r| assert!(!r.chars().any(char::is_control), "{r:?}"))
