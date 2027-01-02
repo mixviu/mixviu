@@ -412,7 +412,7 @@ fn wire_session($update)
   $v=$state.values
   if type($v)!="map" then return end
   if contains(keys($v),"time.format.24h") or contains(keys($v),"time.format.first_day") then
-    $clock={h24:$v["time.format.24h"] ?? true,first_day:$v["time.format.first_day"] ?? "monday"}
+    $clock={h24:$v["time.format.24h"]==true,first_day:$v["time.format.first_day"] ?? "monday"}
     if not deep_eq($mail_settings.clock,$clock) then
       $mail_settings.clock=$clock
       $page=$wire_data[$active] ?? {}
