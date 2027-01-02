@@ -614,7 +614,15 @@ impl BarPick {
 pub(super) struct SceneKeys {
     popup: Weak<Popup>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    held: BTreeSet<egui::Key>,
+    held: std::collections::HashSet<(Option<egui::Id>, egui::Key)>,
+}
+
+#[cfg(test)]
+pub(super) fn assert_scene_keys_idle(ctx: &egui::Context) {
+    ctx.with_plugin(|keys: &mut SceneKeys| {
+        assert!(keys.popup.upgrade().is_none() && keys.held.is_empty());
+    })
+    .unwrap();
 }
 
 impl egui::Plugin for SceneKeys {
@@ -627,7 +635,7 @@ impl egui::Plugin for SceneKeys {
         if popup.is_none() && self.held.is_empty() {
             return;
         }
-        // Only the person's unambiguous input can steer or clear a hold.
+        // Only the person's unambiguous input can steer the menu.
         // A button still down on another seat limits navigation to Escape.
         let personal = toolkit::layer::has_human_keyboard(ctx)
             && toolkit::drive::input_request(ctx).is_none()
@@ -635,11 +643,16 @@ impl egui::Plugin for SceneKeys {
         let navigate = personal && !toolkit::layer::other_seat_input(ctx);
         let escape = personal && toolkit::layer::escape_serial(ctx).is_some();
         let mut keys = Vec::new();
-        // The layer sends text immediately after its key. A repeating
-        // Space must keep both events out of the underlying editor.
-        let mut drop_text = false;
+        // Driver events appended after the layer's keys have no Wayland seat.
+        let mut seats = toolkit::layer::key_seats(ctx).into_iter();
+        let mut drop_text = None;
         input.events.retain(|event| {
-            if std::mem::take(&mut drop_text) && matches!(event, egui::Event::Text(_)) {
+            let seat = match event {
+                egui::Event::Key { .. } | egui::Event::Text(_) => seats.next(),
+                _ => None,
+            };
+            // A repeating Space also sends text immediately after the key.
+            if drop_text.take() == Some(seat) && matches!(event, egui::Event::Text(_)) {
                 return false;
             }
             if !menu::keyboard_event(event) {
@@ -653,24 +666,21 @@ impl egui::Plugin for SceneKeys {
                 ..
             } = event
             {
-                if !pressed && self.held.contains(key) {
-                    if personal {
-                        self.held.remove(key);
-                    }
+                let hold = (seat, *key);
+                if !pressed && self.held.remove(&hold) {
                     return false;
                 }
-                if *repeat && popup.is_none() && self.held.contains(key) {
-                    drop_text = true;
+                if *repeat && popup.is_none() && self.held.contains(&hold) {
+                    drop_text = Some(seat);
                     return false;
                 }
                 if *pressed && !repeat {
                     if popup.is_some() {
-                        // Even a mixed pass can contain the person's press.
-                        self.held.insert(*key);
+                        self.held.insert(hold);
                         accept |= escape && *key == egui::Key::Escape;
-                    } else if personal {
-                        // A fresh page press supersedes any stale menu hold.
-                        self.held.remove(key);
+                    } else {
+                        // A fresh press supersedes only this seat's stale hold.
+                        self.held.remove(&hold);
                     }
                 }
             }

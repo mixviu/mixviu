@@ -23,6 +23,7 @@ pub fn has_human_keyboard(ctx: &egui::Context) -> bool {
 pub(super) struct Origin {
     pending: bool,
     held: bool,
+    key_seats: Vec<egui::Id>,
     press: Option<u32>,
     escape: Option<u32>,
     button: Option<u32>,
@@ -56,6 +57,9 @@ impl Origin {
 
     /// An event was queued for the next pass, from the seat of this name.
     pub(super) fn queued(&mut self, seat: Option<&str>, event: &egui::Event, button: Option<u32>) {
+        if matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)) {
+            self.key_seats.push(egui::Id::unique(seat));
+        }
         if seat != Some(HUMAN_SEAT) {
             self.pending = true;
             self.activation.other_action |= matches!(
@@ -101,6 +105,7 @@ impl Origin {
     /// egui has already seen stays marked.
     pub(super) fn dropped(&mut self) {
         self.pending = false;
+        self.key_seats.clear();
         self.escape = None;
         self.activation = Activation::default();
     }
@@ -115,6 +120,7 @@ impl Origin {
         // The button still down owns the next release.
         self.press = self.press.or(self.button);
         ctx.data_mut(|data| {
+            data.insert_temp(key_seats_id(), std::mem::take(&mut self.key_seats));
             data.insert_temp(press_key(), press);
             data.insert_temp(escape_key(), self.escape.take());
             data.insert_temp(activation_key(), std::mem::take(&mut self.activation));
@@ -131,6 +137,17 @@ impl Origin {
 
 fn key() -> egui::Id {
     egui::Id::unique("toolkit-other-seat-input")
+}
+
+fn key_seats_id() -> egui::Id {
+    egui::Id::unique("toolkit-key-seats")
+}
+
+/// Seats in raw Key and Text order, before any input appended by the driver.
+/// These identify a hold across passes and confer no authority to act.
+pub fn key_seats(ctx: &egui::Context) -> Vec<egui::Id> {
+    ctx.data(|data| data.get_temp(key_seats_id()))
+        .unwrap_or_default()
 }
 
 fn press_key() -> egui::Id {
@@ -233,6 +250,36 @@ mod tests {
         .drop_without_applying_deltas();
         origin.end(ctx);
         marked
+    }
+
+    #[test]
+    fn key_seats_follow_only_keys_and_text_in_this_pass() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        let human = Some(HUMAN_SEAT);
+        let agent = Some("agent");
+        let key = egui::Event::Key {
+            key: egui::Key::X,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        origin.queued(human, &key, None);
+        origin.dropped();
+        pass(
+            &ctx,
+            &mut origin,
+            vec![
+                (agent, key.clone()),
+                (agent, egui::Event::Text("x".into())),
+                (human, button(true)),
+                (human, key),
+            ],
+        );
+        assert_eq!(key_seats(&ctx), [agent, agent, human].map(egui::Id::unique));
+        pass(&ctx, &mut origin, vec![]);
+        assert!(key_seats(&ctx).is_empty());
     }
 
     #[test]

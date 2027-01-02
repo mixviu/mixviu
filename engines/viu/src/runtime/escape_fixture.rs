@@ -514,7 +514,10 @@ fn seat_keys(bar: &mut Bar, events: Vec<egui::Event>, seats: &[&str]) {
     toolkit::layer::set_other_seat_input(&bar.ctx, other);
     bar.pointer_pass(None, None, other);
     let id = egui::Id::unique("toolkit-key-seats");
-    let origins: Vec<_> = seats.iter().map(|seat| egui::Id::new(Some(*seat))).collect();
+    let origins: Vec<_> = seats
+        .iter()
+        .map(|seat| egui::Id::unique(Some(*seat)))
+        .collect();
     bar.ctx.data_mut(|data| data.insert_temp(id, origins));
     bar.draw(events);
     bar.ctx.data_mut(|data| data.remove::<Vec<egui::Id>>(id));
@@ -537,10 +540,10 @@ fn menu_with_agent_press(key: egui::Key, release: bool) -> Bar {
         assert!(!bar.ctx.input(|i| i.key_released(key)));
     }
     assert_eq!(paint().unwrap().path, [None]);
-    assert!(bar.escape().is_empty());
+    seat_keys(&mut bar, keys(&[egui::Key::Escape]), &["seat0"]);
     paint();
     assert!(!bar.menu_open());
-    bar.draw(vec![key_up(egui::Key::Escape)]);
+    seat_keys(&mut bar, vec![key_up(egui::Key::Escape)], &["seat0"]);
     bar
 }
 
@@ -548,6 +551,7 @@ fn menu_with_agent_press(key: egui::Key, release: bool) -> Bar {
 fn row_return_seat_agent_tap_during_menu_leaves_the_next_tap_intact() {
     use egui::Key::X;
     let mut bar = menu_with_agent_press(X, true);
+    window_menu::assert_scene_keys_idle(&bar.ctx);
     seat_keys(&mut bar, keys(&[X]), &["agent"]);
     assert!(bar.ctx.input(|i| i.key_pressed(X)));
     seat_keys(&mut bar, vec![key_up(X)], &["agent"]);
@@ -565,31 +569,38 @@ fn row_return_seat_fresh_personal_press_in_a_mixed_pass_reaches_the_page_in_full
     bar.ctx.input(|i| assert_eq!(i.events, events));
     seat_keys(&mut bar, repeat_and_release(ArrowDown), &["agent", "agent"]);
     assert!(bar.ctx.input(|i| i.events.is_empty()));
+    window_menu::assert_scene_keys_idle(&bar.ctx);
+}
+
+#[test]
+fn row_return_seat_swallowed_repeat_leaves_another_seats_text_alone() {
+    use egui::Key::Space;
+    let mut bar = menu_with_agent_press(Space, false);
+    let mut events = repeat_and_release(Space);
+    events[1] = egui::Event::Text("é".into());
+    seat_keys(&mut bar, events, &["agent", "seat0", "agent"]);
+    bar.ctx
+        .input(|i| assert_eq!(i.events, [egui::Event::Text("é".into())]));
+    window_menu::assert_scene_keys_idle(&bar.ctx);
 }
 
 #[test]
 fn row_return_other_release_does_not_end_the_persons_hold() {
+    use egui::Key::Escape;
     let mut bar = Bar::new(PanelInput::Pin);
     toolkit::layer::set_human_keyboard(&bar.ctx, true);
     bar.calendar_hold(true);
     row_menu(&bar);
     let mut paint = menu_painter(&bar);
-    assert!(bar.escape().is_empty());
+    seat_keys(&mut bar, keys(&[Escape]), &["seat0"]);
     paint();
     assert!(!bar.menu_open());
 
-    toolkit::layer::set_other_seat_input(&bar.ctx, true);
-    bar.pointer_pass(None, None, true);
-    let release = egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: false,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    assert!(bar.draw(vec![release]).is_empty());
-    toolkit::layer::set_other_seat_input(&bar.ctx, false);
-    check_menu_repeat(&mut bar, egui::Key::Escape);
+    seat_keys(&mut bar, vec![key_up(Escape)], &["agent"]);
+    assert!(bar.ctx.input(|i| i.key_released(Escape)));
+    seat_keys(&mut bar, repeat_and_release(Escape), &["seat0", "seat0"]);
+    assert!(bar.ctx.input(|i| i.events.is_empty()));
+    window_menu::assert_scene_keys_idle(&bar.ctx);
 }
 
 #[test]
@@ -634,22 +645,24 @@ fn row_return_mixed_pass_keeps_the_swallowed_press_until_release() {
     row_menu(&bar);
     let mut paint = menu_painter(&bar);
     // The person presses Down and the other seat presses Up in the same pass.
-    toolkit::layer::set_other_seat_input(&bar.ctx, true);
-    bar.pointer_pass(None, None, true);
-    assert!(bar.draw(keys(&[ArrowDown, ArrowUp])).is_empty());
+    seat_keys(&mut bar, keys(&[ArrowDown, ArrowUp]), &["seat0", "agent"]);
     assert_eq!(paint().unwrap().path, [None]);
-    toolkit::layer::set_other_seat_input(&bar.ctx, false);
     press_escape(&mut bar, 48);
     paint();
     assert!(!bar.menu_open());
-    check_menu_repeat(&mut bar, ArrowDown);
+    seat_keys(&mut bar, repeat_and_release(ArrowDown), &["seat0", "seat0"]);
+    assert!(bar.ctx.input(|i| i.events.is_empty()));
+    seat_keys(&mut bar, keys(&[ArrowDown]), &["seat0"]);
+    assert!(bar.ctx.input(|i| i.key_pressed(ArrowDown)));
 
     // The other seat never released Up. The person's whole keystroke passes.
-    bar.draw(keys(&[ArrowUp]));
+    seat_keys(&mut bar, keys(&[ArrowUp]), &["seat0"]);
     assert!(bar.ctx.input(|i| i.key_pressed(ArrowUp)));
     let events = repeat_and_release(ArrowUp);
-    bar.draw(events.clone());
+    seat_keys(&mut bar, events.clone(), &["seat0", "seat0"]);
     bar.ctx.input(|i| assert_eq!(i.events, events));
+    seat_keys(&mut bar, repeat_and_release(ArrowUp), &["agent", "agent"]);
+    assert!(bar.ctx.input(|i| i.events.is_empty()));
 }
 
 fn repeat_and_release(key: egui::Key) -> Vec<egui::Event> {
