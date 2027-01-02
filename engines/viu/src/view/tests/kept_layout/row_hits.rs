@@ -111,6 +111,44 @@ fn inner_gap_context_keeps_the_flat_outer_item() {
 }
 
 #[test]
+fn a_press_on_a_scroll_bar_spares_the_row_behind_it() {
+    let rows = (0..40)
+        .map(|i| format!("{{id:r{i}}}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let list = format!(
+        "root: {{widget:list, rows:[{rows}], row:tile, row_height:32, on_click:pick, fill:true}}"
+    );
+    let column = "root: {widget:column, scroll:true, scroll_key:page, children:[card]}
+card: {widget:row, children:[], height:900, on_click:pick, motion:false}";
+    for (name, root) in [("list", list.as_str()), ("column", column)] {
+        let source = format!(
+            "---\nscene: 1\nname: bars\ncitizen: test\n---\n```mix\n{root}\ntile: {{widget:row, children:[], height:32, motion:false}}\n```\n"
+        );
+        for app in [false, true] {
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            let mut press = |x: f32| {
+                let pos = egui::pos2(x, 40.);
+                let mut events = Vec::new();
+                for event in [
+                    egui::Event::PointerMoved(pos),
+                    primary(pos, true),
+                    primary(pos, false),
+                ] {
+                    let (out, emitted) = frame(vec![event]);
+                    out.drop_without_applying_deltas();
+                    events.extend(emitted);
+                }
+                events
+            };
+            assert_eq!(press(100.).len(), 1, "{name} app={app}: the row");
+            assert_eq!(press(397.), [], "{name} app={app}: the bar");
+        }
+    }
+}
+
+#[test]
 fn transformed_button_beats_its_clickable_parent() {
     for transform in ["offset:[24,0], motion:false", "enter:up"] {
         let source = format!(
