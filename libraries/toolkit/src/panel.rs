@@ -531,9 +531,10 @@ mod tests {
                 alone = heading(ui, "Accounts", ink);
                 grouped = group(ui, "places", &["Places"], |_, _| ()).header;
             });
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
             for (name, band) in [("Accounts", alone), ("Places", grouped)] {
-                let (ink, clip) = output
-                    .shapes
+                let (ink, clip) = shapes
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(t) if t.galley.text() == name => {
@@ -554,7 +555,6 @@ mod tests {
                     assert_eq!(band.height(), least, "{name} at {text_scale}");
                 }
             }
-            output.drop_without_applying_deltas();
         }
     }
 
