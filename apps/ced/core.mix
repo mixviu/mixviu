@@ -319,10 +319,11 @@ fn pump($s)
       if not $outcome.ok and $outcome.error.reason=="disk_modified" then
         if $s.save_prompts[$outcome.op_id] ?? true then $s.disk_dialog=$t.document
         else $s=notify_ced($s,$t,"An agent's save was refused: the file changed on disk","warning") end
-      end
+      elif $s.save_prompts[$outcome.op_id]!=nil then $s=save_told($s,$t,$outcome,$s.save_prompts[$outcome.op_id]) end
       $s.save_prompts=delete($s.save_prompts,$outcome.op_id)
     end
   end
+  if starts_with($s.status_failure ?? "","save:") and not any($s.tabs,fn($t)="save:"..$t.document==$s.status_failure) then $s.status="";$s.status_failure=nil end
   for $id in keys($s.close_after ?? {})
     if $s.outcomes[$id]!=nil then
       $key=$s.close_after[$id];$s.close_after=delete($s.close_after,$id)
@@ -340,6 +341,15 @@ fn pump($s)
   end
   $s=$ced_bus.check_calls($ced_session.session_changed(refresh_tabs($s)))
   if $s.exit_after_save and not $s.session_dirty and not quit_pending($s) then $s.window_close=true end
+  return $s
+end
+-- A save that the person asked for and that was refused says why in the status
+-- line, until that document is saved or closed. A program has its own answer.
+fn save_told($s,$t,$outcome,$asked)
+  $owner="save:"..$t.document
+  if $outcome.ok then
+    if $s.status_failure==$owner then $s.status="";$s.status_failure=nil end
+  elif $asked then $s.status="Failed: "..($outcome.error.message ?? "the file was not saved");$s.status_failure=$owner end
   return $s
 end
 fn notify_ced($s,$tab,$text,$level)
@@ -382,7 +392,10 @@ fn operation($s,$op,$a)
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
     $v=viu_document("command",$t.document,{name:$op,path:$a.path,force:$a.force ?? false})
-    if $v.op_id!=nil then $s.last_op=$v.op_id end
+    if $v.op_id!=nil then
+      $s.last_op=$v.op_id
+      if $op=="save" then $s.save_prompts[$v.op_id]=true end
+    end
   else raise("OP","Unknown edit operation") end
   return pump($s)
 end
