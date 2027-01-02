@@ -30,6 +30,7 @@ pub mod clock;
 pub mod closed_places;
 pub mod corners;
 pub mod expected;
+mod focus_return;
 pub mod fullscreen;
 pub mod geometry;
 pub mod injection;
@@ -446,6 +447,7 @@ pub struct CompState {
     layer_explicit: HashSet<SurfaceHandle>,
     /// The record holding the primary seat's keyboard focus.
     focused: Option<SurfaceId>,
+    focus_return: focus_return::Return,
     /// Bumped by every event applied (a commit's buffer state included): the
     /// Bus edge pass runs only when it moved.
     revision: u64,
@@ -460,12 +462,24 @@ impl CompState {
         // Input authority is private bookkeeping, not an observable model edit.
         if !matches!(
             &event,
-            SurfaceEvent::InputDelivered { .. } | SurfaceEvent::InputRouted(_)
+            SurfaceEvent::InputDelivered { .. }
+                | SurfaceEvent::InputRouted(_)
+                | SurfaceEvent::LockFocus(_)
         ) {
             self.revision = self.revision.wrapping_add(1);
         }
         let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
+            SurfaceEvent::LockFocus(handle) => {
+                self.lock.prior_window = handle.and_then(|handle| {
+                    let id = self.registry.id_for_handle(&handle)?;
+                    let role = self.registry.get(id)?.role();
+                    if role != SurfaceRole::Popup && !role.managed_toplevel() {
+                        return None;
+                    }
+                    self.window_of(id)
+                });
+            }
             SurfaceEvent::InputRouted(serial) => panels::note_protocol_input(self, serial),
             // Private input bookkeeping deliberately does not bump scene revision.
             SurfaceEvent::InputDelivered { surface, serial } => {
@@ -477,6 +491,12 @@ impl CompState {
                 parent,
             } => {
                 let parent = parent.and_then(|parent| self.registry.id_for_handle(&parent));
+                // take_role replaces the old role and its transient parent.
+                if let Some(id) = self.registry.id_for_handle(&handle)
+                    && role != SurfaceRole::Dormant
+                {
+                    self.losing_window(id);
+                }
                 match self.registry.take_role(handle, role, parent) {
                     Ok((id, _)) => {
                         self.end_panel_authority(id);
@@ -513,6 +533,7 @@ impl CompState {
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.forget(id);
+                    self.forget_latch(id);
                     self.commits.remove(&id);
                     self.registry.destroy(id);
                     self.touched();
@@ -594,6 +615,7 @@ impl CompState {
                 if next == self.focused {
                     return;
                 }
+                self.keyboard_moved(next, guarded_focus);
                 self.touched();
                 self.causes.note("focus", "wayland.focus");
                 for id in [next, self.focused].into_iter().flatten() {
@@ -763,6 +785,7 @@ impl CompState {
             menu.fallback = Some(None);
         }
         self.end_panel_authority(id);
+        self.losing_window(id);
         placement_menu::dismiss_target(self, id);
         self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
@@ -806,6 +829,7 @@ impl CompState {
             // the first buffer of the pin. Only buffer loss ends its mapping.
             if was_mapped {
                 self.end_panel_authority(id);
+                self.losing_window(id);
             }
             placement_menu::dismiss_target(self, id);
         }
