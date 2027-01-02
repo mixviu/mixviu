@@ -1,10 +1,11 @@
 -- version: 0.2.0
--- verify-icons.mix: every icon is in provenance/icons.json with its source, and
--- its bytes are the ones listed there. A new icon needs an entry.
+-- verify-icons.mix: every file in libraries/icons/assets (the icons and their
+-- licence) is in provenance/icons.json with its source, and its bytes are the
+-- ones listed there. A new file needs an entry.
 $repo=dirname(dirname(script_path()))
 $manifest=json_parse(read_file($repo.."/provenance/icons.json"))
 for $file in $manifest.files
-  if hash_file($repo.."/"..$file.path,"sha256")!=$file.sha256 then raise("ICON_IMPORT_CHANGED",$file.path) end
+  if hash_file($repo.."/"..$file.path,"sha256")!=$file.sha256 then raise("ICON_IMPORT_CHANGED",$file.path.." is not the file listed in provenance/icons.json: restore it, or update its sha256 and source there") end
 end
 $dir="libraries/icons/assets"
 $listed=map($manifest.files,fn($file)=$file.path)
