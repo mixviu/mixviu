@@ -37,7 +37,7 @@ impl ParticipationByItem {
             return Ok(Self::default());
         }
         let host = |item: &super::document::Component| item.property("ORGANIZER").map(mailbox);
-        let main_host = host(master);
+        let main_host = if detached { None } else { host(master) };
         let components: Vec<_> = doc
             .items()
             .map(|item| {
@@ -47,7 +47,7 @@ impl ParticipationByItem {
                 (item, host(item), guests)
             })
             .collect();
-        let mut addresses: HashSet<_> = components
+        let addresses: HashSet<_> = components
             .iter()
             .flat_map(|(_, host, guests)| {
                 host.iter()
@@ -58,12 +58,6 @@ impl ParticipationByItem {
             .collect();
         if !components.iter().any(|(_, _, guests)| !guests.is_empty()) {
             return Ok(Self::default());
-        }
-        if let Some(address) = main_host
-            .as_deref()
-            .filter(|host| contact_address(host).is_some())
-        {
-            addresses.insert(address);
         }
         let ranks = if addresses.is_empty() {
             HashMap::new()
@@ -88,9 +82,7 @@ impl ParticipationByItem {
             } else {
                 answer(guests)
             };
-            let host = host
-                .as_ref()
-                .or_else(|| if detached { None } else { main_host.as_ref() });
+            let host = host.as_ref().or(main_host.as_ref());
             let declined =
                 answer == Some(Answer::No) && host.is_some_and(|host| !ranks.contains_key(host));
             let open_invitation = answer == Some(Answer::Unanswered)
@@ -139,14 +131,15 @@ impl ParticipationByItem {
     }
 
     pub fn decode(json: &str) -> serde_json::Result<Self> {
-        let items: Vec<(Option<String>, bool, bool)> = serde_json::from_str(json).or_else(|_| {
-            let old: Vec<(Option<String>, bool)> = serde_json::from_str(json)?;
-            Ok::<_, serde_json::Error>(
-                old.into_iter()
-                    .map(|(answer, declined)| (answer, declined, false))
-                    .collect(),
-            )
-        })?;
+        let items: Vec<(Option<String>, bool, bool)> =
+            serde_json::from_str(json).or_else(|_| {
+                let old: Vec<(Option<String>, bool)> = serde_json::from_str(json)?;
+                Ok::<_, serde_json::Error>(
+                    old.into_iter()
+                        .map(|(answer, declined)| (answer, declined, false))
+                        .collect(),
+                )
+            })?;
         Ok(Self(
             items
                 .into_iter()

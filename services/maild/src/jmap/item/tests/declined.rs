@@ -343,9 +343,8 @@ async fn calendar_detached_dates_use_their_own_times_answers_and_alarms() {
             .unwrap();
         let first = Utc::now() + Duration::minutes(2);
         let later = first + Duration::minutes(2);
-        let original = first
-            .with_timezone(&datetime::FixedOffset::east_opt(10 * 3600).unwrap())
-            .format("%Y%m%dT%H%M%S");
+        let first_local = first + Duration::hours(10);
+        let original = first_local.format("%Y%m%dT%H%M%S");
         let host = "ORGANIZER:mailto:bob@example.com\r\n";
         let guest = guest("alice@example.com", "NEEDS-ACTION");
         let mut raw = format!(
@@ -391,10 +390,7 @@ async fn calendar_detached_dates_use_their_own_times_answers_and_alarms() {
         assert_eq!(row["answer"], Value::Null);
         assert_eq!(
             row["occurrence"],
-            first
-                .with_timezone(&datetime::FixedOffset::east_opt(10 * 3600).unwrap())
-                .format("%Y-%m-%dT%H:%M:%S")
-                .to_string()
+            first_local.format("%Y-%m-%dT%H:%M:%S").to_string()
         );
         let dav = dav::calendar_object(db, 1, &cal.to_string(), "dates")
             .await
