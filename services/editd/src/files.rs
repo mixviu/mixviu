@@ -26,7 +26,7 @@
 //! `warning` says so.
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use edit_disk::SaveError;
 pub use edit_disk::{Base as DiskIdentity, Expect, Stat};
@@ -65,8 +65,8 @@ fn bad_path(message: impl Into<String>) -> Refusal {
 /// Resolve `~/` against `HOME`, require absolute, canonicalise (`bad_path`).
 ///
 /// An existing path resolves to its canonical target (symlinks followed). A
-/// missing file resolves through its canonical parent, so `create: true` and
-/// save-as bind the same spelling a later open of the created file will. A
+/// missing file resolves through the nearest folder that exists, so
+/// `create: true` and save-as bind the same spelling a later open of the created file will. A
 /// DANGLING symlink resolves to the link's own path, where a save is refused.
 ///
 /// Both the given spelling and the result must JSON-encode within
@@ -105,15 +105,20 @@ fn resolve_unbounded(path: &str) -> Result<PathBuf, Refusal> {
     if let Ok(canonical) = std::fs::canonicalize(&expanded) {
         return Ok(canonical);
     }
-    // Missing (or dangling): resolve the parent, keep the final name.
-    let name = expanded
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    match expanded.parent().map(std::fs::canonicalize) {
-        Some(Ok(parent)) => Ok(parent.join(name)),
-        _ => Ok(expanded),
+    // Missing (or dangling): resolve the nearest folder there is, keep the
+    // rest. With `..` in the rest there is nothing to resolve it against yet.
+    for folder in expanded.ancestors().skip(1) {
+        let Ok(found) = std::fs::canonicalize(folder) else {
+            continue;
+        };
+        return match expanded.strip_prefix(folder) {
+            Ok(rest) if rest.components().all(|c| matches!(c, Component::Normal(_))) => {
+                Ok(found.join(rest))
+            }
+            _ => Ok(expanded),
+        };
     }
+    Ok(expanded)
 }
 
 /// The current `stat` of `path` (following symlinks), `None` when absent.
@@ -227,14 +232,14 @@ fn sync_fails(dir: &Path) -> bool {
 
 /// Save `bytes` to `dest`. Blocking.
 ///
-/// `dest` is followed again, so a file that became a link since it was opened
-/// is saved where the link points, as every other editor here does.
+/// A file that became a link since it was opened is saved where the link
+/// points. A folder that did is refused, forced or not: see [`where_to`].
 pub fn save(dest: &Path, bytes: &[u8], expect: Expect) -> Result<Saved, Refusal> {
     let shown = dest.display().to_string();
     let dir = dest
         .parent()
         .ok_or_else(|| bad_path(format!("{shown} does not name a file")))?;
-    let (saved, written_over) = edit_disk::resolve(dest)
+    let (saved, written_over) = where_to(dest)
         .and_then(|target| edit_disk::save_or_write_over(&target, bytes, &expect))
         .map_err(|e| save_error(&shown, e))?;
     let durable = saved.durable && !sync_fails(dir);
@@ -256,6 +261,23 @@ pub fn save(dest: &Path, bytes: &[u8], expect: Expect) -> Result<Saved, Refusal>
     })
 }
 
+/// The file a save to `dest` replaces. `dest` was canonical when it was bound,
+/// so a link among its folders was put there since: the text would go to a
+/// place nobody chose, and `force` only answers for the file. Saving as the
+/// same name binds the new place.
+fn where_to(dest: &Path) -> Result<PathBuf, SaveError> {
+    if let Some(folder) = dest.parent()
+        && std::fs::canonicalize(folder)? != folder
+    {
+        return Err(SaveError::Moved);
+    }
+    if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_symlink()) {
+        return edit_disk::resolve(dest);
+    }
+    // Not followed: `edit-disk` refuses a folder swapped from here on.
+    Ok(dest.to_path_buf())
+}
+
 fn save_error(shown: &str, e: SaveError) -> Refusal {
     let conflict = |what: &str| {
         refusal(
@@ -271,7 +293,10 @@ fn save_error(shown: &str, e: SaveError) -> Refusal {
         SaveError::Moved => refusal(
             ErrorCode::Conflict,
             None,
-            format!("{shown} was not saved: a folder on its path was swapped meanwhile"),
+            format!(
+                "{shown} was not saved: a folder on its path now leads to another place; \
+                 use Save As to choose where it goes"
+            ),
         ),
         SaveError::NotRegular(what) => return not_regular(shown, what),
         SaveError::DanglingLink => bad_path(format!(
@@ -329,6 +354,54 @@ mod tests {
             resolve_path(link.to_str().unwrap()).unwrap(),
             canonical_dir.join("t.txt")
         );
+        // Folders still to be made, below a linked one.
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(dir.path().join("real"), &linked).unwrap();
+        let later = resolve_path(linked.join("a/b/n.txt").to_str().unwrap()).unwrap();
+        assert_eq!(later, canonical_dir.join("real/a/b/n.txt"));
+        std::fs::create_dir_all(linked.join("a/b")).unwrap();
+        save(&later, b"new", Expect::Absent).unwrap();
+        assert_eq!(std::fs::read(&later).unwrap(), b"new");
+        let odd = linked.join("none/../n.txt");
+        assert_eq!(resolve_path(odd.to_str().unwrap()).unwrap(), odd);
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_is_refused_forced_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for folder in ["up/box", "other/box"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("f"), "one").unwrap();
+        }
+        let dest = resolve_path(root.join("up/box/f").to_str().unwrap()).unwrap();
+        let new = root.join("up/box/new");
+        // The folder itself, then one above it.
+        for (folder, leads) in [("up/box", "other/box"), ("up", "other")] {
+            let (folder, was) = (root.join(folder), root.join("was"));
+            std::fs::rename(&folder, &was).unwrap();
+            std::os::unix::fs::symlink(root.join(leads), &folder).unwrap();
+            // The very version that is there now: the place alone refuses it.
+            let there = Expect::Base(identity(&dest));
+            for (to, expect) in [
+                (&dest, there),
+                (&dest, Expect::Anything),
+                (&new, Expect::Absent),
+            ] {
+                let err = save(to, b"mine", expect).unwrap_err();
+                assert_eq!(err.code, ErrorCode::Conflict);
+                assert_eq!(err.reason, None);
+                assert!(err.message.contains("another place"), "{}", err.message);
+            }
+            assert_eq!(names(&root.join("other/box")), ["f"]);
+            assert_eq!(std::fs::read(root.join("other/box/f")).unwrap(), b"one");
+            std::fs::remove_file(&folder).unwrap();
+            std::fs::rename(&was, &folder).unwrap();
+        }
+        // The folder is back: so is the save.
+        save(&dest, b"mine", Expect::Base(identity(&dest))).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
     }
 
     fn fifo(path: &Path) {
