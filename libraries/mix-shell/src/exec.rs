@@ -1733,9 +1733,12 @@ pub(crate) fn join_continued_lines(s: &str) -> Cow<'_, str> {
     let bytes = s.as_bytes();
     let mut joined = String::new();
     let mut quote = None;
+    // The character before, in the joined text, is a `$` that isn't escaped.
+    let mut dollar = false;
     let mut start = 0;
     let mut i = 0;
     while i < bytes.len() {
+        let after_dollar = std::mem::take(&mut dollar);
         match bytes[i] {
             b'\\' if quote != Some(b'\'') => {
                 let line_end = match &bytes[i + 1..] {
@@ -1749,13 +1752,12 @@ pub(crate) fn join_continued_lines(s: &str) -> Cow<'_, str> {
                 joined.push_str(&s[start..i]);
                 i += 1 + line_end;
                 start = i;
+                dollar = after_dollar;
                 continue;
             }
-            b'$' if quote != Some(b'\'')
-                && bytes.get(i + 1) == Some(&b'(')
-                && bytes.get(i + 2) != Some(&b'(') =>
-            {
-                i = cmdsubst_span_end(bytes, i + 2);
+            b'$' => dollar = quote != Some(b'\''),
+            b'(' if after_dollar && bytes.get(i + 1) != Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 1);
                 continue;
             }
             c @ (b'\'' | b'"') => match quote {
@@ -3790,6 +3792,11 @@ mod redirect_tests {
                 "echo \"$(echo 'a\\\nb')\\\nc\"",
                 "echo \"$(echo 'a\\\nb')c\"",
             ),
+            (
+                "echo \"$\\\n(echo 'a\\\nb')\"",
+                "echo \"$(echo 'a\\\nb')\"",
+            ),
+            ("echo \"\\$(a\\\nb\"", "echo \"\\$(ab\""),
             ("echo $(a\\\nb", "echo $(a\\\nb"),
             ("echo \\", "echo \\"),
             ("echo \\é", "echo \\é"),

@@ -187,6 +187,7 @@ fn differential_fixed_cases() {
         "'C:\\' \\\nx",
         "\"$HO\\\nME\" \"${HO\\\nME}\" \"$\\\nHOME\" \"\\$\\\nHOME\"",
         "\"$(printf '%s' 'a\\\nb' \"a\\\nb\" a\\\nb)\\\nc\"",
+        "\"$\\\n(printf '%s' 'a\\\nb')\"",
     ];
     for w in cases {
         let (b, m, line) = diff(w);
