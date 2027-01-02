@@ -47,6 +47,17 @@ const SUPPORTED_BUILTINS: &[&str] = &["cd", "exit"];
 const SOURCE_EXEC_ERROR: &str =
     "shell exec is not supported in sourced files; use exec_argv([...]) in Mix code";
 
+/// A file's shell lines run one by one, so a quote can't go on in the next line.
+fn refuse_open_quote(command: &str) -> Result<(), String> {
+    exec::refuse_bash_heredoc(command)?;
+    exec::refuse_open_quote(command).map_err(|refusal| {
+        format!(
+            "{refusal} A shell line in a file ends where its line ends: pass a text of several \
+             lines with `run_argv([\"PROGRAM\", $text])`."
+        )
+    })
+}
+
 /// Outcome of probing a sourced line against the Mix parser.
 enum MixProbe {
     /// Incomplete Mix input seen on a single line (must live in a pure-Mix
@@ -148,6 +159,7 @@ impl ReplShellHandler {
         let command = exec::strip_shell_comments(&aliased);
         // Split the command list only after alias expansion. Each selected
         // branch reports the same expanded command head as the `-c` path.
+        refuse_open_quote(&command)?;
         let items = exec::split_command_list(&command)?;
 
         if items.len() == 1 {
@@ -356,6 +368,7 @@ impl ShellHandler for ReplShellHandler {
         // `exec::parse_pipeline` rejects.
         let aliased = shell::expand_alias(line, aliases);
         let command = exec::strip_shell_comments(&aliased);
+        refuse_open_quote(&command)?;
         let items = exec::parse_command_list(&command, &exec::NoVars)?;
         if items.iter().any(|(_, pipeline)| pipeline.has_exec()) {
             return Err(SOURCE_EXEC_ERROR.to_string());
