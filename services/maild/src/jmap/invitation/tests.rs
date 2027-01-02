@@ -256,3 +256,38 @@ fn repeat_expiry_requires_complete_expansion() {
     assert_eq!(future.end.unwrap() - mail("").end.unwrap(), 2 * 86400);
     assert!(mail("RRULE:FREQ=DAILY\r\n").end.is_none());
 }
+
+#[tokio::test]
+async fn upgrade_creates_history_without_changing_existing_events() -> Result<()> {
+    let (_dir,built) = crate::jmap::submission::scheduled::tests::fixture().await;
+    let db=&built.app_state.db;
+    db.conn.lock().unwrap().execute_batch(
+        "DROP TABLE calendar_invitations;
+         DROP INDEX idx_events_uid;
+         INSERT INTO calendars(id,account_id,name) VALUES('one',1,'Visits');
+         INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES('event','one',1,'uid','{}');"
+    )?;
+    db.migrate().await?;
+    let n:i64=db.conn.lock().unwrap().query_row(
+        "SELECT count(*) FROM calendar_events e INDEXED BY idx_events_uid
+         LEFT JOIN calendar_invitations h ON h.event_id=e.id
+         WHERE e.account_id=1 AND e.uid='uid' AND h.event_id IS NULL",[],|r|r.get(0))?;
+    assert_eq!(n,1);
+    Ok(())
+}
+
+#[test]
+fn organiser_stamp_and_phone_sequence() {
+    let mut events = calendar(HOST,&format!("{YES}SEQUENCE:1\r\nDTSTAMP:20300101T000000Z\r\n"));
+    events.get_mut("one").unwrap().as_mut().unwrap().history.versions.insert(
+        String::new(),crate::db::calendar::invitation::Version {sequence:1,stamp:Some(100)});
+    let mut invite=mail("SEQUENCE:1\r\n");
+    for (stamp,expected) in [(99,"old"),(100,"yes"),(101,"changed")] {
+        invite.stamp=Some(stamp);
+        check(&invite,&events,expected);
+    }
+    events.get_mut("one").unwrap().as_mut().unwrap().event.main.version.sequence=2;
+    check(&invite,&events,"old");
+    invite.sequence=2;
+    check(&invite,&events,"yes");
+}

@@ -222,3 +222,28 @@ async fn two_updates_share_initial_state() {
     assert_eq!(read(state, &a).await["list"][0]["title"], "First");
     assert_eq!(read(state, &b).await["list"][0]["title"], "Second");
 }
+
+#[tokio::test]
+async fn answer_retries_after_dav_upload() -> Result<()> {
+    use crate::db::calendar::{conditional_upsert_event_by_uid,create_calendar};
+    let (_dir,built) = fixture().await;
+    let state=&built.app_state;
+    let conn=&state.db.conn;
+    let cal=create_calendar(conn,1,"Visits",None,None,None,&["event"]).await?;
+    let doc="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART:20990101T120000Z\r\nORGANIZER:mailto:bob@example.com\r\nATTENDEE:mailto:alice@example.com\r\nSUMMARY:Before\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let data=davproto::ical::parse_dav_ics(doc,None)?.data;
+    conditional_upsert_event_by_uid(conn,1,cal,"one",&data,&Default::default()).await?;
+    let id:String=conn.lock().unwrap().query_row("SELECT id FROM calendar_events",[],|r|r.get(0))?;
+    let request=json!({"update":{(id.as_str()):{"answer":"yes"}}});
+    let upload = async {
+        let data=davproto::ical::parse_dav_ics(&doc.replace("Before","After"),None).unwrap().data;
+        conditional_upsert_event_by_uid(conn,1,cal,"one",&data,&Default::default()).await.unwrap();
+    };
+    let (result,_) = call_with_write(state,METHOD,request,Point::BeforeAnswer,upload).await?;
+    assert!(result["updated"].get(&id).is_some(),"{result}");
+    let saved=&read(state,&id).await["list"][0];
+    assert_eq!(saved["answer"],"yes","{saved}");
+    assert_eq!(saved["title"],"After");
+    assert_eq!(crate::smtp::queue::list(conn,10).await?.len(),1);
+    Ok(())
+}

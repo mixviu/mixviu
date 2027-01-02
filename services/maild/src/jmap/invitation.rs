@@ -309,9 +309,15 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
         sequence: mail.sequence,
         stamp: mail.stamp,
     };
-    let known = held.history.versions.get(&key)
+    let known = held
+        .history
+        .versions
+        .get(&key)
         .filter(|v| v.sequence >= event.version.sequence);
-    let prior = known.map_or(event.version, |v| itip::Version {sequence:v.sequence,stamp:v.stamp});
+    let prior = known.map_or(event.version, |v| itip::Version {
+        sequence: v.sequence,
+        stamp: v.stamp,
+    });
     let order = if matched.first_change {
         version.compare_to_series(prior)
     } else {
@@ -415,7 +421,11 @@ fn held(rows: Vec<Row>) -> Events {
         let event = event.map(|event| Held {
             id: row.id,
             calendar: row.calendar,
-            history: row.history.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
+            history: row
+                .history
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default(),
             event,
         });
         events.insert(row.uid, event);
@@ -453,7 +463,13 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
             data: row.get_ref(5)?.as_str().ok().map(str::to_owned),
             zone: row.get(6)?,
             history: row.get(7)?,
-            metadata: [row.get(8)?,row.get(9)?,row.get(10)?,row.get(11)?,row.get(12)?],
+            metadata: [
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+                row.get(12)?,
+            ],
         });
     }
     Ok(page)
@@ -503,8 +519,8 @@ pub(super) async fn cards(
     let mut cards = HashMap::new();
     for (id, mail) in mail {
         let (state, event) = state(&mail, &events, &addresses, now);
-        let mut offer = answer::offer(&mail,&events,&addresses,now);
-        if actions && offer.answer.is_ok() {
+        let mut offer = answer::offer(&mail, &events, &addresses, now);
+        if actions && offer.allowed && offer.answer.is_ok() {
             offer.allowed = answer::allowed(db, account, &mail, now).await?;
         }
         cards.insert(
@@ -594,8 +610,8 @@ impl Summary {
 impl Card {
     pub(super) fn project(self, message: &Message<'_>) -> Option<Value> {
         let raw = self.mail.document(message, self.zone.as_deref())?;
-        let invitation = itip::read(&raw,self.zone.as_deref()).ok()?;
-        let can = self.offer.can(&invitation,&self.event);
+        let invitation = itip::read(&raw, self.zone.as_deref()).ok()?;
+        let can = self.offer.can(&invitation, &self.event);
         let mut item = super::calendar::event_item(&raw, self.zone.as_deref(), None, true).ok()?;
         if item["uid"] != self.mail.uid {
             return None;
@@ -616,7 +632,7 @@ impl Card {
         card["state"] = json!(self.state);
         card["event"] = self.event;
         card["can"] = can;
-        if matches!(card["method"].as_str(),Some("REQUEST"|"CANCEL")) {
+        if matches!(card["method"].as_str(), Some("REQUEST" | "CANCEL")) {
             card["conflict"] = json!(self.offer.conflict);
         }
         Some(card)

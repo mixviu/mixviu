@@ -788,7 +788,9 @@ async fn dispatch(
         "Alarm/set" => alarm::set(db, account_id, args).await,
         "CalendarEvent/get" => calendar::event_get(db, account_id, args).await,
         "CalendarEvent/query" => calendar::event_query(db, account_id, args).await,
-        "CalendarEvent/set" => calendar::event_set_with_mail(db, mailstore, aliases_runtime, account_id, args).await,
+        "CalendarEvent/set" => {
+            calendar::event_set_with_mail(db, mailstore, aliases_runtime, account_id, args).await
+        }
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
         "AddressBook/get"

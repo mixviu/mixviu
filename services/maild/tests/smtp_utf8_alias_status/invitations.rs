@@ -209,6 +209,9 @@ async fn invitation_parts_never_gate_delivery_or_fill_a_calendar() -> Result<()>
     empty_calendar(&built)
 }
 
+#[path = "invitations/answers.rs"]
+mod answers;
+
 #[tokio::test]
 async fn invitation_follows_filings_and_redirect_rechecks_the_guest() -> Result<()> {
     let tmp = tempfile::tempdir()?;

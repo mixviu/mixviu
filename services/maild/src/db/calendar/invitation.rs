@@ -40,7 +40,9 @@ pub(crate) struct History {
 
 impl History {
     pub fn public_told(&self, key: &str) -> Value {
-        self.told.get(key).map_or(Value::Null, |t| json!({"answer":t.answer,"at":t.at}))
+        self.told
+            .get(key)
+            .map_or(Value::Null, |t| json!({"answer":t.answer,"at":t.at}))
     }
 
     fn save(&self, tx: &Connection, id: &str) -> Result<()> {
@@ -54,32 +56,46 @@ impl History {
 }
 
 pub(super) fn reconcile(tx: &Connection, id: &str, raw: &str, zone: Option<&str>) -> Result<()> {
-    let Some(data) = tx.query_row(
-        "SELECT data FROM calendar_invitations WHERE event_id=?1",
-        [id], |r| r.get::<_, String>(0)
-    ).optional()? else {
+    let Some(data) = tx
+        .query_row(
+            "SELECT data FROM calendar_invitations WHERE event_id=?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
         return Ok(());
     };
     let mut history: History = serde_json::from_str(&data)?;
-    let prior: String = tx.query_row("SELECT data FROM calendar_events WHERE id=?1",
-        [id], |r| r.get(0))?;
-    let old = serde_json::from_str::<Value>(&prior).ok().and_then(|v| {
-        itip::stored(ical::raw_ical(&v).ok()??, zone).ok()
-    });
+    let prior: String =
+        tx.query_row("SELECT data FROM calendar_events WHERE id=?1", [id], |r| {
+            r.get(0)
+        })?;
+    let old = serde_json::from_str::<Value>(&prior)
+        .ok()
+        .and_then(|v| itip::stored(ical::raw_ical(&v).ok()??, zone).ok());
     let new = itip::stored(raw, zone).ok();
     let organiser = |event: &itip::Event| event.organiser.as_ref().map(|p| p.address.clone());
-    let same = old.as_ref().zip(new.as_ref()).filter(|(a,b)| {
-        organiser(&a.main) == organiser(&b.main) && b.dates.values().all(|date|
-            date.organiser.is_none() || organiser(date) == organiser(&b.main))
+    let same = old.as_ref().zip(new.as_ref()).filter(|(a, b)| {
+        organiser(&a.main) == organiser(&b.main)
+            && b.dates
+                .values()
+                .all(|date| date.organiser.is_none() || organiser(date) == organiser(&b.main))
     });
-    if let Some((old,new)) = same {
+    if let Some((old, new)) = same {
         let response = |doc: &itip::Stored, key: &str| {
-            let event = if key.is_empty() { &doc.main } else { doc.dates.get(key)? };
+            let event = if key.is_empty() {
+                &doc.main
+            } else {
+                doc.dates.get(key)?
+            };
             let guest = event.guest(&[history.me.as_deref()?])?;
             Some(guest.answer.unwrap_or(itip::Answer::Unanswered))
         };
-        history.told.retain(|k,_| response(old,k) == response(new,k));
-        if history.me.is_some() && response(new,"") != Some(itip::Answer::Unanswered) {
+        history
+            .told
+            .retain(|k, _| response(old, k) == response(new, k));
+        if history.me.is_some() && response(new, "") != Some(itip::Answer::Unanswered) {
             history.added = false;
         }
     } else {
@@ -89,23 +105,34 @@ pub(super) fn reconcile(tx: &Connection, id: &str, raw: &str, zone: Option<&str>
         history.versions.clear();
         history.added = false;
     }
-    history.save(tx,id)
+    history.save(tx, id)
 }
 
-pub(crate) fn histories(conn: &Connection, events: &[CalendarEvent]) -> Result<BTreeMap<String,History>> {
+pub(crate) fn histories(
+    conn: &Connection,
+    events: &[CalendarEvent],
+) -> Result<BTreeMap<String, History>> {
     let mut result = BTreeMap::new();
-    let mut stmt = conn.prepare_cached("SELECT data FROM calendar_invitations WHERE event_id=?1")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT data FROM calendar_invitations WHERE event_id=?1")?;
     for event in events {
-        if let Some(raw) = stmt.query_row([&event.id],|r| r.get::<_,String>(0)).optional()? {
+        if let Some(raw) = stmt
+            .query_row([&event.id], |r| r.get::<_, String>(0))
+            .optional()?
+        {
             result.insert(event.id.clone(), serde_json::from_str(&raw)?);
         }
     }
     Ok(result)
 }
 
-pub(crate) fn destination(conn: &Connection, account: i32, calendar: &str) -> Result<Option<Option<String>>> {
-    let zone = collection_zone(conn,account,calendar)?;
-    if zone.is_some() && check_kind(conn,calendar,"event").is_err() {
+pub(crate) fn destination(
+    conn: &Connection,
+    account: i32,
+    calendar: &str,
+) -> Result<Option<Option<String>>> {
+    let zone = collection_zone(conn, account, calendar)?;
+    if zone.is_some() && check_kind(conn, calendar, "event").is_err() {
         return Ok(None);
     }
     Ok(zone)
@@ -147,7 +174,7 @@ impl Change {
                     params![id,self.calendar,account,self.uid,data,doc.title,start,end],
                 )?;
             } else {
-                clear_preserved_etag(tx,&id)?;
+                clear_preserved_etag(tx, &id)?;
                 tx.execute(
                     "UPDATE calendar_events SET data=?3,title=?4,start_dt=?5,end_dt=?6,updated_at=?7
                      WHERE account_id=?1 AND id=?2",
@@ -155,14 +182,21 @@ impl Change {
                 )?;
             }
             let raw = ical::raw_ical(&doc.data)?.context("missing calendar document")?;
-            write = Some(index::write(tx,account,&self.calendar,&id,raw,self.zone.as_deref())?);
+            write = Some(index::write(
+                tx,
+                account,
+                &self.calendar,
+                &id,
+                raw,
+                self.zone.as_deref(),
+            )?);
         }
         if let Some(history) = self.history {
-            history.save(tx,&id)?;
+            history.save(tx, &id)?;
         }
         if changed {
             let action = if self.new { "created" } else { "updated" };
-            crate::db::changelog::record_tx(tx,account,"CalendarEvent",self.id,action)?;
+            crate::db::changelog::record_tx(tx, account, "CalendarEvent", self.id, action)?;
         }
         Ok(Effects(write))
     }
