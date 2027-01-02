@@ -419,6 +419,14 @@ pub struct Stored {
     pub zones: Zones,
 }
 
+impl Stored {
+    /// A cancelled series ends all its dates. Without a series, `main` is only
+    /// the first date and speaks for itself.
+    pub fn cancelled(&self, event: &Event) -> bool {
+        event.cancelled || self.main.original.is_none() && self.main.cancelled
+    }
+}
+
 /// Keep each exception's own version and people, even on cancelled dates.
 pub fn stored(raw: &str, zone: Option<&str>) -> Result<Stored> {
     let cal = Calendar::parse(raw, zone, false)?;

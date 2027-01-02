@@ -273,7 +273,8 @@ in the sender's `item` as plain text. Links and alarms are omitted.
 `event` identifies a matching saved event by `id`, `calendarId` and
 `answer`, with `told` (the last answer queued here and its Unix time
 `at`, or null). Without a match, `event` is null. On REQUEST and CANCEL,
-`conflict` is `own`, `organiser` or null. Reading never schedules or replies.
+`conflict` says whose saved event has the same id: `own`, `organiser`
+(another one's) or null. Reading never schedules or replies.
 The PIM capability lists supported actions under `mailInvitation.can`.
 Use the card's `can` for the buttons. It also checks whether you may send
 to this organiser.

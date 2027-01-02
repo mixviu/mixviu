@@ -176,7 +176,7 @@ pub(super) fn offer(mail: &Summary, events: &Events, addresses: &[String], now: 
                     }
                     _ => {}
                 }
-                if held.event.main.cancelled || m.event.cancelled {
+                if held.event.cancelled(m.event) {
                     return blocked(CANCELLED);
                 }
             }
@@ -497,8 +497,10 @@ fn key_for(
         None
     };
     if let Some(key) = &req.occurrence {
+        // A cancelled date exists too: `plan` says that it is cancelled.
         if implicit.as_ref().is_some_and(|i| i != key)
-            || !itip::has_date(raw, snapshot.zone.as_deref(), key).unwrap_or(false)
+            || !doc.dates.contains_key(key)
+                && !itip::has_date(raw, snapshot.zone.as_deref(), key).unwrap_or(false)
         {
             return Err(DATE.into());
         }
@@ -605,6 +607,23 @@ fn series_changes(doc: &itip::Stored, history: &History, me: &str, target: itip:
         })
 }
 
+/// Does the date keep this answer when the series gets another one? If not,
+/// it is written and told once, even though the series already says the same.
+fn stands_alone(
+    doc: &itip::Stored,
+    history: &History,
+    me: &str,
+    target: itip::Answer,
+    key: &str,
+) -> bool {
+    doc.dates
+        .get(key)
+        .is_some_and(|date| date.guest(&[me]).is_some())
+        && (doc.main.original.is_some()
+            || history.told.contains_key(key)
+            || response(&doc.main, me) != Some(target))
+}
+
 struct Target<'a> {
     doc: &'a itip::Stored,
     guests: &'a itip::Event,
@@ -662,8 +681,8 @@ impl Target<'_> {
                 false
             } else if inserted {
                 true
-            } else if key.is_some() {
-                key.as_ref().is_some_and(|k| !doc.dates.contains_key(k)) || current != Some(target)
+            } else if let Some(k) = &key {
+                current != Some(target) || !stands_alone(doc, history, me, target, k)
             } else {
                 series_changes(doc, history, me, target)
             };
@@ -739,7 +758,7 @@ fn plan(
     let key = key_for(snapshot, req, &doc, &raw)?;
     let date = key.as_ref().and_then(|k| doc.dates.get(k));
     let event = date.unwrap_or(&doc.main);
-    if event.cancelled || doc.main.cancelled {
+    if doc.cancelled(event) {
         return Err(CANCELLED.into());
     }
     let host = doc.main.organiser.as_ref().map(|h| &h.address);
