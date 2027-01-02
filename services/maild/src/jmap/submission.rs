@@ -760,12 +760,9 @@ pub async fn identity_get(
         return Ok(response);
     };
     let account = crate::props::aliases::canon(primary["email"].as_str().unwrap_or_default());
-    let snapshot = match aliases_runtime
-        .store()
-        .list(&crate::props::aliases::namespace_name())
-        .await
-    {
-        Ok(snapshot) => snapshot,
+    let store = aliases_runtime.store();
+    let addresses = match crate::props::aliases::sender_addresses(store.as_ref(), &account).await {
+        Ok(addresses) => addresses,
         Err(error) => {
             // Preserve the account identity on a store fault, but never
             // advertise an alias whose authorization cannot be checked.
@@ -773,16 +770,7 @@ pub async fn identity_get(
             return Ok(response);
         }
     };
-    let mut addresses = std::collections::BTreeSet::new();
-    for record in snapshot.value {
-        let address = crate::props::aliases::canon(&record.key.key);
-        if address != account
-            && crate::props::aliases::sender_authorized(aliases_runtime, &address, &account).await
-        {
-            addresses.insert(address);
-        }
-    }
-    for address in addresses {
+    for address in addresses.into_iter().skip(1) {
         let mut identity = primary.clone();
         // JMAP ids use URL-safe characters and must stay short even for
         // long email addresses. Keep the primary account's existing id.

@@ -21,6 +21,8 @@ use tokio::{
 
 #[path = "smtp_utf8_alias_status/from_line.rs"]
 mod from_line;
+#[path = "smtp_utf8_alias_status/invitations.rs"]
+mod invitations;
 
 async fn fixture(
     tmp: &tempfile::TempDir,

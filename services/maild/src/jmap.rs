@@ -5,6 +5,7 @@
 
 mod account_settings;
 mod alarm;
+pub(crate) mod invitation;
 mod item;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) use item::benchmark::page_plan as item_query_page_plan;
@@ -363,6 +364,7 @@ fn session_document_at(
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
             "itemQuery": true,
+            "mailInvitation": {"property": invitation::PROPERTY, "can": []},
             "maxItemQueryLimit": item::MAX_ROWS,
             "maxItemQueryPeople": item::MAX_PEOPLE,
         }),

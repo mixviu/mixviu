@@ -259,6 +259,36 @@ and pending work have cleared (`delivery_retention_days` defaults to 30,
 zero disables age-based removal). Cancelling a hold also trims cancelled
 submissions to the latest 200 per account.
 
+## Calendar invitations in mail
+
+The PIM account capability advertises `mailInvitation.property`. Ask for
+`https://mixviu.ai/jmap/mail:invitation` by name in `Email/get`. The value
+is null when there is no invitation or the mail is in Junk or Trash.
+Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
+`occurrence`, `organiser`, `sentBy`, `me`, `start`, `title` and `state`.
+`me` is the invited mailbox or sender alias, or null. Treat every string
+in the sender's `item` as plain text. Links and alarms are omitted.
+`event` identifies a matching saved event by `id`, `calendarId` and
+`answer`, or is null. `can` is empty. Reading never schedules or replies.
+
+`Item/query` includes just `method`, `state`, `start` and `title` under
+`invitation` on matching mail rows. A request you have not answered is
+`ask`; `unread` stays the Seen flag of the mail. `changed` is a request
+or cancellation newer than the event in your calendar: nothing has been
+applied. Other states are `yes`, `maybe`, `no`, `added` (held, and you
+are not on its guest list), `cancelled`, `old` (a lower `SEQUENCE`; a
+phone may rewrite the stored stamp) and `view`. `title` is the sender's
+text, cut at 200 characters. Refresh on
+changes to the returned calendar and mail states.
+For an event with an organiser, `CalendarEvent/get` reads the account's
+answer from its guest line and sets `item.organiser.me`.
+
+Only local delivery records invitations. It takes the first readable
+method document among the first 20 MIME parts, excluding attached mail.
+Copies and moves retain the summary. A redirect checks the destination's
+addresses again. Sent copies, APPEND, uploads, imports and old mail have
+no summary. An invitation by itself says nothing about sender verification.
+
 ## Ingress authentication
 
 Email/get returns the read-only `https://mixviu.ai/jmap/mail:verifiedFrom`

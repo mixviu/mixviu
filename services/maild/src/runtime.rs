@@ -349,7 +349,7 @@ pub async fn build_runtime_with_sockets(
     // accounts), but accounts' `before_set` reciprocally reads aliases to
     // reject an account that shadows an alias key — so the lock is created
     // here, handed to accounts now, and populated after aliases registers.
-    let aliases_store_lock = Arc::new(std::sync::OnceLock::new());
+    let aliases_store_lock = database.aliases.clone();
     let overrides_runtime = props::account_overrides::register(
         &mut props_router,
         &props_store,

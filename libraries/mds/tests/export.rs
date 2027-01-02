@@ -96,7 +96,7 @@ fn export_writes_manifest_data_and_referenced_blobs() {
     assert_eq!(v["format_version"], 1);
     assert_eq!(v["set_id"], s.0.to_string());
     // Fresh DB exports at the latest schema.
-    assert_eq!(v["schema_version"], 12);
+    assert_eq!(v["schema_version"], 13);
     assert_eq!(v["item_count"], 2);
     assert_eq!(v["blob_count"], 2);
     assert!(v["exported_at"].as_str().unwrap().contains("T"));

@@ -4,7 +4,7 @@
 use super::{Context, Plan, Vacation, compile, store};
 use crate::{
     db::{self, Db},
-    mailstore::{MailStore, SqliteMailStore},
+    mailstore::{DeliveryMetadata, EmailImport, MailStore, SqliteMailStore},
 };
 use anyhow::{Result, ensure};
 use mail_parser::MessageParser;
@@ -275,6 +275,48 @@ pub(crate) async fn deliver_with_key(
     deliver_inner(db, ms, delivery, &mut remaining, hops, attempt, submitter).await
 }
 
+async fn prepare_filings(
+    db: &Db,
+    ms: &Arc<SqliteMailStore>,
+    delivery: &Delivery<'_>,
+    verified_from: Option<crate::mailstore::VerifiedFrom>,
+) -> Result<(EmailImport, DeliveryMetadata)> {
+    let data = delivery.data.to_vec();
+    let conn = db.conn.clone();
+    let account = delivery.account.id;
+    let ms = ms.clone();
+    let (message, invitation) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let message = MessageParser::default()
+            .parse(&data)
+            .ok_or_else(|| anyhow::anyhow!("parse message"))?;
+        let invitation = crate::jmap::invitation::read(&message, || {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            db::account::zone(&conn, account)
+        });
+        let message = EmailImport {
+            blob: ms.mds().put_blob(&data)?,
+            envelope: crate::jmap::email::build_envelope(&message),
+            in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
+            flags: Flags(0),
+            tags: Tags::new(),
+            received_at: datetime::Utc::now().timestamp_millis(),
+        };
+        Ok((message, invitation))
+    })
+    .await??;
+    let invitation = match invitation {
+        Some(invite) => invite.for_mailbox(db, &delivery.account.email).await,
+        None => None,
+    };
+    let metadata = DeliveryMetadata {
+        verified_from: verified_from
+            .map(|v| serde_json::to_string(&v))
+            .transpose()?,
+        invitation,
+    };
+    Ok((message, metadata))
+}
+
 async fn deliver_inner(
     db: &Db,
     ms: &Arc<SqliteMailStore>,
@@ -467,6 +509,11 @@ async fn deliver_inner(
         }
     };
     let verified_from = crate::smtp::inbound::verified_from(&delivery, submitter).await;
+    let prepared = if resolved.is_empty() {
+        None
+    } else {
+        Some(prepare_filings(db, ms, &delivery, verified_from).await?)
+    };
     let mut first = None;
     for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global
@@ -477,8 +524,13 @@ async fn deliver_inner(
             }
         }
         let ms = ms.clone();
-        let data = delivery.data.to_vec();
-        let verified_from = verified_from.clone();
+        let Some((source, metadata)) = &prepared else {
+            break;
+        };
+        let mut message = source.clone();
+        message.flags = flags;
+        message.tags = tags;
+        let metadata = metadata.clone();
         #[cfg(test)]
         let hook = FILING_HOOK.try_with(Arc::clone).ok();
         let item = tokio::task::spawn_blocking(move || -> Result<ItemId> {
@@ -486,25 +538,13 @@ async fn deliver_inner(
             if let Some(hook) = hook {
                 hook()?;
             }
-            let message = MessageParser::default()
-                .parse(&data)
-                .ok_or_else(|| anyhow::anyhow!("parse message"))?;
-            let hash = ms.mds().put_blob(&data)?;
-            let message = crate::mailstore::EmailImport {
-                blob: hash,
-                envelope: crate::jmap::email::build_envelope(&message),
-                in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags,
-                tags,
-                received_at: datetime::Utc::now().timestamp_millis(),
-            };
             // Resolution folds repeated filings to one occurrence per mailbox.
             let filing = attempt.map(|attempt| crate::mailstore::ScheduledFiling {
                 key: uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes()),
                 owner: crate::mailstore::FilingOwner::Queue(attempt.source),
             });
             Ok(ms
-                .append_delivery(id, target, message, filing, verified_from.as_ref())?
+                .append_delivery(id, target, message, filing, Some(&metadata))?
                 .0)
         })
         .await?;

@@ -67,6 +67,10 @@ impl Schedule {
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
         validate_item(&doc, master, &zones)?;
+        Ok(Self::from_document(&doc, master, zones))
+    }
+
+    pub(super) fn from_document(doc: &Document<'_>, master: &Component, zones: Zones) -> Self {
         let timestamp = |component, name| {
             time_property(component, name).and_then(|time| zones.instant(&time, false))
         };
@@ -128,7 +132,7 @@ impl Schedule {
             }
         }
         let duration = duration(master, &zones);
-        Ok(Self {
+        Self {
             event: master.kind == "VEVENT",
             kind: kind(master),
             start,
@@ -146,7 +150,7 @@ impl Schedule {
             cancelled: cancelled(master),
             unsupported,
             unknown_zone,
-        })
+        }
     }
 }
 
@@ -159,7 +163,7 @@ fn finished(component: &Component) -> bool {
             ))
 }
 
-fn cancelled(component: &Component) -> bool {
+pub(super) fn cancelled(component: &Component) -> bool {
     component
         .value("STATUS")
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
@@ -169,7 +173,7 @@ pub(super) fn time_property(component: &Component, name: &str) -> Option<Written
     component.property(name).and_then(WrittenTime::property)
 }
 
-fn duration(component: &Component, zones: &Zones) -> Option<String> {
+pub(super) fn duration(component: &Component, zones: &Zones) -> Option<String> {
     component
         .value("DURATION")
         .map(str::to_owned)
@@ -215,6 +219,10 @@ pub(super) fn validate_item(
             "an event requires a valid DTSTART"
         );
     }
+    validate_components(document, zones)
+}
+
+pub(super) fn validate_components(document: &Document<'_>, zones: &Zones) -> Result<()> {
     for component in document.items() {
         if component.kind != "VTODO" {
             ensure!(
@@ -404,7 +412,11 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     let document = Document::parse(raw)?;
     let master = document.master()?;
     let zones = Zones::from_document(&document, calendar_zone);
-    let mut item = fields(&document, master, &zones);
+    Ok(project(&document, master, &zones))
+}
+
+pub(super) fn project(document: &Document<'_>, master: &Component, zones: &Zones) -> Value {
+    let mut item = fields(document, master, zones);
     item["kind"] = json!(kind(master));
     item["uid"] = json!(master.value("UID").map(unescape_text));
     item["sequence"] = json!(
@@ -442,7 +454,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         {
             item["more"] = json!(true);
         }
-        let fields = fields(&document, component, &zones);
+        let fields = fields(document, component, zones);
         if fields["more"] == true {
             item["more"] = json!(true);
         }
@@ -458,7 +470,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         changes.insert(key, change);
     }
     item["changes"] = json!(changes);
-    Ok(item)
+    item
 }
 
 fn time_model(time: &WrittenTime, zones: &Zones) -> Value {

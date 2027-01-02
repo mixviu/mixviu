@@ -344,7 +344,14 @@ pub struct EmailHandle {
     pub size_bytes: u64,
 }
 
+#[derive(Clone)]
+pub(crate) struct DeliveryMetadata {
+    pub verified_from: Option<String>,
+    pub invitation: Option<String>,
+}
+
 /// One message prepared for an atomic IMAP MULTIAPPEND transaction.
+#[derive(Clone)]
 pub struct EmailImport {
     pub blob: BlobHash,
     pub envelope: EmailEnvelope,
@@ -1812,9 +1819,9 @@ impl SqliteMailStore {
         mailbox: ContainerId,
         message: EmailImport,
         filing: Option<ScheduledFiling>,
-        verified_from: Option<&VerifiedFrom>,
+        metadata: Option<&DeliveryMetadata>,
     ) -> Result<(ItemId, MembershipUid)> {
-        self.append_with_key(account, mailbox, vec![message], filing, verified_from)?
+        self.append_with_key(account, mailbox, vec![message], filing, metadata)?
             .pop()
             .ok_or_else(|| anyhow!("empty append result"))
     }
@@ -1825,9 +1832,8 @@ impl SqliteMailStore {
         mailbox: ContainerId,
         mut messages: Vec<EmailImport>,
         filing: Option<ScheduledFiling>,
-        verified_from: Option<&VerifiedFrom>,
+        metadata: Option<&DeliveryMetadata>,
     ) -> Result<Vec<(ItemId, MembershipUid)>> {
-        let verified_from = verified_from.map(serde_json::to_string).transpose()?;
         for message in &mut messages {
             message.blob = self.delivery_blob(message.blob)?;
         }
@@ -1853,7 +1859,7 @@ impl SqliteMailStore {
             }
             let mut results = Vec::with_capacity(messages.len());
             for message in &messages {
-                let (item_id, uid) = self.append_in_tx(tx, account, mailbox, message, true, verified_from.as_deref())?;
+                let (item_id, uid) = self.append_in_tx(tx, account, mailbox, message, true, metadata)?;
                 if let Some(filing) = filing {
                     let (queue_id, submission_id) = filing.owner.columns();
                     tx.tx().execute(
@@ -2904,7 +2910,7 @@ impl SqliteMailStore {
         mailbox: ContainerId,
         message: &EmailImport,
         threaded: bool,
-        verified_from: Option<&str>,
+        metadata: Option<&DeliveryMetadata>,
     ) -> mds::Result<(ItemId, MembershipUid)> {
         let mds = &self.mds;
         let blob = message.blob;
@@ -2991,8 +2997,8 @@ impl SqliteMailStore {
                 "INSERT INTO mail_envelopes \
              (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
               reply_to_addrs, subject, date_ts, message_id, \
-              normalized_subject, verified_from) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              normalized_subject, verified_from, invitation) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )
             .map_err(|e| mds::Error::Other(e.to_string()))?
             .execute(params![
@@ -3006,7 +3012,8 @@ impl SqliteMailStore {
                 envelope.date,
                 envelope.message_id,
                 normalized_subject,
-                verified_from,
+                metadata.and_then(|m| m.verified_from.as_deref()),
+                metadata.and_then(|m| m.invitation.as_deref()),
             ])
             .map_err(|e| mds::Error::Other(format!("insert mail_envelopes: {e}")))?;
         if inserted != 1 {
