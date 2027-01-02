@@ -198,8 +198,9 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
         options.input_options.max_click_dist = design::DOUBLE_CLICK_DISTANCE;
     });
     ctx.set_global_style(style(theme));
-    crate::chrome::install(ctx, &crate::chrome::Chrome::for_theme(theme));
-    crate::button::install_scene_style(ctx, theme);
+    let chrome = crate::chrome::Chrome::for_theme(theme);
+    crate::chrome::install(ctx, &chrome);
+    crate::button::install_scene_style(ctx, theme, chrome.style);
     crate::icons::install(ctx, crate::icons::stroke_width(theme));
     crate::fonts::install(ctx, theme);
     ctx.request_repaint();
