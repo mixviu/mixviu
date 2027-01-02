@@ -164,12 +164,14 @@ fn reply(bytes: &[u8]) -> Result<davproto::ical::invitation::Reply> {
 #[tokio::test]
 async fn three_changes_have_strictly_increasing_stamps() -> Result<()> {
     let g = Guest::new(document(PRIMARY)).await?;
-    let id = g.answer("yes").await?;
-    for answer in ["no", "yes"] {
+    let first = g.call(g.create("yes")).await?;
+    assert_eq!(first["created"]["a"]["sent"], true, "{first}");
+    let id = first["created"]["a"]["id"].as_str().unwrap().to_owned();
+    for (answer, sent) in [("yes", false), ("no", true), ("yes", true)] {
         let result = g
             .call(json!({"update":{(id.as_str()):{"answer":answer}}}))
             .await?;
-        assert!(result["updated"].get(&id).is_some(), "{result}");
+        assert_eq!(result["updated"][&id], json!({"sent":sent}), "{result}");
     }
     assert_eq!(g.counts()?, [1, 1, 3, 3, 3]);
     let mut stamp = 0;
@@ -187,7 +189,10 @@ async fn three_changes_have_strictly_increasing_stamps() -> Result<()> {
         assert!(next > stamp);
         stamp = next;
     }
-    assert_eq!(g.card().await?["event"]["told"]["answer"], "yes");
+    let card = g.card().await?;
+    assert_eq!(card["event"]["told"]["answer"], "yes");
+    // 1 January 2099, 10:00 UTC.
+    assert_eq!(card["at"], 4_070_944_800_000_i64, "{card}");
     assert_eq!(g.event(&id).await?["told"]["answer"], "yes");
     Ok(())
 }
@@ -347,6 +352,74 @@ async fn detached_invitation_joins_only_the_missing_date() -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_answer_needs_a_calendar_that_takes_events() -> Result<()> {
+    let g = Guest::new(document(PRIMARY)).await?;
+    // Neither calendar has a time zone of its own.
+    let conn = &g.built.app_state.db.conn;
+    let todos = db::create_calendar(conn, g.account, "To do", None, None, None, &["todo"]).await?;
+    for calendar in [todos, Uuid::new_v4()] {
+        let mut args = g.create("yes");
+        args["create"]["a"]["calendarId"] = json!(calendar);
+        let error = g.call(args).await?["notCreated"]["a"].clone();
+        assert_eq!(error["type"], "invalidProperties", "{error}");
+        assert_eq!(error["properties"], json!(["calendarId"]));
+        assert_eq!(g.counts()?, [0; 5]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_date_says_what_was_told() -> Result<()> {
+    let doc = document(PRIMARY).replace("DTSTART:", "RECURRENCE-ID:20990102T100000Z\r\nDTSTART:");
+    let g = Guest::new(doc).await?;
+    let id = g.answer("maybe").await?;
+    let event = g.event(&id).await?;
+    assert_eq!(event["answer"], "maybe", "{event}");
+    assert_eq!(event["told"]["answer"], "maybe", "{event}");
+    assert_eq!(g.card().await?["event"]["told"]["answer"], "maybe");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_an_invitation_to_the_account_names_a_trusted_sender() -> Result<()> {
+    for (guest, trusted) in [(HOST, false), (PRIMARY, true)] {
+        let g = Guest::new(document(guest)).await?;
+        let id = g.answer("add").await?;
+        let data: String = g.built.app_state.db.conn.lock().unwrap().query_row(
+            "SELECT data FROM calendar_invitations WHERE event_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let data: Value = serde_json::from_str(&data)?;
+        assert_eq!(data["sender"] == "alice@example.com", trusted, "{data}");
+        assert_eq!(data["mail"].is_string(), trusted, "{data}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_by_id_uses_a_guest_line_that_is_still_ours() -> Result<()> {
+    let second = format!("ATTENDEE:mailto:{PRIMARY}\r\nSUMMARY:");
+    let g = Guest::new(document(PRIMARY)).await?;
+    let id = g.answer("add").await?;
+    g.upload(
+        &davproto::ical::invitation::prepare(&document("gone@example.com"), None)?
+            .replace("SUMMARY:", &second),
+    )
+    .await?;
+    g.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE calendar_invitations SET data=json_set(data,'$.me','gone@example.com')",
+        [],
+    )?;
+    let result = g
+        .call(json!({"update":{(id.as_str()):{"answer":"yes"}}}))
+        .await?;
+    assert_eq!(result["updated"][&id]["sent"], true, "{result}");
+    assert_eq!(reply(&g.replies().await?[0])?.guest, PRIMARY);
+    Ok(())
+}
+
+#[tokio::test]
 async fn admission_failures_leave_every_table_untouched() -> Result<()> {
     let g = Guest::new(document(PRIMARY)).await?;
     let baseline = g.counts()?;
@@ -388,7 +461,9 @@ async fn over_or_forwarded_only_allows_add() -> Result<()> {
         ),
     ] {
         let g = Guest::new(doc).await?;
-        assert_eq!(g.card().await?["can"], json!(["add"]));
+        let card = g.card().await?;
+        assert_eq!(card["can"], json!(["add"]));
+        assert_eq!(card["over"], kind == "eventOver", "{card}");
         assert_eq!(
             g.call(g.create("yes")).await?["notCreated"]["a"]["type"],
             kind

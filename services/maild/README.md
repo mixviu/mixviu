@@ -282,6 +282,8 @@ The PIM account capability advertises `mailInvitation.property`. Ask for
 is null when there is no invitation or the mail is in Junk or Trash.
 Otherwise it has `method`, `uid`, `sequence`, `stamp` (Unix seconds),
 `occurrence`, `organiser`, `sentBy`, `me`, `start`, `title` and `state`.
+`at` is the start in Unix milliseconds, as in `Item/query`, or null if its
+time zone is unknown. `over` says that the last date has ended.
 `me` is the invited mailbox or sender alias, or null. Treat every string
 in the sender's `item` as plain text. Links and alarms are omitted.
 `event` identifies a matching saved event by `id`, `calendarId` and
@@ -315,8 +317,9 @@ Send a `CalendarEvent/set` create with the mail ID and an event calendar.
 {"create":{"visit":{"invitation":"6cd90773-ba7a-4cac-a71a-9f1814097b83","calendarId":"f5a48211-b782-4f3f-84c3-4fd301ce89a3","answer":"yes"}}}
 ```
 
-The result gives `id`, `uid` and `calendarId`, using the existing calendar
-if you already hold the event. Use `yes`, `maybe` or `no` to reply.
+The result gives `id`, `uid`, `calendarId` and `sent` (whether a mail went to
+the organiser), using the existing calendar if you already hold the event.
+An update gives `sent` alone. Use `yes`, `maybe` or `no` to reply.
 Only create accepts `add`, which saves quietly. To change your answer,
 update the event ID with `answer`. Either call can name one `occurrence`
 by its original local start. Series answers skip dates answered separately.

@@ -348,6 +348,14 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
     (state, reference)
 }
 
+/// The key of the event itself: empty, or its date if it is one date of a series.
+pub(super) fn main_key(raw: &str, zone: Option<&str>) -> String {
+    itip::stored(raw, zone)
+        .ok()
+        .and_then(|doc| date_key(&doc, &doc.main))
+        .unwrap_or_default()
+}
+
 fn date_key(doc: &itip::Stored, event: &itip::Event) -> Option<String> {
     let base = doc.main.original.as_ref().or(doc.main.start.as_ref())?;
     doc.zones.original_key(event.original.as_ref()?, base)
@@ -478,6 +486,7 @@ fn calendars(conn: &rusqlite::Connection, account: i32, uids: &str) -> Result<Ca
 #[derive(Clone)]
 pub(super) struct Card {
     offer: answer::Offer,
+    over: bool,
     mail: Summary,
     state: &'static str,
     event: Value,
@@ -527,6 +536,7 @@ pub(super) async fn cards(
             id,
             Card {
                 offer,
+                over: mail.end.is_some_and(|end| end <= now),
                 mail,
                 state,
                 event,
@@ -635,6 +645,8 @@ impl Card {
         card["state"] = json!(self.state);
         card["event"] = self.event;
         card["can"] = can;
+        card["at"] = json!(invitation.event.start_at.map(|at| at * 1000));
+        card["over"] = json!(self.over);
         if matches!(card["method"].as_str(), Some("REQUEST" | "CANCEL")) {
             card["conflict"] = json!(self.offer.conflict);
         }
