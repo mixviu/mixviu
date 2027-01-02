@@ -315,6 +315,8 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.tool_bar") => json!(style.tool_bar),
             Some("design.body_size") => json!(style.body_size),
             Some("design.bar_inset") => json!(style.space_md),
+            Some("design.popup_card_inset") => json!(8.0),
+            Some("design.popup_page_trailing_inset") => json!(22.0),
             Some("design.bar_padding_y") => json!(style.bar_padding_y),
             Some("design.small_size") => json!(style.text_small),
             Some("design.space_xl") => json!(style.space_xl),
