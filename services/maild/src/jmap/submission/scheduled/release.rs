@@ -374,7 +374,11 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
         account,
         source,
         snapshot,
-        filing: StoredFiling { action, flags, tags },
+        filing: StoredFiling {
+            action,
+            flags,
+            tags,
+        },
     } = work;
     let store = state.mailstore.clone();
     let destroy = matches!(action, Filing::Destroy);
