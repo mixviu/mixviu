@@ -242,6 +242,166 @@ impl Bar {
     }
 }
 
+fn row_menu(bar: &Bar) {
+    use toolkit::menu::{Entry, Row};
+    let mut state = bar.program.state.lock().unwrap();
+    let (_, content) = state.content("test", &bar.program.edge).unwrap();
+    let tree = &content.tree;
+    let node = if bar.program.edge == "top" { "apps_btn" } else { "search" };
+    let mut route = view::Route::new(tree, node, &tree.nodes[node]);
+    route.item = Some(json!({"id":42}));
+    let leaf = |id, label, enabled| Entry::Row(Row::command(id, label, None, enabled));
+    window_menu::open_scene(
+        &mut state,
+        "o_test".into(),
+        egui::Pos2::ZERO,
+        &route,
+        vec![
+            leaf("off", "Disabled", false),
+            Entry::Row(Row::submenu("More", vec![leaf("choose", "Choose", true)])),
+            Entry::Separator,
+            leaf("a", "Same", true),
+            leaf("b", "Same", true),
+            leaf("last", "Last", true),
+        ],
+    );
+}
+
+fn menu_painter(bar: &Bar) -> impl FnMut() -> Option<toolkit::menu::Current> + use<> {
+    let mut menu = window_menu::test_program(bar.program.state.clone(), bar.program.send.clone());
+    let ctx = egui::Context::default();
+    menu.setup(&ctx);
+    let info = SurfaceInfo {
+        output: Some("test".into()),
+        width: 1280,
+        height: 720,
+        scale: 1.0,
+    };
+    move || {
+        ctx.run_ui(egui::RawInput::default(), |ui| menu.show(ui, &info))
+            .drop_without_applying_deltas();
+        toolkit::menu::current(&ctx)
+    }
+}
+
+fn keys(keys: &[egui::Key]) -> Vec<egui::Event> {
+    keys.iter().map(|&key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }).collect()
+}
+
+#[test]
+fn row_menu_uses_the_persons_keys_and_the_mouse_pick_path() {
+    use egui::Key::*;
+    let mut bar = Bar::new(PanelInput::Pin);
+    toolkit::layer::set_human_keyboard(&bar.ctx, true);
+    bar.click_clock();
+    row_menu(&bar);
+    let mut paint = menu_painter(&bar);
+    assert_eq!(paint().unwrap().path, [None]);
+    toolkit::layer::set_other_seat_input(&bar.ctx, true);
+    assert!(bar.draw(keys(&[ArrowDown, Enter, Escape])).is_empty());
+    assert_eq!(paint().unwrap().path, [None]);
+    toolkit::layer::set_other_seat_input(&bar.ctx, false);
+    assert!(bar.draw(keys(&[ArrowDown, ArrowRight])).is_empty());
+    assert_eq!(paint().unwrap().depth, 1);
+    assert!(bar.escape().is_empty());
+    assert_eq!(paint().unwrap().path, [Some("More".into())]);
+    assert!(bar.draw(keys(&[ArrowRight, ArrowLeft, ArrowUp])).is_empty());
+    assert_eq!(paint().unwrap().path, [Some("Last".into())]);
+    assert!(bar.draw(keys(&[Home, ArrowRight, Enter])).is_empty());
+    paint();
+    assert!(!bar.menu_open());
+    let calls = bar.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "scene-topbar");
+    assert_eq!(calls[0].1, "choose");
+    assert!(calls[0].2.get("driver").is_none());
+    assert_eq!(calls[0].2["item"]["id"], 42);
+    assert_eq!(bar.snapshot("right").target_fraction, 1.0);
+}
+
+#[test]
+fn row_menu_keeps_keys_out_of_search_then_leaves_the_page_its_keyboard() {
+    let mut page = launcher();
+    grant_launcher_keyboard(&mut page);
+    toolkit::layer::set_human_keyboard(&page.ctx, true);
+    row_menu(&page);
+    let mut paint = menu_painter(&page);
+    let mut events = keys(&[egui::Key::End, egui::Key::Space]);
+    events.push(egui::Event::Text(" ".into()));
+    assert!(page.draw(events).is_empty());
+    paint();
+    assert!(!page.menu_open());
+    let calls = page.draw(vec![]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "last");
+    let calls = page.draw(vec![egui::Event::Text("x".into())]);
+    assert!(calls.iter().any(|(_, cmd, body)| cmd == "filter" && body["value"] == "x"));
+}
+
+#[test]
+fn row_menu_paths_and_serial_belong_to_one_opening() {
+    let bar = Bar::new(PanelInput::Pin);
+    let drive = |args| window_menu::drive(&bar.program.state, "comp", &args, "local:agent");
+    row_menu(&bar);
+    let (list, _) = drive(json!({"op":"list"})).unwrap();
+    assert_eq!(list["target"], json!({"scene":"topbar","node":"apps_btn","item":{"id":42},"kind":"context","output":"o_test"}));
+    assert_eq!(list["menus"][0]["rows"][1]["label"], "More");
+    let serial = &list["serial"];
+    let mut paint = menu_painter(&bar);
+    drive(json!({"op":"open","serial":serial,"path":["More"]})).unwrap();
+    paint();
+    assert_eq!(paint().unwrap().depth, 1);
+    for label in ["Disabled", "Same", "More", "Missing"] {
+        assert!(drive(json!({"op":"pick","serial":serial,"path":[label]})).is_err());
+    }
+    row_menu(&bar);
+    let (next, _) = drive(json!({"op":"list"})).unwrap();
+    assert_ne!(next["serial"], *serial);
+    for op in ["open", "pick", "close"] {
+        assert!(drive(json!({"op":op,"serial":serial,"path":["Last"]})).is_err());
+    }
+    drive(json!({"op":"close","serial":next["serial"]})).unwrap();
+    assert!(!bar.menu_open());
+}
+
+#[tokio::test]
+async fn row_menu_bus_pick_has_a_driver_and_no_autofocus() {
+    use idle_bus::{Service, native, ready};
+    let broker = test_broker::Broker::start();
+    let _settings = Service::start(&broker, "settingsd").await;
+    let _comp = Service::start(&broker, "comp").await;
+    let (_citizen, mut requests, citizen_task) = native(&broker, "scene-topbar").await;
+    let (agent, _incoming, agent_task) = native(&broker, "agent").await;
+    let (client, incoming, forward) = native(&broker, "shell").await;
+    let mut bar = Bar::new(PanelInput::Pin);
+    let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+    let worker = tokio::spawn(worker_connected(
+        client, "shell".into(), "comp".into(), bar.program.state.clone(), recv, incoming,
+    ));
+    row_menu(&bar);
+    note_edge_event(&bar, "scene-topbar", "click", "top");
+    let list = agent.call("shell", "shell.ui.menu", json!({"op":"list"})).await.unwrap();
+    agent.call("shell", "shell.ui.menu", json!({"op":"pick","serial":list["serial"],"path":["More","Choose"]})).await.unwrap();
+    let request = ready("scene pick", requests.recv()).await.unwrap();
+    assert_eq!(request.command, "choose");
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body["driver"], "local:agent");
+    assert_eq!(body["item"]["id"], 42);
+    assert!(!bar.menu_open());
+    hold_launcher(&mut bar, "scene-topbar");
+    assert!(bar.program.state.lock().unwrap().autofocus.is_empty());
+    worker.abort();
+    for task in [citizen_task, agent_task, forward] {
+        task.abort();
+    }
+}
+
 #[test]
 fn clock_and_escape_name_their_own_press() {
     let mut bar = Bar::new(PanelInput::Pin);

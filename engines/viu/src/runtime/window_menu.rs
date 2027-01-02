@@ -827,6 +827,16 @@ pub(super) fn start(
 }
 
 #[cfg(test)]
+pub(super) fn test_program(state: Shared, send: tokio::sync::mpsc::UnboundedSender<Outgoing>) -> impl LayerProgram {
+    Program {
+        state,
+        comp: "comp".into(),
+        send,
+        paint: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

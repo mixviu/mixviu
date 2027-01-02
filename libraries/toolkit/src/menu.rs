@@ -3784,6 +3784,27 @@ mod tests {
     }
 
     #[test]
+    fn row_menu_endpoints_and_escape_work_one_level_at_a_time() {
+        let ctx = Context::default();
+        let menu = &menus()[0];
+        let draw = |opening, keys: &[Key]| {
+            let events = keys.iter().map(|&key| egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+            }).collect();
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                context_at(ui, menu, Pos2::ZERO, opening);
+            }).drop_without_applying_deltas();
+            current(&ctx)
+        };
+        assert_eq!(draw(true, &[]).unwrap().path, [None]);
+        assert_eq!(draw(false, &[Key::End]).unwrap().path, [Some("close".into())]);
+        assert_eq!(draw(false, &[Key::Home]).unwrap().path, [Some("new".into())]);
+        assert_eq!(draw(false, &[Key::End, Key::ArrowUp, Key::ArrowRight]).unwrap().depth, 1);
+        assert_eq!(draw(false, &[Key::Escape]).unwrap().path, [Some("recent".into())]);
+        assert!(draw(false, &[Key::Escape]).is_none());
+    }
+
+    #[test]
     fn down_and_up_skip_disabled_rows_and_separators_and_wrap() {
         let m = menus();
         let mut nav = opened();
