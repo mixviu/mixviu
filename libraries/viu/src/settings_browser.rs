@@ -1800,9 +1800,10 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, look: &Look
         );
     }
 }
-/// The height of a [`standard_button`].
+/// The height of a [`standard_button`]: a drawn line is rounded up, so this is too.
 fn standard_button_height(ui: &Ui, look: &Look) -> f32 {
-    f32::from(look.density.settings_heights().button).max(text_height(ui, look.sizes.text_title))
+    let line = design::geometry::even_min(text_height(ui, look.sizes.text_title));
+    f32::from(look.density.settings_heights().button).max(line)
 }
 
 fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
