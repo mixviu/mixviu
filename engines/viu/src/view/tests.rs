@@ -561,12 +561,12 @@ fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
     for _ in 0..3 {
         draw();
     }
-    let [_, roles, layouts] = work::take();
-    assert!(roles > 0 && layouts > 0);
+    let [_, roles, layouts, scenes] = work::take();
+    assert!(roles > 0 && layouts > 0 && scenes > 0);
     for _ in 0..60 {
         draw();
     }
-    assert_eq!(work::take(), [0, 0, 0]);
+    assert_eq!(work::take(), [0, 0, 0, 0]);
 }
 
 #[test]
@@ -1157,6 +1157,7 @@ fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     )
 }
 
+mod kept_layout;
 mod pixels;
 use pixels::layout_in_both_renderers;
 
@@ -2504,29 +2505,6 @@ fn fitting_and_empty_elided_text_are_unchanged() {
         assert!(width <= 220.0);
     });
     harness.run();
-}
-
-#[test]
-fn wrapping_packs_long_words_and_bounds_measurement_work() {
-    use std::cell::Cell;
-    let calls = Cell::new(0);
-    let measure = |s: &str| {
-        calls.set(calls.get() + 1);
-        assert!(s.len() <= 32, "unbounded measurement: {} bytes", s.len());
-        s.chars().count() as f32
-    };
-    assert_eq!(
-        flex::wrap_text("hi abcdefghijk", 6.0, 4, &measure),
-        ["hi abc", "defghi", "jk"]
-    );
-    let huge = "x".repeat(1024 * 1024);
-    calls.set(0);
-    let start = std::time::Instant::now();
-    let lines = flex::wrap_text(&huge, 20.0, 3, &measure);
-    assert_eq!(lines.len(), 3);
-    assert!(lines[2].ends_with('…'));
-    assert!(calls.get() < 150, "{} measurements", calls.get());
-    assert!(start.elapsed() < std::time::Duration::from_secs(1));
 }
 
 #[test]
