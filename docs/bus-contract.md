@@ -1,6 +1,6 @@
 # The MixViu Bus application contract
 
-**Version 1.0.0, 2026-12-09.** The rules any program follows to be a MixViu
+**Version 1.1.0, 2027-01-02.** The rules any program follows to be a MixViu
 application on the Bus, and the rules any caller (a script, a menu, an agent)
 can rely on. Each change bumps the version and adds a dated entry to the
 [changelog](#changelog). What MixViu is and why the Bus is the only boundary
@@ -34,9 +34,28 @@ Every service answers two protocol commands:
 - `app.describe` returns the same list, unless the service documents a richer
   describe object.
 
+On `noded` and `log`, both replies start with `HELP` and `app.describe`, in
+that order. The remaining rows describe the commands served at that address.
+The logger's observation connection (`log-observe-<pid>`) answers both with
+an empty list because it only consumes events. An unknown command gets
+rc 10 and a body with `error_code` set to `UNKNOWN_COMMAND`, a `message` and
+a `hint` naming `HELP`. The broker also keeps its `error` header.
+
+Local callers can describe the broker. With remote policy enforced, both
+commands require a matching allow just like `noded.list`. Without one the
+broker returns rc 10 and `remote_not_allowed`. A true `read_only` means the
+command changes nothing observable by another caller. Local socket and
+operator restrictions still apply.
+
 A connected service also publishes its command names to the broker with
 `noded.commands.set` (`mix --serve` does this for you). Bus history prints
 only names the broker can vouch for this way.
+
+`noded.list` includes the integer `meta["noded.commands"]` on each
+registration. It counts distinct names in the current manifest and is zero
+when none are declared. The count reveals no names and says nothing about
+whether the service answers discovery. Session rows include it when the
+broker has a registration and can show metadata. Name-only rows stay strings.
 
 `noded.commands.owner {command}` answers `{command, services}`: the local
 services that declare this exact command, by name. The list is empty when none
@@ -220,6 +239,8 @@ The same three steps from an agent are `app_describe {service:"monitor"}`,
 
 ## Changelog
 
+- **1.1.0, 2027-01-02.** Added broker and logger discovery, structured
+  unknown-command replies and the optional command count in `noded.list`.
 - **1.0.0, 2026-12-09.** First published version. It describes the contract
   as built at the Solstice release:
   - discovery (HELP, `app.describe`, command manifests);

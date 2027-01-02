@@ -53,6 +53,8 @@ const BROKER_MUTATIONS: &[&str] = &[
 
 #[cfg(test)]
 pub(super) const READ_ONLY_BROKER_VERBS: &[&str] = &[
+    "HELP",
+    "app.describe",
     "noded.ping",
     "noded.list",
     "noded.info",
@@ -810,11 +812,73 @@ mod tests {
     }
 
     #[test]
+    fn discovery_requires_the_same_remote_allow_as_list() {
+        let denied = gate(json!({}));
+        let directory =
+            std::env::temp_dir().join(format!("noded-discovery-{:032x}", rand::random::<u128>()));
+        let store = allows::Store::open(&directory, &[], |_| None).unwrap();
+        let grant: allows::Grant = serde_json::from_value(json!({
+            "node":"alpha", "account":"operator", "agent":"require", "transport":"ws-d2",
+            "service":"noded", "commands":["HELP", "app.describe", "noded.list"]
+        }))
+        .unwrap();
+        assert!(grant.valid());
+        store.grant(grant, "operator".into()).unwrap();
+        let allowed = Gate::new(store, Options::default());
+        std::fs::remove_dir_all(directory).unwrap();
+        for command in ["HELP", "app.describe", "noded.list"] {
+            assert!(!never_grant(command) && !EXEMPT.contains(&command));
+            let request = BusMessage::new()
+                .with_header("type", "request")
+                .with_header("command", command);
+            let decide = |gate: &Gate| {
+                gate.evaluate(
+                    AdmissionMode::Enforce,
+                    "alpha",
+                    MeshTransport::WsD2,
+                    Some(&assertion()),
+                    "noded",
+                    None,
+                    None,
+                    &request,
+                )
+            };
+            let decision = decide(&denied);
+            assert_eq!(decision.kind, RemoteKind::Intent);
+            let reply = super::super::remote_refusal("request", &decision.refusal.unwrap());
+            assert_eq!(reply.get("rc"), Some("10"));
+            assert_eq!(reply.get("error"), Some("remote_not_allowed"));
+            let body: Value = serde_json::from_str(&reply.body).unwrap();
+            assert_eq!(body["error"], "remote_not_allowed");
+            assert_eq!(decide(&allowed).decision, RemoteDecision::Allowed);
+        }
+    }
+
+    #[test]
     fn every_broker_control_verb_has_an_explicit_grant_class() {
-        for &verb in commands::BROKER_CONTROL_VERBS {
+        for row in crate::noded::control::VERBS {
+            let verb = row.name;
             assert_ne!(
                 never_grant(verb),
                 READ_ONLY_BROKER_VERBS.contains(&verb),
+                "{verb}"
+            );
+            // Some queries are local-only even with an explicit allow.
+            let local_read = matches!(
+                verb,
+                "noded.session.hello"
+                    | "noded.session.list"
+                    | "noded.session.self"
+                    | "noded.session.grant.fetch"
+                    | "noded.allow.list"
+                    | "noded.actions"
+                    | "noded.commands.owner"
+                    | "noded.history.identities"
+                    | "noded.remote.status"
+            );
+            assert_eq!(
+                row.read_only,
+                local_read || READ_ONLY_BROKER_VERBS.contains(&verb),
                 "{verb}"
             );
         }

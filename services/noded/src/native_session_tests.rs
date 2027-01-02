@@ -1905,6 +1905,7 @@ async fn typed_session_parent_resume_wakes_child_and_discovery_is_uid_gated() {
         s.native_session
             .as_ref()
             .is_some_and(|r| r.record_id == record.record_id)
+            && s.meta["noded.commands"] == 0
     }));
     let mut waiting = verified(&broker).await;
     // Register interest before parent loss; this first challenge is consumed
