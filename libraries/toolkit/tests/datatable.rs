@@ -1001,6 +1001,36 @@ fn a_sample_table_in_a_light_and_a_dark_theme() {
 }
 
 #[test]
+fn a_shorter_list_keeps_its_selected_row_in_view() {
+    let mut h = Harness::builder()
+        .with_size(vec2(720.0, 360.0))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, sample: &mut Sample| {
+                let rows = sample.rows();
+                for event in DataTable::new("messages", &sample.columns, &sample.state)
+                    .viewport("inbox", None, false)
+                    .show(ui, &rows)
+                {
+                    sample.state.apply(&event, SelectionMode::Single);
+                }
+            },
+            Sample::new(10),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h.get_by_label_contains("Old thread").click();
+    h.run();
+    for height in [200.0, 140.0] {
+        h.set_size(vec2(720.0, height));
+        h.run();
+        let row = h.get_by_label_contains("Old thread").rect();
+        assert!(row.bottom() <= height + 0.5, "at {height}: {row:?}");
+    }
+    assert_eq!(h.state().state.selection, ["m7"]);
+}
+
+#[test]
 fn columns_fit_the_table_after_the_window_changes() {
     let mut h = light(Sample::new(5));
     let show = |h: &mut Harness<'static, Sample>, width: f32| {
