@@ -38,7 +38,14 @@ fn calendar(host: &str, fields: &str) -> Events {
 fn check(mail: &Summary, events: &Events, expected: &str) {
     let (actual, event) = state(mail, events, &[ME.into()], 1);
     assert_eq!(actual, expected);
-    if events.values().all(Option::is_none) {
+    if expected == "view" {
+        // Named only when the mail is about the event we hold.
+        let same = events.values().flatten().any(|held| {
+            let host = held.event.main.organiser.as_ref();
+            host.map(|p| &p.address) == mail.organiser.as_ref()
+        });
+        assert_eq!(event.is_object(), same);
+    } else if events.is_empty() {
         assert!(event.is_null());
     } else {
         assert_eq!(event["id"], "event");
@@ -150,6 +157,29 @@ fn held_without_answer() {
     check(&invite, &open, "view");
     invite.method = "REPLY".into();
     check(&invite, &calendar(HOST, YES), "view");
+}
+
+#[test]
+fn a_date_we_do_not_hold_is_a_new_invitation() {
+    let held = calendar(HOST, &format!("{DATE}{YES}"));
+    check(&mail(DATE), &held, "yes");
+    let mut same = mail(DATE);
+    same.original = Some(json!({"local":"2030-01-02T05:00:00","zone":"America/New_York"}));
+    check(&same, &held, "yes");
+    let mut other = mail("RECURRENCE-ID:20300103T100000Z\r\n");
+    for (method, expected) in [("REQUEST", "ask"), ("CANCEL", "view")] {
+        other.method = method.into();
+        let (actual, event) = state(&other, &held, &[ME.into()], 1);
+        assert_eq!(actual, expected);
+        assert!(event.is_null());
+    }
+    // The whole series, or a date in a zone nobody described: can't be told.
+    for mut mail in [mail(""), mail(DATE)] {
+        if mail.original.is_some() {
+            mail.original = Some(json!("2030-01-03T10:00:00[Nowhere/Known]"));
+        }
+        assert_eq!(state(&mail, &held, &[ME.into()], 1), ("view", Value::Null));
+    }
 }
 
 #[test]

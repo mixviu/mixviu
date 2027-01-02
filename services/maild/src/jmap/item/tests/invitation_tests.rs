@@ -162,5 +162,16 @@ async fn fifty_invitations_share_one_lookup_and_calendar_changes_refresh_the_pag
     assert_eq!(card["state"], "yes");
     assert_eq!(card["event"]["id"], get["list"][0]["id"]);
     assert_eq!(card["event"]["answer"], "yes");
+
+    // Without the account's addresses every state would be wrong: fail instead.
+    let conn = rusqlite::Connection::open_in_memory()?;
+    let broken = ::props::sqlite::SqliteStore::new("maild", conn)?;
+    assert!(db.aliases.set(std::sync::Arc::new(broken)).is_ok());
+    assert!(page(50).await.is_err());
+    assert!(
+        crate::jmap::calendar::event_get(&db, 1, json!({}))
+            .await
+            .is_err()
+    );
     Ok(())
 }

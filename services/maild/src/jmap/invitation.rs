@@ -140,18 +140,18 @@ pub(crate) fn read(
     None
 }
 
-async fn addresses(db: &Db, email: &str) -> Option<Vec<String>> {
+/// A fault is an error, never an empty list: without its addresses an
+/// account would look like a stranger to its own events.
+async fn addresses(db: &Db, email: &str) -> Result<Vec<String>> {
     match db.aliases.get() {
-        Some(store) => crate::props::aliases::sender_addresses(store.as_ref(), email)
-            .await
-            .ok(),
-        None => Some(vec![email.to_owned()]),
+        Some(store) => crate::props::aliases::sender_addresses(store.as_ref(), email).await,
+        None => Ok(vec![email.to_owned()]),
     }
 }
 
 impl Incoming {
     pub(crate) async fn for_mailbox(mut self, db: &Db, email: &str) -> Option<String> {
-        let addresses = addresses(db, email).await?;
+        let addresses = addresses(db, email).await.ok()?;
         self.summary.me = self.event.guest(&addresses).map(|p| p.address.clone());
         serde_json::to_string(&self.summary).ok()
     }
@@ -184,28 +184,27 @@ struct Matched<'a> {
     first_change: bool,
 }
 
-fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Matched<'a>> {
+/// `None` when it can't be told, `Some(None)` when that date is not held.
+fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Option<Matched<'a>>> {
     let main = &event.main;
     let held = |event| Matched {
         event,
         first_change: false,
     };
     let Some(original) = &mail.original else {
-        return main.original.is_none().then_some(held(main));
+        return main.original.is_none().then(|| Some(held(main)));
     };
     let original = WrittenTime::from_json(original)?;
-    let key = if main.original.is_some() {
-        original.key()
-    } else {
-        event.zones.original_key(&original, main.start.as_ref()?)?
-    };
+    // Without a series the dates are keyed in the zone of the first one, as in davproto.
+    let start = main.original.as_ref().or(main.start.as_ref())?;
+    let key = event.zones.original_key(&original, start)?;
     if let Some(date) = event.dates.get(&key) {
-        return Some(held(date));
+        return Some(Some(held(date)));
     }
-    main.original.is_none().then_some(Matched {
+    Some(main.original.is_none().then_some(Matched {
         event: main,
         first_change: true,
-    })
+    }))
 }
 
 /// First matching row wins. Junk and Trash are removed by the mail query.
@@ -215,6 +214,7 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Matched<'a>> 
 /// | Absent, REQUEST for me from somebody else                | ask              |
 /// | Absent otherwise                                         | view             |
 /// | Ambiguous, unreadable, ours or different organiser       | view             |
+/// | One date, and only other dates of its series are held    | as if absent     |
 /// | Neither REQUEST nor CANCEL                               | view             |
 /// | Older than the held series or date                       | old              |
 /// | Newer, or a CANCEL of what is not cancelled              | changed          |
@@ -226,22 +226,21 @@ fn matching<'a>(event: &'a itip::Stored, mail: &Summary) -> Option<Matched<'a>> 
 /// `ask` and `changed` become `view` once the mail's own event is over.
 fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'static str, Value) {
     let over = mail.end.is_some_and(|end| end <= now);
+    let open = mail.method == "REQUEST"
+        && mail.me.is_some()
+        && !own(mail.organiser.as_ref(), addresses)
+        && !over;
+    let absent = (if open { "ask" } else { "view" }, Value::Null);
     let Some(held) = events.get(&mail.uid) else {
-        let open = mail.method == "REQUEST"
-            && mail.me.is_some()
-            && !own(mail.organiser.as_ref(), addresses)
-            && !over;
-        return (if open { "ask" } else { "view" }, Value::Null);
+        return absent;
     };
     let Some(held) = held else {
         return ("view", Value::Null);
     };
     let main = &held.event.main;
     let matched = matching(&held.event, mail);
-    let event = matched.as_ref().map_or(main, |m| m.event);
-    let guest = if event.guests.is_empty() { main } else { event }.guest(addresses);
-    let answer = answer(guest);
-    let reference = json!({"id":held.id,"calendarId":held.calendar,"answer":answer});
+    let event = matched.as_ref().and_then(Option::as_ref);
+    let event = event.map_or(main, |m| m.event);
     let host = main.organiser.as_ref().map(|p| &p.address);
     let foreign = addresses.is_empty()
         || own(host, addresses)
@@ -250,10 +249,22 @@ fn state(mail: &Summary, events: &Events, addresses: &[String], now: i64) -> (&'
             .organiser
             .as_ref()
             .is_some_and(|p| Some(&p.address) != host);
-    let cancel = mail.method == "CANCEL";
-    let Some(matched) = matched.filter(|_| !foreign && (cancel || mail.method == "REQUEST")) else {
-        return ("view", reference);
+    // Such a mail says nothing about the event we hold, so it does not name it.
+    if foreign {
+        return ("view", Value::Null);
+    }
+    let matched = match matched {
+        Some(Some(matched)) => matched,
+        Some(None) => return absent,
+        None => return ("view", Value::Null),
     };
+    let guest = if event.guests.is_empty() { main } else { event }.guest(addresses);
+    let answer = answer(guest);
+    let reference = json!({"id":held.id,"calendarId":held.calendar,"answer":answer});
+    let cancel = mail.method == "CANCEL";
+    if !cancel && mail.method != "REQUEST" {
+        return ("view", reference);
+    }
     let version = itip::Version {
         sequence: mail.sequence,
         stamp: mail.stamp,
@@ -404,7 +415,7 @@ pub(super) async fn cards(
     let Some(page) = page else {
         return Ok(HashMap::new());
     };
-    let addresses = addresses(db, &page.email).await.unwrap_or_default();
+    let addresses = addresses(db, &page.email).await?;
     let mut cards = HashMap::new();
     for (id, mail) in mail {
         let (state, event) = state(&mail, &page.events, &addresses, now);
@@ -457,12 +468,12 @@ pub(super) async fn account_addresses(db: &Db, account: i32) -> Result<Vec<Strin
     let Some(owner) = crate::db::account::get_by_id(&db.conn, account).await? else {
         return Ok(Vec::new());
     };
-    Ok(addresses(db, &owner.email).await.unwrap_or_default())
+    addresses(db, &owner.email).await
 }
 
 pub(super) fn annotate(item: &mut Value, raw: &str, zone: Option<&str>, addresses: &[String]) {
     item["answer"] = Value::Null;
-    // Most events have no organiser, and need no second reading.
+    // An event without an organiser is the account's own: nobody asked.
     if item["organiser"].is_object()
         && !addresses.is_empty()
         && let Ok(stored) = itip::stored(raw, zone)

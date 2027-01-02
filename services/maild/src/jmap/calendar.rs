@@ -281,12 +281,10 @@ pub async fn event_get(
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
     let account_zone = super::account_settings::read_zone(db, account_id).await?;
     let zones: std::collections::HashMap<_, _> = calendars
-        .iter()
+        .into_iter()
         .map(|calendar| {
-            (
-                calendar.id.as_str(),
-                calendar.timezone.as_deref().or(account_zone.as_deref()),
-            )
+            let zone = calendar.timezone.or_else(|| account_zone.clone());
+            (calendar.id, zone)
         })
         .collect();
     let statuses = db::calendar::recurrence_statuses(
@@ -296,18 +294,18 @@ pub async fn event_get(
     )
     .await?;
     let addresses = super::invitation::account_addresses(db, account_id).await?;
-    let list: Vec<_> = events
-        .iter()
-        .filter_map(|event| {
-            event_response(
-                event,
-                zones.get(event.calendar_id.as_str()).copied().flatten(),
-                statuses.get(&event.id).map(String::as_str),
-                &addresses,
-            )
-            .ok()
-        })
-        .collect();
+    // Reading up to a page of calendar documents is no work for the async thread.
+    let list: Vec<_> = tokio::task::spawn_blocking(move || {
+        events
+            .iter()
+            .filter_map(|event| {
+                let zone = zones.get(&event.calendar_id).and_then(Option::as_deref);
+                let status = statuses.get(&event.id).map(String::as_str);
+                event_response(event, zone, status, &addresses).ok()
+            })
+            .collect()
+    })
+    .await?;
     let found: std::collections::HashSet<Uuid> = list
         .iter()
         .filter_map(|event| event["id"].as_str()?.parse().ok())

@@ -221,8 +221,8 @@ or cancellation newer than the event in your calendar: nothing has been
 applied. Other states are `yes`, `maybe`, `no`, `added` (held, and you
 are not on its guest list), `cancelled`, `old` and `view`. Refresh on
 changes to the returned calendar and mail states.
-`CalendarEvent/get` reads the account's answer from its guest line and
-marks the organiser with `item.organiser.me` when present.
+For an event with an organiser, `CalendarEvent/get` reads the account's
+answer from its guest line and sets `item.organiser.me`.
 
 Only local delivery records invitations. It takes the first readable
 method document among the first 20 MIME parts, excluding attached mail.
