@@ -1258,6 +1258,27 @@ fn range_start(ctx: &egui::Context, id: Id, state: &TableState, keys: &[String])
     }
 }
 
+#[test]
+fn range_start_remembers_only_selected_keys_on_this_page() {
+    let ctx = egui::Context::default();
+    let id = Id::new("range");
+    let state = TableState {
+        selection: (1..=50_000).map(|n| format!("m{n}")).collect(),
+        ..Default::default()
+    };
+    let keys = &state.selection[..3];
+    let toggle = TableEvent::Selected {
+        index: 1,
+        key: keys[1].clone(),
+        pick: Pick::Toggle,
+    };
+    remember_selection(&ctx, id, &state, keys, &[toggle]);
+    let remembered = ctx.data(|data| data.get_temp::<RememberedAnchor>(id).unwrap());
+    let expected = remembered.expected.unwrap();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(expected, ["m1", "m3"]);
+}
+
 fn inline_move(
     press: TableKey,
     at: Option<usize>,

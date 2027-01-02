@@ -453,6 +453,7 @@ fn multi_selection_takes_ctrl_a_shift_clicks_and_escape() {
 struct RangeApp {
     rows: TextRows,
     divider: Option<usize>,
+    viewport: &'static str,
     selection: Vec<String>,
     focus: Option<usize>,
     kept: Option<TableState>,
@@ -513,11 +514,20 @@ fn range_table(kept: bool, divider: Option<usize>) -> RangeHarness {
                 }
                 for event in DataTable::new("messages", &columns, &state)
                     .selection(SelectionMode::Multi)
-                    .viewport("inbox", None, false)
+                    .viewport(app.viewport, None, false)
+                    .total(Total::Known(14))
+                    .select_everything(toolkit::datatable::Everything {
+                        link: "Select all 14".into(),
+                        done: None,
+                    })
                     .draggable(&|n| format!("{n} messages"))
                     .show(ui, app)
                 {
-                    state.apply(&event, SelectionMode::Multi);
+                    if event == TableEvent::SelectEverything {
+                        state.selection = (1..=14).map(|n| format!("m{n}")).collect();
+                    } else {
+                        state.apply(&event, SelectionMode::Multi);
+                    }
                 }
                 app.selection = std::mem::take(&mut state.selection);
                 app.focus = state.focus;
@@ -528,6 +538,7 @@ fn range_table(kept: bool, divider: Option<usize>) -> RangeHarness {
             RangeApp {
                 rows: Sample::new(10).rows(),
                 divider,
+                viewport: "inbox",
                 selection: Vec::new(),
                 focus: None,
                 kept: None,
@@ -575,6 +586,51 @@ fn app_selection_replaces_the_rebuilt_start() {
 #[test]
 fn app_selection_replaces_the_kept_start() {
     replace_selection(true);
+}
+
+fn footer_range(kept: bool) {
+    for divider in [None, Some(2)] {
+        let mut h = range_table(kept, divider);
+        h.get_by_label_contains("Quarterly report").click();
+        h.run();
+        assert_eq!(h.state().selection, ["m2"]);
+        // The link appears at seven selected keys. Six are on the other
+        // page so the footer will change membership on this page too.
+        h.state_mut().selection.extend((8..=13).map(|n| format!("m{n}")));
+        h.run();
+        h.get_by_label("Select all 14").click();
+        h.run();
+        assert_eq!(h.state().selection.len(), 14);
+        h.get_by_label_contains("Photos").click_secondary();
+        h.run();
+        assert_eq!(h.state().focus, Some(if divider.is_some() { 5 } else { 4 }));
+        shift_click(&mut h, "Old thread");
+        assert_eq!(h.state().selection, ["m2", "m3", "m4", "m5", "m6", "m7"]);
+    }
+}
+
+#[test]
+fn range_start_survives_the_footer_in_kept_state() {
+    footer_range(true);
+}
+
+#[test]
+fn range_start_survives_the_footer_in_rebuilt_state() {
+    footer_range(false);
+}
+
+#[test]
+fn range_start_does_not_cross_viewports_with_shared_keys() {
+    for kept in [true, false] {
+        let mut h = range_table(kept, None);
+        h.get_by_label_contains("Lunch on Friday").click();
+        h.run();
+        h.state_mut().viewport = "search";
+        h.state_mut().selection = vec!["m1".into(), "m3".into()];
+        focus_minutes(&mut h);
+        shift_click(&mut h, "Re: build cluster");
+        assert_eq!(h.state().selection, ["m3", "m4"]);
+    }
 }
 
 #[test]
