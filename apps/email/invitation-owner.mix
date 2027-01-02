@@ -107,6 +107,16 @@ fn invitation_command($args,$event)
   if type($account)!="string" or type($id)!="string" or trim($id)=="" then return $invalid end
   return invitation_start($account,"mail",$id,$args.answer,$args.calendar,$event)
 end
+-- A refusal that came while something else was open waits for its card. The
+-- card says more when the answer did arrive after all.
+fn invitation_late($key,$state)
+  global $wire_data
+  $late=($wire_data[$active].invitation_late ?? {})[$key]
+  if $late==nil then return nil end
+  $wire_data[$active].invitation_late=delete($wire_data[$active].invitation_late,$key)
+  $wanted=if $late.answer=="add" then "added" else $late.answer end
+  return if $wanted==$state then nil else $late.message end
+end
 fn invitation_current()
   global $wire_data
   $target=invitation_target()
@@ -117,7 +127,7 @@ fn invitation_current()
   $d=$wire_data[$active]
   $edit=$d.invitation_edit ?? {}
   $shown=invitation_rows($d);$rows=$shown ?? []
-  if $edit.key!=$key then $edit={key:$key,context:uuid()} end
+  if $edit.key!=$key then $edit={key:$key,context:uuid(),error:invitation_late($key,$target.card.state)} end
   if not any($rows,fn($r)=$r.id==$edit.calendar) then $edit.calendar=invitation_default($d,$rows) end
   $wire_data[$active].invitation_edit=$edit
   $edit.busy=invitation_job($key)?.purpose=="invitation-answer"
@@ -171,6 +181,10 @@ fn invitation_finished($job,$answer)
   $account=$job.account;$args=$job.args
   $d=$wire_data[$account] ?? {}
   $prior=nil
+  $seen=$d.invitation_edit?.key==$args.key and ($args.kind!="mail" or $d.message?.id==$args.id)
+  if $args.card!=nil and $answer.rc!=0 and not $seen then
+    $wire_data[$account].invitation_late[$args.key]={answer:$args.answer,message:$answer.body.message}
+  end
   if $args.kind=="mail" then
     if $d.message?.id!=$args.id then return end
     $prior=$d.message.invitation?.state

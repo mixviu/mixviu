@@ -134,6 +134,27 @@ equal(invitation_input({id:"invite-event-change",action:"activate",context:invit
 invitation_push("one",{CalendarEvent:"another"})
 finish_invite(last_job(),$maybe,{rc:0,body:{},row:{id:"own",item:$item}})
 equal(invitation_current().edit.change,true)
+-- A refusal that comes while another mail is open waits for its card, once.
+fn refused_meanwhile($press,$now,$out)
+  open_letter("m",$card)
+  invitation_current()
+  equal(press_answer($press).rc,0)
+  $send=last_job()
+  open_letter("other",nil)
+  finish_invite($send,$now,$out)
+  equal(invitation_current(),nil)
+  open_letter("m",$now)
+  $first=invitation_current().view.error
+  equal(invitation_current().view.error,$first)
+  open_letter("m",$now)
+  equal(invitation_current().view.error,"")
+  return $first
+end
+$lost={rc:10,body:{message:"The server didn't confirm. Try again."}}
+equal(refused_meanwhile("yes",$card,{rc:10,body:{message:"Refused"}}),"Refused")
+equal(refused_meanwhile("yes",$card,$lost),$lost.body.message)
+equal(refused_meanwhile("yes",$yes,$lost),"")
+equal(refused_meanwhile("yes",$yes,{rc:0,body:{}}),"")
 -- Calendars that aren't read yet are the worker's to read.
 $read=$wire_data.one.calendars
 $wire_data.one.calendars=nil

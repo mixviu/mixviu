@@ -10,6 +10,7 @@ fn invitation_title($title,$state,$method=nil)
   $word=({ask:"Invitation",yes:"Yes",maybe:"Maybe",no:"No",added:"Added",cancelled:"Cancelled",
     changed:if $method=="CANCEL" then "Cancellation" else "Change" end})[$state]
   if $word==nil then return $title end
+  if ($title ?? "")=="" then return $word end
   return substr($word.." · "..$title,0,1023)
 end
 fn action($id,$caption,$icon,$enabled=true)

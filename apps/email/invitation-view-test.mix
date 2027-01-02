@@ -81,4 +81,6 @@ same($v.event_card(delete($row,"answer"),$can),nil)
 same($v.event_card(merge($row,{organiser:{me:true}}),$can),nil)
 same($v.allowed($v.event_card(delete($row,"rule"),$can),$can),[])
 same($v.allowed($v.event_card(merge($row,{status:"CANCELLED"}),$can),$can),[])
+$title=require("message-view.mix").invitation_title
+same([$title(nil,"ask"),$title("","yes"),$title("Lunch","no"),$title(nil,"view")],["Invitation","Yes","No · Lunch",nil])
 print("Invitation lines, buttons and rows pass")
