@@ -115,7 +115,7 @@ fn invitation_late($key,$state)
   if $late==nil then return nil end
   $wire_data[$active].invitation_late=delete($wire_data[$active].invitation_late,$key)
   $wanted=if $late.answer=="add" then "added" else $late.answer end
-  return if $wanted==$state then nil else $late.message end
+  return if $wanted==$state then nil else $late end
 end
 fn invitation_current()
   global $wire_data
@@ -127,7 +127,10 @@ fn invitation_current()
   $d=$wire_data[$active]
   $edit=$d.invitation_edit ?? {}
   $shown=invitation_rows($d);$rows=$shown ?? []
-  if $edit.key!=$key then $edit={key:$key,context:uuid(),error:invitation_late($key,$target.card.state)} end
+  if $edit.key!=$key then
+    $late=invitation_late($key,$target.card.state)
+    $edit={key:$key,context:uuid(),error:$late?.message,unsure:$late?.unsure}
+  end
   if not any($rows,fn($r)=$r.id==$edit.calendar) then $edit.calendar=invitation_default($d,$rows) end
   $wire_data[$active].invitation_edit=$edit
   $edit.busy=invitation_job($key)?.purpose=="invitation-answer"
@@ -181,9 +184,10 @@ fn invitation_finished($job,$answer)
   $account=$job.account;$args=$job.args
   $d=$wire_data[$account] ?? {}
   $prior=nil
+  $unsure=$answer.body?.error_code=="OUTCOME_UNKNOWN" and $args.answer!="resend"
   $seen=$d.invitation_edit?.key==$args.key and ($args.kind!="mail" or $d.message?.id==$args.id)
   if $args.card!=nil and $answer.rc!=0 and not $seen then
-    $wire_data[$account].invitation_late[$args.key]={answer:$args.answer,message:$answer.body.message}
+    $wire_data[$account].invitation_late[$args.key]={answer:$args.answer,message:$answer.body.message,unsure:$unsure}
   end
   if $args.kind=="mail" then
     if $d.message?.id!=$args.id then return end
@@ -203,9 +207,10 @@ fn invitation_finished($job,$answer)
     $edit=$d.invitation_edit
     if $job.purpose=="invitation-answer" then
       $edit.error=if $answer.rc==0 then nil else $answer.body.message end
+      $edit.unsure=$unsure
     end
     if $answer.rc==0 and ($job.purpose=="invitation-answer" or $answer.card?.state!=$prior) then
-      $edit.change=false;$edit.error=nil
+      $edit.change=false;$edit.error=nil;$edit.unsure=false
     end
     if $edit.waited==true then $edit.error=nil;$edit.waited=false end
     $edit.context=uuid()

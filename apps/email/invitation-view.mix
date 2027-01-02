@@ -120,6 +120,8 @@ fn card($c,$mail,$can,$calendars,$edit={},$now=floor(time()))
   end
   $v.state=plain(state_line($c,$name,$addr,$c.over==true))
   $buttons=allowed($c,$can)
+  -- After a lost answer this would send the one before it.
+  if $edit.unsure then $buttons=filter($buttons,fn($b)=$b!="resend") end
   -- Only an event that isn't in a calendar yet needs one.
   if len($calendars ?? [])==0 and $c.event==nil and len($buttons)>0 then
     $buttons=[]

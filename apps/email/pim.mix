@@ -9,7 +9,7 @@ fn books($rows)
   return jq($rows,'map({id,name,isDefault:(.isDefault // false),description:(.description // null),sortOrder:(.sortOrder // 0)})')
 end
 fn events($rows)
-  return jq($rows,'map({id,calendarId,item,uid:(.uid // null),data:(.data // null),title:(.title // null),start:(.start // null),end:(.end // null),updated:(.updated // null)} + (if has("answer") then {answer,told} else {} end))')
+  return jq($rows,'map({id,calendarId,item,uid:(.uid // null),data:(.data // null),title:(.title // null),start:(.start // null),end:(.end // null),updated:(.updated // null)} + (if has("answer") then {answer} else {} end) + (if has("told") then {told} else {} end))')
 end
 fn starts_at($is_event)
   try return date_parse($is_event.start) catch $invalid return -62135596800 end

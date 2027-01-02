@@ -150,11 +150,34 @@ fn refused_meanwhile($press,$now,$out)
   equal(invitation_current().view.error,"")
   return $first
 end
-$lost={rc:10,body:{message:"The server didn't confirm. Try again."}}
+$lost={rc:10,body:{error_code:"OUTCOME_UNKNOWN",message:"The server didn't confirm. Try again."}}
 equal(refused_meanwhile("yes",$card,{rc:10,body:{message:"Refused"}}),"Refused")
 equal(refused_meanwhile("yes",$card,$lost),$lost.body.message)
 equal(refused_meanwhile("yes",$yes,$lost),"")
 equal(refused_meanwhile("yes",$yes,{rc:0,body:{}}),"")
+-- After a lost answer "Send the answer again" would send the one before it.
+fn lost_answer($press,$away)
+  open_letter("m",$yes)
+  invitation_current()
+  equal(press_answer("change").rc,0)
+  equal(press_answer($press).rc,0)
+  $send=last_job()
+  if $away then open_letter("other",nil) end
+  finish_invite($send,$yes,$lost)
+  if $away then open_letter("m",$yes) end
+  $view=invitation_current().view
+  equal($view.error,$lost.body.message)
+  if not contains($view.buttons,"change") then return $view.buttons end
+  equal(press_answer("change").rc,0)
+  return invitation_current().view.buttons
+end
+equal(lost_answer("maybe",false),["yes","maybe","no"])
+equal(lost_answer("maybe",true),["yes","maybe","no"])
+equal(lost_answer("resend",false),["yes","maybe","no","resend"])
+equal(press_answer("maybe").rc,0)
+finish_invite(last_job(),$maybe)
+equal(press_answer("change").rc,0)
+equal(invitation_current().view.buttons,["yes","maybe","no","resend"])
 -- Calendars that aren't read yet are the worker's to read.
 $read=$wire_data.one.calendars
 $wire_data.one.calendars=nil
