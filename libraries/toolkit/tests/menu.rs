@@ -243,7 +243,11 @@ fn other_seat(ctx: &egui::Context, other: bool) {
 
 #[test]
 fn seat_choice_only_reentry_overrides_the_arrow_at_the_same_position() {
-    for (reenter, expected) in [(false, "file.new"), (true, "file.open")] {
+    for (reenter, dx, expected) in [
+        (false, 0.0, "file.new"),
+        (false, 0.25, "file.new"),
+        (true, 0.0, "file.open"),
+    ] {
         let mut h = window();
         other_seat(&h.ctx, false);
         open_file(&mut h);
@@ -262,7 +266,7 @@ fn seat_choice_only_reentry_overrides_the_arrow_at_the_same_position() {
             h.event(Event::PointerGone);
             h.run();
         }
-        h.event(Event::PointerMoved(open));
+        h.event(Event::PointerMoved(open + egui::vec2(dx, 0.0)));
         h.run();
         press(&mut h, Key::Enter);
         assert_eq!(h.state().ran, [expected]);

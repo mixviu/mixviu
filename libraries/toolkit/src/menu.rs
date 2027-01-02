@@ -338,23 +338,24 @@ fn hover_origin(ctx: &Context, id: Id, standalone: bool) -> Option<PointerOrigin
         (motion.and(i.pointer.interact_pos()), gone)
     });
     if gone {
-        ctx.data_mut(|d| d.remove::<Pos2>(id));
+        ctx.data_mut(|d| d.remove::<Option<Pos2>>(id));
     }
     let pos = motion?;
     let origin = pointer_origin(ctx);
     let ppp = ctx.pixels_per_point();
+    let latest = ctx.pointer_latest_pos();
     match origin {
         PointerOrigin::Other => None,
         PointerOrigin::Unknown => {
             (standalone || ctx.input(|i| i.pointer.delta() != Vec2::ZERO)).then_some(origin)
         }
         PointerOrigin::Personal => ctx.data_mut(|d| {
-            let last = d.get_temp::<Pos2>(id);
-            if last.is_some_and(|p| p.distance(pos) * ppp < 1.0) {
-                return None;
+            let last = d.get_temp_mut_or_default::<Option<Pos2>>(id);
+            let moved = last.is_none_or(|p| p.distance(pos) * ppp >= 1.0);
+            if moved || latest.is_none() {
+                *last = latest;
             }
-            d.insert_temp(id, pos);
-            Some(origin)
+            moved.then_some(origin)
         }),
     }
 }
@@ -1724,7 +1725,7 @@ fn draw_context(
         };
         state.nav.open(0);
         ctx.data_mut(|data| {
-            data.remove::<Pos2>(state_key);
+            data.remove::<Option<Pos2>>(state_key);
             data.insert_temp(state_key, state);
         });
     } else {
@@ -2263,11 +2264,7 @@ fn render_picked(
             } else {
                 st.nav.open(index)
             }
-        } else if !open
-            && st.nav.open.is_some()
-            && hover.is_some()
-            && response.contains_pointer()
-        {
+        } else if !open && st.nav.open.is_some() && hover.is_some() && response.contains_pointer() {
             // Only while moving, and only when the title is top-most, so a
             // resting pointer or an overlapping submenu never switches.
             st.nav.open(index);
