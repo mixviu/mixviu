@@ -16,6 +16,9 @@ use tty::{Frame, Key, Mods, Named};
 
 use crate::view;
 
+/// Replace asks at each place; a list of more would only fill the memory.
+const MAX_MATCHES: usize = 1_000_000;
+
 const HELP: &[&str] = &[
     "mix edit: nano's keys.  ^X is Ctrl+X, M-X is Alt+X.",
     "",
@@ -42,6 +45,8 @@ const HELP: &[&str] = &[
 #[derive(Debug, Clone)]
 struct Saving {
     path: PathBuf,
+    /// Where `path` led when it was chosen: a question can stand for hours.
+    at: PathBuf,
     expect: Expect,
     in_place: bool,
     leave: bool,
@@ -291,6 +296,11 @@ impl Editor {
         self.doc.path()
     }
 
+    /// The file itself, links followed when it was opened or saved.
+    pub fn target(&self) -> Option<&Path> {
+        self.doc.target()
+    }
+
     /// The text as a save would write it.
     pub fn bytes(&self) -> Vec<u8> {
         self.doc.bytes()
@@ -301,8 +311,8 @@ impl Editor {
         self.warning.as_deref()
     }
 
-    /// The last key raised a yes or no question, which keys typed before it
-    /// was drawn must not answer.
+    /// The last key raised a yes or no question, or ended a prompt early: keys
+    /// typed before that was drawn were meant for something else.
     pub fn asks(&self) -> bool {
         self.asks
     }
@@ -353,8 +363,6 @@ impl Editor {
             Mode::Replace(r) => self.replace_key(r, key),
             Mode::Help(top) => self.help_key(top, key),
         }
-        // An unrelated key leaves the same question standing.
-        self.asks = matches!(self.mode, Mode::Ask(..)) && std::mem::take(&mut self.asks);
         false
     }
 
@@ -571,12 +579,24 @@ impl Editor {
             Some(_) if !self.doc.is_dirty() && self.doc.disk() != Expect::Absent => {
                 self.message = "No changes to save".into();
             }
-            Some(path) => self.save(Saving {
-                path,
-                expect: self.doc.disk(),
-                in_place: false,
-                leave,
-            }),
+            Some(path) => match self.leads_to(&path) {
+                Ok(at) => self.save(Saving {
+                    path,
+                    at,
+                    expect: self.doc.disk(),
+                    in_place: false,
+                    leave,
+                }),
+                Err(e) => self.not_saved(leave, &e.to_string()),
+            },
+        }
+    }
+
+    /// Where `path` leads; the document's own, where it led when opened.
+    fn leads_to(&self, path: &Path) -> Result<PathBuf, SaveError> {
+        match self.doc.target() {
+            Some(at) if self.doc.path() == Some(path) => Ok(at.to_path_buf()),
+            _ => edit_disk::resolve(path),
         }
     }
 
@@ -595,6 +615,10 @@ impl Editor {
             Some(p) if p.to_string_lossy() == name => p,
             _ => typed_path(name),
         };
+        let at = match self.leads_to(&path) {
+            Ok(at) => at,
+            Err(e) => return self.not_saved(leave, &e.to_string()),
+        };
         let mine = self.doc.path() == Some(path.as_path());
         let exists = path.symlink_metadata().is_ok();
         let saving = Saving {
@@ -604,6 +628,7 @@ impl Editor {
                 (false, false) => Expect::Absent,
             },
             path,
+            at,
             in_place: false,
             leave,
         };
@@ -628,20 +653,19 @@ impl Editor {
         }
         let mut copy = None;
         if s.in_place {
-            let target = edit_disk::resolve(&s.path).unwrap_or_else(|_| s.path.clone());
-            match crate::keep_copy(Some(&target), &self.doc.bytes()) {
+            match crate::keep_copy(Some(&s.at), &self.doc.bytes()) {
                 Ok(kept) => copy = Some(kept),
                 Err(e) => {
                     return self.not_saved(s.leave, &format!("no copy could be kept first ({e})"));
                 }
             }
         }
-        let saved = self.doc.save_to(&s.path, s.expect, s.in_place);
+        let saved = self.doc.save_to(&s.path, &s.at, s.expect, s.in_place);
         let untouched = matches!(saved, Err(Error::Disk(_)));
         if (saved.is_ok() || untouched)
             && let Some(kept) = copy.take()
         {
-            let _ = std::fs::remove_file(kept);
+            kept.remove();
         }
         match saved {
             Ok(durable) => {
@@ -682,7 +706,7 @@ impl Editor {
             Err(e) => {
                 let mut why = e.to_string();
                 if let Some(kept) = copy {
-                    why.push_str(&format!("; your text is in {}", kept.display()));
+                    why.push_str(&format!("; your text is in {}", kept.path.display()));
                 }
                 self.not_saved(s.leave, &why);
             }
@@ -758,6 +782,12 @@ impl Editor {
                 let first = s.lines().next().unwrap_or_default();
                 p.text.insert_str(p.at, first);
                 p.at += first.len();
+            }
+            // Going on without it would replace with nothing.
+            Key::PasteTooLong => {
+                self.message = "That paste is over 1 MB: cancelled".into();
+                self.asks = true;
+                return;
             }
             Key::Alt('c' | 'C') if matches!(p.want, Want::Search { .. } | Want::ReplaceWhat) => {
                 self.match_case = !self.match_case;
@@ -895,11 +925,19 @@ impl Editor {
             .mark
             .take()
             .map_or(0..text.len(), |m| m.at.min(caret)..m.at.max(caret));
-        let all = pattern
+        let all: Vec<_> = pattern
             .find_iter(&text[within.clone()])
-            .map(|m| m.start() + within.start..m.end() + within.start);
+            .map(|m| m.start() + within.start..m.end() + within.start)
+            .take(MAX_MATCHES + 1)
+            .collect();
+        if all.len() > MAX_MATCHES {
+            self.message = "Found in over a million places: mark a part of the text first".into();
+            self.asks = true;
+            return;
+        }
         // From the caret to the end, then once around.
-        let (after, before): (VecDeque<_>, VecDeque<_>) = all.partition(|r| r.start >= caret);
+        let (after, before): (VecDeque<_>, VecDeque<_>) =
+            all.into_iter().partition(|r| r.start >= caret);
         let mut rest = after;
         rest.extend(before);
         if rest.is_empty() {
