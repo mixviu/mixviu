@@ -1070,7 +1070,7 @@ pub(crate) fn draw(
             egui::UiBuilder::new()
                 .id_salt((id, "drawer"))
                 .ui_stack_info(
-                    egui::UiStackInfo::new(egui::UiKind::RightPanel)
+                    toolkit::pane_scroll::boundary(rect.right())
                         .with_frame(egui::Frame::NONE.fill(look.window)),
                 )
                 .max_rect(inner.shrink2(vec2(look.l, look.s)))
@@ -1110,9 +1110,10 @@ pub(crate) fn draw(
                 events,
             );
         } else {
-            egui::ScrollArea::vertical()
-                .id_salt((id, "drawer-scroll"))
-                .show(&mut drawer, |ui| {
+            toolkit::pane_scroll::show(
+                &mut drawer,
+                egui::ScrollArea::vertical().id_salt((id, "drawer-scroll")),
+                |ui| {
                     cards(
                         ui,
                         id,
@@ -1121,7 +1122,8 @@ pub(crate) fn draw(
                         geometry,
                         events,
                     );
-                });
+                },
+            );
         }
         content.max.x = rect.left();
     }
@@ -1135,7 +1137,7 @@ pub(crate) fn draw(
         egui::UiBuilder::new()
             .id_salt((id, "body"))
             .ui_stack_info(
-                egui::UiStackInfo::new(egui::UiKind::CentralPanel)
+                toolkit::pane_scroll::boundary(content.right())
                     .with_frame(egui::Frame::NONE.fill(look.window)),
             )
             .max_rect(column)
@@ -1143,10 +1145,12 @@ pub(crate) fn draw(
     );
     body.set_width(width);
     if value["searching"] == true && !text(value, "query").trim().is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt((id, "results"))
-            .auto_shrink([false, false])
-            .show(&mut body, |ui| {
+        toolkit::pane_scroll::show(
+            &mut body,
+            egui::ScrollArea::vertical()
+                .id_salt((id, "results"))
+                .auto_shrink([false, false]),
+            |ui| {
                 if array(&value["search_groups"]).next().is_none() {
                     ui.label(
                         RichText::new(text(value, "search_empty"))
@@ -1202,7 +1206,8 @@ pub(crate) fn draw(
                     }
                     ui.add_space(look.m);
                 }
-            });
+            },
+        );
     } else {
         if !value["parent"].is_null() {
             let r = body
@@ -1344,11 +1349,13 @@ pub(crate) fn draw(
         if value["scroll_content"] == false {
             cards(&mut body, id, &value["sections"], &look, geometry, events);
         } else {
-            egui::ScrollArea::vertical()
-                .id_salt((id, "page", text(value, "page")))
-                .auto_shrink([false, false])
-                .show(&mut body, |ui| {
-                    ui.set_width(width);
+            toolkit::pane_scroll::show(
+                &mut body,
+                egui::ScrollArea::vertical()
+                    .id_salt((id, "page", text(value, "page")))
+                    .auto_shrink([false, false]),
+                |ui| {
+                    let width = ui.available_width();
                     // Keep the rows' automatic IDs stable as notices come and go.
                     ui.scope(|ui| {
                         for notice in array(&value["notices"]).filter_map(Value::as_str) {
@@ -1476,7 +1483,8 @@ pub(crate) fn draw(
                     if value["end_space"] == true {
                         ui.add_space(look.m);
                     }
-                });
+                },
+            );
         }
     }
     if ui
