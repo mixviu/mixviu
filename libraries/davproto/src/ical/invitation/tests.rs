@@ -51,7 +51,7 @@ fn google_one_date_without_master() {
         Some("Lu: Li; Jr")
     );
     assert_eq!(inv.event.original.unwrap().key(), "2026-01-02T10:00:00");
-    assert_eq!(inv.last_end, instant("20260101T110000Z"));
+    assert_eq!(inv.last_end, End::At(instant("20260101T110000Z").unwrap()));
     for err in [
         ical::validate_item(&raw).unwrap_err(),
         patch_item(&raw, &serde_json::json!({})).unwrap_err(),
@@ -87,34 +87,44 @@ fn apple_all_day_and_directory_address() {
         "DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260103\r\n"
     ));
     let inv = read(&raw, Some("UTC")).unwrap();
-    assert_eq!(inv.last_end, instant("20260103T000000Z"));
+    assert_eq!(inv.last_end, End::At(instant("20260103T000000Z").unwrap()));
     assert!(inv.event.guest(&[ME]).is_some());
 }
 
 #[test]
 fn thunderbird_finite_and_open_series() {
-    for (rule, end) in [
-        ("FREQ=DAILY;COUNT=3", Some("20260103T110000Z")),
-        (
-            "FREQ=WEEKLY;UNTIL=20260110T000000Z",
-            Some("20260108T110000Z"),
-        ),
-        ("FREQ=MONTHLY;BYDAY=1TH;COUNT=2", Some("20260205T110000Z")),
-        ("FREQ=WEEKLY", None),
+    for rule in [
+        "FREQ=DAILY;COUNT=3",
+        "FREQ=WEEKLY;UNTIL=20260110T000000Z",
+        "FREQ=MONTHLY;BYDAY=1TH;COUNT=2",
+        "FREQ=WEEKLY",
+        "FREQ=YEARLY;COUNT=1000000",
     ] {
-        let inv = read(&request(&format!("{FIRST}RRULE:{rule}\r\n")), None).unwrap();
+        let raw = request(&format!("{FIRST}RRULE:{rule}\r\n"));
+        let inv = read(&raw, None).unwrap();
         assert!(inv.repeats);
-        assert_eq!(inv.last_end, end.and_then(instant));
+        assert_eq!(inv.last_end, End::Repeats);
+        let schedule = Schedule::read(&raw, None).unwrap();
+        assert_eq!(schedule.rule.as_deref(), Some(rule));
     }
+}
+
+#[test]
+fn explicit_dates_have_an_end_without_expansion() {
     let dates = format!(
-        "{FIRST}RRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:20260103T100000Z\r\nRDATE:20260105T100000Z\r\n"
+        "{FIRST}RDATE:20260102T100000Z,20260105T100000Z,20260109T100000Z\r\nEXDATE:20260109T100000Z\r\n"
     );
+    let inv = read(&request(&dates), None).unwrap();
+    assert!(inv.repeats);
+    assert_eq!(inv.last_end, End::At(instant("20260105T110000Z").unwrap()));
     let moved = component(&format!("{SECOND}DTSTART:20260107T120000Z\r\n"));
     let raw = calendar("REQUEST", &(component(&dates) + &moved));
     assert_eq!(
         read(&raw, None).unwrap().last_end,
-        instant("20260107T130000Z")
+        End::At(instant("20260107T130000Z").unwrap())
     );
+    let unknown = request("DTSTART;TZID=Unknown/Zone:20260101T100000\r\n");
+    assert_eq!(read(&unknown, None).unwrap().last_end, End::Unknown);
 }
 
 #[test]
@@ -134,6 +144,7 @@ fn nextcloud_answer_and_sparse_cancel() {
     assert!(read_reply(&raw.replace(SECOND, OTHER)).is_err());
     let cancel = calendar("CANCEL", &component(SECOND));
     assert_eq!(read(&cancel, None).unwrap().method, Method::Cancel);
+    assert_eq!(read(&cancel, None).unwrap().last_end, End::Unknown);
 }
 
 #[test]

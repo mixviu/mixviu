@@ -13,7 +13,6 @@ use super::{Schedule, WrittenTime, Zones, contact_address, unescape_text};
 
 mod end;
 mod merge;
-mod rule;
 mod write;
 
 pub use merge::{apply, compare};
@@ -151,6 +150,15 @@ impl Event {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum End {
+    /// Last explicit end, in UTC seconds since 1970.
+    At(i64),
+    /// The caller must expand the master's RRULE, even if it has a COUNT or UNTIL.
+    Repeats,
+    Unknown,
+}
+
 #[derive(Debug)]
 pub struct Invitation {
     pub method: Method,
@@ -159,8 +167,7 @@ pub struct Invitation {
     pub event: Event,
     pub changes: Vec<Event>,
     pub repeats: bool,
-    /// UTC seconds since 1970. None for open series or an indeterminate end.
-    pub last_end: Option<i64>,
+    pub last_end: End,
 }
 
 #[derive(Debug)]
@@ -362,7 +369,7 @@ pub fn read(raw: &str, zone: Option<&str>) -> Result<Invitation> {
         || !changes.is_empty()
         || main.property("RRULE").is_some()
         || main.property("RDATE").is_some();
-    let last_end = end::last(cal)?;
+    let last_end = end::last(cal);
     Ok(Invitation {
         method,
         uid,
