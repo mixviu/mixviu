@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exercise the actual JMAP request builders and response readers offline.
+$M = require("../scripts/lib/mailbox.mix")
+$R = require("../scripts/lib/rules.mix")
+$ann = "ann@example.test"
+$me = "agent@example.test"
+$e = {id:"1",from:[{email:$ann}],to:[{email:$me}],mailboxIds:{i:true},headers:[],subject:"hello",
+  replyTo:[{email:"other@example.test"}],threadId:"t",textBody:[{partId:"1",type:"text/plain"}],bodyValues:{"1":{value:"hi"}}}
+$e[$R.VERIFIED] = {address:$ann, how:"local"}
+fn check($ok,$name)
+  if not $ok then raise("FAIL",$name) end
+end
+fn answer($name,$a)
+  check($a.accountId == "acct",$name)
+  if $name == "ContactCard/query" then return {ids:["p"],total:1,queryState:"s"} end
+  if $name == "ContactCard/get" then return {state:"s",list:[{emails:{second:{address:$ann}}}]} end
+  if $name == "Identity/get" then return {list:[{email:$me}]} end
+  if $name == "Email/changes" then
+    if $a.sinceState == "old" then return {error:"cannotCalculateChanges"} end
+    check($a.sinceState == "4","saved state")
+    return {newState:"5",created:["1"]}
+  end
+  if $name == "Email/query" then
+    check($a.filter.notKeyword == "$seen" and $a.filter.inMailbox == "i","unread Inbox")
+    return {ids:["1"]}
+  end
+  if $name == "Email/get" then
+    if len($a.ids) == 0 then return {list:[],state:"4"} end
+    check(contains($a.properties,$R.VERIFIED),"request verifiedFrom")
+    return {list:[$e]}
+  end
+  if $name == "Item/query" then
+    check($a.limit == 50 and $a.sides[0] == "past","page")
+    return {accountId:"acct",now:1735689600000,past:{rows:[
+      {kind:"mail",id:"1",at:1735689599000,title:"hello",who:[{email:$ann}],unread:true,preview:"hi",attachments:[]},
+      {kind:"mail",id:"2",at:1735689598000,title:"private",who:[{email:"outside@example.test"}],unread:true,preview:"private",attachments:[]}],cursor:"next",total:2}}
+  end
+  if $name == "Thread/get" then return {list:[{id:"t",emailIds:["1","2"]}]} end
+  if $name == "Chat/lines" then return {lines:[{mine:false,text:"hello"}]} end
+  if $name == "Chat/get" then return {list:[{id:"c",peer:{email:"unknown@example.test"}}]} end
+  if $name == "Email/set" then
+    if ($a.create ?? {}).l != nil then
+      check($a.create.l[$M.CHAT].lineId == "once","repeat uses the same chat line ID")
+      return {created:{l:{chatId:"c",seq:1}}}
+    end
+    if $a.update != nil then
+      check($a.update["1"]["keywords/$seen"] == true,"mark mail")
+      check($a.update["1"]["keywords/" .. $R.GIVEN_MAIL] == true,"keep a receipt after retiring the mark")
+      return {updated:{"1":nil}}
+    end
+    check($a.create.a.to[0].email == $ann and $a.create.a.mailboxIds.d,"reply draft")
+    return {created:{a:{id:"sent"}}}
+  end
+  if $name == "Chat/set" then
+    check($a.update.c.readTo == 3,"mark chat")
+    return {updated:{c:{}}}
+  end
+  if $name == "EmailSubmission/set" then
+    check($a.create.a.emailId == "sent","submit created draft")
+    return {created:{a:{id:"s"}}}
+  end
+  if $name == "Calendar/get" then return {list:[{id:"home",allowedKinds:["event"]}]} end
+  if $name == "CalendarEvent/get" then return {list:[{id:"ev",kind:"event",uid:"once",item:{title:"tea"}}]} end
+  if $name == "CalendarEvent/set" then
+    if $a.destroy != nil then return {destroyed:$a.destroy} end
+    check($a.create.a.uid == "once" and $a.create.a.calendarId == "home","same UID")
+    return {notCreated:{a:{type:"serverFail"}}}
+  end
+  if $name == "CalendarEvent/query" then return {ids:["ev"]} end
+  raise("FAIL","unexpected " .. $name)
+end
+fn fixture($body)
+  $q = json_parse($body)
+  check(contains($q.using,"https://mixviu.ai/jmap/pim"),"capability")
+  $rows = []
+  for $m in $q.methodCalls
+    $value = answer($m[0],$m[1])
+    if $value.error != nil then push($rows,["error",{type:$value.error},$m[2]]) else push($rows,[$m[0],$value,$m[2]]) end
+  end
+  return {status:200,body:json_encode({methodResponses:$rows})}
+end
+$box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body)}
+check($M.supports_verification($box),"probe")
+$old = merge($box,{post:fn($body,$timeout) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
+check(not $M.supports_verification($old),"old maild")
+$refused = $M.refresh_verification(merge($old,{probe:true}))
+check(not $refused.verification and not $refused.probe,"probe at stream open reports unsupported property")
+$upgraded = $M.refresh_verification(merge($refused,{probe:true,post:$box.post}))
+check($upgraded.verification and not $upgraded.probe,"reconnect discovers upgraded maild")
+$book = $M.contact_book($box)
+$contacts = $book.addresses
+$first = $M.fresh_mail($box,{email_state:"old",mail_contacts:$book.state,given:{}},$book,true)
+check($first.state == "4" and $first.items[0].text == "hi","fallback")
+$state = {email_state:$first.state,mail_contacts:$first.contact_state,pending:$first.pending,given:$R.include_marks({},$R.marks($first.items))}
+$again = $M.fresh_mail($box,json_parse(json_encode($state)),$book,true)
+check($again.state == "5" and len($again.items) == 0,"restart after taken")
+$M.mark_read($box,{"mail:1":true,c:3})
+$page = $M.read_item($box,{},$contacts).value
+check($page.cursor == "next" and $page.rows[0].title == "hello" and $page.rows[1].preview == nil,"list")
+$mail = $M.read_item($box,{key:"mail:1"},$contacts)
+check(not $mail.stranger and deep_eq($mail.value.thread,["mail:1","mail:2"]),"thread keys")
+check($M.read_item($box,{key:"chat:c"},$contacts).stranger,"pair sender")
+$b = {act:"mail.reply",key:"mail:1",text:"ok"}
+check($M.perform($box,$b,$M.destination($box,$b)).key == "mail:sent","submit reply")
+check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read event")
+check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
+for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]
+  $earlier = {sent:false,request:"once",payload:$R.action_payload($action)}
+  $action.line_id = $R.dispatch_id({},$earlier,$action)
+  $r = $M.perform($box,$action,{})
+  if $action.act == "chat.send" then
+    check($r.seq == 1,"chat retry with original ID")
+  else
+    check($r.key == "event:ev","event retry with original UID")
+  end
+end
+check($M.event_write($box,{act:"event.remove",key:"event:ev"}).removed,"remove")
+print("JMAP fixtures passed")

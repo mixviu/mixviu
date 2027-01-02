@@ -21,7 +21,7 @@ $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(
 $state.tab_modes={}
 $state=$ced_light.startup($state,viu_app_dirs("ced")?.cache)
 $state.startup_done=false;$state.placeholder=nil;$state.replace_owed=false
-$state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
+$state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.save_refused={};$state.notice_at={}
 try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
 $ced_core.publish_ced($state)
 on ced.ping
@@ -34,7 +34,10 @@ on ced.specimen
   $state=$ced_core.refresh_tabs($state);reply(0,json_encode($state))
 end
 on ced.command
-  $state=$ced_core.operation($state,$event.args.op,$event.args);$ced_core.publish_ced($state);reply(0,json_encode({accepted:true,op_id:$state.last_op}))
+  $state=$ced_core.operation($state,$event.args.op,$event.args)
+  -- A program asked, not the person.
+  if $event.args.op=="save" and $state.last_op!=nil then $state.save_prompts=delete($state.save_prompts,$state.last_op) end
+  $ced_core.publish_ced($state);reply(0,json_encode({accepted:true,op_id:$state.last_op}))
 end
 on ced.draft
   $t=$ced_core.current($state)
@@ -43,11 +46,11 @@ on ced.draft
   $state=$ced_core.pump($state);$ced_core.publish_ced($state);reply(0,"{}")
 end
 on ced.intent
+  $state.intent_pumped=false
   $a=$event.args
   if $a.id=="editor" then
     if $a.action=="context" and contains(["edit.cut","edit.copy","edit.paste","edit.select_all"],$a.value.command) then
-      $target=$ced_bus.tab_index($state,{tab:to_number($a.value.document)})
-      if $target>=0 then $state=$ced_actions.do_action($state,$a.value.command,{},nil,$target,nil,"menu").state end
+      $state=$ced_actions.context_action($state,$a.value.command,$a.value.document)
     else $state=$ced_core.pump($state) end
   elif contains(["problems-list","close-dialog","disk-dialog","find-bar","save-dialog","goto-dialog","help-dialog","macros-dialog","mail-fields","notice-actions","recovered-dialog"],$a.id) then $state=$ced_ui.ced_ui_intent($state,$a)
   elif $a.id=="tabs" then
@@ -69,18 +72,21 @@ on ced.intent
       end
     end
   else $state=$ced_core.operation($state,$a.id,$a) end
-  $state=$ced_session.session_changed($state);$ced_core.publish_ced($state);reply(0,"{}")
+  if not $state.intent_pumped then $state=$ced_session.session_changed($state) end
+  $state.intent_pumped=nil
+  $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.frame.intent
   $op=$event.args.value.command
   if $op=="open" then $state=$ced_actions.ui_action($state,"file.open","ui")
   elif contains(["wrap","line_numbers"],$op) then $state[$op]=not $state[$op]
-  elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($state,$op,{})
+  elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($ced_actions.clear_conflict($state),$op,{})
   else $state=$ced_actions.ui_action($state,$op,if $event.args.id=="gold-menu" then "menu" else "ui" end) end
   $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.frame.close
   $state=$ced_core.refresh_tabs($state)
+  if $ced_dialogs.dialog_busy($state) and not $state.exit_dialog then reply(0,"{}");return end
   if any($state.tabs,fn($t)=$state.mail[$t.document]!=nil and ($t.dirty or $state.mail[$t.document].saving or $state.mail[$t.document].sending)) then raise("DRAFT","Save or confirm discard of mail changes before quitting") end
   $state=$ced_core.pump($ced_core.begin_exit($state))
   $ced_core.publish_ced($state);reply(0,"{}")
@@ -182,7 +188,7 @@ on viu.job.completed
   end
 end
 on files.chosen
-  if $chooser.matches_outcome($state,$event.args) then
+  if $chooser.answers($state,$event) then
     $state=$chooser.chosen($state,$event.args)
     $ced_core.publish_ced($state)
   end

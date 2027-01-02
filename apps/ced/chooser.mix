@@ -80,9 +80,26 @@ fn expire($s)
   return finish_error(clear($s),$s.chooser,"File requester timed out","timeout")
 end
 
+-- The limit is for a requester that stopped answering, not for a person who is
+-- still choosing: each answer that it is open starts the limit again, also one
+-- that comes late. A program that waits for the reply keeps its call's limit.
+fn heard($s,$completion)
+  $body=$completion.body
+  if $s.chooser.call!=nil or $completion.rc!=0 or ($body?.state!="open" and type($body?.request)!="string") then return $s end
+  $s.chooser.deadline=monotonic()+90
+  viu_timer("file-chooser-deadline",90000,{kind:"file-chooser-deadline",correlation:$s.chooser.body.correlation})
+  return $s
+end
+
 fn matches_outcome($s,$outcome)
   return $fc.matches($s.chooser,$outcome)
 end
+
+-- viu runs this handler for any message of that name, also one that a program
+-- sends straight to this app. The broker says who sent it, and lets only Files
+-- publish the topic.
+fn from_files($headers) return $headers?.broker_origin=="local" and $headers?.from=="files" end
+fn answers($s,$event) return from_files($event.headers) and matches_outcome($s,$event.args) end
 
 fn chosen($s,$outcome)
   if not matches_outcome($s,$outcome) then return $s end
@@ -126,6 +143,7 @@ end
 fn completed($s,$job,$completion)
   $pending=$s.chooser
   if $pending==nil or $pending.body.correlation!=$job.payload.correlation then return $s end
+  $s=heard($s,$completion);$pending=$s.chooser
   if monotonic()>=$pending.deadline then return expire($s) end
   $step=if $job.kind=="choose" then $fc.classify_choose($completion.rc,$completion.body) else $fc.classify_poll($completion.rc,$completion.body,$pending.missed ?? 0,5) end
   if $step.action=="unavailable" then return fallback($s,$pending,$step.message) end

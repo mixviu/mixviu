@@ -12,6 +12,13 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Runtime behaviour
 
+- `mix what` gives the answer that an unknown function gets in a script:
+  `list_dir` leads to `ls`, `trim_end` to `rtrim`. Both know 46 more names from
+  other languages, and take a name in another spelling, such as `readDir` or
+  `sortBy`. `mix what` leaves out matches inside a longer word, so `mix what
+  pty` no longer lists every builtin with "empty" in its text; `mix apropos`
+  still lists all of them, last.
+
 - A Bus message named like an event of the process itself (`timer.tick`,
   `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
   of `proc.*`) no longer runs that event's handler. Any client could start a
@@ -23,6 +30,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   Any client could make a service believe that its connection was lost or new.
   What `mix --serve` itself says of the connection arrives as before, and the
   two names are no longer listed as commands.
+
+- `on bus.gap` runs only for the broker's own marker. Any client could send an
+  event with the headers of one, or with `bus.gap` as its command, and make a
+  service read its state again as often as it liked. The name is no longer
+  listed as a command.
 
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
@@ -48,6 +60,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
   `mix -c` and at the prompt, a text that begins the line in front of `&&` or
   `||` needs its quotes. A missing name after Mix code is still not reported.
+- Errors name the unclosed block and its line, including in mixed `source`
+  files. Continued `-c` input keeps physical line numbers. Hints now cover
+  `run_argv_must().stderr`, the command before `$?`, bash word lists and
+  process substitutions with several inputs or an unknown program.
 
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
@@ -116,11 +132,24 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   line by line. In a script or `mix -c`, a loop or an `on` handler without its
   `end` is named with the line it was opened on.
 
+- In a shell command, a backslash at a line end joins the lines inside double
+  quotes too, as in a POSIX shell. `echo "a\`, next line `b"`, printed the
+  backslash and two lines, and `"$HO\`, next line `ME"`, read `$HO`. The lines
+  are joined before the command is split, so `&&`, `||` or `$(` may go over two
+  lines after a word such as `'C:\'` as well: the `&&` there was printed as
+  text. Single quotes and Mix strings keep the backslash and the line end.
+
 - An `on` handler typed at the prompt is read up to its `end` and refused,
   with the way to run it: the prompt never waits for messages, so it could not
   fire. Its lines used to run one by one as programs, and a handler behind a
   `;` was taken without a word. `mix -c` takes a source that begins with `on`.
   A program of that name still runs by its path.
+
+- A shell command with an open quote no longer runs as if the quote were
+  closed. The prompt waits for the closing quote; `mix -c` and a sourced file
+  refuse the command and show the quote. A `mix -c '…'` typed over several
+  lines ran each line by itself, and an `exit(0)` among them ended the shell.
+  `echo it's` needs `it\'s` or `"it's"`.
 
 ### Added
 
