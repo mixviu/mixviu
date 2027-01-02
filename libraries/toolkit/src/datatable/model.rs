@@ -307,7 +307,8 @@ pub struct TableState {
     pub hidden: BTreeSet<String>,
     /// The last row picked without Shift, even if Ctrl toggled it off,
     /// or the focused row after Escape. Clear this when replacing the
-    /// selection outside the table, including when restoring saved state.
+    /// page's selection, including when restoring saved state.
+    /// Changes to the selection outside this page do not end the range.
     #[serde(skip)]
     pub anchor: Option<String>,
     pub density: Density,
@@ -604,6 +605,7 @@ impl TableState {
     /// Apply `event` to the table's own fields under `mode`. A new sort or
     /// page keeps the selection (the app's rows decide what is still
     /// shown, through [`TableState::rows_changed`]) and drops the focus.
+    /// The app applies each pass's events in order before the next pass.
     pub fn apply(&mut self, event: &TableEvent, mode: SelectionMode) {
         if let Some(anchor) = event.range_anchor() {
             self.anchor = Some(anchor.clone());
