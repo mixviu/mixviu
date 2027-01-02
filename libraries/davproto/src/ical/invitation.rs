@@ -130,6 +130,7 @@ fn attendees(event: &Component) -> impl Iterator<Item = &Property> {
 
 #[derive(Debug)]
 pub struct Event {
+    pub cancelled: bool,
     pub version: Version,
     pub original: Option<WrittenTime>,
     pub organiser: Option<Person>,
@@ -345,6 +346,7 @@ impl<'a> Calendar<'a> {
     fn event(&self, c: &Component) -> Result<Event> {
         let start = time_property(c, "DTSTART");
         Ok(Event {
+            cancelled: model::cancelled(c),
             version: Version::read(c)?,
             original: time_property(c, "RECURRENCE-ID"),
             organiser: c.property("ORGANIZER").map(person),
@@ -354,6 +356,33 @@ impl<'a> Calendar<'a> {
             title: c.value("SUMMARY").map(unescape_text),
         })
     }
+}
+
+/// The same item projection as CalendarEvent, including mail with no master.
+pub fn item(raw: &str, zone: Option<&str>) -> Result<serde_json::Value> {
+    let cal = Calendar::parse(raw, zone, true)?;
+    Ok(model::project(&cal.doc, cal.main(), &cal.zones))
+}
+
+pub struct Stored {
+    pub main: Event,
+    pub dates: HashMap<String, Event>,
+    pub zones: Zones,
+}
+
+/// Keep each exception's own version and people, even on cancelled dates.
+pub fn stored(raw: &str, zone: Option<&str>) -> Result<Stored> {
+    let cal = Calendar::parse(raw, zone, false)?;
+    let main = cal.event(cal.main())?;
+    let mut dates = HashMap::new();
+    for (key, &index) in &cal.dates {
+        dates.insert(key.clone(), cal.event(&cal.doc.components[index])?);
+    }
+    Ok(Stored {
+        main,
+        dates,
+        zones: cal.zones,
+    })
 }
 
 /// Read a calendar part without requiring a master for detached dates.

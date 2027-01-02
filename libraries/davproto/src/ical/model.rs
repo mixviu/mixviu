@@ -163,7 +163,7 @@ fn finished(component: &Component) -> bool {
             ))
 }
 
-fn cancelled(component: &Component) -> bool {
+pub(super) fn cancelled(component: &Component) -> bool {
     component
         .value("STATUS")
         .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
@@ -412,7 +412,11 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     let document = Document::parse(raw)?;
     let master = document.master()?;
     let zones = Zones::from_document(&document, calendar_zone);
-    let mut item = fields(&document, master, &zones);
+    Ok(project(&document, master, &zones))
+}
+
+pub(super) fn project(document: &Document<'_>, master: &Component, zones: &Zones) -> Value {
+    let mut item = fields(document, master, zones);
     item["kind"] = json!(kind(master));
     item["uid"] = json!(master.value("UID").map(unescape_text));
     item["sequence"] = json!(
@@ -450,7 +454,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         {
             item["more"] = json!(true);
         }
-        let fields = fields(&document, component, &zones);
+        let fields = fields(document, component, zones);
         if fields["more"] == true {
             item["more"] = json!(true);
         }
@@ -466,7 +470,7 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         changes.insert(key, change);
     }
     item["changes"] = json!(changes);
-    Ok(item)
+    item
 }
 
 fn time_model(time: &WrittenTime, zones: &Zones) -> Value {

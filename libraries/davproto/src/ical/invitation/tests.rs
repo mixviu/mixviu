@@ -41,6 +41,10 @@ fn google_one_date_without_master() {
         "{SECOND}{FIRST}{OTHER}{GUEST}{long}SUMMARY:Thé\r\n âtre\r\n"
     ));
     let inv = read(&raw, None).unwrap();
+    assert_eq!(item(&raw, None).unwrap()["title"], "Théâtre");
+    let saved = prepare(&raw, None).unwrap();
+    let held = stored(&saved, None).unwrap();
+    assert_eq!(held.dates[KEY].guest(&[ME]).unwrap().address, ME);
     assert_eq!(inv.event.title.as_deref(), Some("Théâtre"));
     assert_eq!(
         inv.event
