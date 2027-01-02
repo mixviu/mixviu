@@ -40,6 +40,10 @@
   counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
   `mix -c` and at the prompt, a text that begins the line in front of `&&` or
   `||` needs its quotes. A missing name after Mix code is still not reported.
+- Errors name the unclosed block and its line, including in mixed `source`
+  files. Continued `-c` input keeps physical line numbers. Hints now cover
+  `run_argv_must().stderr`, the command before `$?`, bash word lists and
+  process substitutions with several inputs or an unknown program.
 
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with

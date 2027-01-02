@@ -643,6 +643,187 @@ fn bash_last_status_points_to_the_process_status_and_run_argv() {
 }
 
 #[test]
+fn stderr_is_also_a_run_argv_field() {
+    let (code, _, err) = run(&["-c", r#"print(run_argv_must(["echo","a"]).stderr)"#]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("returns stdout directly"), "{err}");
+    assert!(err.contains("`stdout`, `stderr` and `exit_code`"), "{err}");
+    let (code, out, err) = run(&["-c", r#"print(len(run_argv(["echo","a"]).stderr))"#]);
+    assert_eq!((code, out.as_str()), (0, "0\n"), "{err}");
+}
+
+#[test]
+fn bash_status_uses_the_previous_simple_command() {
+    // Some systems have a directory named /nonexistent.
+    let ls_status = format!("{}\n", run(&["-c", "ls /nonexistent"]).0);
+    for (source, argv, expected) in [
+        (r#"true; echo "rc=$?""#, r#"["true"]"#, "0\n"),
+        (
+            "ls /nonexistent; echo $?",
+            r#"["ls", "/nonexistent"]"#,
+            ls_status.as_str(),
+        ),
+        ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
+        ("echo a | sort; echo $?", "$argv", "0\n"),
+        ("cd /; echo $?", "$argv", "0\n"),
+        ("zqxfoo; echo $?", "$argv", "0\n"),
+        ("false && true; echo $?", "$argv", "0\n"),
+    ] {
+        let (code, _, err) = run(&["-c", source]);
+        assert_eq!(code, 2, "{err}");
+        let form = format!("$r = run_argv({argv})");
+        assert!(err.contains(&form) && !err.contains("git"), "{err}");
+        let fix = format!(r#"$argv = ["true"]; {form}; print($r.exit_code)"#);
+        let (code, out, err) = run(&["-c", &fix]);
+        assert_eq!((code, out.as_str()), (0, expected), "{err}");
+    }
+}
+
+#[test]
+fn a_bash_word_list_with_a_sigil_shows_a_mix_list() {
+    let (code, _, err) = run(&["-c", "for $f in a b; do echo $f; done"]);
+    assert_eq!(code, 2, "{err}");
+    let header = r#"for $f in ["a", "b"]"#;
+    assert!(
+        err.contains("`for` is bash") && err.contains(&format!("`{header} … end`")),
+        "{err}"
+    );
+    let (code, out, err) = run(&["-c", &format!("{header}; print($f); end")]);
+    assert_eq!((code, out.as_str()), (0, "a\nb\n"), "{err}");
+}
+
+#[test]
+fn two_process_substitutions_need_files() {
+    let (code, _, err) = run(&["-c", "comm <(sort a) <(sort b)"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("process substitution. Use a file"), "{err}");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sorted");
+    let source = format!("echo a | sort > '{0}'; comm '{0}' '{0}'", file.display());
+    let (code, _, err) = run(&["-c", &source]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn process_substitution_with_an_unknown_program_is_still_bash() {
+    for (source, hint) in [
+        (
+            "nosuchprog <(sort /etc/hosts) <(sort /etc/hostname)",
+            "Use a file",
+        ),
+        ("nosuchprog <(sort -u /etc/hosts)", "Use a pipe"),
+        ("nosuchprog <(sort -k 1 /etc/hosts)", "Use a pipe"),
+        ("no-such-prog <(sort /etc/hosts)", "Use a pipe"),
+        ("no.such <(sort /etc/hosts)", "Use a pipe"),
+        ("bin/nosuch <(sort /etc/hosts)", "Use a pipe"),
+        ("_nosuch <(_sort /etc/hosts)", "Use a pipe"),
+    ] {
+        let (code, _, err) = run(&["-c", source]);
+        assert_eq!(code, 2, "{source}: {err}");
+        assert!(
+            err.contains(&format!("process substitution. {hint}")),
+            "{err}"
+        );
+    }
+    for source in [
+        "$x = 1; $x < (2)",
+        "zqxfoo < (b)",
+        "zqxfoo <(b)",
+        r#"zqxfoo <(b .. "x /y")"#,
+        r#"zqxfoo <(data_encode(len("ab") /2))"#,
+        "$x = 1; if $x <(2) then end",
+    ] {
+        let (code, _, err) = run(&["-c", source]);
+        assert_eq!(code, 0, "{source}: {err}");
+    }
+}
+
+fn check_missing_end(block: &str, name: &str) {
+    let source = format!("print(0)\n{block}");
+    let tokens = mix::lexer::Lexer::new(&source).tokenize().unwrap();
+    let error = mix::parser::Parser::new(tokens, &source)
+        .parse_program()
+        .unwrap_err();
+    assert!(error.is_incomplete_input(), "{error}");
+    let (code, _, err) = run(&["-c", &source]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!("missing `end` for `{name}` opened on line 2")),
+        "{err}"
+    );
+    let (code, _, err) = run(&["-c", &format!("{source}\nend")]);
+    assert_eq!(code, 0, "{source}: {err}");
+}
+
+#[test]
+fn try_with_a_handler_still_needs_end() {
+    for handler in ["catch $e", "finally"] {
+        check_missing_end(&format!("try\nprint(1)\n{handler}\nprint(2)"), "try");
+    }
+}
+
+#[test]
+fn unclosed_blocks_name_the_original_opener() {
+    for (block, name) in [
+        ("if true then", "if"),
+        ("if true then\nelif false then\nelse", "if"),
+        ("fn f()", "fn"),
+        ("function f()", "function"),
+        ("select 1\nwhen 1 then", "select"),
+        (r#"address "a""#, "address"),
+        ("provide {}", "provide"),
+    ] {
+        check_missing_end(block, name);
+    }
+}
+
+#[test]
+fn continued_input_reports_physical_lines() {
+    // Splicing can join two halves of a single token.
+    let (code, out, err) = run(&["-c", "$a = 1\\\n2\nprint($a)"]);
+    assert_eq!((code, out.as_str()), (0, "12\n"), "{err}");
+    for (last, kind) in [
+        ("print($nope)", "Runtime"),
+        ("print(1 2)", "Parse"),
+        ("print(1 ` 2)", "Lexer"),
+    ] {
+        for (first, line) in [
+            ("$a = 1 + \\\n2\n", 3),
+            ("\n\n", 3),
+            ("\n$a = 1 + \\\n2\n", 4),
+        ] {
+            let (code, _, err) = run(&["-c", &format!("{first}{last}")]);
+            assert_eq!(code, 1, "{err}");
+            assert!(
+                err.contains(&format!("{kind} error at line {line}")),
+                "{err}"
+            );
+            if kind == "Runtime" {
+                assert!(err.contains(&format!("{line} | {last}")), "{err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sourced_mixed_file_names_the_block_and_file_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.mix");
+    let source = format!("source '{}'", path.display());
+    let block = "for $i in [1]\n  print($i)";
+    std::fs::write(&path, format!("echo hello\n{block}\n")).unwrap();
+    let (code, _, err) = run(&["-c", &source]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("source: line 2:"), "{err}");
+    assert!(err.contains("missing `end` for `for`"), "{err}");
+    assert!(!err.contains("opened on line 1"), "{err}");
+    assert!(err.contains("must live in a pure-Mix file"), "{err}");
+    std::fs::write(&path, format!("{block}\nend\n")).unwrap();
+    let (code, out, err) = run(&["-c", &source]);
+    assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
+}
+
+#[test]
 fn index_suggests_index_of_in_subject_first_order() {
     let (code, out, err) = run(&["-c", r#"print(index("abc", "b"))"#]);
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
@@ -660,7 +841,7 @@ fn run_argv_must_field_access_explains_the_return_value() {
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
     assert!(
         err.contains(
-            "`run_argv_must` returns stdout directly. For a map with `stdout` and `exit_code`, \
+            "`run_argv_must` returns stdout directly. For a map with `stdout`, `stderr` and `exit_code`, \
              use `run_argv`."
         ),
         "{err}"
